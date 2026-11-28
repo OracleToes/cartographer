@@ -18,6 +18,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import {
   createRegistry,
@@ -1064,6 +1065,7 @@ async function restoreEphemeralToConversation(conversation: Conversation, item: 
   const ephemeral = item.ephemeral;
   if (ephemeral === undefined) return false;
   let model: Message[];
+  let originalCallId: string | undefined;
   if (Array.isArray(ephemeral.model) && ephemeral.model.length > 0) {
     const saved = structuredClone(ephemeral.model) as Message[];
     if (ephemeral.kind === "personMessage") {
@@ -1082,6 +1084,8 @@ async function restoreEphemeralToConversation(conversation: Conversation, item: 
       if (!assistant.api || !assistant.provider || !assistant.model || !assistant.usage || typeof assistant.timestamp !== "number") return false;
       const part = assistant.content[0];
       if (part?.type === "toolCall") {
+        if (typeof part.id !== "string" || !part.id) return false;
+        originalCallId = part.id;
         const id = `call_carto_${createHash("sha256").update(item.id).digest("hex").slice(0, 24)}`;
         part.id = id;
         const result = saved[1];
@@ -1093,6 +1097,16 @@ async function restoreEphemeralToConversation(conversation: Conversation, item: 
     model = [{ role: "user", content: ephemeral.text, timestamp: Date.now() }];
   } else {
     return false;
+  }
+  // Conversation-aware archive items carry origin and entry metadata that
+  // must survive acknowledgement. Keep every non-model archive field in Pi;
+  // the model is placed separately, with any remapped tool-call ID recorded.
+  // Legacy rows keep their existing restore data and retry behavior.
+  let entryData: import("@earendil-works/chord/json").JsonValue = { archiveId: item.id };
+  if (ephemeral.source !== undefined) {
+    const { model: _model, ...metadata } = ephemeral;
+    if (!isJsonValue(metadata)) return false;
+    entryData = { archiveId: item.id, archive: copyJson(metadata), ...(originalCallId === undefined ? {} : { originalCallId }) };
   }
   const legacyUser = !Array.isArray(ephemeral.model) || ephemeral.model.length === 0;
   const matchesMessage = (actual: unknown, expected: Message): boolean => {
@@ -1115,7 +1129,7 @@ async function restoreEphemeralToConversation(conversation: Conversation, item: 
         {
           type: "write",
           requestId: requestId(index),
-          entry: { kind: "carto.restored", data: { archiveId: item.id }, model: [message] },
+          entry: { kind: "carto.restored", data: entryData, model: [message] },
         },
         BACKGROUND_CONTEXT,
       );
@@ -1131,7 +1145,7 @@ async function restoreEphemeralToConversation(conversation: Conversation, item: 
         }
         const entry = await tx.entry(submission.entry);
         if (entry?.conversationId !== conversation.id || entry.kind !== "carto.restored" ||
-            !isDeepStrictEqual(entry.data, { archiveId: item.id }) || entry.model?.length !== 1 || !matchesMessage(entry.model[0], message)) {
+            !isDeepStrictEqual(entry.data, entryData) || entry.model?.length !== 1 || !matchesMessage(entry.model[0], message)) {
           throw new Error("Restored entry conflicts with its archive item.");
         }
         entries.push(entry.id);

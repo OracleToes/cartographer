@@ -630,6 +630,11 @@ test("ephemeral restore puts the actual text in model context, is idempotent, an
       entry: { kind: "carto.restored", data: { archiveId: "collision" }, model: [{ role: "user", content: "different content", timestamp: 1 }] } }, BACKGROUND_CONTEXT);
     assert.equal((await unrelated.wait(BACKGROUND_CONTEXT)).status, "done");
     assert.equal(await restoreEphemeral(session, collision), false, "Pi deduplication cannot make an unrelated write count as a restore");
+    const source = { version: 1, generation: session.generation, conversationId: 1, entryId: 998, entryKind: "carto.user", entryData: { chatRecordId: "original" } };
+    const sourced = { id: `${session.generation}:998:x0`, layer: "ephemeral", ephemeral: { kind: "personMessage", text: "same", model: [{ role: "user", content: "same", timestamp: 1 }], source } };
+    await (await session.conversation.submit({ type: "write", requestId: `carto.restore:${sourced.id}`,
+      entry: { kind: "carto.restored", data: { archiveId: sourced.id }, model: sourced.ephemeral.model } }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+    assert.equal(await restoreEphemeral(session, sourced), false, "a prior write without source metadata cannot acknowledge the archive");
     const omit = await session.conversation.submit({ type: "write", entry: { kind: "test.omit-restored",
       edits: [{ target: view.entries[indices[0]].id, action: "omit" }] } }, BACKGROUND_CONTEXT);
     assert.equal((await omit.wait(BACKGROUND_CONTEXT)).status, "done");
@@ -700,6 +705,18 @@ test("work restores retain their actual Pi messages and tool result pairing", as
     assert.notEqual(call.id, "original-call");
     assert.equal(restored[2].model[0].toolCallId, call.id);
     assert.equal(restored[2].model[0].content[0].text, "edited result");
+    const sourced = structuredClone(edited.find((item) => item.id === result.id));
+    sourced.id = `${session.generation}:999:r`;
+    sourced.ephemeral.source = { version: 1, generation: session.generation, conversationId: 1, entryId: 999, entryKind: "test.result.restore", entryData: { keep: "original metadata" } };
+    assert.equal(await restoreEphemeral(session, sourced), true);
+    assert.equal(await restoreEphemeral(session, sourced), true, "retry validates the preserved metadata");
+    const sourcedEntries = (await session.conversation.context(BACKGROUND_CONTEXT)).entries.filter((entry) => entry.data?.archiveId === sourced.id);
+    assert.equal(sourcedEntries.length, 2);
+    for (const entry of sourcedEntries) {
+      assert.deepEqual(entry.data.archive.source, sourced.ephemeral.source);
+      assert.deepEqual(entry.data.archive.data, sourced.ephemeral.data);
+      assert.equal(entry.data.originalCallId, "original-call");
+    }
   } finally {
     await closeLiveSession(session);
     await cleanup();

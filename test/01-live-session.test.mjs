@@ -94,7 +94,7 @@ const blockOf = (messages) => messages.find((message) => message.role === "user"
 const flatten = (messages) => JSON.stringify(messages);
 
 // Independent cases own separate projects and harnesses.
-test.describe("live session (continued)", { concurrency: 3 }, () => {
+test.describe("live session (continued)", { concurrency: 4 }, () => {
 test("delegation handoff is durable within a generation and preserves report provenance", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
@@ -591,6 +591,7 @@ test("return-sweep provenance survives archive operations and blocks child resto
     const restored = (await session.conversation.context(BACKGROUND_CONTEXT)).entries.filter((entry) => entry.kind === "carto.restored");
     assert.equal(restored.length, 2);
     assert.equal(restored.find((entry) => entry.data.archiveId === main.item.id).model[0].content, "main archive content");
+    assert.deepEqual(restored.find((entry) => entry.data.archiveId === main.item.id).data.archive.source, main.item.ephemeral.source);
     assert.equal(restored.find((entry) => entry.data.archiveId === imageOnly.item.id).model[0].content[0].data, "YQ==");
 
     // A crash before archive acknowledgement must leave the item and reuse the
@@ -610,6 +611,8 @@ test("return-sweep provenance survives archive operations and blocks child resto
     const placedChildEntries = await childEntries();
     assert.equal(placedChildEntries.length, 1);
     assert.equal(placedChildEntries[0].model[0].content, "edited child archive content");
+    assert.deepEqual(placedChildEntries[0].data.archive.source, savedChild.ephemeral.source);
+    assert.equal(placedChildEntries[0].data.archive.text, "edited child archive content");
     assert.ok(!(await session.conversation.context(BACKGROUND_CONTEXT)).messages.some((message) => message.role === "user" && message.content === "edited child archive content"));
     await passive.configure({ model: ref }, BACKGROUND_CONTEXT);
     assert.equal(await restoreDelegateEphemeral(session, savedChild), false, "a configured destination is not passive");
@@ -625,7 +628,12 @@ test("return-sweep provenance survives archive operations and blocks child resto
     session = await openLiveSession({ root, brain, models, model: ref });
     assert.deepEqual(await session.harness.snapshot(DelegateRestoreRoutesDoc, session.conversation.id, BACKGROUND_CONTEXT), routes);
     const reopenedChild = await session.harness.conversation(destination, BACKGROUND_CONTEXT);
-    assert.equal((await reopenedChild.context(BACKGROUND_CONTEXT)).entries.filter((entry) => entry.kind === "carto.restored").length, 1);
+    const reopened = (await reopenedChild.context(BACKGROUND_CONTEXT)).entries.filter((entry) => entry.kind === "carto.restored");
+    assert.equal(reopened.length, 1);
+    assert.deepEqual(reopened[0].data.archive.source, savedChild.ephemeral.source);
+    const reswept = prepareReturnSweepParts(await captureReturnSweepViews(session.harness, BACKGROUND_CONTEXT), session.generation)
+      .find((part) => part.entryId === reopened[0].id);
+    assert.deepEqual(reswept.item.ephemeral.source.entryData.archive.source, savedChild.ephemeral.source, "a later sweep retains the original child provenance");
   } finally {
     if (session) await closeLiveSession(session).catch(() => undefined);
     await brain.close();

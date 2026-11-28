@@ -749,7 +749,11 @@ child item in a separate ownerless passive Pi conversation, mapped durably by
 source generation and conversation. It reuses Pi request IDs and checks actual
 entries, active contributions, the mapping and the exact archive snapshot before
 acknowledging; retries after interrupted acknowledgement reuse the destination.
-It does not resume the original delegate, seal writers, or run automatically on
+Restoring a conversation-aware item also stores its original archive metadata,
+including source entry data and any remapped tool-call ID, in the Pi entry; a
+retry whose old placement omitted that metadata is refused instead of deleting
+the only remaining copy. The model payload stays in the Pi messages. It does
+not resume the original delegate, seal writers, or run automatically on
 startup. A composed destination helper places pending main and child restores
 before staging checkpoint inputs and admitting the return; unresolved restores
 block admission, and restores appearing after staging block rather than being

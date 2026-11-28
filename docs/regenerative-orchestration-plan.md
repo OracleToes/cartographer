@@ -383,7 +383,11 @@ remove the return guard. A dormant child-restore helper can place a committed
 pending item into an ownerless passive Pi conversation, using a persistent map
 and source marker to reuse the same destination on retry. It verifies the Pi
 entries and derived contributions, then compares the archive snapshot before
-acknowledging. A composed destination helper places pending main and child
+acknowledging. For conversation-aware items, both main and child placement
+also retain the archive's non-model metadata and the original tool-call ID in
+the Pi entry. A retry refuses an older placement missing that metadata rather
+than acknowledging away the last copy; legacy rows without provenance retain
+their prior retry behavior. A composed destination helper places pending main and child
 restores before checkpoint staging and return admission, blocking if restoration
 fails or a pending restore appears after staging. Retries reuse previously
 placed Pi entries; this requires the host to install its barrier and seal all
