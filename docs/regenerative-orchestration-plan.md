@@ -345,9 +345,16 @@ not weaken the multi-conversation guard; transfers without a seal keep their
 existing recovery behavior. If cleanup already removed the source before a
 crash, recovery cannot check it and continues the existing idempotent cleanup.
 This is only a change detector and never permits source deletion by itself. A
-dormant wrapper now captures a plan between two such source fingerprints,
-compares the Pi handoff, checkpoint and barrier with stored revisions, and
-rechecks projection and Brain/archive snapshots. It additionally requires a
+dormant write-fence now reuses Chord's SQLite immediate transaction to exclude
+competing database writers during an inspection, compares the source fingerprint
+inside the lock and checks file identity before and after. The lock is released
+on success or failure. It does not seal the filesystem, Brain, scheduler or
+future admissions and does not authorize commit or deletion; file replacement
+and ABA remain possible. A dormant wrapper captures a plan between source
+fingerprints, with the final fingerprint checked while holding this temporary
+write-fence. It compares the Pi handoff, checkpoint and barrier with stored
+revisions, and rechecks projection and Brain/archive snapshots, but releases the
+fence before returning and cannot protect any later commit. It additionally requires a
 creator receipt for both projection files, comparing it through Pi and the named
 SQLite store. A freshly rendered direct-session head records the receipt from
 its creator's projection; ordinary collapse commits the destination's expected

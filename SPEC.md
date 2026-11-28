@@ -825,10 +825,17 @@ notice for a failure and end-to-end delivery remain unfinished. The plan uses
 the original Brain as the expected commit snapshot and does not write freshness separately. These filesystem reads are not atomic or locked; archived
 Atlas restores retain ordinary collapse's existing freshness ordering. The plan
 neither advances archive grace nor commits; writer sealing, child restore and
-journal integration remain unfinished. A dormant capture wrapper obtains this
+journal integration remain unfinished. A dormant source write-fence uses Chord's
+SQLite `BEGIN IMMEDIATE` transaction to exclude other SQLite writers while it
+checks the named source fingerprint and runs an inspection callback. It refuses
+changed files or a mismatched fingerprint and releases the lock on failure.
+It does not seal the filesystem, Brain or scheduler, protect against path ABA,
+stop future admissions, or authorize an irreversible transition or source
+removal. A dormant capture wrapper obtains this
 plan between logical Pi-store fingerprints, compares the Pi handoff, checkpoint
 and barrier with their stored revisions, and rechecks the projection and Brain
-snapshots. It also requires a source-local receipt matching both projection
+snapshots. Its final recheck uses the source write-fence, which is released before
+returning the plan and does not protect a later commit. It also requires a source-local receipt matching both projection
 files, checked through the Harness and the named SQLite store. A new direct
 session records this receipt from the projection its creator rendered, not by
 trusting a later file read. An ordinary collapse commits the creator's

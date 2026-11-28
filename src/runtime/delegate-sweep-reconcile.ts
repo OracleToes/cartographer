@@ -19,7 +19,7 @@ import { captureReturnSweepHead, DelegateHeadReceiptDoc } from "./delegate-sweep
 import { prepareReturnSweepRecords } from "./delegate-sweep-records.js";
 import { prepareReturnSweepMarks, verifyReturnSweepFrozenPins, verifyReturnSweepReadPins } from "./delegate-sweep-marks.js";
 import { captureReturnSweepViews, requireReturnSweepQuiescence, type ReturnSweepView } from "./delegate-sweep-view.js";
-import { captureDelegateSourceSeal } from "./delegate-source-seal.js";
+import { captureDelegateSourceSeal, withDelegateSourceWriteFence } from "./delegate-source-seal.js";
 
 /**
  * Make a prospective plan, not a source-deletion permit. The views must come
@@ -218,8 +218,10 @@ export async function prepareReturnSweepWithRecords(
  * block. Each scan is compared with the named source's SQLite submission rows;
  * the comparison is point-in-time, not source authentication or a lock. Pi
  * cannot recover content already discarded from an inbox.
- * The two source seals and head/Brain comparisons are not locks, cannot detect
- * every ABA change or authenticate arbitrary project-file observations. A
+ * The final source fingerprint is checked under a temporary SQLite write
+ * fence, which is released before this function returns. The comparisons do
+ * not protect a later commit, detect every ABA change or authenticate arbitrary
+ * project-file observations. A
  * creator receipt binds hidden sidecar bytes only if the trusted creator
  * recorded its own projection, rather than reconstructing it from disk, and
  * writers were sealed; copied stores or forged receipts are not ruled out.
@@ -358,7 +360,16 @@ export async function captureReturnSweepPlan(
   const after = { brain: await brain.read(), archive: await brain.readArchive() };
   if (!isDeepStrictEqual(expected, after)) throw new Error("Brain or archive changed during return-sweep capture; the source was preserved.");
   await requireReturnSweepQuiescence(harness, context);
-  const finalSeal = await captureDelegateSourceSeal(path, generation);
-  if (!isDeepStrictEqual(sourceSeal, finalSeal)) throw new Error("Return-sweep source changed during capture; the source was preserved.");
+  // Recheck the captured source while SQLite excludes competing database
+  // writers, rather than comparing two unlocked snapshots only. The fence
+  // ends when this function returns; it does not cover a later Brain commit,
+  // source deletion, project files or new host admissions.
+  await withDelegateSourceWriteFence(path, sourceSeal, async () => {
+    const fenced = { brain: await brain.read(), archive: await brain.readArchive() };
+    if (!isDeepStrictEqual(expected, fenced)) throw new Error("Brain or archive changed during return-sweep capture; the source was preserved.");
+    if (captureReturnSweepHead(root, generation, views).digest !== captured.plan.sourceHeadDigest) {
+      throw new Error("Return-sweep projection changed during capture; the source was preserved.");
+    }
+  });
   return { ...captured.plan, expected, sourceSeal, stored };
 }

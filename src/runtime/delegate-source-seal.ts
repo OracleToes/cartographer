@@ -1,5 +1,7 @@
 /** Dormant logical fingerprint of a stopped Pi generation store. */
 import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 
 export type DelegateSourceSeal = { version: 1; algorithm: "sha256"; source: string; digest: string };
@@ -11,6 +13,55 @@ export function validateDelegateSourceSeal(value: unknown, source: string): asse
   if (Object.keys(value).length !== 4 || seal.version !== 1 || seal.algorithm !== "sha256" || seal.source !== source ||
       typeof seal.digest !== "string" || !/^[0-9a-f]{64}$/.test(seal.digest)) {
     throw new Error("Invalid delegate source seal; recovery data was preserved.");
+  }
+}
+
+/**
+ * Hold SQLite's actual write lock on an existing source while `inspect` runs.
+ * Chord's read-write transaction begins IMMEDIATE, so SQLite writers in this or
+ * another process cannot commit until the callback finishes or throws. Compare
+ * the complete logical fingerprint under that lock, and check the named file's
+ * identity before and after opening and inspection. Use only for inspection:
+ * the callback must not delete or replace files, or commit an irreversible
+ * cross-store transition. A failed or replaced source is left for recovery.
+ *
+ * This is not a project-wide lease: it does not stop filesystem replacement,
+ * project/Brain/projection writes, work queued to run after release, or a
+ * writer using a different database file. Identity checks cannot rule out ABA
+ * swaps or prove the opened handle was never substituted. The host must seal
+ * admissions, scheduler and filesystem separately, and retain all required
+ * locks through any commit and cleanup. Never use this to bypass the existing
+ * multi-conversation deletion guard.
+ */
+export async function withDelegateSourceWriteFence<T>(
+  path: string, expected: DelegateSourceSeal, inspect: () => Promise<T>,
+): Promise<T> {
+  validateDelegateSourceSeal(expected, expected.source);
+  if (!/^gen-[\w-]+$/.test(expected.source)) throw new Error("Invalid source generation for delegate fence.");
+  const identity = () => {
+    const file = lstatSync(path, { bigint: true });
+    if (!file.isFile() || file.isSymbolicLink()) throw new Error("Delegate source is not a regular file; the source was preserved.");
+    return { dev: file.dev, ino: file.ino };
+  };
+  const initial = identity();
+  // No Pi SqliteStorage.open: it performs migrations. The Chord adapter uses
+  // the existing file and a real SQLite write transaction, with no wait that
+  // could stall the Node event loop behind a running Pi writer.
+  const database = await openNodeSqliteDatabase(path, { busyTimeoutMs: 0 });
+  try {
+    return await database.transaction(async () => {
+      if (!isDeepStrictEqual(identity(), initial)) throw new Error("Delegate source path changed; the source was preserved.");
+      if (!isDeepStrictEqual(await captureDelegateSourceSeal(path, expected.source), expected)) {
+        throw new Error("Delegate source changed during capture or before its write fence; the source was preserved.");
+      }
+      const result = await inspect();
+      if (!isDeepStrictEqual(identity(), initial) || !isDeepStrictEqual(await captureDelegateSourceSeal(path, expected.source), expected)) {
+        throw new Error("Delegate source changed during its write fence; the source was preserved.");
+      }
+      return result;
+    });
+  } finally {
+    await database.close();
   }
 }
 

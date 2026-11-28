@@ -1,6 +1,7 @@
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -63,7 +64,7 @@ import { prepareReturnSweepArchive } from "../dist/runtime/delegate-sweep-chat.j
 import { prepareReturnSweepMarks, verifyReturnSweepReadPins } from "../dist/runtime/delegate-sweep-marks.js";
 import { inspectReturnSweepInputs } from "../dist/runtime/delegate-sweep-inputs.js";
 import { captureReturnSweepPlan, prepareReturnSweepWithInputs, prepareReturnSweepWithInputsAndPinRefresh, prepareReturnSweepWithRecords } from "../dist/runtime/delegate-sweep-reconcile.js";
-import { captureDelegateSourceSeal } from "../dist/runtime/delegate-source-seal.js";
+import { captureDelegateSourceSeal, withDelegateSourceWriteFence } from "../dist/runtime/delegate-source-seal.js";
 import { assessDelegateLimit, createDelegateLimitExtension, DelegateLimitDoc, hasDelegateLimitMarker } from "../dist/runtime/delegate-limit.js";
 
 const fixture = async () => {
@@ -721,12 +722,37 @@ test("return collapse and old committed recovery preserve a multi-conversation P
     assert.deepEqual(await captureDelegateSourceSeal(sourcePaths.store, source), seal);
     assert.match(seal.digest, /^[0-9a-f]{64}$/);
     await assert.rejects(captureDelegateSourceSeal(sourcePaths.store, "../bad"), /Invalid source generation/);
-    const sourceWriter = await openNodeSqliteDatabase(sourcePaths.store);
+    const sourceWriter = await openNodeSqliteDatabase(sourcePaths.store, { busyTimeoutMs: 0 });
     try {
+      // Use a second process as well as an independent local connection: the
+      // SQLite writer lock must be real, and must release after success or error.
+      const tryExternalWriter = () => new Promise((resolve, reject) => {
+        const script = `import { DatabaseSync } from "node:sqlite";
+          const db = new DatabaseSync(process.argv[1], { timeout: 0 });
+          try { db.exec("BEGIN IMMEDIATE"); console.log("acquired"); db.exec("ROLLBACK"); }
+          catch (error) { if (/locked|busy/i.test(error.message)) console.log("busy"); else throw error; }
+          finally { db.close(); }`;
+        execFile(process.execPath, ["--input-type=module", "-e", script, sourcePaths.store], (error, stdout) => error ? reject(error) : resolve(stdout.trim()));
+      });
+      await withDelegateSourceWriteFence(sourcePaths.store, seal, async () => {
+        await assert.rejects(sourceWriter.exec("BEGIN IMMEDIATE"), /locked|busy/i);
+        assert.equal(await tryExternalWriter(), "busy", "another process cannot acquire the source writer lock");
+      });
+      assert.equal(await tryExternalWriter(), "acquired", "the fence releases after its callback");
+      await assert.rejects(withDelegateSourceWriteFence(sourcePaths.store, seal, async () => { throw new Error("inspection failed"); }), /inspection failed/);
+      await sourceWriter.exec("BEGIN IMMEDIATE");
+      await sourceWriter.exec("ROLLBACK");
+      const link = join(root, ".brain", "linked-source.sqlite");
+      symlinkSync(sourcePaths.store, link);
+      await assert.rejects(withDelegateSourceWriteFence(link, seal, async () => {}), /not a regular file/);
+      rmSync(link);
       const row = await sourceWriter.get("SELECT id, record FROM live_entries ORDER BY id LIMIT 1");
       const changed = JSON.parse(row.record); changed.kind = "test.changed-after-capture";
       await sourceWriter.run("UPDATE live_entries SET record = ? WHERE id = ?", JSON.stringify(changed), row.id);
       assert.notEqual((await captureDelegateSourceSeal(sourcePaths.store, source)).digest, seal.digest, "a committed WAL change is visible");
+      let inspected = false;
+      await assert.rejects(withDelegateSourceWriteFence(sourcePaths.store, seal, async () => { inspected = true; }), /source changed/);
+      assert.equal(inspected, false, "a changed source never reaches inspection");
       await sourceWriter.run("UPDATE live_entries SET record = ? WHERE id = ?", row.record, row.id);
       const revision = await sourceWriter.get("SELECT document_id, seq, content FROM live_document_revisions ORDER BY document_id, seq LIMIT 1");
       await sourceWriter.run("UPDATE live_document_revisions SET content = ? WHERE document_id = ? AND seq = ?", JSON.stringify({ changed: true }), revision.document_id, revision.seq);
