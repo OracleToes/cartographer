@@ -761,7 +761,11 @@ inserted out of order. It compares the archive snapshot at acknowledgement and
 requires the host to seal writers and install the barrier. The multi-conversation
 collapse guard still applies to destinations, and legacy items cannot be
 distinguished from rows whose provenance was lost. The conversion rejects
-ambiguous calls and unsupported multi-message contributions. Image-only user
+ambiguous calls, unsupported multi-message contributions and active parts the
+archive splitter cannot represent, including blank or opaque redacted thinking;
+it does not silently drop them. When splitting an assistant message into
+restorable parts, its original stop reason is retained in source metadata even
+though each model-facing part uses a suitable normalized stop reason. Image-only user
 inputs are prepared as a single person-message item with an `[image]` display
 label and their complete Pi message retained for restoration. The archive editor
 shows their actual text, not that display label. Checkpoint reconciliation keeps

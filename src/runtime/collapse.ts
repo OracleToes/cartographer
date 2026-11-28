@@ -535,12 +535,36 @@ export function prepareReturnSweepParts(views: readonly ReturnSweepView[], gener
         throw new Error("A tool result lacks its source call; the source was preserved.");
       }
     }
-    const byId = new Map(view.entries.map((entry) => [String(entry.id), entry]));
-    for (const { entryId, item } of sweepParsedEntries(parsed, generation, true, true)) {
-      const source = byId.get(entryId)!;
+    const converted = sweepParsedEntries(parsed, generation, true, true);
+    // The direct-mode splitter intentionally omits blank and unrecognised
+    // parts. A return sweep cannot treat that as proof that a Pi contribution
+    // contains no recoverable metadata (for example redacted thinking with
+    // an opaque signature). Refuse unsupported contributions rather than
+    // silently discard them; model-less edits and system heads remain separate.
+    const counts = new Map<string, number>();
+    for (const part of converted) counts.set(part.entryId, (counts.get(part.entryId) ?? 0) + 1);
+    for (const { id, entry } of parsed) {
+      const message = entry.model?.[0];
+      if (message === undefined || message.role === "system") continue;
+      const count = counts.get(id) ?? 0;
+      if (message.role === "assistant") {
+        if (typeof (message as { stopReason?: unknown }).stopReason !== "string" ||
+            !Array.isArray(message.content) || message.content.length === 0 || count !== message.content.length) {
+          throw new Error("A return-sweep assistant contribution cannot be fully archived; the source was preserved.");
+        }
+      } else if (message.role === "user" || message.role === "toolResult") {
+        if (count !== 1) throw new Error("A return-sweep contribution cannot be fully archived; the source was preserved.");
+      } else {
+        throw new Error("Unsupported return-sweep contribution role; the source was preserved.");
+      }
+    }
+    const byId = new Map(view.entries.map((entry, index) => [String(entry.id), { entry, message: view.contributions[index]?.[0] }]));
+    for (const { entryId, item } of converted) {
+      const { entry: source, message } = byId.get(entryId)!;
       if (item.ephemeral === undefined) throw new Error("A return-sweep part is not ephemeral; the source was preserved.");
       const provenance = { version: 1 as const, generation, conversationId: conversation.id, entryId: source.id, entryKind: source.kind,
-        ...(source.data === undefined ? {} : { entryData: source.data }) };
+        ...(source.data === undefined ? {} : { entryData: source.data }),
+        ...(message?.role === "assistant" ? { originalStopReason: message.stopReason } : {}) };
       parts.push({ conversationId: conversation.id, entryId: source.id, entryKind: source.kind,
         ...(source.data === undefined ? {} : { entryData: source.data }), item: { ...item, ephemeral: { ...item.ephemeral, source: provenance } } });
     }

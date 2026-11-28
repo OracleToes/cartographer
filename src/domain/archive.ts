@@ -61,6 +61,8 @@ export interface EphemeralSource {
   entryId: number;
   entryKind: string;
   entryData?: unknown;
+  /** The assistant's original stop reason before its parts were made independently restorable. */
+  originalStopReason?: string;
 }
 
 /** One thing in the archive. */

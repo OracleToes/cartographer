@@ -94,7 +94,7 @@ const blockOf = (messages) => messages.find((message) => message.role === "user"
 const flatten = (messages) => JSON.stringify(messages);
 
 // Independent cases own separate projects and harnesses.
-test.describe("live session (continued)", { concurrency: 4 }, () => {
+test.describe("live session (continued)", { concurrency: 5 }, () => {
 test("delegation handoff is durable within a generation and preserves report provenance", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
@@ -365,6 +365,22 @@ test("return sweep captures each Pi context with its own head and edits", async 
     assert.equal(imageOnly.item.ephemeral.text, "[image]");
     assert.equal(imageOnly.item.ephemeral.model[0].content[0].data, "YQ==");
     assert.equal(imageOnly.item.ephemeral.source.conversationId, child.id);
+    const redacted = structuredClone(captured);
+    const redactedView = redacted.find(({ view }) => view.contributions.some((messages) => messages[0]?.role === "assistant")).view;
+    const redactedIndex = redactedView.contributions.findIndex((messages) => messages[0]?.role === "assistant");
+    const opaque = { type: "thinking", thinking: "", redacted: true, thinkingSignature: "opaque" };
+    redactedView.contributions[redactedIndex][0].content.push(opaque);
+    redactedView.entries[redactedIndex].model[0].content.push(opaque);
+    assert.throws(() => prepareReturnSweepParts(redacted, "g-test"), /assistant contribution cannot be fully archived/);
+    const blank = structuredClone(captured);
+    blank.flatMap(({ view }) => view.contributions).flat().find((message) => message.role === "user").content = "   ";
+    assert.throws(() => prepareReturnSweepParts(blank, "g-test"), /contribution cannot be fully archived/);
+    const stopped = structuredClone(captured);
+    const stoppedAssistant = stopped.flatMap(({ view }) => view.contributions).flat().find((message) => message.role === "assistant");
+    stoppedAssistant.stopReason = "length";
+    const savedCall = prepareReturnSweepParts(stopped, "g-test").find((part) => part.item.ephemeral?.kind === "toolCall");
+    assert.equal(savedCall.item.ephemeral.source.originalStopReason, "length");
+    assert.equal(savedCall.item.ephemeral.model[0].stopReason, "toolUse", "a restored part is usable without losing the original stop reason");
     const missingCall = structuredClone(captured);
     const result = missingCall.flatMap(({ view }) => view.contributions).flat().find((message) => message.role === "toolResult");
     result.toolCallId = "not-present";

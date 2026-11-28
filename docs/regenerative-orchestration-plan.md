@@ -248,7 +248,11 @@ retain it when explicitly written. Main restoration now refuses child or
 malformed source provenance; legacy rows without it retain their old behavior
 and cannot be distinguished from a row whose provenance was lost. The helper
 rejects duplicate or missing call identities and multi-message entries rather
-than guessing. Image-only user inputs are now prepared as one person-message
+than guessing. It also refuses active contributions that the existing splitter
+would omit, including opaque redacted thinking or blank content, rather than
+claiming a complete archive. The original assistant stop reason is retained in
+source metadata when the model-facing parts need normalized stop reasons.
+Image-only user inputs are now prepared as one person-message
 item with a display label and their original Pi content retained for restoration;
 the archive editor does not turn that label into person-authored text. An active
 checkpointed image-only input is excluded from the sweep and retained for replay.
