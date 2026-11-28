@@ -849,9 +849,14 @@ and refuses any unanswered input there, without assuming its content was saved
 or that it was the delegate's initial instruction. Before and after the scan,
 Pi's Storage document
 API must return the same fresh capture challenge and document identity as the
-named source; an accidentally unrelated scan storage is refused. The caller
-must still supply the Harness's actual storage: copies, replacement or relays
-can defeat this check, and a scan cannot reconstruct withdrawn content. It does
+named source; an accidentally unrelated scan storage is refused. For each
+conversation, the unanswered input records returned by Pi's scan must also match
+the named SQLite source's submission records, including reasons and details;
+inconsistent row identities or a missing, extra or changed scanned input block
+capture. This is a read-only point-in-time comparison, not a lock. The caller
+must still supply the Harness's actual storage: copies, replacement, relays or
+path swaps can defeat source identity checks, and a scan cannot reconstruct
+withdrawn content. It does
 not reconcile terminal unanswered context writes or continue submissions and
 their reasons; those remain an unresolved preservation requirement. These
 point-in-time scan and inspection checks do not stop scheduling or establish a

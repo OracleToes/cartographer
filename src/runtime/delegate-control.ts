@@ -5,7 +5,7 @@ import { LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, 
 import { CONTEXT_LIMIT_FAILURE, DelegateMainBarrierDoc, DelegationDoc, finishDelegationEnd, parseReturnedDelegation, requestContextLimitEnd, requestDelegationEnd, type Delegation } from "./delegation-record.js";
 import { DelegateLimitDoc, hasDelegateLimitMarker } from "./delegate-limit.js";
 import { requireSoleDelegateCall } from "./delegate-round.js";
-import { checkpointDelegateInputs, DelegateInputCheckpointDoc, findUnansweredInputs, parseInputCheckpoint } from "./delegate-inputs.js";
+import { checkpointDelegateInputs, DelegateInputCheckpointDoc, findUnansweredInputs, parseInputCheckpoint, type UnansweredInputScan } from "./delegate-inputs.js";
 import { delegateInitialInput } from "./delegate-conversation.js";
 
 /** Verify the actual Pi task and owned child, not just an ID in the document. */
@@ -74,7 +74,7 @@ async function completeEnd(main: Conversation, id: string, cause: EndCause, cont
  */
 async function verifyCheckpointedInputs(
   main: Conversation, storage: Pick<Storage, "scanSubmissions">, id: string,
-  accepts: (active: Delegation | null) => boolean, context: Context,
+  accepts: (active: Delegation | null) => boolean, context: Context, scan: UnansweredInputScan = findUnansweredInputs,
 ): Promise<void> {
   const before = await main.commit(async (tx) => {
     const active = (await tx.doc(DelegationDoc, main.id)).active;
@@ -89,8 +89,8 @@ async function verifyCheckpointedInputs(
     const initial = owned.childId === null ? undefined : await delegateInitialInput(tx, owned.childId, owned.ownerId, id);
     return { ...owned, initial, content, barrier: JSON.stringify(barrier) };
   }, context);
-  const mainUnanswered = await findUnansweredInputs(storage, main.id, context);
-  const childUnanswered = before.childId === null ? [] : await findUnansweredInputs(storage, before.childId, context);
+  const mainUnanswered = await scan(storage, main.id, context);
+  const childUnanswered = before.childId === null ? [] : await scan(storage, before.childId, context);
   const unanswered = [...mainUnanswered, ...childUnanswered];
   await main.commit(async (tx) => {
     const active = (await tx.doc(DelegationDoc, main.id)).active;
@@ -125,9 +125,11 @@ async function verifyCheckpointedInputs(
  * Recheck an existing returned checkpoint against Pi's unanswered submissions.
  * This does not create a checkpoint or abort work. The supplied storage must
  * belong to this Harness, and admissions and withdrawals must remain sealed.
+ * A caller may supply a stricter scan that still returns Pi's input records;
+ * it must not omit or change results from the actual backing storage.
  */
 export async function verifyReturnedDelegateInputs(
-  main: Conversation, storage: Pick<Storage, "scanSubmissions">, id: string, context: Context,
+  main: Conversation, storage: Pick<Storage, "scanSubmissions">, id: string, context: Context, scan: UnansweredInputScan = findUnansweredInputs,
 ): Promise<void> {
   if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Return input verification requires main; the handoff was preserved.");
   const expected = await main.commit(async (tx) => {
@@ -137,7 +139,7 @@ export async function verifyReturnedDelegateInputs(
     parseReturnedDelegation(content);
     return content;
   }, context);
-  await verifyCheckpointedInputs(main, storage, id, (active) => JSON.stringify({ active }) === expected, context);
+  await verifyCheckpointedInputs(main, storage, id, (active) => JSON.stringify({ active }) === expected, context, scan);
 }
 
 /**

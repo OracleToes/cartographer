@@ -215,7 +215,9 @@ export async function prepareReturnSweepWithRecords(
  * capture, including background work and queued writes; it is not a lock. Pi's
  * unanswered-input scan is rechecked against the returned checkpoint for main
  * and the owned child; unanswered inputs in other captured conversations also
- * block. Pi cannot recover content already discarded from an inbox.
+ * block. Each scan is compared with the named source's SQLite submission rows;
+ * the comparison is point-in-time, not source authentication or a lock. Pi
+ * cannot recover content already discarded from an inbox.
  * The two source seals and head/Brain comparisons are not locks, cannot detect
  * every ABA change or authenticate arbitrary project-file observations. A
  * creator receipt binds hidden sidecar bytes only if the trusted creator
@@ -306,12 +308,48 @@ export async function captureReturnSweepPlan(
   if (head.digest !== captured.plan.sourceHeadDigest) throw new Error("Return-sweep projection changed during capture; the source was preserved.");
   const main = await harness.conversation(ROOT_CONVERSATION_ID, context);
   if (main === undefined) throw new Error("Return-sweep Harness has no main conversation; the source was preserved.");
-  await verifyReturnedDelegateInputs(main, storage, id, context);
+  // Pi's public Storage scan remains the source of the result. Independently
+  // compare it with the named SQLite store: the challenge alone cannot prove
+  // that a supplied scanner did not omit a withdrawn input. Pi cannot open its
+  // SqliteStorage read-only because open performs migrations, so inspect the
+  // installed v2 submission rows without writing or reimplementing its scan.
+  const verifiedScan: typeof findUnansweredInputs = async (scanner, conversationId, scanContext) => {
+    const actual = await findUnansweredInputs(scanner, conversationId, scanContext);
+    const db = await openNodeSqliteDatabase(path, { mode: "read-only" });
+    try {
+      const expected = await db.transaction(async (tx) => {
+        const inputs: unknown[] = [];
+        let after = 0;
+        for (;;) {
+          const rows = await tx.all<{ id: number; conversation_id: number; status: string; record: string }>(
+            "SELECT id, conversation_id, status, record FROM live_submissions WHERE id > ? ORDER BY id LIMIT 128", after,
+          );
+          for (const row of rows) {
+            let record: unknown;
+            try { record = JSON.parse(row.record); } catch { throw new Error("Invalid source submission record; the source was preserved."); }
+            if (record === null || typeof record !== "object" || Array.isArray(record)) throw new Error("Invalid source submission record; the source was preserved.");
+            const value = record as { id?: unknown; conversationId?: unknown; status?: unknown; type?: unknown };
+            if (!Number.isSafeInteger(row.id) || row.id <= after || !Number.isSafeInteger(row.conversation_id) || row.conversation_id < 1 ||
+                value.id !== row.id || value.conversationId !== row.conversation_id || value.status !== row.status ||
+                !["input", "write", "continue"].includes(String(value.type)) || !["queued", "placed", "done", "unanswered"].includes(row.status)) {
+              throw new Error("Inconsistent source submission record; the source was preserved.");
+            }
+            after = row.id;
+            if (row.conversation_id === conversationId && row.status === "unanswered" && value.type === "input") inputs.push(record);
+          }
+          if (rows.length < 128) return inputs;
+        }
+      });
+      if (!isDeepStrictEqual(actual, expected)) throw new Error("Return-sweep unanswered input scan conflicts with the named source; the source was preserved.");
+      return actual;
+    } finally { await db.close(); }
+  };
+  await verifyReturnedDelegateInputs(main, storage, id, context, verifiedScan);
   const returned = parseReturnedDelegation(captured.handoff).active;
   if (returned?.phase !== "returned") throw new Error("Return-sweep handoff is unavailable; the source was preserved.");
   for (const { conversation } of views) {
     if (conversation.id === ROOT_CONVERSATION_ID || conversation.id === returned.conversationId) continue;
-    const unanswered = await findUnansweredInputs(storage, conversation.id, context);
+    const unanswered = await verifiedScan(storage, conversation.id, context);
     if (unanswered.length !== 0) {
       throw new Error(`Another conversation has unanswered input ${unanswered[0]!.id}; its content may no longer be available. The source was preserved.`);
     }

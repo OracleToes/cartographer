@@ -63,6 +63,9 @@ export function validateInputTransfer(value: NonNullable<DelegationTransfer["inp
   return parseInputCheckpoint(value.content, handoffId);
 }
 
+export type UnansweredInput = Extract<SubmissionRecord, { type: "input"; status: "unanswered" }>;
+export type UnansweredInputScan = (storage: Pick<Storage, "scanSubmissions">, conversationId: ConversationId, context: Context) => Promise<UnansweredInput[]>;
+
 /**
  * Find inputs Pi has already settled without an answer. A queued input
  * withdrawn before capture may have no retained content; its submission still
@@ -73,8 +76,8 @@ export function validateInputTransfer(value: NonNullable<DelegationTransfer["inp
  */
 export async function findUnansweredInputs(
   storage: Pick<Storage, "scanSubmissions">, conversationId: ConversationId, context: Context,
-): Promise<Array<Extract<SubmissionRecord, { type: "input"; status: "unanswered" }>>> {
-  const result: Array<Extract<SubmissionRecord, { type: "input"; status: "unanswered" }>> = [];
+): Promise<UnansweredInput[]> {
+  const result: UnansweredInput[] = [];
   let cursor: Cursor | undefined;
   do {
     const page = await storage.scanSubmissions({ conversationId, status: "unanswered", order: "ascending" }, 100, cursor, context);

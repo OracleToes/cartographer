@@ -363,8 +363,12 @@ fresh challenge into a Pi source document and compares it with the named store
 through a read-only SQLite connection. It also uses Pi's Storage document API
 to check the same identity and challenge before and after the submission scan,
 rejecting accidentally unrelated Harnesses or scan stores. Once written, the
-challenge remains even if later capture fails. The host must still supply the
-actual backing storage: copies, replacement, relays, a misleading scan or a
+challenge remains even if later capture fails. Each Pi unanswered-input scan is
+also compared against the named source's read-only SQLite submission rows,
+including record identity, status, reason and detail. An omitted, added or
+changed input or inconsistent row blocks capture; this comparison does not open
+Pi's migration-writing SqliteStorage on the source. The host must still supply
+the actual backing storage: copies, replacement, relays, ABA changes and a
 subsequent path swap are not excluded. The scan cannot reconstruct withdrawn
 content and does not reconcile terminal unanswered context writes or continue
 submissions and their reasons. These are point-in-time checks, not a pause or writer lock. The wrapper returns its values together but does not journal them or

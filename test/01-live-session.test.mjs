@@ -1925,6 +1925,16 @@ test("person-ended delegate stops its in-flight work without a final report", as
     // withdrawn: the submission survives even when the inbox content does not.
     const lost = await other.commit((tx) => tx.createSubmission({ type: "input", conversationId: other.id, status: "unanswered", reason: "aborted" }), BACKGROUND_CONTEXT);
     await assert.rejects(captureReturnSweepPlan(root, brain, harness, storage, "gen-end", active.input.id, 1, "Person", BACKGROUND_CONTEXT), new RegExp(`Another conversation has unanswered input ${lost.id}`));
+    const omitFromScan = (missingId) => ({
+      document: storage.document.bind(storage),
+      scanSubmissions: async (...args) => {
+        const page = await storage.scanSubmissions(...args);
+        return { ...page, items: page.items.filter((item) => item.id !== missingId) };
+      },
+    });
+    await assert.rejects(captureReturnSweepPlan(root, brain, harness, omitFromScan(lost.id), "gen-end", active.input.id, 1, "Person", BACKGROUND_CONTEXT), /unanswered input scan conflicts with the named source/);
+    const lostMain = await main.commit((tx) => tx.createSubmission({ type: "input", conversationId: main.id, status: "unanswered", reason: "aborted" }), BACKGROUND_CONTEXT);
+    await assert.rejects(captureReturnSweepPlan(root, brain, harness, omitFromScan(lostMain.id), "gen-end", active.input.id, 1, "Person", BACKGROUND_CONTEXT), /unanswered input scan conflicts with the named source/);
     assert.equal((await storage.submission(lost.id, BACKGROUND_CONTEXT)).status, "unanswered");
     assert.equal(await brain.readCollapseJournal(), undefined, "capture does not start a collapse or delete the source");
     assert.equal(await endDelegateNow(harness, main, storage, active.input.id, "late", BACKGROUND_CONTEXT), false);

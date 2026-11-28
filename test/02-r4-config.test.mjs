@@ -713,11 +713,11 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     await brain.close();
     const args = ["--model", "llama-swap/ByteShape", "--endpoint", "http://127.0.0.1:9/v1", "--root", root, "--headless"];
     try {
-      const cancelled = await runCli(args, { home, input: "/wipe confirm\n/wipe\n/help\n/wipe confirm\n/quit\n" });
-      assert.match(cancelled, /wipe cancelled/);
-      assert.ok(existsSync(join(brainDir, "brain.sqlite")));
-      assert.ok(existsSync(join(brainDir, "settings.json")));
-      const done = await runCli(args, { home, input: "/wipe\n/wipe confirm\n/mode\n/mode read-only\n/quit\n" });
+      // Exercise cancellation and confirmation in one real CLI process; the
+      // mode between them proves the existing settings survived cancellation.
+      const done = await runCli(args, { home, input: "/wipe confirm\n/wipe\n/help\n/wipe confirm\n/mode\n/wipe\n/wipe confirm\n/mode\n/mode read-only\n/quit\n" });
+      assert.match(done, /wipe cancelled/);
+      assert.match(done, /mode: read-only · file scope: relaxed/);
       assert.match(done, /wiped .*\.brain; fresh session ready/);
       assert.match(done, /mode: edit · file scope: strict/);
       assert.match(done, /mode: read-only · file scope: strict/);
