@@ -193,7 +193,12 @@ rechecks the archive and pending restores while holding the Brain lock, verifies
 all staged main inputs against Pi's derived context and rechecks context bounds
 on Pi's commit line. It admits or reuses the matching return but retains the
 checkpoint, marker and handoff; ordinary acknowledgement remains blocked.
-Ordinary staging and admission still block while a marker is pending, as do
+A dormant answer-evidence helper rechecks the completed matching Pi submission,
+its context and the Brain archive under the same lock, and records a retryable
+Pi marker bound to the disposition and submission. The marker is not a proof
+of model receipt or a cleanup permit; the complete handoff and checkpoint, Pi
+markers and Brain disposition remain. Changed evidence and pending restores
+block retries. Ordinary staging and admission still block while a marker is pending, as do
 ordinary opening, transfer placement and collapse. The host must seal
 Pi admissions and avoid work that calls Brain while the lock is held. The
 receipt protects both generations from collapse and startup file reconciliation,

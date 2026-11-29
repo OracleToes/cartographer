@@ -1109,9 +1109,13 @@ to main. Staging is retryable. An explicit dormant admission helper can then
 recheck the archive and pending restores while holding the Brain write lock,
 verify every staged main input in Pi's derived context, and admit the matching
 return once. It retains the handoff and checkpoint, and retries compare Pi's
-request and entry; it does not acknowledge the answer. The host must seal Pi
-admissions and context writers through the answer and prevent request-hook
-changes. Older dispositions lacking the handoff digest stay preserved and cannot
+request and entry. A separate dormant answer-evidence helper rechecks the
+archive, pending restores, staged context, return submission and its done status
+under the Brain lock, then records a matching Pi marker. A retry after a Pi commit
+rechecks these facts, and conflicting evidence blocks. It retains the handoff,
+checkpoint, replay and child markers and Brain disposition; it does not
+acknowledge the answer or authorize cleanup. The host must seal Pi admissions
+and context writers through the answer and check and prevent request-hook changes. Older dispositions lacking the handoff digest stay preserved and cannot
 install this marker. A pending marker, even without its checkpoint, blocks
 ordinary session opening, transfer placement, ordinary staging, ordinary return
 admission and collapse. Both named generations are

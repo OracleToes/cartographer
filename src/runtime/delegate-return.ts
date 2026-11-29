@@ -6,14 +6,22 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
-import { ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type SubmissionId, type Tx } from "@earendil-works/pi-durable";
-import type { BrainStore } from "./brain-store.js";
+import { defineDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type SubmissionId, type Tx } from "@earendil-works/pi-durable";
+import type { BrainStore, DelegateChildArchiveReceipt } from "./brain-store.js";
 import type { ArchivedItem } from "../domain/archive.js";
 import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, type Delegation } from "./delegation-record.js";
 import { DelegateInputCheckpointDoc, validateInputTransfer } from "./delegate-inputs.js";
 import { captureStagedDelegateContext, clearedChildArchiveMarker, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput, withStagedMainInputsAndChildArchive } from "./delegate-input-replay.js";
 
 type Returned = Extract<Delegation, { phase: "returned" }>;
+
+/** A checked answer is evidence for later reconciliation, not permission to clear anything. */
+export const DelegateChildReturnAnswerDoc = defineDoc<{
+  answer: { receipt: DelegateChildArchiveReceipt; submissionId: number } | null;
+}>({
+  kind: "carto.delegate-child-return-answer", version: 1, scope: "conversation", history: "latest", fork: "initial",
+  initial: () => ({ answer: null }), checkpointWhen: () => true,
+});
 
 /**
  * Place a committed Brain transfer in its destination before acknowledging it.
@@ -216,6 +224,48 @@ export async function prepareDelegationDestination(
   return admitDelegationReturn(main, id, context);
 }
 
+/**
+ * Record a checked answer for a mixed checkpoint without consuming any evidence.
+ * The Brain lock covers archive, restore and Pi checks, but not external Pi
+ * writers. The host must seal scheduling, admissions and context writers from
+ * staging through the answer and this check, prevent request-hook mutation,
+ * and supply the actual generation. No callback may call Brain under the lock.
+ * A Pi commit can survive a later Brain failure; retry rechecks everything.
+ * This marker cannot independently authorize acknowledgement or deletion.
+ */
+export async function recordDelegationAnswerWithChildArchive(
+  brain: BrainStore, main: Conversation, generation: string, id: string, submissionId: SubmissionId, context: Context,
+): Promise<boolean> {
+  if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegation answer verification requires main.");
+  return withStagedMainInputsAndChildArchive(brain, main, generation, id, context, (check) => main.commit(async (tx) => {
+    await requireAnsweredReturn(tx, main.id, id, submissionId);
+    await check(tx);
+    const child = await tx.doc(DelegateChildArchiveMarkerDoc, main.id);
+    if (child.receipt === null) throw new Error("Child archive marker is missing; all data was preserved.");
+    const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
+    const expected = { receipt: JSON.parse(JSON.stringify(child.receipt)) as DelegateChildArchiveReceipt, submissionId };
+    if (Object.keys(answer).length !== 1 || (answer.answer !== null && !isDeepStrictEqual(answer.answer, expected))) {
+      throw new Error("Delegate answer evidence conflicts; all data was preserved.");
+    }
+    if (answer.answer !== null) return false;
+    answer.answer = expected;
+    return true;
+  }, context));
+}
+
+async function requireAnsweredReturn(tx: Tx, mainId: ConversationId, id: string, submissionId: SubmissionId): Promise<void> {
+  const submission = await tx.submission(submissionId);
+  const active = returned((await tx.doc(DelegationDoc, mainId)).active, id);
+  const marker = await tx.doc(DelegateMainBarrierDoc, mainId);
+  const returnId = delegationReturnId(active);
+  if (Object.keys(marker).length !== 3 || marker.sourceId !== null || marker.admittedId !== returnId || marker.submissionId !== submissionId || submission === undefined ||
+      submission.conversationId !== mainId || submission.type !== "input" ||
+      submission.requestId !== returnId || submission.status !== "done") {
+    throw new Error("The matching delegation return has not been answered; the handoff was preserved.");
+  }
+  await requireReturnSubmission(tx, mainId, active, submissionId);
+}
+
 /** Clear only the handoff whose own input was successfully answered by main. */
 export async function acknowledgeDelegationReturn(
   conversation: Conversation, id: string, submissionId: SubmissionId, context: Context,
@@ -223,18 +273,10 @@ export async function acknowledgeDelegationReturn(
   if (conversation.id !== ROOT_CONVERSATION_ID) throw new Error("Delegation return acknowledgement requires main.");
   const proof = await captureStagedDelegateContext(conversation, id, context);
   return conversation.commit(async (tx) => {
-    const submission = await tx.submission(submissionId);
     const record = await tx.doc(DelegationDoc, conversation.id);
     if (record.active === null) return false;
-    const active = returned(record.active, id);
+    await requireAnsweredReturn(tx, conversation.id, id, submissionId);
     const marker = await tx.doc(DelegateMainBarrierDoc, conversation.id);
-    const returnId = delegationReturnId(active);
-    if (marker.sourceId !== null || marker.admittedId !== returnId || marker.submissionId !== submissionId || submission === undefined ||
-        submission.conversationId !== conversation.id || submission.type !== "input" ||
-        submission.requestId !== returnId || submission.status !== "done") {
-      throw new Error("The matching delegation return has not been answered; the handoff was preserved.");
-    }
-    await requireReturnSubmission(tx, conversation.id, active, submissionId);
     await requireStagedDelegateContext(tx, conversation.id, id, proof);
     if (await requireStagedDelegateInputs(tx, conversation.id, id)) {
       const checkpoint = await tx.doc(DelegateInputCheckpointDoc, conversation.id);
