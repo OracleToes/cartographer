@@ -1030,8 +1030,13 @@ handle. It does not roll back project changes or stop independent background
 jobs. Before restart recovery aborts that main run, a dormant Pi transaction
 records the active main and delegate run inputs and queued inputs, including
 their submission and source-conversation identities, full input content and entry metadata, in a
-source-generation checkpoint. Older nonempty checkpoints without conversation
-identities are preserved and refused rather than guessed. The delegate's own initial task instruction is
+source-generation checkpoint. An older nonempty checkpoint without conversation
+identities can be upgraded during ending recovery, before a returned-handoff
+collapse can be journaled: Pi submission ownership is checked against main and
+the owned child, surviving placed or queued content must match, and withdrawn
+queued content remains unverifiable. Missing or conflicting records block and
+preserve the checkpoint. Returned or transferred legacy checkpoints remain
+preserved and refused rather than guessed. The delegate's own initial task instruction is
 not a person input and is not carried. A running delegate must have a verified
 task owner and child identity. Repeating capture for the same handoff retains
 the original copy but checks current active and queued inputs against it; a new

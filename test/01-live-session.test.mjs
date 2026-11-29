@@ -55,7 +55,7 @@ import { acknowledgeDelegationReturn, admitDelegationReturn, delegationReturnId,
 import { createDelegateTool } from "../dist/runtime/delegate-tool.js";
 import { createDelegateMainBarrier } from "../dist/runtime/delegate-barrier.js";
 import { requireSoleDelegateCall } from "../dist/runtime/delegate-round.js";
-import { checkpointReturnedDelegateInputs, endDelegateAtContextLimit, endDelegateNow, recoverContextLimitDelegateEnd, recoverImmediateDelegateEnd, requestContextLimitDelegateEnd, requestImmediateDelegateEnd, verifyReturnedDelegateInputs } from "../dist/runtime/delegate-control.js";
+import { checkpointReturnedDelegateInputs, endDelegateAtContextLimit, endDelegateNow, recoverContextLimitDelegateEnd, recoverImmediateDelegateEnd, requestContextLimitDelegateEnd, requestImmediateDelegateEnd, upgradeEndingInputCheckpoint, verifyReturnedDelegateInputs } from "../dist/runtime/delegate-control.js";
 import { checkpointDelegateInputs, DelegateInputCheckpointDoc, findUnansweredInputs } from "../dist/runtime/delegate-inputs.js";
 import { DelegateInputReplayDoc, stageNextDelegateInput } from "../dist/runtime/delegate-input-replay.js";
 import { captureReturnSweepViews } from "../dist/runtime/delegate-sweep-view.js";
@@ -1780,6 +1780,9 @@ test("person-ended delegate stops its in-flight work without a final report", as
     // recorded in the pre-abort checkpoint, rather than treating it as lost.
     await child.abort(BACKGROUND_CONTEXT);
     assert.equal((await pending.status(BACKGROUND_CONTEXT)).status, "unanswered");
+    await main.commit(async (tx) => {
+      for (const input of (await tx.doc(DelegateInputCheckpointDoc, main.id)).inputs) delete input.conversationId;
+    }, BACKGROUND_CONTEXT);
     assert.equal(await endDelegateNow(harness, main, storage, active.input.id, "", BACKGROUND_CONTEXT), true);
     const saved = await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT);
     assert.deepEqual(saved.inputs.find((input) => input.submissionId === pending.id), {
@@ -2159,6 +2162,22 @@ test("ending intent recovers before scheduler resumes and preserves unanswered m
     await assert.rejects(requestImmediateDelegateEnd(main, active.input.id, "different", BACKGROUND_CONTEXT), /different reason/);
     const lateReport = { status: "done", findings: "none", changes: "none", checks: "none", uncertainty: "none", remaining: "none", mainMessage: "done" };
     await assert.rejects(main.commit(async (tx) => returnDelegation(await tx.doc(DelegationDoc, main.id), active.input.id, { kind: "delegate", report: lateReport }), BACKGROUND_CONTEXT), /cannot return/);
+    await main.commit((tx) => checkpointDelegateInputs(tx, main.id, active.input.id), BACKGROUND_CONTEXT);
+    const currentCheckpoint = await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT);
+    const legacy = structuredClone(currentCheckpoint.inputs);
+    for (const input of legacy) delete input.conversationId;
+    await main.commit(async (tx) => { (await tx.doc(DelegateInputCheckpointDoc, main.id)).inputs = structuredClone(legacy); }, BACKGROUND_CONTEXT);
+    await main.commit(async (tx) => { (await tx.doc(DelegateInputCheckpointDoc, main.id)).inputs.at(-1).submissionId = 999999; }, BACKGROUND_CONTEXT);
+    const invalid = await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT);
+    await assert.rejects(main.commit((tx) => upgradeEndingInputCheckpoint(tx, main.id, active.input.id), BACKGROUND_CONTEXT), /source is missing or conflicts/);
+    assert.deepEqual(await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT), invalid);
+    await main.commit(async (tx) => {
+      const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
+      saved.inputs = structuredClone(legacy);
+      saved.inputs[0].content = "conflict";
+    }, BACKGROUND_CONTEXT);
+    await assert.rejects(main.commit((tx) => upgradeEndingInputCheckpoint(tx, main.id, active.input.id), BACKGROUND_CONTEXT), /placed input conflicts/);
+    await main.commit(async (tx) => { (await tx.doc(DelegateInputCheckpointDoc, main.id)).inputs = structuredClone(legacy); }, BACKGROUND_CONTEXT);
     await harness.close(BACKGROUND_CONTEXT);
     await database.close();
     database = await openNodeSqliteDatabase(path);
@@ -2172,6 +2191,7 @@ test("ending intent recovers before scheduler resumes and preserves unanswered m
     assert.deepEqual(returned.result, { kind: "person-ended", reason: "stop now" });
     assert.equal((await (await harness.submission(submission.id, BACKGROUND_CONTEXT)).status(BACKGROUND_CONTEXT)).status, "unanswered");
     const checkpoint = await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT);
+    assert.deepEqual(checkpoint, currentCheckpoint, "recovery upgrades legacy source identities without changing captured inputs");
     assert.deepEqual(checkpoint, { handoffId: active.input.id, inputs: [
       { submissionId: submission.id, conversationId: main.id, placement: "placed", whenBusy: "followUp", content: "Keep this request", entry: { kind: "carto.user", data: { chatRecordId: "chat:original" } } },
       { submissionId: queued.id, conversationId: main.id, placement: "queued", whenBusy: "followUp", content: attachment, entry: { kind: "carto.user", data: { chatRecordId: "chat:queued" } } },

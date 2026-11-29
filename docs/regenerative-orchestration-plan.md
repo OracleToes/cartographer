@@ -124,8 +124,12 @@ Pi scheduling to remain paused and aborts the owning main run before resuming;
 its unanswered inputs still require host handling. Before the recovery abort,
 a dormant transaction checkpoints active main and delegate run and inbox input
 content, submission and source-conversation identity and entry metadata in the source generation,
-excluding the delegate's own initial task instruction. Old nonempty checkpoints
-without conversation identity are preserved and refused. It validates child
+excluding the delegate's own initial task instruction. During ending recovery,
+a legacy checkpoint can be upgraded transactionally using actual Pi submission
+ownership and surviving placed or queued content; withdrawn queued content
+remains unverifiable. This happens before a returned-handoff collapse can be
+journaled. Missing or conflicting source records block recovery, and returned
+or transferred legacy checkpoints remain preserved and refused. It validates child
 ownership, reuses the snapshot on retry, and refuses ambiguous inputs or queued
 context writes. The host must seal both conversations' input admission during
 capture and recovery. Dormant helpers scan Pi's storage-level main and child

@@ -1,12 +1,13 @@
 /** Dormant immediate-end primitives; the host must control scheduling and return collapse. */
 import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
-import { LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Storage, type SubmissionId, type TaskId, type Tx } from "@earendil-works/pi-durable";
+import { InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Storage, type SubmissionId, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import { CONTEXT_LIMIT_FAILURE, DelegateMainBarrierDoc, DelegationDoc, finishDelegationEnd, parseReturnedDelegation, requestContextLimitEnd, requestDelegationEnd, type Delegation } from "./delegation-record.js";
 import { DelegateLimitDoc, hasDelegateLimitMarker } from "./delegate-limit.js";
 import { requireSoleDelegateCall } from "./delegate-round.js";
 import { checkpointDelegateInputs, DelegateInputCheckpointDoc, findUnansweredInputs, parseInputCheckpoint, type UnansweredInputScan } from "./delegate-inputs.js";
 import { delegateInitialInput } from "./delegate-conversation.js";
+import { clearedInputReplay, DelegateInputReplayDoc } from "./delegate-input-replay.js";
 
 /** Verify the actual Pi task and owned child, not just an ID in the document. */
 export async function ownedHandoff(tx: Tx, mainId: ConversationId, active: Delegation): Promise<{ ownerId: TaskId; childId: ConversationId | null }> {
@@ -30,6 +31,85 @@ export async function ownedHandoff(tx: Tx, mainId: ConversationId, active: Deleg
     throw new Error("Delegate ownership conflicts with the handoff; it was preserved.");
   }
   return { ownerId: owner.id, childId: child.id };
+}
+
+/**
+ * Upgrade a pre-provenance checkpoint only while its original handoff is still
+ * ending, before any returned-handoff collapse can journal it. The transaction
+ * resolves every ID against Pi, checks surviving content and retains withdrawn
+ * content as an unverifiable checkpoint copy. The host must seal admissions,
+ * withdrawals and other source writers throughout recovery; this is not a lock.
+ * A returned or transferred legacy checkpoint requires separate recovery.
+ */
+export async function upgradeEndingInputCheckpoint(tx: Tx, mainId: ConversationId, id: string): Promise<boolean> {
+  if (mainId !== ROOT_CONVERSATION_ID) throw new Error("Input checkpoint upgrade requires main; it was preserved.");
+  const active = (await tx.doc(DelegationDoc, mainId)).active;
+  const barrier = await tx.doc(DelegateMainBarrierDoc, mainId);
+  if (active?.phase !== "ending" || active.input.id !== id || Object.keys(barrier).length !== 3 ||
+      barrier.sourceId !== id || barrier.admittedId !== null || barrier.submissionId !== null) {
+    throw new Error("Input checkpoint upgrade requires the matching ending source; it was preserved.");
+  }
+  const saved = await tx.doc(DelegateInputCheckpointDoc, mainId);
+  if (saved.handoffId === null) return false;
+  const raw: unknown = JSON.parse(JSON.stringify(saved));
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw) ||
+      Object.keys(raw).length !== 2 || (raw as { handoffId?: unknown }).handoffId !== id ||
+      !Array.isArray((raw as { inputs?: unknown }).inputs)) {
+    throw new Error("Invalid delegate input checkpoint; it was preserved.");
+  }
+  const items = (raw as { inputs: unknown[] }).inputs;
+  const hasIdentity = (item: unknown) => item !== null && typeof item === "object" && !Array.isArray(item) && Object.hasOwn(item, "conversationId");
+  if (items.length === 0 || items.every(hasIdentity)) {
+    parseInputCheckpoint(JSON.stringify(raw), id);
+    return false;
+  }
+  if (items.some(hasIdentity) || !clearedInputReplay(await tx.doc(DelegateInputReplayDoc, mainId))) {
+    throw new Error("Mixed or staged legacy input checkpoint; it was preserved.");
+  }
+  const owned = await ownedHandoff(tx, mainId, active);
+  const initial = owned.childId === null ? undefined : await delegateInitialInput(tx, owned.childId, owned.ownerId, id);
+  const upgraded: Record<string, unknown>[] = [];
+  for (const value of items) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid legacy input checkpoint; it was preserved.");
+    const item = value as Record<string, unknown>;
+    if (!Number.isSafeInteger(item.submissionId) || (item.submissionId as number) < 1) throw new Error("Invalid legacy input identity; it was preserved.");
+    const submission = await tx.submission(item.submissionId as SubmissionId);
+    if (submission?.type !== "input" || (submission.conversationId !== mainId && submission.conversationId !== owned.childId) ||
+        (submission.conversationId === owned.childId && submission.id === initial)) {
+      throw new Error("Legacy input source is missing or conflicts with the handoff; it was preserved.");
+    }
+    upgraded.push({ ...item, conversationId: submission.conversationId });
+  }
+  const parsed = parseInputCheckpoint(JSON.stringify({ handoffId: id, inputs: upgraded }), id);
+  for (const input of parsed.inputs) {
+    const submission = await tx.submission(input.submissionId as SubmissionId);
+    if (submission?.type !== "input") throw new Error("Legacy input source disappeared; it was preserved.");
+    if (input.placement === "placed") {
+      const entry = submission.entry === undefined ? undefined : await tx.entry(submission.entry);
+      if (submission.status === "queued" || input.whenBusy !== "followUp" || entry?.conversationId !== submission.conversationId ||
+          entry.kind !== input.entry.kind || !isDeepStrictEqual(entry.data, input.entry.data) || entry.model?.length !== 1 ||
+          entry.model[0]?.role !== "user" || !isDeepStrictEqual(entry.model[0].content, input.content)) {
+        throw new Error("Legacy placed input conflicts with Pi; it was preserved.");
+      }
+    } else {
+      const inbox = await tx.doc(InboxDoc, submission.conversationId);
+      const matches = inbox.items.filter((item) => item.id === submission.id);
+      if (submission.entry !== undefined || (submission.status !== "queued" && submission.status !== "unanswered")) {
+        throw new Error("Legacy queued input conflicts with Pi; it was preserved.");
+      }
+      if (submission.status === "queued") {
+        const item = matches[0];
+        const entry = item?.entry === undefined ? { kind: "pi.user" } : { kind: item.entry.kind, ...(item.entry.data === undefined ? {} : { data: item.entry.data }) };
+        if (matches.length !== 1 || item === undefined || item.mode === "write" || item.mode !== input.whenBusy ||
+            !isDeepStrictEqual(item.content, input.content) || !isDeepStrictEqual(entry, input.entry)) {
+          throw new Error("Legacy queued input conflicts with Pi; it was preserved.");
+        }
+      } else if (matches.length !== 0) throw new Error("Legacy withdrawn input remains queued; it was preserved.");
+    }
+  }
+  saved.inputs = parsed.inputs;
+  await checkpointDelegateInputs(tx, mainId, id);
+  return true;
 }
 
 /** First persist the person's intent. A racing already-committed return wins. */
@@ -191,6 +271,7 @@ async function stopEndingDelegate(harness: Harness, main: Conversation, storage:
     const active = (await tx.doc(DelegationDoc, main.id)).active;
     if (!matchesEnd(active, id, cause)) throw new Error("The ending handoff changed; it was preserved.");
     const owned = await ownedHandoff(tx, main.id, active);
+    await upgradeEndingInputCheckpoint(tx, main.id, id);
     await checkpointDelegateInputs(tx, main.id, id);
     return owned;
   }, context);
@@ -285,6 +366,7 @@ async function recoverEnd(harness: Harness, main: Conversation, storage: Pick<St
     const runId = live.run?.taskId;
     if (runId === undefined) {
       if (ownerTask.state.status !== "terminal") throw new Error("The owning main run is missing; the ending intent was preserved.");
+      await upgradeEndingInputCheckpoint(tx, main.id, active.input.id);
       await checkpointDelegateInputs(tx, main.id, active.input.id);
       return { id: active.input.id, runId: null };
     }
@@ -297,6 +379,7 @@ async function recoverEnd(harness: Harness, main: Conversation, storage: Pick<St
       if (parent === undefined || parent.conversationId !== main.id) throw new Error("The delegate ownership chain is incomplete; the ending intent was preserved.");
       task = parent;
     }
+    await upgradeEndingInputCheckpoint(tx, main.id, active.input.id);
     await checkpointDelegateInputs(tx, main.id, active.input.id);
     return { id: active.input.id, runId };
   }, context);
