@@ -10,8 +10,8 @@ import { defineDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId
 import type { BrainStore, DelegateChildArchiveReceipt } from "./brain-store.js";
 import type { ArchivedItem } from "../domain/archive.js";
 import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, type Delegation } from "./delegation-record.js";
-import { DelegateInputCheckpointDoc, validateInputTransfer } from "./delegate-inputs.js";
-import { captureStagedDelegateContext, clearedChildArchiveMarker, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput, withStagedMainInputsAndChildArchive } from "./delegate-input-replay.js";
+import { DelegateInputCheckpointDoc, parseInputCheckpoint, validateInputTransfer } from "./delegate-inputs.js";
+import { captureStagedDelegateContext, clearedChildArchiveMarker, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc, markDelegateChildArchive, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput, stageNextMainInputWithChildArchive, withStagedMainInputsAndChildArchive } from "./delegate-input-replay.js";
 
 type Returned = Extract<Delegation, { phase: "returned" }>;
 
@@ -222,6 +222,63 @@ export async function prepareDelegationDestination(
     throw new Error("A pending archive restore appeared during return staging; all data was preserved.");
   }
   return admitDelegationReturn(main, id, context);
+}
+
+/**
+ * Resume a mixed-checkpoint destination in order: place the transfer, mark
+ * the verified child archive, restore pending archive items, stage main inputs,
+ * and admit the return. After staging begins, new restores block instead of
+ * being reordered. Every staging write and admission rechecks Brain under its
+ * lock; the full checkpoint, markers and disposition remain. Retry reuses the
+ * durable Pi writes and return request. This does not acknowledge the answer.
+ *
+ * The host must provide the actual generation and Harness, install the main
+ * barrier, seal Pi admissions, scheduling and context writers through the
+ * answer and its eventual acknowledgement, and prevent request-hook changes.
+ * It must route child restores to a passive child, never main. No callback may
+ * call Brain from within a Brain-locked Pi operation. This is not a source
+ * collapse, writer seal, or permission to delete a generation.
+ */
+export async function prepareDelegationDestinationWithChildArchive(
+  brain: BrainStore, harness: Harness, main: Conversation, generation: string, id: string, context: Context,
+  restorePending?: (items: readonly ArchivedItem[]) => Promise<void>,
+): Promise<SubmissionId> {
+  if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegation destination requires main.");
+  const transfer = await brain.readDelegationTransfer();
+  if (transfer !== undefined && parseReturnedDelegation(transfer.content).active?.input.id !== id) {
+    throw new Error("Delegation transfer does not match the destination return; it was preserved.");
+  }
+  await placeDelegationTransfer(brain, harness, main, generation, context);
+  const state = await main.commit(async (tx) => {
+    const active = returned((await tx.doc(DelegationDoc, main.id)).active, id);
+    const barrier = await tx.doc(DelegateMainBarrierDoc, main.id);
+    if (Object.keys(barrier).length !== 3 || barrier.sourceId !== null ||
+        (barrier.admittedId === null) !== (barrier.submissionId === null) ||
+        (barrier.admittedId !== null && barrier.admittedId !== delegationReturnId(active))) {
+      throw new Error("Delegation destination barrier conflicts; the handoff was preserved.");
+    }
+    const checkpoint = parseInputCheckpoint(JSON.stringify(await tx.doc(DelegateInputCheckpointDoc, main.id)), id);
+    if (!checkpoint.inputs.some((input) => input.conversationId !== main.id) ||
+        checkpoint.inputs.some((input) => input.conversationId !== main.id && input.conversationId !== active.conversationId)) {
+      throw new Error("Mixed delegate input checkpoint conflicts with its handoff; it was preserved.");
+    }
+    const replay = await tx.doc(DelegateInputReplayDoc, main.id);
+    return { admitted: barrier.admittedId !== null, staged: !clearedInputReplay(replay) };
+  }, context);
+  if (!state.admitted && !state.staged) await markDelegateChildArchive(brain, main, generation, id, context);
+  const pending = (await brain.readArchive()).items.filter((item) => item.restorePending === true);
+  if (pending.length !== 0) {
+    if (state.admitted || state.staged) throw new Error("A pending archive restore appeared after return staging; all data was preserved.");
+    if (restorePending === undefined) throw new Error("Pending archive restores need a destination before return admission.");
+    await restorePending(pending);
+    if ((await brain.readArchive()).items.some((item) => item.restorePending === true)) {
+      throw new Error("Pending archive restores remain unplaced; the return was not admitted.");
+    }
+  }
+  if (!state.admitted) {
+    while (await stageNextMainInputWithChildArchive(brain, main, generation, id, context)) { /* one durable input at a time */ }
+  }
+  return admitDelegationReturnWithChildArchive(brain, main, generation, id, context);
 }
 
 /**

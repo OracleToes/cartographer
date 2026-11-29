@@ -1137,7 +1137,13 @@ operation. Only an answered return clears the checkpoint and staging receipt
 together. A dormant destination preparation
 composes transfer placement, resumable staging and return admission in that
 order; a retry reuses an admitted request, and it does not acknowledge an
-unanswered return. Direct session opening shares the transfer placement but
+unanswered return. A separate dormant mixed-checkpoint preparation composes
+transfer placement, verified child-archive marking, pending restores, main-only
+staging and checked return admission in that order. It refuses a new pending
+restore after staging begins, retries durable Pi work, and leaves the handoff
+and evidence intact. Each staging write and the admission recheck the archive
+under the Brain lock; the host remains responsible for routing child restores
+to a passive child and for sealing Pi writers. Direct session opening shares the transfer placement but
 still refuses an outstanding checkpoint. The host must install the main barrier,
 seal other admissions, context writers and unrelated work from staging through
 answer and acknowledgement, prevent other request hooks changing the inputs,

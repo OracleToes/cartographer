@@ -215,7 +215,12 @@ checkpoint clear only after the return is answered. A dormant destination prepar
 transfer placement, resumable staging and return admission; retry reuses the
 admitted request, and acknowledgement still requires a completed answer. The
 existing direct-session transfer placement is shared, but direct opening still
-refuses a pending checkpoint. The host must install the main barrier and seal
+refuses a pending checkpoint. A separate dormant mixed-checkpoint preparation
+composes transfer placement, archive marking, pending restores, main-only staging
+and checked admission. It refuses restores that appear after staging, retries
+individual Pi writes and reuses an admitted request, and leaves acknowledgement
+and disposition resolution outstanding. Its restore callback must route child
+items to a passive child rather than main. The host must install the main barrier and seal
 other admissions and unrelated work; Pi's transactional staging may enable
 scheduling. Host admission sealing, control routing, and end-to-end ordering
 still need integration. This preserves data rather than
