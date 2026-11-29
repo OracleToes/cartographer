@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { defineDoc } from "@earendil-works/pi-durable";
 import type { ChatRecord } from "../domain/records.js";
 import type { DelegateSourceSeal } from "./delegate-source-seal.js";
+import type { UnansweredSubmission } from "./delegate-inputs.js";
 
 export type DelegateRole = "capture" | "implementation" | "verification";
 export type DelegationInput = {
@@ -50,6 +51,8 @@ export type DelegationTransfer = StoredCheckpoint & {
   sourceSweepDigest?: string;
   /** Destination bytes bound with a captured plan for recovery checks. */
   sweepDestinationDigest?: string;
+  /** Exact terminal Pi records; retained until a durable destination exists. */
+  sourceSubmissions?: UnansweredSubmission[];
   inputCheckpoint?: StoredCheckpoint & { barrier: StoredCheckpoint };
   /** Optional report message committed with this sweep; not a deletion permit. */
   returnChat?: ChatRecord;

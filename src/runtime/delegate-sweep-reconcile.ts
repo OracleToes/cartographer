@@ -11,7 +11,7 @@ import type { Archive } from "../domain/archive.js";
 import type { CartoBrain, ChatRecord, PinnedEphemeral } from "../domain/records.js";
 import { ephemeralItemId, generationPaths, prepareCollapseFreshness, prepareCollapsePinRefresh, readStoredDelegation, readStoredMainCheckpoint } from "./collapse.js";
 import type { BrainStore } from "./brain-store.js";
-import { DelegateInputCheckpointDoc, findUnansweredInputs, parseInputCheckpoint } from "./delegate-inputs.js";
+import { DelegateInputCheckpointDoc, findUnansweredInputs, findUnansweredSubmissions, parseInputCheckpoint, validateUnansweredSubmissions, type UnansweredSubmission } from "./delegate-inputs.js";
 import { verifyReturnedDelegateInputs } from "./delegate-control.js";
 import { delegateReturnChat, DelegateCaptureDoc, DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation } from "./delegation-record.js";
 import { inspectReturnSweepInputs } from "./delegate-sweep-inputs.js";
@@ -215,9 +215,10 @@ export async function prepareReturnSweepWithRecords(
  * capture, including background work and queued writes; it is not a lock. Pi's
  * unanswered-input scan is rechecked against the returned checkpoint for main
  * and the owned child; unanswered inputs in other captured conversations also
- * block. Each scan is compared with the named source's SQLite submission rows;
- * the comparison is point-in-time, not source authentication or a lock. Pi
- * cannot recover content already discarded from an inbox.
+ * block. Each scan inventories all unanswered types and compares them with
+ * the named source's SQLite submission rows; the comparison is point-in-time,
+ * not source authentication or a lock. Pi cannot recover content already
+ * discarded from an inbox. Terminal records have no lasting placement yet.
  * The final source fingerprint is checked under a temporary SQLite write
  * fence, which is released before this function returns. The comparisons do
  * not protect a later commit, detect every ABA change or authenticate arbitrary
@@ -317,8 +318,11 @@ export async function captureReturnSweepPlan(
   // that a supplied scanner did not omit a withdrawn input. Pi cannot open its
   // SqliteStorage read-only because open performs migrations, so inspect the
   // installed v2 submission rows without writing or reimplementing its scan.
+  const terminal = new Map<number, UnansweredSubmission[]>();
+  const conversationIds = new Set(views.map(({ conversation }) => conversation.id));
   const verifiedScan: typeof findUnansweredInputs = async (scanner, conversationId, scanContext) => {
-    const actual = await findUnansweredInputs(scanner, conversationId, scanContext);
+    const actual = await findUnansweredSubmissions(scanner, conversationId, scanContext);
+    validateUnansweredSubmissions(actual);
     const db = await openNodeSqliteDatabase(path, { mode: "read-only" });
     try {
       const expected = await db.transaction(async (tx) => {
@@ -334,18 +338,19 @@ export async function captureReturnSweepPlan(
             if (record === null || typeof record !== "object" || Array.isArray(record)) throw new Error("Invalid source submission record; the source was preserved.");
             const value = record as { id?: unknown; conversationId?: unknown; status?: unknown; type?: unknown };
             if (!Number.isSafeInteger(row.id) || row.id <= after || !Number.isSafeInteger(row.conversation_id) || row.conversation_id < 1 ||
-                value.id !== row.id || value.conversationId !== row.conversation_id || value.status !== row.status ||
+                value.id !== row.id || value.conversationId !== row.conversation_id || value.status !== row.status || !conversationIds.has(row.conversation_id as ConversationId) ||
                 !["input", "write", "continue"].includes(String(value.type)) || !["queued", "placed", "done", "unanswered"].includes(row.status)) {
               throw new Error("Inconsistent source submission record; the source was preserved.");
             }
             after = row.id;
-            if (row.conversation_id === conversationId && row.status === "unanswered" && value.type === "input") inputs.push(record);
+            if (row.conversation_id === conversationId && row.status === "unanswered") inputs.push(record);
           }
           if (rows.length < 128) return inputs;
         }
       });
       if (!isDeepStrictEqual(actual, expected)) throw new Error("Return-sweep unanswered input scan conflicts with the named source; the source was preserved.");
-      return actual;
+      terminal.set(conversationId, actual);
+      return actual.filter((submission): submission is Extract<UnansweredSubmission, { type: "input" }> => submission.type === "input");
     } finally { await db.close(); }
   };
   await verifyReturnedDelegateInputs(main, storage, id, context, verifiedScan);
@@ -358,6 +363,9 @@ export async function captureReturnSweepPlan(
       throw new Error(`Another conversation has unanswered input ${unanswered[0]!.id}; its content may no longer be available. The source was preserved.`);
     }
   }
+  if (terminal.size !== views.length) throw new Error("Return-sweep terminal submission inventory is incomplete; the source was preserved.");
+  const sourceSubmissions = [...terminal.values()].flat().sort((a, b) => a.id - b.id);
+  validateUnansweredSubmissions(sourceSubmissions);
   await requireMatchingStorage();
   const after = { brain: await brain.read(), archive: await brain.readArchive() };
   if (!isDeepStrictEqual(expected, after)) throw new Error("Brain or archive changed during return-sweep capture; the source was preserved.");
@@ -376,7 +384,7 @@ export async function captureReturnSweepPlan(
   const sourceSweepDigest = delegateSweepDigest({
     sourceSeal, sourceHeadDigest: captured.plan.sourceHeadDigest,
     stored: { documentId: stored.documentId, revision: stored.revision, content: stored.content, inputCheckpoint: stored.inputCheckpoint },
-    expected, writes: captured.plan.writes, incoming: captured.plan.incoming, projection: captured.plan.projection, now,
+    sourceSubmissions, expected, writes: captured.plan.writes, incoming: captured.plan.incoming, projection: captured.plan.projection, now,
   });
-  return { ...captured.plan, expected, sourceSeal, stored, sourceSweepDigest };
+  return { ...captured.plan, expected, sourceSeal, stored, sourceSubmissions, sourceSweepDigest };
 }

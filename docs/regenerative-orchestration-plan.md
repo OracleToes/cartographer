@@ -363,7 +363,12 @@ receipt with the journal. Recovery refuses an inconsistent receipt or changed
 destination bytes. This ties the supplied plan to that transaction, but does not
 authenticate its producer, prove complete source capture or seal writers: a
 caller can recompute the digest. The orchestration host does not yet use it and
-the multi-conversation guard remains unconditional. The wrapper additionally requires a
+the multi-conversation guard remains unconditional. The plan now includes exact
+unanswered Pi input, write and continue records and binds them into the transfer.
+Their reason and detail survive a Brain commit and reopen, but Pi cannot
+reconstruct a withdrawn write's lost payload. A nonempty inventory blocks source
+cleanup and transfer acknowledgement until a lasting destination is implemented.
+Older experimental bindings without an inventory fail closed. The wrapper additionally requires a
 creator receipt for both projection files, comparing it through Pi and the named
 SQLite store. A freshly rendered direct-session head records the receipt from
 its creator's projection; ordinary collapse commits the destination's expected
@@ -383,16 +388,16 @@ fresh challenge into a Pi source document and compares it with the named store
 through a read-only SQLite connection. It also uses Pi's Storage document API
 to check the same identity and challenge before and after the submission scan,
 rejecting accidentally unrelated Harnesses or scan stores. Once written, the
-challenge remains even if later capture fails. Each Pi unanswered-input scan is
-also compared against the named source's read-only SQLite submission rows,
-including record identity, status, reason and detail. An omitted, added or
-changed input or inconsistent row blocks capture; this comparison does not open
-Pi's migration-writing SqliteStorage on the source. The host must still supply
-the actual backing storage: copies, replacement, relays, ABA changes and a
-subsequent path swap are not excluded. The scan cannot reconstruct withdrawn
-content and does not reconcile terminal unanswered context writes or continue
-submissions and their reasons. These are point-in-time checks, not a pause or writer lock. The wrapper returns its values together but does not journal them or
-protect against ABA changes and filesystem races. The host must ensure the
+challenge remains even if later capture fails. Each Pi unanswered-submission
+scan is also compared against the named source's read-only SQLite submission
+rows, including record identity, status, reason and detail. An omitted, added
+or changed record or inconsistent row blocks capture; this comparison does not
+open Pi's migration-writing SqliteStorage on the source. The host must still
+supply the actual backing storage: copies, replacement, relays, ABA changes and
+a subsequent path swap are not excluded. The scan cannot reconstruct withdrawn
+content. Terminal records have no lasting placement yet and keep cleanup blocked.
+These are point-in-time checks, not a pause or writer lock. The optional journal
+binding does not protect against ABA changes and filesystem races. The host must ensure the
 backing-store relationship and seal writers; a SQLite read snapshot is not a
 lock. The captured projection digest can optionally be retained with a source
 seal in the transferred handoff and Brain journal; committed recovery refuses

@@ -242,6 +242,9 @@ export async function recoverCollapse(root: string, brain: BrainStore, finishing
     } finally {
       await keepDatabase.close();
     }
+    if (journal.committed && (transfer?.sourceSubmissions?.length ?? 0) > 0) {
+      throw new Error("Terminal delegate submissions have no durable destination; all generation files were preserved.");
+    }
     if (journal.committed && transfer?.sourceSweepDigest !== undefined) {
       let digest: string;
       try { digest = projectionBytesDigest(readFileSync(keep.markdown), readFileSync(keep.sidecar)); }

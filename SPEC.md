@@ -844,7 +844,14 @@ destination bytes match the captured projection. It commits the binding and
 destination receipt atomically with the sweep; recovery refuses conflicting
 receipts or changed destination bytes. This digest detects a mismatched plan; it
 is not a signature, a source-authentication mechanism or a writer lease, and an
-untrusted caller can recompute it. The guard remains unconditional and the host
+untrusted caller can recompute it. The captured plan also binds exact unanswered
+Pi submission records, including terminal writes and continues and their reason
+and detail. Pi may already have discarded a withdrawn write's payload; this
+inventory does not reconstruct it. The Brain retains those records in the sweep
+transfer, but their lasting destination is not implemented. Recovery must not
+remove the source, and transfer acknowledgement must not discard these records,
+while the inventory is nonempty. A previously committed experimental binding
+without the inventory fails closed. The guard remains unconditional and the host
 does not yet use this binding. It also requires a source-local receipt matching both projection
 files, checked through the Harness and the named SQLite store. A new direct
 session records this receipt from the projection its creator rendered, not by
@@ -877,9 +884,10 @@ inconsistent row identities or a missing, extra or changed scanned input block
 capture. This is a read-only point-in-time comparison, not a lock. The caller
 must still supply the Harness's actual storage: copies, replacement, relays or
 path swaps can defeat source identity checks, and a scan cannot reconstruct
-withdrawn content. It does
-not reconcile terminal unanswered context writes or continue submissions and
-their reasons; those remain an unresolved preservation requirement. These
+withdrawn content. The capture now inventories unanswered context writes and
+continues as well as inputs, checks those records against the named source, and
+binds them to the sweep transfer; lasting placement and lost write payloads
+remain unresolved. These
 point-in-time scan and inspection checks do not stop scheduling or establish a
 lock. The head receipt depends on the creator and writer-sealing assumptions
 above; project-file observations and ABA changes remain unprotected. A caller may also

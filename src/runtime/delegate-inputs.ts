@@ -63,30 +63,56 @@ export function validateInputTransfer(value: NonNullable<DelegationTransfer["inp
   return parseInputCheckpoint(value.content, handoffId);
 }
 
-export type UnansweredInput = Extract<SubmissionRecord, { type: "input"; status: "unanswered" }>;
+export type UnansweredSubmission = Extract<SubmissionRecord, { status: "unanswered" }>;
+export type UnansweredInput = Extract<UnansweredSubmission, { type: "input" }>;
 export type UnansweredInputScan = (storage: Pick<Storage, "scanSubmissions">, conversationId: ConversationId, context: Context) => Promise<UnansweredInput[]>;
 
+/** Check terminal Pi records without erasing their optional reason detail or trace. */
+export function validateUnansweredSubmissions(value: unknown): asserts value is UnansweredSubmission[] {
+  if (!Array.isArray(value)) throw new Error("Invalid delegate terminal submissions; they were preserved.");
+  let previous = 0;
+  for (const item of value) {
+    if (item === null || typeof item !== "object" || Array.isArray(item) ||
+        Object.keys(item).some((key) => !["id", "conversationId", "requestId", "trace", "type", "status", "entry", "reason", "detail"].includes(key)) ||
+        !Number.isSafeInteger(item.id) || item.id <= previous || !Number.isSafeInteger(item.conversationId) || item.conversationId < 1 ||
+        !["input", "write", "continue"].includes(item.type) || item.status !== "unanswered" || typeof item.reason !== "string" ||
+        (item.requestId !== undefined && typeof item.requestId !== "string") ||
+        (item.entry !== undefined && (item.type !== "input" || !Number.isSafeInteger(item.entry) || item.entry < 1))) {
+      throw new Error("Invalid delegate terminal submissions; they were preserved.");
+    }
+    previous = item.id;
+  }
+}
+
 /**
- * Find inputs Pi has already settled without an answer. A queued input
- * withdrawn before capture may have no retained content; its submission still
- * identifies the loss. Pi exposes this scan on Storage, not Tx, so call outside
- * a Session commit. The caller must provide the Harness's own storage, verify
- * conversation identity and seal admission through checkpoint, scan and abort.
- * This function does not decide whether an input was already recovered.
+ * Find terminal submissions using Pi's Storage scan, outside a Session commit.
+ * Withdrawn queued input or write content may no longer be retained; the
+ * submission still identifies the loss. The caller must provide the Harness's
+ * own storage, verify identity and seal admission through scan and abort. This
+ * does not decide whether content was already recovered.
  */
-export async function findUnansweredInputs(
+export async function findUnansweredSubmissions(
   storage: Pick<Storage, "scanSubmissions">, conversationId: ConversationId, context: Context,
-): Promise<UnansweredInput[]> {
-  const result: UnansweredInput[] = [];
+): Promise<UnansweredSubmission[]> {
+  const result: UnansweredSubmission[] = [];
   let cursor: Cursor | undefined;
   do {
     const page = await storage.scanSubmissions({ conversationId, status: "unanswered", order: "ascending" }, 100, cursor, context);
     for (const submission of page.items) {
-      if (submission.type === "input" && submission.status === "unanswered") result.push(submission);
+      if (submission.status !== "unanswered" || submission.conversationId !== conversationId) {
+        throw new Error("Invalid unanswered submission scan; the source was preserved.");
+      }
+      result.push(submission);
     }
     cursor = page.next;
   } while (cursor !== undefined);
   return result;
+}
+
+export async function findUnansweredInputs(
+  storage: Pick<Storage, "scanSubmissions">, conversationId: ConversationId, context: Context,
+): Promise<UnansweredInput[]> {
+  return (await findUnansweredSubmissions(storage, conversationId, context)).filter((submission): submission is UnansweredInput => submission.type === "input");
 }
 
 export const DelegateInputCheckpointDoc = defineDoc<InputCheckpoint>({

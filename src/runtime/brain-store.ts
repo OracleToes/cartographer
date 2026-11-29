@@ -30,7 +30,7 @@
  */
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { delegateReturnChat, parseReturnedDelegation, type DelegationTransfer } from "./delegation-record.js";
-import { validateInputTransfer } from "./delegate-inputs.js";
+import { validateInputTransfer, validateUnansweredSubmissions } from "./delegate-inputs.js";
 import { delegateSweepDigest, validateDelegateSourceSeal } from "./delegate-source-seal.js";
 import { projectionBytesDigest, snapshotBytes } from "./projection-files.js";
 import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
@@ -362,10 +362,12 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     }
     if ((value.sourceSweepDigest === undefined) !== (value.sweepDestinationDigest === undefined) ||
         (value.sourceSweepDigest !== undefined && (value.sourceSeal === undefined || value.sourceHeadDigest === undefined ||
-        value.inputCheckpoint === undefined || typeof value.sourceSweepDigest !== "string" || !/^[0-9a-f]{64}$/.test(value.sourceSweepDigest) ||
-        typeof value.sweepDestinationDigest !== "string" || !/^[0-9a-f]{64}$/.test(value.sweepDestinationDigest)))) {
+        value.inputCheckpoint === undefined || value.sourceSubmissions === undefined || typeof value.sourceSweepDigest !== "string" || !/^[0-9a-f]{64}$/.test(value.sourceSweepDigest) ||
+        typeof value.sweepDestinationDigest !== "string" || !/^[0-9a-f]{64}$/.test(value.sweepDestinationDigest))) ||
+        (value.sourceSweepDigest === undefined && value.sourceSubmissions !== undefined)) {
       throw new Error("Invalid delegate sweep binding; recovery data was preserved.");
     }
+    if (value.sourceSubmissions !== undefined) validateUnansweredSubmissions(value.sourceSubmissions);
     if (value.inputCheckpoint !== undefined) {
       if (active === null || value.inputCheckpoint === null || value.inputCheckpoint.documentId === value.documentId || value.inputCheckpoint.barrier?.documentId === value.documentId) {
         throw new Error("Invalid delegate input transfer; recovery data was preserved.");
@@ -473,6 +475,9 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       if (current === undefined) return;
       if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error("Delegation transfer changed; it was preserved.");
       if (await readJournalFrom(tx) !== undefined) throw new Error("Collapse recovery must finish before acknowledging a delegation transfer.");
+      if ((current.sourceSubmissions?.length ?? 0) > 0) {
+        throw new Error("Terminal delegate submissions have no durable destination; the transfer was preserved.");
+      }
       await tx.run("DELETE FROM delegation_transfer WHERE id = 1");
     }),
 
@@ -575,11 +580,12 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         }
         const binding = change.delegationTransfer;
         if (binding?.sourceSweepDigest !== undefined) {
-          if (binding.sourceSeal === undefined || binding.sourceHeadDigest === undefined || binding.inputCheckpoint === undefined ||
+          if (binding.sourceSeal === undefined || binding.sourceHeadDigest === undefined || binding.inputCheckpoint === undefined || binding.sourceSubmissions === undefined ||
               change.delegateProjection === undefined || change.destinationHeadDigest === undefined ||
               binding.sweepDestinationDigest !== change.destinationHeadDigest || !/^[0-9a-f]{64}$/.test(binding.sourceSweepDigest)) {
             throw new Error("Incomplete delegate sweep binding; the sweep was not committed.");
           }
+          validateUnansweredSubmissions(binding.sourceSubmissions);
           const active = parseReturnedDelegation(binding.content).active;
           const requiredChat = active === null ? undefined : delegateReturnChat(binding.content, active.input.id, change.source, change.now);
           if (JSON.stringify(requiredChat) !== JSON.stringify(binding.returnChat)) {
@@ -590,11 +596,11 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
               delegateSweepDigest({
                 sourceSeal: binding.sourceSeal, sourceHeadDigest: binding.sourceHeadDigest,
                 stored: { documentId: binding.documentId, revision: binding.revision, content: binding.content, inputCheckpoint: binding.inputCheckpoint },
-                expected: change.expected, writes: change.writes, incoming: change.incoming, projection: change.delegateProjection, now: change.now,
+                sourceSubmissions: binding.sourceSubmissions, expected: change.expected, writes: change.writes, incoming: change.incoming, projection: change.delegateProjection, now: change.now,
               }) !== binding.sourceSweepDigest) {
             throw new Error("Delegate sweep differs from its captured plan; the sweep was not committed.");
           }
-        } else if (change.delegateProjection !== undefined || binding?.sweepDestinationDigest !== undefined) {
+        } else if (change.delegateProjection !== undefined || binding?.sweepDestinationDigest !== undefined || binding?.sourceSubmissions !== undefined) {
           throw new Error("Delegate projection has no captured sweep binding; the sweep was not committed.");
         }
         const transferChat = change.delegationTransfer?.returnChat;

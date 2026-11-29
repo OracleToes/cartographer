@@ -229,10 +229,10 @@ test("captured return sweep binds the transaction and projection without authori
     };
     const sourceSeal = { version: 1, algorithm: "sha256", source: "gen-source", digest: "a".repeat(64) };
     const projection = projectContext(expected.brain, new Map(), "Person");
-    const binding = { sourceSeal, sourceHeadDigest: "b".repeat(64), stored, expected, writes: [], incoming: [], projection, now: at(1) };
+    const binding = { sourceSeal, sourceHeadDigest: "b".repeat(64), stored, sourceSubmissions: [], expected, writes: [], incoming: [], projection, now: at(1) };
     const bytes = snapshotBytes("gen-next", projection, binding.now);
     const destinationHeadDigest = projectionBytesDigest(bytes.markdown, bytes.sidecar);
-    const transfer = { source: "gen-source", destination: "gen-next", ...stored, sourceSeal,
+    const transfer = { source: "gen-source", destination: "gen-next", ...stored, sourceSeal, sourceSubmissions: binding.sourceSubmissions,
       sourceHeadDigest: binding.sourceHeadDigest, sourceSweepDigest: delegateSweepDigest(binding), sweepDestinationDigest: destinationHeadDigest };
     const change = { source: "gen-source", generation: "gen-next", expected, writes: binding.writes, incoming: binding.incoming,
       now: binding.now, delegationTransfer: transfer, delegateProjection: projection, destinationHeadDigest };
@@ -242,6 +242,7 @@ test("captured return sweep binds the transaction and projection without authori
     await assert.rejects(store.applyCollapse({ ...change, delegateProjection: { ...projection, text: "changed" } }), /differs from its captured plan/);
     await assert.rejects(store.applyCollapse({ ...change, destinationHeadDigest: "c".repeat(64) }), /Incomplete delegate sweep binding/);
     await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...transfer, sourceHeadDigest: "d".repeat(64) } }), /differs from its captured plan/);
+    await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...transfer, sourceSubmissions: [{ id: 1, conversationId: 1, type: "continue", status: "unanswered", reason: "faulted" }] } }), /differs from its captured plan/);
     const reported = structuredClone(handoff);
     reported.active.result = { kind: "delegate", report: { status: "done", findings: "found", changes: "none", checks: "none", uncertainty: "none", remaining: "none", mainMessage: "Report" } };
     await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...transfer, content: JSON.stringify(reported) } }), /report Chat is missing/);
@@ -278,6 +279,26 @@ test("captured return sweep binds the transaction and projection without authori
       assert.equal(journal.committed, true);
       assert.equal(retained.sourceSweepDigest, transfer.sourceSweepDigest);
     });
+    await store.acknowledgeDelegationTransfer(transfer);
+    const terminals = [
+      { id: 10, conversationId: 1, type: "write", status: "unanswered", reason: "aborted", detail: { explanation: "not placed" } },
+      { id: 11, conversationId: 2, type: "continue", status: "unanswered", reason: "faulted", detail: "provider failed" },
+    ];
+    const expectedAgain = { brain: await store.read(), archive: await store.readArchive() };
+    const bindingAgain = { ...binding, sourceSubmissions: terminals, expected: expectedAgain };
+    const transferAgain = { ...transfer, sourceSubmissions: terminals, sourceSweepDigest: delegateSweepDigest(bindingAgain) };
+    await store.beginCollapse(change.source, change.generation);
+    await store.applyCollapse({ ...change, expected: expectedAgain, delegationTransfer: transferAgain });
+    await store.close();
+    store = await openBrain(path);
+    assert.deepEqual((await store.readDelegationTransfer()).sourceSubmissions, terminals);
+    await assert.rejects(recoverCollapse(root, store), /Terminal delegate submissions have no durable destination/);
+    assert.equal(existsSync(sourceFiles.store), true);
+    // Even an older recovery that cleared the journal must not acknowledge away
+    // the only retained copy of these terminal records.
+    await store.recoverCollapseJournal(async () => {});
+    await assert.rejects(store.acknowledgeDelegationTransfer(transferAgain), /no durable destination/);
+    assert.deepEqual(await store.readDelegationTransfer(), transferAgain);
   } finally { await store.close(); cleanup(); }
 });
 

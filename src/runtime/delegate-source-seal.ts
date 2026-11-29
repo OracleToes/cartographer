@@ -8,6 +8,7 @@ import type { BrainWrite } from "../domain/brain.js";
 import type { Projection } from "../domain/projection.js";
 import type { CartoBrain } from "../domain/records.js";
 import type { DelegationTransfer, StoredCheckpoint } from "./delegation-record.js";
+import type { UnansweredSubmission } from "./delegate-inputs.js";
 
 export type DelegateSourceSeal = { version: 1; algorithm: "sha256"; source: string; digest: string };
 
@@ -16,6 +17,7 @@ export type DelegateSweepBinding = {
   sourceSeal: DelegateSourceSeal;
   sourceHeadDigest: string;
   stored: StoredCheckpoint & { inputCheckpoint: NonNullable<DelegationTransfer["inputCheckpoint"]> };
+  sourceSubmissions: readonly UnansweredSubmission[];
   expected: { brain: CartoBrain; archive: Archive };
   writes: readonly { write: BrainWrite; now: number }[];
   incoming: readonly IncomingItem[];
@@ -29,8 +31,8 @@ export type DelegateSweepBinding = {
  * host must still authenticate the capture and seal all writers until cleanup.
  */
 export function delegateSweepDigest(binding: DelegateSweepBinding): string {
-  const payload = ["carto.delegate-sweep", 1, binding.sourceSeal, binding.sourceHeadDigest,
-    binding.stored, binding.expected, binding.writes, binding.incoming, binding.projection, binding.now];
+  const payload = ["carto.delegate-sweep", 2, binding.sourceSeal, binding.sourceHeadDigest,
+    binding.stored, binding.sourceSubmissions, binding.expected, binding.writes, binding.incoming, binding.projection, binding.now];
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 

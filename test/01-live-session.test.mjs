@@ -1917,13 +1917,27 @@ test("person-ended delegate stops its in-flight work without a final report", as
     await assert.rejects(main.commit((tx) => recordDelegateHeadReceipt(tx, root, "gen-end", altered, 1), BACKGROUND_CONTEXT), /head receipt conflicts/);
     writeSnapshot(root, "gen-end", oldHead, 1);
     await main.commit((tx) => recordDelegateHeadReceipt(tx, root, "gen-end", oldHead, 1), BACKGROUND_CONTEXT);
+    const endedContinue = await child.commit((tx) => tx.createSubmission({ type: "continue", conversationId: child.id, status: "unanswered", reason: "model_error", detail: { message: "not answered" } }), BACKGROUND_CONTEXT);
     const capturedPlan = await capture();
     assert.equal(capturedPlan.sourceSeal.source, "gen-end");
     const sweepBinding = { sourceSeal: capturedPlan.sourceSeal, sourceHeadDigest: capturedPlan.sourceHeadDigest,
-      stored: capturedPlan.stored, expected: capturedPlan.expected, writes: capturedPlan.writes,
+      stored: capturedPlan.stored, sourceSubmissions: capturedPlan.sourceSubmissions, expected: capturedPlan.expected, writes: capturedPlan.writes,
       incoming: capturedPlan.incoming, projection: capturedPlan.projection, now: 1 };
     assert.equal(capturedPlan.sourceSweepDigest, delegateSweepDigest(sweepBinding));
     assert.notEqual(capturedPlan.sourceSweepDigest, delegateSweepDigest({ ...sweepBinding, incoming: [] }), "omitting captured work changes the plan binding");
+    assert.ok(capturedPlan.sourceSubmissions.some((record) => record.id === pendingWrite.id && record.type === "write" && record.reason === "aborted"));
+    assert.deepEqual(capturedPlan.sourceSubmissions.find((record) => record.id === endedContinue.id), endedContinue);
+    assert.notEqual(capturedPlan.sourceSweepDigest, delegateSweepDigest({ ...sweepBinding, sourceSubmissions: [] }), "terminal submissions are bound to the plan");
+    const omitTerminalWrite = {
+      document: storage.document.bind(storage),
+      scanSubmissions: async (...args) => {
+        const page = await storage.scanSubmissions(...args);
+        return { ...page, items: page.items.filter((item) => item.id !== pendingWrite.id) };
+      },
+    };
+    await assert.rejects(captureReturnSweepPlan(root, brain, harness, omitTerminalWrite, "gen-end", active.input.id, 1, "Person", BACKGROUND_CONTEXT), /unanswered input scan conflicts/);
+    // The failed capture deliberately refreshes the source challenge first.
+    const afterOmittedScan = await captureDelegateSourceSeal(generationPaths(root, "gen-end").store, "gen-end");
     assert.deepEqual(JSON.parse(capturedPlan.stored.inputCheckpoint.content), saved);
     assert.deepEqual(capturedPlan.expected.brain, await brain.read());
     assert.equal(capturedPlan.returnChat, undefined);
@@ -1933,7 +1947,7 @@ test("person-ended delegate stops its in-flight work without a final report", as
     try {
       await unrelated.root(BACKGROUND_CONTEXT, { agent: { model: ref, cwd: root } });
       await assert.rejects(captureReturnSweepPlan(root, brain, unrelated, storage, "gen-end", active.input.id, 1, "Person", BACKGROUND_CONTEXT), /Harness does not match the named source/);
-      assert.deepEqual(await captureDelegateSourceSeal(generationPaths(root, "gen-end").store, "gen-end"), capturedPlan.sourceSeal);
+      assert.deepEqual(await captureDelegateSourceSeal(generationPaths(root, "gen-end").store, "gen-end"), afterOmittedScan);
     } finally { await unrelated.close(BACKGROUND_CONTEXT); }
     const unrelatedStorage = new MemoryStorage();
     try {
