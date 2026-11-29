@@ -177,12 +177,20 @@ archive rows and checks it during journal recovery and transfer acknowledgement;
 missing, changed or legacy unreceipted child archives block those operations.
 Pin and mark metadata are not part of this content receipt. Transfer
 acknowledgement now atomically retains a payload-free disposition with source,
-destination, handoff and checkpoint/archive hashes. It can be inspected via
-`--inspect-delegate-child-archive` and checked against a checkpoint and the
-current archive. It protects both generations from collapse and startup file
-reconciliation, including older journals; there is no resolution/deletion path
-yet. It authenticates neither producer nor writer sealing and does not prove
-Pi placement. A restored candidate can use the existing passive child destination,
+destination, handoff and checkpoint/archive hashes. New dispositions also bind
+the returned handoff contents; older ones remain readable but cannot authorize
+a destination marker. It can be inspected via `--inspect-delegate-child-archive`
+and checked against a checkpoint and the current archive. A dormant helper
+checks the Brain disposition under its SQLite write lock and commits a matching
+Pi marker against the unadmitted, idle handoff and unchanged full checkpoint.
+It is idempotent across a crash after Pi commit. It does not clear the checkpoint,
+stage any input or make the archive immutable; a pending marker also blocks
+ordinary opening, transfer placement, admission and collapse. The host must seal
+Pi admissions and avoid work that calls Brain while the lock is held. The
+receipt protects both generations from collapse and startup file reconciliation,
+including older journals; there is no resolution/deletion path yet. It
+authenticates neither producer nor writer sealing and does not prove Pi store
+identity. A restored candidate can use the existing passive child destination,
 never main. Safe checkpoint acknowledgement remains to be integrated, and the
 source-deletion guard remains. Admission and acknowledgement also check
 Pi's derived active context for the staged contributions and recheck its bounds

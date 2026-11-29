@@ -30,7 +30,7 @@
  */
 import { createHash } from "node:crypto";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
-import { delegateReturnChat, parseReturnedDelegation, type DelegationTransfer } from "./delegation-record.js";
+import { delegateReturnChat, parseReturnedDelegation, returnedDelegationDigest, type DelegationTransfer } from "./delegation-record.js";
 import { parseInputCheckpoint, validateInputTransfer, validateUnansweredSubmissions, type InputCheckpoint, type UnansweredSubmission } from "./delegate-inputs.js";
 import { delegateSweepDigest, validateDelegateSourceSeal } from "./delegate-source-seal.js";
 import { childInputArchiveDigest, requireChildInputArchive } from "./delegate-input-archive.js";
@@ -101,6 +101,8 @@ export interface BrainStore {
   readDelegateChildArchiveReceipts(): Promise<DelegateChildArchiveReceipt[]>;
   /** Check a destination checkpoint against its disposition and current archive. */
   verifyDelegateChildArchive(destination: string, checkpoint: InputCheckpoint): Promise<DelegateChildArchiveReceipt>;
+  /** Hold the Brain write lock while placing a marker in the separate Pi store. Do not call Brain from the callback. */
+  withVerifiedDelegateChildArchive<T>(destination: string, checkpoint: InputCheckpoint, place: (receipt: DelegateChildArchiveReceipt) => Promise<T>): Promise<T>;
   /**
    * Every Chat record that still exists anywhere, in the Brain or the archive.
    * This is a storage query, not the agent's context: archived Chat must not be
@@ -205,14 +207,16 @@ export interface DelegateSubmissionEvidence {
 }
 
 /** Content hashes retained until a future cross-store checkpoint resolution. */
-export interface DelegateChildArchiveReceipt {
+export type DelegateChildArchiveReceipt = {
   source: string;
   destination: string;
   handoffId: string;
   sourceSweepDigest: string;
   checkpointDigest: string;
   childArchiveDigest: string;
-}
+  /** Older dispositions did not bind the returned handoff and cannot authorize a marker. */
+  handoffDigest?: string;
+};
 
 export interface CollapseJournal {
   source: string;
@@ -328,11 +332,15 @@ async function readChildReceiptsFrom(source: SqliteExecutor): Promise<DelegateCh
   return rows.map((row) => {
     const value: unknown = JSON.parse(row.document);
     if (value === null || typeof value !== "object" || Array.isArray(value) ||
-        Object.keys(value).length !== 6) throw new Error("Invalid child archive disposition; recovery data was preserved.");
+        (Object.keys(value).length !== 6 && Object.keys(value).length !== 7) ||
+        Object.keys(value).some((key) => !["source", "destination", "handoffId", "sourceSweepDigest", "checkpointDigest", "childArchiveDigest", "handoffDigest"].includes(key))) {
+      throw new Error("Invalid child archive disposition; recovery data was preserved.");
+    }
     const receipt = value as DelegateChildArchiveReceipt;
     if (receipt.source !== row.source || receipt.destination !== row.destination || receipt.source === receipt.destination ||
         !/^gen-[\w-]+$/.test(receipt.source) || !/^gen-[\w-]+$/.test(receipt.destination) ||
         typeof receipt.handoffId !== "string" || receipt.handoffId.length === 0 ||
+        (receipt.handoffDigest !== undefined && (typeof receipt.handoffDigest !== "string" || !/^[0-9a-f]{64}$/.test(receipt.handoffDigest))) ||
         ![receipt.sourceSweepDigest, receipt.checkpointDigest, receipt.childArchiveDigest].every((digest) => typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest))) {
       throw new Error("Invalid child archive disposition; recovery data was preserved.");
     }
@@ -514,6 +522,21 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     if (digest !== transfer.childArchiveDigest) throw new Error("Child input archive changed; recovery data was preserved.");
   };
 
+  const verifiedChildArchive = async (source: SqliteExecutor, destination: string, checkpoint: InputCheckpoint): Promise<DelegateChildArchiveReceipt> => {
+    const checked = parseInputCheckpoint(JSON.stringify(checkpoint), checkpoint.handoffId ?? "");
+    const matches = (await readChildReceiptsFrom(source)).filter((item) => item.destination === destination);
+    const receipt = matches[0];
+    if (matches.length !== 1 || receipt === undefined || checked.handoffId !== receipt.handoffId ||
+        checkpointDigest(checked) !== receipt.checkpointDigest ||
+        !checked.inputs.some((input) => input.conversationId !== ROOT_CONVERSATION_ID)) {
+      throw new Error("Child archive disposition conflicts with the checkpoint; recovery data was preserved.");
+    }
+    if (childInputArchiveDigest(checked, receipt.source, (await readArchiveFrom(source)).items) !== receipt.childArchiveDigest) {
+      throw new Error("Child input archive changed; recovery data was preserved.");
+    }
+    return receipt;
+  };
+
   const readChatEditFrom = async (source: SqliteExecutor): Promise<ContextEditJournal | undefined> => {
     const row = await source.get<{ document: string }>("SELECT document FROM chat_edit_journal WHERE id = 1");
     return row === undefined ? undefined : JSON.parse(row.document) as ContextEditJournal;
@@ -651,6 +674,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         const receipt: DelegateChildArchiveReceipt = {
           source: current.source, destination: current.destination, handoffId: active.input.id,
           sourceSweepDigest: current.sourceSweepDigest, checkpointDigest: checkpointDigest(checkpoint), childArchiveDigest: current.childArchiveDigest,
+          handoffDigest: returnedDelegationDigest(current.content),
         };
         if ((await readChildReceiptsFrom(tx)).some((item) => item.source === receipt.source || item.destination === receipt.destination ||
             item.source === receipt.destination || item.destination === receipt.source)) {
@@ -662,19 +686,17 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     }),
     readDelegateSubmissionEvidence: () => readEvidenceFrom(database),
     readDelegateChildArchiveReceipts: () => readChildReceiptsFrom(database),
-    verifyDelegateChildArchive: (destination, checkpoint) => database.transaction(async (tx) => {
-      const checked = parseInputCheckpoint(JSON.stringify(checkpoint), checkpoint.handoffId ?? "");
-      const matches = (await readChildReceiptsFrom(tx)).filter((item) => item.destination === destination);
-      const receipt = matches[0];
-      if (matches.length !== 1 || receipt === undefined || checked.handoffId !== receipt.handoffId ||
-          checkpointDigest(checked) !== receipt.checkpointDigest ||
-          !checked.inputs.some((input) => input.conversationId !== ROOT_CONVERSATION_ID)) {
-        throw new Error("Child archive disposition conflicts with the checkpoint; recovery data was preserved.");
+    verifyDelegateChildArchive: (destination, checkpoint) => database.transaction((tx) => verifiedChildArchive(tx, destination, checkpoint)),
+    withVerifiedDelegateChildArchive: (destination, checkpoint, place) => database.transaction(async (tx) => {
+      if (await readJournalFrom(tx) !== undefined || await readTransferFrom(tx) !== undefined) {
+        throw new Error("Collapse or delegation transfer is still pending; the child archive disposition was preserved.");
       }
-      if (childInputArchiveDigest(checked, receipt.source, (await readArchiveFrom(tx)).items) !== receipt.childArchiveDigest) {
-        throw new Error("Child input archive changed; recovery data was preserved.");
-      }
-      return receipt;
+      const receipt = await verifiedChildArchive(tx, destination, checkpoint);
+      if (receipt.handoffDigest === undefined) throw new Error("Child archive disposition lacks a handoff binding; recovery data was preserved.");
+      // Chord takes BEGIN IMMEDIATE for this transaction. Pi is a separate
+      // database: its commit can survive a later Brain transaction failure, so
+      // the callback must be idempotent and no Brain method may be called in it.
+      return place(receipt);
     }),
 
     apply: (writeToApply, now) =>

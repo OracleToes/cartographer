@@ -2,15 +2,69 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, InboxDoc, LiveDoc, type Conversation, type ConversationId, type EntryId, type SubmissionId, type Tx, type UserInput } from "@earendil-works/pi-durable";
+import { defineDoc, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type EntryId, type SubmissionId, type Tx, type UserInput } from "@earendil-works/pi-durable";
 import { DelegateInputCheckpointDoc, parseInputCheckpoint, type InputCheckpoint } from "./delegate-inputs.js";
-import { DelegateMainBarrierDoc, DelegationDoc } from "./delegation-record.js";
+import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, returnedDelegationDigest } from "./delegation-record.js";
+import type { BrainStore, DelegateChildArchiveReceipt } from "./brain-store.js";
 
 type ReplayReceipt = { handoffId: string | null; digest: string | null; submissions: number[] };
 export const DelegateInputReplayDoc = defineDoc<ReplayReceipt>({
   kind: "carto.delegate-input-replay", version: 1, scope: "conversation", history: "latest", fork: "initial",
   initial: () => ({ handoffId: null, digest: null, submissions: [] }), checkpointWhen: () => true,
 });
+
+/** Pi-side marker of an archive checked under the Brain writer lock. */
+export const DelegateChildArchiveMarkerDoc = defineDoc<{ receipt: DelegateChildArchiveReceipt | null }>({
+  kind: "carto.delegate-child-archive-marker", version: 1, scope: "conversation", history: "latest", fork: "initial",
+  initial: () => ({ receipt: null }), checkpointWhen: () => true,
+});
+
+/**
+ * Record, but do not consume, a child checkpoint's Brain disposition. This is
+ * not authorization to stage, acknowledge, or delete inputs: archive contents
+ * can change after the lock is released and must be rechecked at resolution.
+ * The caller must supply the actual named destination, keep Pi scheduling and
+ * admissions sealed, and avoid any Pi work that calls Brain while its lock is
+ * held. A Pi commit may survive a subsequent Brain failure; retries compare it.
+ */
+export async function markDelegateChildArchive(
+  brain: BrainStore, main: Conversation, generation: string, id: string, context: Context,
+): Promise<void> {
+  if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Child archive marker requires main.");
+  const checkpoint = await main.commit(async (tx) => {
+    const value = await tx.doc(DelegateInputCheckpointDoc, main.id);
+    return parseInputCheckpoint(JSON.stringify(value), id);
+  }, context);
+  await brain.withVerifiedDelegateChildArchive(generation, checkpoint, async (receipt) => {
+    await main.commit(async (tx) => {
+      const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
+      const handoff = await tx.doc(DelegationDoc, main.id);
+      const barrier = await tx.doc(DelegateMainBarrierDoc, main.id);
+      const replay = await tx.doc(DelegateInputReplayDoc, main.id);
+      const live = await tx.doc(LiveDoc, main.id);
+      const inbox = await tx.doc(InboxDoc, main.id);
+      const marker = await tx.doc(DelegateChildArchiveMarkerDoc, main.id);
+      const active = parseReturnedDelegation(JSON.stringify(handoff)).active;
+      if (!isDeepStrictEqual(saved, checkpoint) || active?.phase !== "returned" || active.input.id !== id ||
+          receipt.handoffId !== id || receipt.handoffDigest !== returnedDelegationDigest(JSON.stringify(handoff)) ||
+          checkpoint.inputs.some((input) => input.conversationId !== main.id && input.conversationId !== active.conversationId) ||
+          Object.keys(barrier).length !== 3 || barrier.sourceId !== null || barrier.admittedId !== null || barrier.submissionId !== null ||
+          !clearedInputReplay(replay) || live.run !== undefined || inbox.items.length !== 0) {
+        throw new Error("Destination child archive marker conflicts with the checkpoint or handoff; recovery data was preserved.");
+      }
+      if (Object.keys(marker).length !== 1 || (marker.receipt !== null && !isDeepStrictEqual(marker.receipt, receipt))) {
+        throw new Error("Destination child archive marker conflicts with the disposition; recovery data was preserved.");
+      }
+      marker.receipt = structuredClone(receipt);
+    }, context);
+  });
+}
+
+export function clearedChildArchiveMarker(value: unknown): boolean {
+  if (value === undefined) return true;
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === 1 && (value as { receipt?: unknown }).receipt === null;
+}
 
 export function clearedInputCheckpoint(value: unknown): boolean {
   if (value === undefined) return true;
@@ -60,6 +114,9 @@ async function validateReceipt(tx: Tx, mainId: ConversationId, id: string): Prom
 
 /** Require a complete, checked staging whenever a checkpoint is present. */
 export async function requireStagedDelegateInputs(tx: Tx, mainId: ConversationId, id: string): Promise<boolean> {
+  if (!clearedChildArchiveMarker(await tx.doc(DelegateChildArchiveMarkerDoc, mainId))) {
+    throw new Error("Child archive marker awaits reconciliation; the checkpoint was preserved.");
+  }
   const checkpoint = await tx.doc(DelegateInputCheckpointDoc, mainId);
   const receipt = await tx.doc(DelegateInputReplayDoc, mainId);
   if (clearedInputCheckpoint(checkpoint)) {
@@ -152,6 +209,9 @@ export async function stageNextDelegateInput(main: Conversation, id: string, con
     parseInputCheckpoint(JSON.stringify(checkpoint), id);
     if (checkpoint.inputs.some((input) => input.conversationId !== main.id)) {
       throw new Error("Delegate child inputs cannot be staged as main inputs; the checkpoint was preserved.");
+    }
+    if (!clearedChildArchiveMarker(await tx.doc(DelegateChildArchiveMarkerDoc, main.id))) {
+      throw new Error("Child archive marker awaits reconciliation; the checkpoint was preserved.");
     }
     const receipt = await tx.doc(DelegateInputReplayDoc, main.id);
     const digest = digestOf(checkpoint);

@@ -93,6 +93,11 @@ export function parseReturnedDelegation(content: string): DelegationRecord {
   return value as DelegationRecord;
 }
 
+/** Bind a checked returned handoff without retaining its contents in a receipt. */
+export function returnedDelegationDigest(content: string): string {
+  return createHash("sha256").update(JSON.stringify(parseReturnedDelegation(content))).digest("hex");
+}
+
 /** Derive a report message or a system failure notice without inventing a report. */
 export function delegateReturnChat(content: string, id: string, generation: string, now: number): ChatRecord | undefined {
   const active = parseReturnedDelegation(content).active;

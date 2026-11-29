@@ -11,7 +11,7 @@ import type { BrainStore } from "./brain-store.js";
 import type { ArchivedItem } from "../domain/archive.js";
 import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, type Delegation } from "./delegation-record.js";
 import { DelegateInputCheckpointDoc, validateInputTransfer } from "./delegate-inputs.js";
-import { captureStagedDelegateContext, clearedInputCheckpoint, clearedInputReplay, DelegateInputReplayDoc, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput } from "./delegate-input-replay.js";
+import { captureStagedDelegateContext, clearedChildArchiveMarker, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput } from "./delegate-input-replay.js";
 
 type Returned = Extract<Delegation, { phase: "returned" }>;
 
@@ -34,6 +34,8 @@ export async function placeDelegationTransfer(
   const existing = await harness.snapshot(DelegationDoc, main.id, context);
   const existingInputs = await harness.snapshot(DelegateInputCheckpointDoc, main.id, context);
   const existingReplay = await harness.snapshot(DelegateInputReplayDoc, main.id, context);
+  const existingMarker = await harness.snapshot(DelegateChildArchiveMarkerDoc, main.id, context);
+  if (!clearedChildArchiveMarker(existingMarker)) throw new Error("Destination child archive marker conflicts with the transfer; both were preserved.");
   if (!clearedInputReplay(existingReplay)) throw new Error("Destination delegate input staging conflicts with the transfer; both were preserved.");
   if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(expected)) {
     throw new Error("Destination delegation record conflicts with the transfer; both were preserved.");
@@ -43,6 +45,8 @@ export async function placeDelegationTransfer(
   }
   await main.commit(async (tx) => {
     const replay = await tx.doc(DelegateInputReplayDoc, main.id);
+    const marker = await tx.doc(DelegateChildArchiveMarkerDoc, main.id);
+    if (!clearedChildArchiveMarker(marker)) throw new Error("Destination child archive marker conflicts with the transfer; both were preserved.");
     if (!clearedInputReplay(replay)) throw new Error("Destination delegate input staging conflicts with the transfer; both were preserved.");
     const target = await tx.doc(DelegationDoc, main.id);
     if (existing !== undefined ? JSON.stringify(target) !== JSON.stringify(expected) : target.active !== null) {
@@ -168,6 +172,9 @@ export async function prepareDelegationDestination(
     }
     const checkpoint = await tx.doc(DelegateInputCheckpointDoc, main.id);
     const replay = await tx.doc(DelegateInputReplayDoc, main.id);
+    if (!clearedChildArchiveMarker(await tx.doc(DelegateChildArchiveMarkerDoc, main.id))) {
+      throw new Error("Child archive marker awaits reconciliation; the checkpoint was preserved.");
+    }
     if (barrier.admittedId !== null) await requireStagedDelegateInputs(tx, main.id, id);
     else if (clearedInputCheckpoint(checkpoint) && !clearedInputReplay(replay)) {
       throw new Error("Delegate input staging lacks its checkpoint; it was preserved.");

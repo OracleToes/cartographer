@@ -1094,9 +1094,17 @@ changed receipt. Older child transfers without a receipt remain preserved. This
 receipt is a change detector, not proof of destination placement, producer
 authenticity or writer sealing. When the caller acknowledges a placed transfer,
 Brain atomically retains a payload-free disposition binding its source,
-destination, handoff, checkpoint digest and archive digest. A separate check can
-compare the disposition to the destination checkpoint and current archive; it
-does not itself prove Pi placement or seal writers. Both named generations are
+destination, returned-handoff digest, checkpoint digest and archive digest. A
+separate check can compare the disposition to the destination checkpoint and
+current archive; it does not itself prove Pi placement or seal writers. A
+dormant helper can record the disposition in a destination Pi document while
+holding the Brain write lock and checking the matching handoff, complete
+checkpoint, barrier and idle state. It retains the checkpoint, is retryable,
+and is not permission to stage or acknowledge inputs: the archive can change
+after the lock is released. Older dispositions lacking the handoff digest stay
+preserved and cannot install this marker. A pending marker, even without its
+checkpoint, blocks ordinary session opening, transfer placement, staging,
+return admission and collapse. Both named generations are
 protected from collapse and startup file reconciliation while the disposition
 is pending, including legacy journals. The pending disposition has no automatic
 resolution yet and can be inspected with `--inspect-delegate-child-archive`.
