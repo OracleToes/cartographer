@@ -9,7 +9,7 @@
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 
-import { brainDatabasePath, existingBrainDatabasePath, resolveProjectRoot, wipeProjectBrain, WIPE_REQUESTED } from "./runtime/paths.js";
+import { acquireProjectLease, brainDatabasePath, existingBrainDatabasePath, resolveProjectRoot, wipeProjectBrain, WIPE_REQUESTED } from "./runtime/paths.js";
 import { ConfigError, loadGlobalConfig, parseModelRef, updateConfigModel, type ModelRef } from "./runtime/config.js";
 import { personName } from "./domain/person.js";
 import { COLLAPSE_WARNING_PERCENT } from "./domain/state-block.js";
@@ -140,7 +140,10 @@ try {
   // providers, or terminal UI. Load those only once a session is requested.
   const { openBrain } = await import("./runtime/brain-store.js");
   const root = resolveProjectRoot(values.root);
+  const projectLease = await acquireProjectLease(root);
+  try {
   let brain = await openBrain(brainDatabasePath(root));
+  try {
   if (created) {
     process.stderr.write(`carto: wrote ${configPath} (model ${config.model})\n`);
   }
@@ -159,7 +162,7 @@ try {
   const resetProjectBrain = async () => {
     await brain.close();
     let error: string | undefined;
-    try { await wipeProjectBrain(root); }
+    try { await wipeProjectBrain(root, projectLease); }
     catch (err) { error = err instanceof Error ? err.message : String(err); }
     brain = await openBrain(brainDatabasePath(root));
     return { brain, ...(error === undefined ? {} : { error }) };
@@ -188,8 +191,9 @@ try {
         : `wipe failed: ${result.error} — reopened remaining project state`;
     }
   }
-  await brain.close();
   process.exitCode = code;
+  } finally { await brain.close(); }
+  } finally { await projectLease.close(); }
   }
 } catch (error) {
   if (error instanceof ConfigError) {

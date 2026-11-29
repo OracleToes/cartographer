@@ -2794,7 +2794,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       id: "wipe",
       group: "the workspace",
       label: "wipe project session and start fresh",
-      hint: "permanently delete .brain; confirmation required",
+      hint: "permanently delete project data; confirmation required",
       run: () => showWipeConfirmation(),
       available: () => true,
     },

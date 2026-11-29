@@ -689,14 +689,23 @@ The person may permanently wipe all Carto state for this project using the
 workspace palette or `/wipe`, or `/wipe` in headless mode. The workspace asks
 them to type `WIPE`; headless asks for `/wipe confirm` as the next nonempty
 line. Cancelling or an unarmed confirmation does nothing. The warning names
-`.brain`, the scope of deletion, and asks the person to close any other Carto
-instances on the same project first. The live run, jobs, generation store and
-Brain are closed before the host removes the project's entire `.brain` directory,
-including the Brain, archive, all generations and project settings. Carto stays
+`.brain`, the scope of deletion, and asks the person to close older Carto
+instances on the same project first. Updated CLI processes hold a cooperative
+SQLite project lock before opening the Brain and throughout the session and wipe.
+A competing updated CLI or cooperating wipe is refused. The live run, jobs,
+generation store and Brain are closed before the host removes project data,
+including the Brain, archive, all generations and project settings. The `.brain`
+directory and data-free lock inode and its SQLite sidecars remain so another
+process cannot acquire a replacement lock during wipe; its ignore file is
+recreated. The lock is released on process exit, including a crash. Carto stays
 open and starts a fresh session with default project modes. No old conversation,
-archive, queued input, job or transient UI state is carried across. Project files and
-global configuration outside `.brain` are not touched. A symlink or non-directory
-`.brain` is refused, and failures are reported rather than reported as success.
+archive, queued input, job or transient UI state is carried across. Project files
+and global configuration outside `.brain` are not touched. A symlink or
+non-directory `.brain` and unsafe lock paths are refused, and failures are
+reported rather than reported as success. The lock only coordinates updated
+CLI processes and cooperating wipe callers: old versions, direct runtime API
+users, nonparticipating filesystem writers and path replacement remain outside
+its guarantee. It does not authorize multi-conversation source deletion.
 Deletion is not a guarantee of secure erasure from backups or storage media.
 
 ### Orchestration foundation

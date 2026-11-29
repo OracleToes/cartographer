@@ -388,11 +388,14 @@ A separate `--inspect-delegate-evidence` CLI path uses the same Brain evidence
 decoder through Chord's read-only SQLite connection without opening a session,
 requiring model configuration or running recovery. It reports exact records as
 JSON, warns about private details and potentially missing payloads, and does not
-resolve evidence or authorize cleanup. A cooperative project lease kept
-inside `.brain` was considered but not adopted: preserving its inode across
-wipe conflicts with the current requirement to remove the entire directory.
-SQLite alone cannot protect against nonparticipating writers or path replacement,
-so a lease would not by itself justify source deletion. There is no person-facing
+resolve evidence or authorize cleanup. The person chose to retain a lock in
+`.brain` across wipe rather than create global lock files. Updated CLI processes
+hold Chord's SQLite writer lock from before opening the Brain through session
+shutdown and wipe, which retains the lock inode and recreates the ignore file
+while deleting project data. Competing updated CLI processes and cooperating
+wipes are refused. SQLite alone cannot protect against old versions, direct
+runtime callers, nonparticipating writers, path replacement or ABA, so this
+lease does not by itself justify source deletion. There is no person-facing
 resolution flow yet, and the inventory does not prove that the source contains no other recoverable
 payload, so source cleanup remains blocked. Older experimental bindings without
 an inventory, or committed transfers lacking matching evidence, fail closed. The wrapper additionally requires a

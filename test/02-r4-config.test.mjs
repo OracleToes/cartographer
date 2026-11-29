@@ -6,8 +6,9 @@
  */
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -22,7 +23,7 @@ import { openBrain } from "../dist/runtime/brain-store.js";
 import { loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
 import { advertisedCapacityOf, catalogModel, configuredModels, modelsForConfig, UNKNOWN_MAX_TOKENS } from "../dist/runtime/llama-swap-model.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
-import { brainDatabasePath, existingBrainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
+import { acquireProjectLease, brainDatabasePath, existingBrainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
 import { openLiveSession, closeLiveSession, submitInput } from "../dist/runtime/live-session.js";
 import { createServer } from "node:http";
 
@@ -729,6 +730,54 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("CLI ownership excludes cooperating opens and wipes, survives wipe, and releases on crash", async () => {
+    const root = projectRoot(), home = tempDir();
+    const lockPath = join(root, ".brain", ".carto-lease.sqlite");
+    let lease, child;
+    try {
+      lease = await acquireProjectLease(root);
+      const inode = statSync(lockPath).ino;
+      const data = join(root, ".brain", "private-data");
+      writeFileSync(data, "keep until wipe");
+      await assert.rejects(acquireProjectLease(root), /Another Carto process owns/);
+      await assert.rejects(wipeProjectBrain(root), /Another Carto process owns/);
+      await assert.rejects(runCli(["--model", "llama-swap/ByteShape", "--root", root, "--headless"], { home }),
+        (error) => /Another Carto process owns/.test(error.stderr));
+      assert.equal(readFileSync(data, "utf8"), "keep until wipe");
+      await assert.rejects(wipeProjectBrain(root, { root, assertHeld() {}, async close() {} }), /ownership does not match/);
+      await wipeProjectBrain(root, lease);
+      assert.equal(existsSync(data), false);
+      assert.equal(statSync(lockPath).ino, inode);
+      assert.match(readFileSync(join(root, ".brain", ".gitignore"), "utf8"), /\n\*\n$/);
+      await assert.rejects(acquireProjectLease(root), /Another Carto process owns/);
+      await lease.close();
+      lease = undefined;
+      const script = 'import { acquireProjectLease } from "./dist/runtime/paths.js"; await acquireProjectLease(process.argv[1]); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);';
+      child = spawn(process.execPath, ["--input-type=module", "-e", script, root], { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] });
+      await new Promise((resolve, reject) => {
+        child.stdout.once("data", resolve);
+        child.once("error", reject);
+        child.once("exit", (code) => reject(new Error(`lock owner exited early: ${code}`)));
+      });
+      await assert.rejects(acquireProjectLease(root), /Another Carto process owns/);
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+      child = undefined;
+      lease = await acquireProjectLease(root);
+      assert.equal(statSync(lockPath).ino, inode);
+      await lease.close();
+      lease = undefined;
+      rmSync(lockPath);
+      symlinkSync(join(root, "src", "elsewhere"), lockPath);
+      await assert.rejects(acquireProjectLease(root), /real directory and regular file/);
+    } finally {
+      if (child !== undefined) { const exited = once(child, "exit"); child.kill("SIGKILL"); await exited; }
+      await lease?.close();
+      rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true });
     }
   });
 

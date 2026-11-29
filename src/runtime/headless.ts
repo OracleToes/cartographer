@@ -77,7 +77,7 @@ const HELP = [
   "  /collapse  collapse the context now — the Brain rebuilds it",
   "  /pause     hold the run where it is (/pause off lets it go on)",
   "  /mode      show modes; /mode edit, read-only, strict or relaxed changes them",
-  "  /wipe      permanently delete this project’s .brain after confirmation and start fresh",
+  "  /wipe      delete this project's Carto data after confirmation and start fresh",
   "  /help      see this",
   "  /quit      end the session",
 ].join("\n");
@@ -318,7 +318,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       if (line === "") continue;
       if (line === "/wipe") {
         wipeArmed = true;
-        writeLine(output, `Wipe ${options.root}/.brain? This permanently deletes the Brain, archive, history and project settings; project files and global config remain. Close other Carto instances for this project first. Type /wipe confirm to delete and start fresh; any other line cancels.`);
+        writeLine(output, `Wipe ${options.root}/.brain? This permanently deletes the Brain, archive, history and project settings; the lock and project files remain. Close older Carto instances for this project first. Type /wipe confirm to delete and start fresh; any other line cancels.`);
         continue;
       }
       if (line === "/wipe confirm") {
