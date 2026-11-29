@@ -188,9 +188,13 @@ or make the archive immutable. A separate dormant helper rechecks the archive,
 marker, handoff and pending restores under the Brain write lock and stages only
 main inputs from the mixed checkpoint, in relative order, with restart-safe Pi
 receipts. It retains the complete checkpoint, marker and Brain disposition;
-child inputs are never staged into main. Ordinary staging, return admission and
-acknowledgement still block while a marker is pending, as do ordinary opening,
-transfer placement and collapse. The host must seal
+child inputs are never staged into main. A separate dormant return admission
+rechecks the archive and pending restores while holding the Brain lock, verifies
+all staged main inputs against Pi's derived context and rechecks context bounds
+on Pi's commit line. It admits or reuses the matching return but retains the
+checkpoint, marker and handoff; ordinary acknowledgement remains blocked.
+Ordinary staging and admission still block while a marker is pending, as do
+ordinary opening, transfer placement and collapse. The host must seal
 Pi admissions and avoid work that calls Brain while the lock is held. The
 receipt protects both generations from collapse and startup file reconciliation,
 including older journals; there is no resolution/deletion path yet. It

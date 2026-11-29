@@ -11,7 +11,7 @@ import type { BrainStore } from "./brain-store.js";
 import type { ArchivedItem } from "../domain/archive.js";
 import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, type Delegation } from "./delegation-record.js";
 import { DelegateInputCheckpointDoc, validateInputTransfer } from "./delegate-inputs.js";
-import { captureStagedDelegateContext, clearedChildArchiveMarker, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput } from "./delegate-input-replay.js";
+import { captureStagedDelegateContext, clearedChildArchiveMarker, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput, withStagedMainInputsAndChildArchive } from "./delegate-input-replay.js";
 
 type Returned = Extract<Delegation, { phase: "returned" }>;
 
@@ -104,7 +104,25 @@ async function requireReturnSubmission(tx: Tx, mainId: ConversationId, active: R
 export async function admitDelegationReturn(conversation: Conversation, id: string, context: Context): Promise<SubmissionId> {
   if (conversation.id !== ROOT_CONVERSATION_ID) throw new Error("Delegation return admission requires main.");
   const proof = await captureStagedDelegateContext(conversation, id, context);
-  return conversation.commit(async (tx) => {
+  return conversation.commit((tx) => admitReturn(tx, conversation, id, (line) => requireStagedDelegateContext(line, conversation.id, id, proof)), context);
+}
+
+/**
+ * Admit a return over a fully staged mixed checkpoint after rechecking the
+ * archived child inputs and Pi-derived main context under the Brain write lock.
+ * This retains both checkpoints and does not acknowledge the answer. The host
+ * must seal Pi admissions, scheduling and context writers through the answer,
+ * prevent request-hook mutation, and supply the real destination generation.
+ */
+export async function admitDelegationReturnWithChildArchive(
+  brain: BrainStore, main: Conversation, generation: string, id: string, context: Context,
+): Promise<SubmissionId> {
+  if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegation return admission requires main.");
+  return withStagedMainInputsAndChildArchive(brain, main, generation, id, context, (check) =>
+    main.commit((tx) => admitReturn(tx, main, id, check), context));
+}
+
+async function admitReturn(tx: Tx, conversation: Conversation, id: string, check: (tx: Tx) => Promise<void>): Promise<SubmissionId> {
     const record = await tx.doc(DelegationDoc, conversation.id);
     const active = returned(record.active, id);
     const marker = await tx.doc(DelegateMainBarrierDoc, conversation.id);
@@ -114,7 +132,7 @@ export async function admitDelegationReturn(conversation: Conversation, id: stri
         (marker.admittedId !== null && marker.admittedId !== returnId)) {
       throw new Error("Delegation return cannot be admitted in its source generation or over a conflicting admission.");
     }
-    await requireStagedDelegateContext(tx, conversation.id, id, proof);
+    await check(tx);
     if (marker.submissionId !== null) {
       await requireReturnSubmission(tx, conversation.id, active, marker.submissionId as SubmissionId);
       return marker.submissionId as SubmissionId;
@@ -134,7 +152,6 @@ export async function admitDelegationReturn(conversation: Conversation, id: stri
     marker.admittedId = returnId;
     marker.submissionId = submission;
     return submission;
-  }, context);
 }
 
 /**

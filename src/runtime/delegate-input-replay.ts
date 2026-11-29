@@ -130,6 +130,15 @@ async function validateReceipt(tx: Tx, mainId: ConversationId, id: string, child
 
 /** Require a complete, checked staging whenever a checkpoint is present. */
 export async function requireStagedDelegateInputs(tx: Tx, mainId: ConversationId, id: string): Promise<boolean> {
+  return requireStagedInputs(tx, mainId, id);
+}
+
+async function requireStagedInputs(tx: Tx, mainId: ConversationId, id: string, child?: VerifiedChildArchive): Promise<boolean> {
+  if (child !== undefined) {
+    const checked = await validateReceipt(tx, mainId, id, child);
+    if (checked.receipt.submissions.length !== checked.inputs.length) throw new Error("Delegate input staging is incomplete; the checkpoint was preserved.");
+    return true;
+  }
   if (!clearedChildArchiveMarker(await tx.doc(DelegateChildArchiveMarkerDoc, mainId))) {
     throw new Error("Child archive marker awaits reconciliation; the checkpoint was preserved.");
   }
@@ -159,9 +168,13 @@ export type StagedDelegateContext = { tail: EntryId | undefined; head: EntryId |
  * changes but cannot lock external writers or prove what the model received.
  */
 export async function captureStagedDelegateContext(main: Conversation, id: string, context: Context): Promise<StagedDelegateContext | undefined> {
+  return captureStagedContext(main, id, context);
+}
+
+async function captureStagedContext(main: Conversation, id: string, context: Context, child?: VerifiedChildArchive): Promise<StagedDelegateContext | undefined> {
   const before = await main.commit(async (tx) => {
-    if (!await requireStagedDelegateInputs(tx, main.id, id)) return undefined;
-    const checked = await validateReceipt(tx, main.id, id);
+    if (!await requireStagedInputs(tx, main.id, id, child)) return undefined;
+    const checked = await validateReceipt(tx, main.id, id, child);
     const entries: EntryId[] = [];
     for (const recorded of checked.receipt.submissions) {
       const submission = await tx.submission(recorded as SubmissionId);
@@ -171,7 +184,7 @@ export async function captureStagedDelegateContext(main: Conversation, id: strin
     return {
       tail: await tx.latestEntryId(main.id), head: (await tx.latestHeadMarker(main.id))?.id,
       fingerprint: JSON.stringify([checked.checkpoint, checked.receipt]), entries,
-      inputs: JSON.parse(JSON.stringify(checked.checkpoint.inputs)) as InputCheckpoint["inputs"],
+      inputs: JSON.parse(JSON.stringify(checked.inputs)) as InputCheckpoint["inputs"],
     };
   }, context);
   if (before === undefined) return undefined;
@@ -188,22 +201,53 @@ export async function captureStagedDelegateContext(main: Conversation, id: strin
     }
   }
   const proof = { tail: before.tail, head: before.head, fingerprint: before.fingerprint };
-  await main.commit((tx) => requireStagedDelegateContext(tx, main.id, id, proof), context);
+  await main.commit((tx) => requireStagedContext(tx, main.id, id, proof, child), context);
   return proof;
 }
 
 /** Recheck the captured Pi context's bounds and receipt on the commit line. */
 export async function requireStagedDelegateContext(tx: Tx, mainId: ConversationId, id: string, proof: StagedDelegateContext | undefined): Promise<void> {
+  return requireStagedContext(tx, mainId, id, proof);
+}
+
+async function requireStagedContext(tx: Tx, mainId: ConversationId, id: string, proof: StagedDelegateContext | undefined, child?: VerifiedChildArchive): Promise<void> {
   if (proof === undefined) {
-    if (await requireStagedDelegateInputs(tx, mainId, id)) throw new Error("Delegate input staging changed; it was preserved.");
+    if (await requireStagedInputs(tx, mainId, id, child)) throw new Error("Delegate input staging changed; it was preserved.");
     return;
   }
-  if (!await requireStagedDelegateInputs(tx, mainId, id)) throw new Error("Delegate input staging changed; it was preserved.");
-  const checked = await validateReceipt(tx, mainId, id);
+  if (!await requireStagedInputs(tx, mainId, id, child)) throw new Error("Delegate input staging changed; it was preserved.");
+  const checked = await validateReceipt(tx, mainId, id, child);
   if (JSON.stringify([checked.checkpoint, checked.receipt]) !== proof.fingerprint ||
       await tx.latestEntryId(mainId) !== proof.tail || (await tx.latestHeadMarker(mainId))?.id !== proof.head) {
     throw new Error("Staged delegate input context changed; it was preserved.");
   }
+}
+
+/**
+ * Check a complete mixed staging and its Pi-derived context under the Brain
+ * archive lock, then run a Pi operation which must call the supplied check on
+ * its commit line. The callback and check must not escape or call Brain; the
+ * host must seal Pi admissions/context writers and supply the actual store's
+ * generation. The check expires on return and does not prove what a model saw.
+ */
+export async function withStagedMainInputsAndChildArchive<T>(
+  brain: BrainStore, main: Conversation, generation: string, id: string, context: Context,
+  use: (check: (tx: Tx) => Promise<void>) => Promise<T>,
+): Promise<T> {
+  if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegate input staging requires main.");
+  const checkpoint = await main.commit(async (tx) => parseInputCheckpoint(JSON.stringify(await tx.doc(DelegateInputCheckpointDoc, main.id)), id), context);
+  return brain.withVerifiedDelegateChildArchive(generation, checkpoint, async (disposition) => {
+    const child = { checkpoint, disposition };
+    const proof = await captureStagedContext(main, id, context, child);
+    if (proof === undefined) throw new Error("Delegate input staging is missing; the checkpoint was preserved.");
+    let active = true;
+    try {
+      return await use(async (tx) => {
+        if (!active) throw new Error("Child archive context check has expired; all data was preserved.");
+        await requireStagedContext(tx, main.id, id, proof, child);
+      });
+    } finally { active = false; }
+  }, { requireNoPendingRestores: true });
 }
 
 /**

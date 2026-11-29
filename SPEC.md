@@ -1105,11 +1105,16 @@ change after the lock is released. An explicit dormant staging helper rechecks
 the disposition and pending restores under the Brain write lock for every Pi
 write, then stages only the main inputs in their original relative order. The
 full checkpoint, child marker and disposition remain; the child inputs never go
-to main. Staging is retryable, but it does not admit or acknowledge the return.
-Older dispositions lacking the handoff digest stay preserved and cannot install
-this marker. A pending marker, even without its checkpoint, blocks ordinary
-session opening, transfer placement, ordinary staging, return admission and
-collapse. Both named generations are
+to main. Staging is retryable. An explicit dormant admission helper can then
+recheck the archive and pending restores while holding the Brain write lock,
+verify every staged main input in Pi's derived context, and admit the matching
+return once. It retains the handoff and checkpoint, and retries compare Pi's
+request and entry; it does not acknowledge the answer. The host must seal Pi
+admissions and context writers through the answer and prevent request-hook
+changes. Older dispositions lacking the handoff digest stay preserved and cannot
+install this marker. A pending marker, even without its checkpoint, blocks
+ordinary session opening, transfer placement, ordinary staging, ordinary return
+admission and collapse. Both named generations are
 protected from collapse and startup file reconciliation while the disposition
 is pending, including legacy journals. The pending disposition has no automatic
 resolution yet and can be inspected with `--inspect-delegate-child-archive`.
