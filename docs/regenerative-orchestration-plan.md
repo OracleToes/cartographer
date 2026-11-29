@@ -376,7 +376,12 @@ refuse missing or changed evidence, and a second sweep cannot overwrite an
 existing source's evidence. Reservation and commit also refuse to reuse a
 protected generation as either collapse source or destination; recovery blocks
 before its cleanup callback if the discarded generation has pending evidence,
-including older journals without a transfer. A cooperative project lease kept
+including older journals without a transfer. Startup reconciliation also holds
+the Brain write transaction while checking and reconciling generation files;
+it refuses discovered evidence-named sources, even if only a projection remains,
+and checks that no new journal was reserved. This excludes cooperating Brain
+writers during the check, not filesystem writers or nonparticipating processes.
+A cooperative project lease kept
 inside `.brain` was considered but not adopted: preserving its inode across
 wipe conflicts with the current requirement to remove the entire directory.
 SQLite alone cannot protect against nonparticipating writers or path replacement,

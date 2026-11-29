@@ -88,6 +88,8 @@ export interface BrainStore {
   beginCollapse(source: string, destination: string, validate?: () => void): Promise<void>;
   /** Serialize filesystem recovery with other journal writers, clearing only after success. */
   recoverCollapseJournal(recover: (journal: CollapseJournal, transfer: DelegationTransfer | undefined) => Promise<void>): Promise<void>;
+  /** Inspect generation files against pending evidence while excluding Brain writers. */
+  reconcileGenerationFiles<T>(reconcile: (evidence: readonly DelegateSubmissionEvidence[]) => T): Promise<T>;
   /** Returned handoff retained across a committed collapse until placement. */
   readDelegationTransfer(): Promise<DelegationTransfer | undefined>;
   acknowledgeDelegationTransfer(expected: DelegationTransfer): Promise<void>;
@@ -534,6 +536,12 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       }
       await recover(journal, transfer);
       await tx.run("DELETE FROM collapse_journal WHERE id = 1");
+    }),
+    reconcileGenerationFiles: (reconcile) => database.transaction(async (tx) => {
+      // The prior recovery can be followed by another process reserving a
+      // journal. Do not reconcile files against an already stale Brain view.
+      if (await readJournalFrom(tx) !== undefined) throw new Error("A collapse is in progress or awaiting recovery; generation files were preserved.");
+      return reconcile(await readEvidenceFrom(tx));
     }),
     readDelegationTransfer: () => readTransferFrom(database),
     acknowledgeDelegationTransfer: (expected) => database.transaction(async (tx) => {

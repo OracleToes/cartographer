@@ -312,23 +312,32 @@ export async function recoverCollapse(root: string, brain: BrainStore, finishing
  */
 export async function reconcileGenerations(root: string, brain: BrainStore): Promise<{ live: GenerationFiles | null; removed: string[] }> {
   await recoverCollapse(root, brain);
-  const generations = discoverGenerations(root);
-  const stores = generations.filter((generation) => generation.hasStore);
-  // Legacy unjournaled crash remainders are ambiguous: a newer store may have
-  // been created before the sweep committed. Also, a store whose snapshot has
-  // gone missing may still hold the only copy of live messages. Never guess.
-  if (stores.some((generation) => !generation.hasMarkdown || !generation.hasSidecar)) {
-    throw new Error("A generation store is missing its snapshot; all generation files were preserved for recovery.");
-  }
-  if (stores.length > 1) {
-    throw new Error("Multiple unjournaled generation stores exist; all were preserved for recovery.");
-  }
-  const removed: string[] = [];
-  for (const incomplete of generations.filter((generation) => !generation.hasStore)) {
-    removeGenerationFiles(root, incomplete);
-    removed.push(incomplete.generation);
-  }
-  return { live: stores[0] ?? null, removed };
+  // Hold the Brain write transaction through the evidence check and file
+  // reconciliation, so another cooperating Brain writer cannot add evidence
+  // or reserve a collapse between them. This does not fence filesystem writers.
+  return brain.reconcileGenerationFiles((evidence) => {
+    const generations = discoverGenerations(root);
+    const protectedSources = new Set(evidence.map((item) => item.source));
+    if (generations.some((generation) => protectedSources.has(generation.generation))) {
+      throw new Error("A generation has pending delegate submission evidence; all generation files were preserved for recovery.");
+    }
+    const stores = generations.filter((generation) => generation.hasStore);
+    // Legacy unjournaled crash remainders are ambiguous: a newer store may have
+    // been created before the sweep committed. Also, a store whose snapshot has
+    // gone missing may still hold the only copy of live messages. Never guess.
+    if (stores.some((generation) => !generation.hasMarkdown || !generation.hasSidecar)) {
+      throw new Error("A generation store is missing its snapshot; all generation files were preserved for recovery.");
+    }
+    if (stores.length > 1) {
+      throw new Error("Multiple unjournaled generation stores exist; all were preserved for recovery.");
+    }
+    const removed: string[] = [];
+    for (const incomplete of generations.filter((generation) => !generation.hasStore)) {
+      removeGenerationFiles(root, incomplete);
+      removed.push(incomplete.generation);
+    }
+    return { live: stores[0] ?? null, removed };
+  });
 }
 
 /**

@@ -93,6 +93,49 @@ test("multiple unjournaled stores are preserved rather than guessed away", async
   }
 });
 
+test("reconciliation preserves generations named by pending delegate evidence", async () => {
+  const root = tempRoot();
+  const protectedId = "gen-protected";
+  const evidence = {
+    source: protectedId, handoffId: "delegate:1", sourceSweepDigest: "a".repeat(64),
+    submissions: [{ id: 1, conversationId: 1, type: "write", status: "unanswered", reason: "aborted" }],
+  };
+  let brain;
+  try {
+    // Model both an orphaned projection and a different incomplete generation.
+    const protectedPaths = generationPaths(root, protectedId);
+    writeSnapshot(root, protectedId, projectContext(emptyBrain()), at(1));
+    const orphan = generationPaths(root, "gen-orphan");
+    writeSnapshot(root, "gen-orphan", projectContext(emptyBrain()), at(1));
+    const brainPath = join(root, ".brain", "brain.sqlite");
+    brain = await openBrain(brainPath);
+    const database = await openNodeSqliteDatabase(brainPath);
+    try { await database.run("INSERT INTO delegate_submission_evidence (source, document) VALUES (?, ?)", protectedId, JSON.stringify(evidence)); }
+    finally { await database.close(); }
+    await assert.rejects(reconcileGenerations(root, brain), /pending delegate submission evidence/);
+    for (const path of [protectedPaths.markdown, protectedPaths.sidecar, orphan.markdown, orphan.sidecar]) assert.equal(existsSync(path), true);
+
+    // A complete protected generation must not be reopened as the live one.
+    fakeGeneration(root, protectedId, 1_700_000_100);
+    await assert.rejects(reconcileGenerations(root, brain), /pending delegate submission evidence/);
+    assert.equal(existsSync(protectedPaths.store), true);
+    for (const path of [protectedPaths.store, protectedPaths.markdown, protectedPaths.sidecar]) rmSync(path);
+
+    // Evidence for absent files does not prevent unrelated reconciliation.
+    fakeGeneration(root, "gen-unrelated", 1_700_000_200);
+    const result = await reconcileGenerations(root, brain);
+    assert.equal(result.live.generation, "gen-unrelated");
+    assert.deepEqual(result.removed, ["gen-orphan"]);
+    assert.deepEqual(await brain.readDelegateSubmissionEvidence(), [evidence]);
+    await brain.beginCollapse("gen-unrelated", "gen-new");
+    await assert.rejects(brain.reconcileGenerationFiles(() => { throw new Error("must not reconcile"); }), /collapse is in progress/);
+    await brain.recoverCollapseJournal(async () => {});
+  } finally {
+    await brain?.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("collapse creates the new generation, sweeps the old store into the archive, and deletes it whole", async () => {
   const root = tempRoot();
   try {

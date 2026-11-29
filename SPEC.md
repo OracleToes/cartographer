@@ -858,7 +858,11 @@ acknowledgement, later collapses and reopening. Collapse reservation and commit
 refuse to reuse a generation named by pending evidence as either source or
 destination. Recovery also refuses to invoke cleanup when its discarded
 source or destination has pending evidence, including for an older journal
-without a matching transfer. There is not yet a person-facing resolution or
+without a matching transfer. Startup generation reconciliation holds the Brain
+write transaction, checks for a newly reserved journal and refuses to select or
+remove any discovered generation named by pending evidence, including an
+orphaned projection. This does not lock filesystem writers or other processes
+that do not use the Brain transaction. There is not yet a person-facing resolution or
 deletion flow for this evidence. Because the source may contain additional
 recoverable payload, recovery still must not remove it while the inventory is
 nonempty. Experimental committed transfers without matching evidence
