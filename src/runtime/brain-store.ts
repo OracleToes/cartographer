@@ -280,6 +280,38 @@ function editedPinText(original: PinnedEphemeral, text: string): string {
   return `${original.text.slice(0, separator)} ${JSON.stringify(args)}`;
 }
 
+/** Read validated pending evidence using the same decoder as the live Brain. */
+async function readEvidenceFrom(source: SqliteExecutor, generation?: string): Promise<DelegateSubmissionEvidence[]> {
+  const rows = generation === undefined
+    ? await source.all<{ source: string; document: string }>("SELECT source, document FROM delegate_submission_evidence ORDER BY rowid")
+    : await source.all<{ source: string; document: string }>("SELECT source, document FROM delegate_submission_evidence WHERE source = ?", generation);
+  return rows.map((row) => {
+    const value: unknown = JSON.parse(row.document);
+    if (value === null || typeof value !== "object" || Array.isArray(value) ||
+        Object.keys(value).length !== 4 || !Object.hasOwn(value, "submissions")) {
+      throw new Error("Invalid delegate submission evidence; recovery data was preserved.");
+    }
+    const item = value as DelegateSubmissionEvidence;
+    if (item.source !== row.source || !/^gen-[\w-]+$/.test(item.source) || typeof item.handoffId !== "string" || item.handoffId.length === 0 ||
+        typeof item.sourceSweepDigest !== "string" || !/^[0-9a-f]{64}$/.test(item.sourceSweepDigest)) {
+      throw new Error("Invalid delegate submission evidence; recovery data was preserved.");
+    }
+    validateUnansweredSubmissions(item.submissions);
+    if (item.submissions.length === 0) throw new Error("Invalid empty delegate submission evidence; recovery data was preserved.");
+    return item;
+  });
+}
+
+/** Inspect an existing Brain without migrations, recovery, or opening a session. */
+export async function inspectDelegateSubmissionEvidence(databasePath: string): Promise<DelegateSubmissionEvidence[]> {
+  const database = await openNodeSqliteDatabase(databasePath, { mode: "read-only" });
+  try {
+    return await database.transaction(async (tx) => readEvidenceFrom(tx));
+  } finally {
+    await database.close();
+  }
+}
+
 export async function openBrain(databasePath: string): Promise<BrainStore> {
   // pi defaults to WAL + synchronous=NORMAL + a 5,000 ms busy timeout and
   // checkpoints the WAL at close; the Brain keeps that and adds secure_delete.
@@ -401,27 +433,6 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       throw new Error("Invalid delegate submission evidence; recovery data was preserved.");
     }
     return { source: transfer.source, handoffId: active.input.id, sourceSweepDigest: transfer.sourceSweepDigest, submissions: transfer.sourceSubmissions };
-  };
-
-  const readEvidenceFrom = async (source: SqliteExecutor, generation?: string): Promise<DelegateSubmissionEvidence[]> => {
-    const rows = generation === undefined
-      ? await source.all<{ source: string; document: string }>("SELECT source, document FROM delegate_submission_evidence ORDER BY rowid")
-      : await source.all<{ source: string; document: string }>("SELECT source, document FROM delegate_submission_evidence WHERE source = ?", generation);
-    return rows.map((row) => {
-      const value: unknown = JSON.parse(row.document);
-      if (value === null || typeof value !== "object" || Array.isArray(value) ||
-          Object.keys(value).length !== 4 || !Object.hasOwn(value, "submissions")) {
-        throw new Error("Invalid delegate submission evidence; recovery data was preserved.");
-      }
-      const item = value as DelegateSubmissionEvidence;
-      if (item.source !== row.source || !/^gen-[\w-]+$/.test(item.source) || typeof item.handoffId !== "string" || item.handoffId.length === 0 ||
-          typeof item.sourceSweepDigest !== "string" || !/^[0-9a-f]{64}$/.test(item.sourceSweepDigest)) {
-        throw new Error("Invalid delegate submission evidence; recovery data was preserved.");
-      }
-      validateUnansweredSubmissions(item.submissions);
-      if (item.submissions.length === 0) throw new Error("Invalid empty delegate submission evidence; recovery data was preserved.");
-      return item;
-    });
   };
 
   const requireEvidence = async (source: SqliteExecutor, transfer: DelegationTransfer): Promise<void> => {

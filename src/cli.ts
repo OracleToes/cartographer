@@ -9,7 +9,7 @@
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 
-import { brainDatabasePath, resolveProjectRoot, wipeProjectBrain, WIPE_REQUESTED } from "./runtime/paths.js";
+import { brainDatabasePath, existingBrainDatabasePath, resolveProjectRoot, wipeProjectBrain, WIPE_REQUESTED } from "./runtime/paths.js";
 import { ConfigError, loadGlobalConfig, parseModelRef, updateConfigModel, type ModelRef } from "./runtime/config.js";
 import { personName } from "./domain/person.js";
 import { COLLAPSE_WARNING_PERCENT } from "./domain/state-block.js";
@@ -19,6 +19,8 @@ const STATUS = "carto opens the workspace TUI on a terminal; --headless runs the
 function usage(): string {
   return [
     "Usage: carto [--help] [--model <provider/modelId>] [--endpoint <url>] [--context-window <n>] [--collapse-warning <n>] [--user <name>] [--root <dir>] [--headless]",
+    "       carto --inspect-delegate-evidence [--root <dir>]",
+
     "",
     "Configuration lives in ~/.carto/config.json (override the directory with CARTO_HOME).",
     "The endpoint in that file is where your llama.cpp server serves, through llama-swap;",
@@ -41,6 +43,8 @@ function usage(): string {
     "  config: treePageSize         Tree entries per state-block page (1–2000; default 100).",
     "  config: visionModels         Array of exact llama-swap model IDs that support images.",
     "  --root <dir>                Project root holding .brain/. Default: the current directory.",
+    "  --inspect-delegate-evidence Print pending recovery evidence as JSON without starting a session.",
+    "                              Output may contain private details; inspection does not resolve it.",
     "  --headless                  Run the line driver instead of the workspace.",
     "  -h, --help                  Show this help.",
     "",
@@ -74,6 +78,7 @@ const parsed = parseArgs({
     "collapse-warning": { type: "string" },
     user: { type: "string" },
     root: { type: "string" },
+    "inspect-delegate-evidence": { type: "boolean" },
     headless: { type: "boolean" },
   },
   allowPositionals: false,
@@ -87,6 +92,19 @@ if (values.help) {
 }
 
 try {
+  if (values["inspect-delegate-evidence"] === true) {
+    if (Object.keys(values).some((key) => key !== "inspect-delegate-evidence" && key !== "root")) {
+      throw new ConfigError("--inspect-delegate-evidence accepts only --root.");
+    }
+    const { inspectDelegateSubmissionEvidence } = await import("./runtime/brain-store.js");
+    const path = existingBrainDatabasePath(resolveProjectRoot(values.root));
+    const evidence = await inspectDelegateSubmissionEvidence(path);
+    process.stderr.write("carto: evidence can contain private details; this inspection does not resolve it or permit source deletion. The listed rows may be incomplete and original payloads may be missing.\n");
+    // JSON escaping keeps control characters in stored details from becoming
+    // terminal commands, including the C1 control range not escaped by JSON.
+    const json = JSON.stringify(evidence, null, 2).replace(/[\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+    process.stdout.write(`${json}\n`);
+  } else {
   let contextWindow: number | undefined;
   if (values["context-window"] !== undefined) {
     const parsedNumber = Number(values["context-window"]);
@@ -172,6 +190,7 @@ try {
   }
   await brain.close();
   process.exitCode = code;
+  }
 } catch (error) {
   if (error instanceof ConfigError) {
     process.stderr.write(`carto: ${error.message}\n`);

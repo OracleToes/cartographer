@@ -862,8 +862,13 @@ without a matching transfer. Startup generation reconciliation holds the Brain
 write transaction, checks for a newly reserved journal and refuses to select or
 remove any discovered generation named by pending evidence, including an
 orphaned projection. This does not lock filesystem writers or other processes
-that do not use the Brain transaction. There is not yet a person-facing resolution or
-deletion flow for this evidence. Because the source may contain additional
+that do not use the Brain transaction. The person can run
+`carto --inspect-delegate-evidence --root <project>` to print validated evidence
+as JSON using a read-only Brain connection, without starting a session, running
+recovery or requiring model configuration. The output can contain private
+information and does not reconstruct missing payloads. Inspection does not
+resolve the evidence or authorize cleanup; there is not yet a person-facing
+resolution or deletion flow. Because the source may contain additional
 recoverable payload, recovery still must not remove it while the inventory is
 nonempty. Experimental committed transfers without matching evidence
 fail closed. The guard remains unconditional and the host does not yet use this binding. It also requires a source-local receipt matching both projection

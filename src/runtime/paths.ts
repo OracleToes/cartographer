@@ -48,6 +48,26 @@ export function brainDatabasePath(root: string): string {
   return join(ensureBrainDirectory(root), "brain.sqlite");
 }
 
+/** Locate an existing Brain for inspection without creating project files. */
+export function existingBrainDatabasePath(root: string): string {
+  const directory = resolve(root, ".brain");
+  const path = join(directory, "brain.sqlite");
+  const dir = lstatSync(directory);
+  const file = lstatSync(path);
+  if (!dir.isDirectory() || dir.isSymbolicLink() || !file.isFile() || file.isSymbolicLink()) {
+    throw new Error("Cannot inspect project evidence: .brain and brain.sqlite must be a real directory and file.");
+  }
+  for (const suffix of ["-wal", "-shm"]) {
+    try {
+      const sidecar = lstatSync(`${path}${suffix}`);
+      if (!sidecar.isFile() || sidecar.isSymbolicLink()) throw new Error("Cannot inspect project evidence: Brain sidecars must be regular files.");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  return path;
+}
+
 export function cartoHome(environment: NodeJS.ProcessEnv = process.env): string {
   const override = environment.CARTO_HOME;
   return override !== undefined && override.trim() !== "" ? override : join(homedir(), ".carto");

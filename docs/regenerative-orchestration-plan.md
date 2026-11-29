@@ -381,7 +381,11 @@ the Brain write transaction while checking and reconciling generation files;
 it refuses discovered evidence-named sources, even if only a projection remains,
 and checks that no new journal was reserved. This excludes cooperating Brain
 writers during the check, not filesystem writers or nonparticipating processes.
-A cooperative project lease kept
+A separate `--inspect-delegate-evidence` CLI path uses the same Brain evidence
+decoder through Chord's read-only SQLite connection without opening a session,
+requiring model configuration or running recovery. It reports exact records as
+JSON, warns about private details and potentially missing payloads, and does not
+resolve evidence or authorize cleanup. A cooperative project lease kept
 inside `.brain` was considered but not adopted: preserving its inode across
 wipe conflicts with the current requirement to remove the entire directory.
 SQLite alone cannot protect against nonparticipating writers or path replacement,

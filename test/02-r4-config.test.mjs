@@ -14,6 +14,7 @@ import { Readable, Writable } from "node:stream";
 import test, { describe } from "node:test";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
@@ -21,7 +22,7 @@ import { openBrain } from "../dist/runtime/brain-store.js";
 import { loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
 import { advertisedCapacityOf, catalogModel, configuredModels, modelsForConfig, UNKNOWN_MAX_TOKENS } from "../dist/runtime/llama-swap-model.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
-import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
+import { brainDatabasePath, existingBrainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
 import { openLiveSession, closeLiveSession, submitInput } from "../dist/runtime/live-session.js";
 import { createServer } from "node:http";
 
@@ -664,6 +665,36 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     assert.match(help, /userName/);
   });
 
+  test("pending delegate evidence can be inspected without opening or recovering a session", async () => {
+    const home = tempDir(), root = projectRoot();
+    const brainPath = brainDatabasePath(root);
+    const brain = await openBrain(brainPath);
+    const evidence = {
+      source: "gen-source", handoffId: "delegate:1", sourceSweepDigest: "a".repeat(64),
+      submissions: [{ id: 7, conversationId: 1, type: "write", status: "unanswered", reason: "aborted", detail: "private\u001b[31m\u009b2J" }],
+    };
+    try {
+      await brain.beginCollapse("gen-source", "gen-destination");
+      const db = await openNodeSqliteDatabase(brainPath);
+      try { await db.run("INSERT INTO delegate_submission_evidence (source, document) VALUES (?, ?)", evidence.source, JSON.stringify(evidence)); }
+      finally { await db.close(); }
+      const args = ["--inspect-delegate-evidence", "--root", root];
+      const output = await runCli(args, { home });
+      assert.deepEqual(JSON.parse(output), [evidence]);
+      assert.equal(output.includes("\u001b"), false);
+      assert.equal(output.includes("\u009b"), false);
+      assert.deepEqual(await brain.readDelegateSubmissionEvidence(), [evidence]);
+      assert.equal((await brain.readCollapseJournal()).source, "gen-source");
+      assert.equal(existsSync(join(home, "config.json")), false);
+      await assert.rejects(runCli([...args, "--model", "llama-swap/x"], { home }), (error) => /accepts only --root/.test(error.stderr));
+      const db2 = await openNodeSqliteDatabase(brainPath);
+      try { await db2.run("UPDATE delegate_submission_evidence SET document = ?", "{}"); }
+      finally { await db2.close(); }
+      await assert.rejects(runCli(args, { home }), (error) => /Invalid delegate submission evidence/.test(error.stderr));
+      assert.equal((await brain.readCollapseJournal()).source, "gen-source");
+    } finally { await brain.close(); rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+  });
+
   test("no config and no --model: exit 1 and the one-liner that creates it", async () => {
     const home = tempDir();
     try {
@@ -738,6 +769,8 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     try {
       writeFileSync(join(elsewhere, "keep"), "safe");
       symlinkSync(elsewhere, join(root, ".brain"));
+      writeFileSync(join(elsewhere, "brain.sqlite"), "not a database");
+      assert.throws(() => existingBrainDatabasePath(root), /real directory and file/);
       await assert.rejects(wipeProjectBrain(root), /real directory/);
       assert.equal(readFileSync(join(elsewhere, "keep"), "utf8"), "safe");
     } finally { rmSync(root, { recursive: true, force: true }); rmSync(elsewhere, { recursive: true, force: true }); }
