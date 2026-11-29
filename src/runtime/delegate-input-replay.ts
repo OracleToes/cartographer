@@ -21,8 +21,8 @@ export const DelegateChildArchiveMarkerDoc = defineDoc<{ receipt: DelegateChildA
 
 /**
  * Record, but do not consume, a child checkpoint's Brain disposition. This is
- * not authorization to stage, acknowledge, or delete inputs: archive contents
- * can change after the lock is released and must be rechecked at resolution.
+ * not authorization by itself to stage, acknowledge, or delete inputs: archive
+ * contents can change after the lock is released and must be rechecked.
  * The caller must supply the actual named destination, keep Pi scheduling and
  * admissions sealed, and avoid any Pi work that calls Brain while its lock is
  * held. A Pi commit may survive a subsequent Brain failure; retries compare it.
@@ -82,20 +82,36 @@ export function clearedInputReplay(value: unknown): boolean {
 const digestOf = (checkpoint: InputCheckpoint) => createHash("sha256").update(JSON.stringify(checkpoint)).digest("hex");
 const requestId = (digest: string, submissionId: number) => `carto.delegate-replay:${digest}:${submissionId}`;
 
+type VerifiedChildArchive = { checkpoint: InputCheckpoint; disposition: DelegateChildArchiveReceipt };
+
 /** Check the receipt against actual committed Pi writes and their user entries. */
-async function validateReceipt(tx: Tx, mainId: ConversationId, id: string): Promise<{ checkpoint: InputCheckpoint; receipt: ReplayReceipt; digest: string }> {
+async function validateReceipt(tx: Tx, mainId: ConversationId, id: string, child?: VerifiedChildArchive): Promise<{ checkpoint: InputCheckpoint; inputs: InputCheckpoint["inputs"]; receipt: ReplayReceipt; digest: string }> {
   const checkpoint = await tx.doc(DelegateInputCheckpointDoc, mainId);
   parseInputCheckpoint(JSON.stringify(checkpoint), id);
-  if (checkpoint.inputs.some((input) => input.conversationId !== mainId)) {
+  if (child === undefined && checkpoint.inputs.some((input) => input.conversationId !== mainId)) {
     throw new Error("Delegate child inputs cannot be staged as main inputs; the checkpoint was preserved.");
   }
+  if (child !== undefined) {
+    const marker = await tx.doc(DelegateChildArchiveMarkerDoc, mainId);
+    const handoff = await tx.doc(DelegationDoc, mainId);
+    const active = parseReturnedDelegation(JSON.stringify(handoff)).active;
+    if (mainId !== ROOT_CONVERSATION_ID || !isDeepStrictEqual(checkpoint, child.checkpoint) ||
+        Object.keys(marker).length !== 1 || !isDeepStrictEqual(marker.receipt, child.disposition) ||
+        child.disposition.handoffId !== id || child.disposition.checkpointDigest !== digestOf(checkpoint) ||
+        child.disposition.handoffDigest !== returnedDelegationDigest(JSON.stringify(handoff)) ||
+        active?.phase !== "returned" || active.input.id !== id ||
+        checkpoint.inputs.some((input) => input.conversationId !== mainId && input.conversationId !== active.conversationId)) {
+      throw new Error("Child archive marker conflicts with the checkpoint or handoff; all data was preserved.");
+    }
+  }
+  const inputs = child === undefined ? checkpoint.inputs : checkpoint.inputs.filter((input) => input.conversationId === mainId);
   const receipt = await tx.doc(DelegateInputReplayDoc, mainId);
   const digest = digestOf(checkpoint);
-  if (Object.keys(receipt).length !== 3 || receipt.handoffId !== id || receipt.digest !== digest || !Array.isArray(receipt.submissions) || receipt.submissions.length > checkpoint.inputs.length) {
+  if (Object.keys(receipt).length !== 3 || receipt.handoffId !== id || receipt.digest !== digest || !Array.isArray(receipt.submissions) || receipt.submissions.length > inputs.length) {
     throw new Error("Delegate input staging receipt conflicts with the checkpoint; both were preserved.");
   }
   for (let index = 0; index < receipt.submissions.length; index++) {
-    const input = checkpoint.inputs[index]!;
+    const input = inputs[index]!;
     const recorded = receipt.submissions[index]!;
     if (!Number.isSafeInteger(recorded) || recorded <= 0) throw new Error("Invalid delegate input staging receipt; it was preserved.");
     const submission = await tx.submission(recorded as SubmissionId);
@@ -109,7 +125,7 @@ async function validateReceipt(tx: Tx, mainId: ConversationId, id: string): Prom
       throw new Error("A staged delegate input entry conflicts with its checkpoint; it was preserved.");
     }
   }
-  return { checkpoint, receipt, digest };
+  return { checkpoint, inputs, receipt, digest };
 }
 
 /** Require a complete, checked staging whenever a checkpoint is present. */
@@ -196,10 +212,31 @@ export async function requireStagedDelegateContext(tx: Tx, mainId: ConversationI
  * submit(tx) enables Pi scheduling even though these writes start no run.
  */
 export async function stageNextDelegateInput(main: Conversation, id: string, context: Context): Promise<boolean> {
-  return main.commit(async (tx) => {
+  if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegate input staging requires main.");
+  return main.commit((tx) => stageNextInput(tx, main, id), context);
+}
+
+/**
+ * Stage only main inputs from a mixed checkpoint, one durable write per call.
+ * The complete checkpoint and child marker stay intact and the Brain verifies
+ * the archive under its writer lock on every call. This is not return admission
+ * or acknowledgement. The host must seal Pi scheduling, admissions and
+ * context writers, and must not invoke Brain from work blocked on this Pi line.
+ * The named generation must be the actual store backing `main`.
+ */
+export async function stageNextMainInputWithChildArchive(
+  brain: BrainStore, main: Conversation, generation: string, id: string, context: Context,
+): Promise<boolean> {
+  if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegate input staging requires main.");
+  const checkpoint = await main.commit(async (tx) => parseInputCheckpoint(JSON.stringify(await tx.doc(DelegateInputCheckpointDoc, main.id)), id), context);
+  return brain.withVerifiedDelegateChildArchive(generation, checkpoint, (disposition) =>
+    main.commit((tx) => stageNextInput(tx, main, id, { checkpoint, disposition }), context), { requireNoPendingRestores: true });
+}
+
+async function stageNextInput(tx: Tx, main: Conversation, id: string, child?: VerifiedChildArchive): Promise<boolean> {
     const handoff = (await tx.doc(DelegationDoc, main.id)).active;
     const barrier = await tx.doc(DelegateMainBarrierDoc, main.id);
-    if (handoff?.phase !== "returned" || handoff.input.id !== id || barrier.sourceId !== null || barrier.admittedId !== null || barrier.submissionId !== null) {
+    if (handoff?.phase !== "returned" || handoff.input.id !== id || Object.keys(barrier).length !== 3 || barrier.sourceId !== null || barrier.admittedId !== null || barrier.submissionId !== null) {
       throw new Error("Delegate input staging requires the matching unadmitted destination return.");
     }
     const live = await tx.doc(LiveDoc, main.id);
@@ -207,10 +244,10 @@ export async function stageNextDelegateInput(main: Conversation, id: string, con
     if (live.run !== undefined || inbox.items.length !== 0) throw new Error("Main must be idle with an empty inbox before staging delegate inputs.");
     const checkpoint = await tx.doc(DelegateInputCheckpointDoc, main.id);
     parseInputCheckpoint(JSON.stringify(checkpoint), id);
-    if (checkpoint.inputs.some((input) => input.conversationId !== main.id)) {
+    if (child === undefined && checkpoint.inputs.some((input) => input.conversationId !== main.id)) {
       throw new Error("Delegate child inputs cannot be staged as main inputs; the checkpoint was preserved.");
     }
-    if (!clearedChildArchiveMarker(await tx.doc(DelegateChildArchiveMarkerDoc, main.id))) {
+    if (child === undefined && !clearedChildArchiveMarker(await tx.doc(DelegateChildArchiveMarkerDoc, main.id))) {
       throw new Error("Child archive marker awaits reconciliation; the checkpoint was preserved.");
     }
     const receipt = await tx.doc(DelegateInputReplayDoc, main.id);
@@ -219,8 +256,8 @@ export async function stageNextDelegateInput(main: Conversation, id: string, con
       receipt.handoffId = id;
       receipt.digest = digest;
     }
-    const checked = await validateReceipt(tx, main.id, id);
-    const input = checked.checkpoint.inputs[checked.receipt.submissions.length];
+    const checked = await validateReceipt(tx, main.id, id, child);
+    const input = checked.inputs[checked.receipt.submissions.length];
     if (input === undefined) return false;
     const key = requestId(digest, input.submissionId);
     if (await tx.submissionByRequest(main.id, key) !== undefined) throw new Error("Delegate input request identity is already in use; it was preserved.");
@@ -234,5 +271,4 @@ export async function stageNextDelegateInput(main: Conversation, id: string, con
     });
     receipt.submissions.push(submission);
     return true;
-  }, context);
 }

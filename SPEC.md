@@ -1100,18 +1100,24 @@ current archive; it does not itself prove Pi placement or seal writers. A
 dormant helper can record the disposition in a destination Pi document while
 holding the Brain write lock and checking the matching handoff, complete
 checkpoint, barrier and idle state. It retains the checkpoint, is retryable,
-and is not permission to stage or acknowledge inputs: the archive can change
-after the lock is released. Older dispositions lacking the handoff digest stay
-preserved and cannot install this marker. A pending marker, even without its
-checkpoint, blocks ordinary session opening, transfer placement, staging,
-return admission and collapse. Both named generations are
+and is not by itself permission to stage or acknowledge inputs: the archive can
+change after the lock is released. An explicit dormant staging helper rechecks
+the disposition and pending restores under the Brain write lock for every Pi
+write, then stages only the main inputs in their original relative order. The
+full checkpoint, child marker and disposition remain; the child inputs never go
+to main. Staging is retryable, but it does not admit or acknowledge the return.
+Older dispositions lacking the handoff digest stay preserved and cannot install
+this marker. A pending marker, even without its checkpoint, blocks ordinary
+session opening, transfer placement, ordinary staging, return admission and
+collapse. Both named generations are
 protected from collapse and startup file reconciliation while the disposition
 is pending, including legacy journals. The pending disposition has no automatic
 resolution yet and can be inspected with `--inspect-delegate-child-archive`.
 Their explicit restore can place them into an isolated passive child destination,
 never main. Until checkpoint acknowledgement is implemented safely, a checkpoint
-containing child inputs blocks staging and acknowledgement; it is not silently
-treated as main input. The multi-conversation source-deletion guard remains. Main staging preserves content, including images,
+containing child inputs blocks ordinary staging and acknowledgement; the explicit
+mixed-input helper stages only proven main inputs. The multi-conversation
+source-deletion guard remains. Main staging preserves content, including images,
 and entry kinds and data; the saved queue modes remain checkpoint provenance,
 not new Pi steering submissions. It uses transactional Pi write admissions and
 request identities, so retries do not duplicate entries. Return admission refuses

@@ -183,9 +183,14 @@ a destination marker. It can be inspected via `--inspect-delegate-child-archive`
 and checked against a checkpoint and the current archive. A dormant helper
 checks the Brain disposition under its SQLite write lock and commits a matching
 Pi marker against the unadmitted, idle handoff and unchanged full checkpoint.
-It is idempotent across a crash after Pi commit. It does not clear the checkpoint,
-stage any input or make the archive immutable; a pending marker also blocks
-ordinary opening, transfer placement, admission and collapse. The host must seal
+It is idempotent across a crash after Pi commit. It does not clear the checkpoint
+or make the archive immutable. A separate dormant helper rechecks the archive,
+marker, handoff and pending restores under the Brain write lock and stages only
+main inputs from the mixed checkpoint, in relative order, with restart-safe Pi
+receipts. It retains the complete checkpoint, marker and Brain disposition;
+child inputs are never staged into main. Ordinary staging, return admission and
+acknowledgement still block while a marker is pending, as do ordinary opening,
+transfer placement and collapse. The host must seal
 Pi admissions and avoid work that calls Brain while the lock is held. The
 receipt protects both generations from collapse and startup file reconciliation,
 including older journals; there is no resolution/deletion path yet. It

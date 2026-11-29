@@ -102,7 +102,7 @@ export interface BrainStore {
   /** Check a destination checkpoint against its disposition and current archive. */
   verifyDelegateChildArchive(destination: string, checkpoint: InputCheckpoint): Promise<DelegateChildArchiveReceipt>;
   /** Hold the Brain write lock while placing a marker in the separate Pi store. Do not call Brain from the callback. */
-  withVerifiedDelegateChildArchive<T>(destination: string, checkpoint: InputCheckpoint, place: (receipt: DelegateChildArchiveReceipt) => Promise<T>): Promise<T>;
+  withVerifiedDelegateChildArchive<T>(destination: string, checkpoint: InputCheckpoint, place: (receipt: DelegateChildArchiveReceipt) => Promise<T>, options?: { requireNoPendingRestores: boolean }): Promise<T>;
   /**
    * Every Chat record that still exists anywhere, in the Brain or the archive.
    * This is a storage query, not the agent's context: archived Chat must not be
@@ -687,12 +687,15 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     readDelegateSubmissionEvidence: () => readEvidenceFrom(database),
     readDelegateChildArchiveReceipts: () => readChildReceiptsFrom(database),
     verifyDelegateChildArchive: (destination, checkpoint) => database.transaction((tx) => verifiedChildArchive(tx, destination, checkpoint)),
-    withVerifiedDelegateChildArchive: (destination, checkpoint, place) => database.transaction(async (tx) => {
+    withVerifiedDelegateChildArchive: (destination, checkpoint, place, options) => database.transaction(async (tx) => {
       if (await readJournalFrom(tx) !== undefined || await readTransferFrom(tx) !== undefined) {
         throw new Error("Collapse or delegation transfer is still pending; the child archive disposition was preserved.");
       }
       const receipt = await verifiedChildArchive(tx, destination, checkpoint);
       if (receipt.handoffDigest === undefined) throw new Error("Child archive disposition lacks a handoff binding; recovery data was preserved.");
+      if (options?.requireNoPendingRestores && (await readArchiveFrom(tx)).items.some((item) => item.restorePending === true)) {
+        throw new Error("Pending archive restores must be placed before delegate input staging; recovery data was preserved.");
+      }
       // Chord takes BEGIN IMMEDIATE for this transaction. Pi is a separate
       // database: its commit can survive a later Brain transaction failure, so
       // the callback must be idempotent and no Brain method may be called in it.
