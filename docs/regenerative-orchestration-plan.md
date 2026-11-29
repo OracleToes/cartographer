@@ -165,8 +165,14 @@ one after placement. A dormant staging helper places preserved main inputs as
 ordered user-context entries before return admission using Pi transactional
 writes; it preserves content and entry metadata but does not reproduce Pi's
 original steer/follow-up submissions. It refuses a checkpoint containing child
-inputs, rather than silently presenting them as main inputs. A safe policy and
-recovery path for those inputs remains to be integrated. Admission and acknowledgement also check
+inputs, rather than silently presenting them as main inputs. The person chose
+to keep unanswered child messages with the task's archived work, not deliver
+them to main. The planner now prepares separate child-input archive candidates
+with submission and conversation provenance, full content and the inspection's
+verification status; queued inputs do not invent entry IDs. A restored candidate
+can use the existing passive child destination, never main. These candidates are
+not yet included in the bound sweep, and safe checkpoint/archive transfer and
+acknowledgement remain to be integrated. Admission and acknowledgement also check
 Pi's derived active context for the staged contributions and recheck its bounds
 and receipt on the transaction line; omitted or edited inputs block. The host
 must still seal context writers from staging through answer and acknowledgement,
@@ -546,6 +552,11 @@ proposal text; unresolved details are not implicitly decided by them.
   changes can proceed before verification. Results must distinguish checks
   actually performed from work not verified. The exact selection and checks
   remain to be designed.
+- **Unanswered delegate messages at return.** The person chose to keep a
+  message addressed to the delegate that has not been answered when that
+  delegate returns or is ended with the delegate's archived work, without
+  delivering it to main. Preserve the original content and its task provenance;
+  this choice does not authorize guessing content or deleting an unsealed source.
 - **Delegation controls.** Capture is an ordinary delegated task, not a special
   background process. The person may interrupt any delegation at any time or
   call for early return. The normal agent's controls apply to an active delegate:

@@ -54,7 +54,7 @@ export interface ArchiveMark {
 }
 
 /** Identity of a Pi contribution captured for a future delegate return sweep. */
-export interface EphemeralSource {
+export interface EphemeralEntrySource {
   version: 1;
   generation: string;
   conversationId: number;
@@ -64,6 +64,22 @@ export interface EphemeralSource {
   /** The assistant's original stop reason before its parts were made independently restorable. */
   originalStopReason?: string;
 }
+
+/** A checkpointed child input, which may never have had a Pi entry. */
+export interface EphemeralInputSource {
+  version: 2;
+  generation: string;
+  conversationId: number;
+  submissionId: number;
+  entryId: number | null;
+  entryKind: string;
+  entryData?: unknown;
+  placement: "placed" | "queued";
+  whenBusy: "steer" | "followUp";
+  status: "queued" | "placed" | "done" | "unanswered";
+  contentVerified: boolean;
+}
+export type EphemeralSource = EphemeralEntrySource | EphemeralInputSource;
 
 /** One thing in the archive. */
 export interface ArchivedItem {

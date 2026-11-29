@@ -1078,9 +1078,17 @@ remaining copies. The source must have no concurrent writers. An ordinary
 collapse still refuses an outstanding checkpoint, and ordinary session opening
 refuses one. A dormant staging helper can place main-conversation checkpointed inputs in
 submission order as separate user-context entries in the idle destination before
-admitting the delegate return. A checkpoint containing child inputs blocks staging
-and acknowledgement until a safe child-input return policy exists; it is not
-silently treated as main input. It preserves content, including images,
+admitting the delegate return. The person chose to keep an unanswered message
+addressed to a returning or ended delegate with that delegate's archived work,
+without delivering it to main. A dormant planner prepares separate task-archive
+candidates from inspected checkpoint inputs, retaining submission and conversation
+identity, placement, queue mode, content including images, and whether Pi still
+verified that content. A queued input has no invented entry ID. These candidates
+are not yet committed by the sweep. Their explicit restore can place them into
+an isolated passive child destination, never main. Until archive transfer and
+checkpoint acknowledgement are implemented safely, a checkpoint containing child
+inputs blocks staging and acknowledgement; it is not silently treated as main
+input. Main staging preserves content, including images,
 and entry kinds and data; the saved queue modes remain checkpoint provenance,
 not new Pi steering submissions. It uses transactional Pi write admissions and
 request identities, so retries do not duplicate entries. Return admission refuses

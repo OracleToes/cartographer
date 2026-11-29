@@ -63,7 +63,7 @@ import { captureReturnSweepHead, DelegateHeadReceiptDoc, recordDelegateHeadRecei
 import { prepareReturnSweepArchive } from "../dist/runtime/delegate-sweep-chat.js";
 import { prepareReturnSweepMarks, verifyReturnSweepReadPins } from "../dist/runtime/delegate-sweep-marks.js";
 import { inspectReturnSweepInputs } from "../dist/runtime/delegate-sweep-inputs.js";
-import { captureReturnSweepPlan, prepareBoundReturnSweep, prepareReturnSweepWithInputs, prepareReturnSweepWithInputsAndPinRefresh, prepareReturnSweepWithRecords } from "../dist/runtime/delegate-sweep-reconcile.js";
+import { captureReturnSweepPlan, prepareBoundReturnSweep, prepareChildInputArchive, prepareReturnSweepWithInputs, prepareReturnSweepWithInputsAndPinRefresh, prepareReturnSweepWithRecords } from "../dist/runtime/delegate-sweep-reconcile.js";
 import { captureDelegateSourceSeal, delegateSweepDigest, withDelegateSourceWriteFence } from "../dist/runtime/delegate-source-seal.js";
 import { assessDelegateLimit, createDelegateLimitExtension, DelegateLimitDoc, hasDelegateLimitMarker } from "../dist/runtime/delegate-limit.js";
 
@@ -575,6 +575,11 @@ test("return-sweep provenance survives archive operations and blocks child resto
     await brain.archiveEphemeral(main.item, "archive-generation", 1);
     await brain.archiveEphemeral(imageOnly.item, "archive-generation", 1);
     await brain.archiveEphemeral(sub.item, "archive-generation", 1);
+    const pendingInput = [{ type: "image", data: "Yg==", mimeType: "image/png" }];
+    const pendingCheckpoint = { handoffId: "handoff", inputs: [{ submissionId: 9876, conversationId: child.id, placement: "queued", whenBusy: "followUp", content: pendingInput, entry: { kind: "pi.user" } }] };
+    const pendingLink = [{ submissionId: 9876, conversationId: child.id, placement: "queued", status: "unanswered", entryId: null, active: false, contentVerified: false }];
+    const pendingItem = prepareChildInputArchive(pendingCheckpoint, pendingLink, session.generation, 1)[0];
+    await brain.archiveEphemeral(pendingItem, "archive-generation", 1);
     const savedImage = (await brain.readArchive()).items.find((item) => item.id === imageOnly.item.id);
     assert.equal(archivedEphemeralText(savedImage), "", "the image label is not editable message text");
     const editedImage = editArchivedEphemeral(savedImage, "caption");
@@ -582,7 +587,7 @@ test("return-sweep provenance survives archive operations and blocks child resto
     let savedChild = (await brain.readArchive()).items.find((item) => item.id === sub.item.id);
     await brain.editArchivedEphemeral(savedChild, "edited child archive content");
     await brain.applyArchive({ kind: "pin", id: sub.item.id, pinned: "user" });
-    for (const id of [main.item.id, imageOnly.item.id, sub.item.id]) await brain.applyArchive({ kind: "mark", id, action: "restore", author: "user" });
+    for (const id of [main.item.id, imageOnly.item.id, sub.item.id, pendingItem.id]) await brain.applyArchive({ kind: "mark", id, action: "restore", author: "user" });
     const expected = { brain: await brain.read(), archive: await brain.readArchive() };
     await brain.beginCollapse("test-source", "test-destination");
     await brain.applyCollapse({ writes: [], source: "test-source", generation: "test-destination", expected, incoming: [], now: 2 });
@@ -641,12 +646,19 @@ test("return-sweep provenance survives archive operations and blocks child resto
     assert.equal(await restoreDelegateEphemeral(session, savedChild), true);
     assert.equal((await childEntries()).length, 1, "retry does not duplicate the restored entry");
     assert.equal((await brain.readArchive()).items.find((item) => item.id === savedChild.id), undefined);
+    const savedPending = (await brain.readArchive()).items.find((item) => item.id === pendingItem.id);
+    assert.equal(await restoreEphemeral(session, savedPending), false, "a queued child input cannot restore into main");
+    const badPending = { ...savedPending, ephemeral: { ...savedPending.ephemeral, source: { ...savedPending.ephemeral.source, submissionId: 9877 } } };
+    assert.equal(await restoreDelegateEphemeral(session, badPending), false);
+    assert.equal(await restoreDelegateEphemeral(session, savedPending), true);
+    assert.deepEqual((await childEntries())[1].model[0].content, pendingInput);
+    assert.equal((await brain.readArchive()).items.find((item) => item.id === pendingItem.id), undefined);
     await closeLiveSession(session);
     session = await openLiveSession({ root, brain, models, model: ref });
     assert.deepEqual(await session.harness.snapshot(DelegateRestoreRoutesDoc, session.conversation.id, BACKGROUND_CONTEXT), routes);
     const reopenedChild = await session.harness.conversation(destination, BACKGROUND_CONTEXT);
     const reopened = (await reopenedChild.context(BACKGROUND_CONTEXT)).entries.filter((entry) => entry.kind === "carto.restored");
-    assert.equal(reopened.length, 1);
+    assert.equal(reopened.length, 2);
     assert.deepEqual(reopened[0].data.archive.source, savedChild.ephemeral.source);
     const reswept = prepareReturnSweepParts(await captureReturnSweepViews(session.harness, BACKGROUND_CONTEXT), session.generation)
       .find((part) => part.entryId === reopened[0].id);
@@ -2216,6 +2228,16 @@ test("ending intent recovers before scheduler resumes and preserves unanswered m
     const prepare = (state = sweepBrain) => main.commit((tx) => prepareReturnSweepWithInputs(tx, main.id, active.input.id, views, "gen-return", state, new Set(), new Set(), 1), BACKGROUND_CONTEXT);
     const reconciled = await prepare();
     assert.deepEqual(reconciled.checkpointInputs, linked);
+    assert.equal(reconciled.childInputArchive.length, 1);
+    const childArchive = reconciled.childInputArchive[0];
+    assert.deepEqual(childArchive.ephemeral.model[0].content, childInput);
+    assert.deepEqual(childArchive.ephemeral.source, {
+      version: 2, generation: "gen-return", conversationId: child.id, submissionId: childQueued.id, entryId: null,
+      entryKind: "carto.user", entryData: { chatRecordId: "chat:child" }, placement: "queued", whenBusy: "followUp", status: "unanswered", contentVerified: false,
+    });
+    assert.ok(!reconciled.incoming.some((item) => item.id === childArchive.id), "candidate is not yet committed by a bound sweep");
+    const invalidLinks = structuredClone(linked); invalidLinks.at(-1).conversationId = main.id;
+    assert.throws(() => prepareChildInputArchive(checkpoint, invalidLinks, "gen-return", 1), /provenance conflicts/);
     assert.deepEqual([...reconciled.pendingChatIds], ["chat:original", "chat:queued", "chat:child"]);
     assert.equal(reconciled.pendingChatDuplicates.length, 1);
     assert.equal(reconciled.pendingChatDuplicates[0].entryId, mainEntry);

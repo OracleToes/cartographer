@@ -1183,11 +1183,24 @@ export async function restoreDelegateEphemeral(session: Pick<LiveSession, "brain
   if (item.layer !== "ephemeral" || item.record !== undefined || item.restorePending !== true || item.mark?.action !== "restore" ||
       !Array.isArray(item.ephemeral?.model) || item.ephemeral.model.length === 0 ||
       source === null || typeof source !== "object" || Array.isArray(source)) return false;
-  const value = source as { version?: unknown; generation?: unknown; conversationId?: unknown; entryId?: unknown; entryKind?: unknown };
-  if (value.version !== 1 || typeof value.generation !== "string" || !/^gen-[\w-]+$/.test(value.generation) ||
+  const value = source as { version?: unknown; generation?: unknown; conversationId?: unknown; entryId?: unknown; entryKind?: unknown;
+    submissionId?: unknown; placement?: unknown; whenBusy?: unknown; status?: unknown; contentVerified?: unknown };
+  if (typeof value.generation !== "string" || !/^gen-[\w-]+$/.test(value.generation) ||
       typeof value.conversationId !== "number" || !Number.isSafeInteger(value.conversationId) || value.conversationId <= ROOT_CONVERSATION_ID ||
-      typeof value.entryId !== "number" || !Number.isSafeInteger(value.entryId) || value.entryId < 1 ||
-      typeof value.entryKind !== "string" || !value.entryKind || !item.id.startsWith(`${value.generation}:${value.entryId}:`)) return false;
+      typeof value.entryKind !== "string" || !value.entryKind) return false;
+  if (value.version === 1) {
+    if (typeof value.entryId !== "number" || !Number.isSafeInteger(value.entryId) || value.entryId < 1 ||
+        !item.id.startsWith(`${value.generation}:${value.entryId}:`)) return false;
+  } else if (value.version === 2) {
+    if (Object.keys(value).some((key) => !["version", "generation", "conversationId", "submissionId", "entryId", "entryKind", "entryData", "placement", "whenBusy", "status", "contentVerified"].includes(key)) ||
+        typeof value.submissionId !== "number" || !Number.isSafeInteger(value.submissionId) || value.submissionId < 1 ||
+        (value.placement !== "placed" && value.placement !== "queued") || (value.whenBusy !== "steer" && value.whenBusy !== "followUp") ||
+        typeof value.status !== "string" || typeof value.contentVerified !== "boolean" ||
+        (value.placement === "queued" ? value.entryId !== null || !["queued", "unanswered"].includes(value.status) || value.contentVerified !== (value.status === "queued") :
+          typeof value.entryId !== "number" || !Number.isSafeInteger(value.entryId) || value.entryId < 1 ||
+          !["placed", "done", "unanswered"].includes(value.status) || !value.contentVerified) ||
+        item.ephemeral.kind !== "personMessage" || item.id !== `${value.generation}:submission:${value.submissionId}:x0`) return false;
+  } else return false;
   const origin = { generation: value.generation, conversationId: value.conversationId };
   try {
     const matches = (await session.brain.readArchive()).items.filter((candidate) => candidate.id === item.id);

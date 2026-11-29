@@ -7,20 +7,66 @@ import { ROOT_CONVERSATION_ID, type ConversationId, type DocumentId, type Harnes
 import { userText } from "../domain/chat-identity.js";
 import { applyWrite } from "../domain/brain.js";
 import { projectContext } from "../domain/projection.js";
-import type { Archive } from "../domain/archive.js";
+import type { Archive, IncomingItem } from "../domain/archive.js";
 import type { CartoBrain, ChatRecord, PinnedEphemeral } from "../domain/records.js";
 import { ephemeralItemId, generationPaths, prepareCollapseFreshness, prepareCollapsePinRefresh, readStoredDelegation, readStoredMainCheckpoint } from "./collapse.js";
 import type { BrainStore, CollapseChange } from "./brain-store.js";
-import { DelegateInputCheckpointDoc, findUnansweredInputs, findUnansweredSubmissions, parseInputCheckpoint, validateInputTransfer, validateUnansweredSubmissions, type UnansweredSubmission } from "./delegate-inputs.js";
+import { DelegateInputCheckpointDoc, findUnansweredInputs, findUnansweredSubmissions, parseInputCheckpoint, validateInputTransfer, validateUnansweredSubmissions, type InputCheckpoint, type UnansweredSubmission } from "./delegate-inputs.js";
 import { verifyReturnedDelegateInputs } from "./delegate-control.js";
 import { delegateReturnChat, DelegateCaptureDoc, DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation } from "./delegation-record.js";
-import { inspectReturnSweepInputs } from "./delegate-sweep-inputs.js";
+import { inspectReturnSweepInputs, type ReturnSweepInput } from "./delegate-sweep-inputs.js";
 import { captureReturnSweepHead, DelegateHeadReceiptDoc } from "./delegate-sweep-head.js";
 import { prepareReturnSweepRecords } from "./delegate-sweep-records.js";
 import { prepareReturnSweepMarks, verifyReturnSweepFrozenPins, verifyReturnSweepReadPins } from "./delegate-sweep-marks.js";
 import { captureReturnSweepViews, requireReturnSweepQuiescence, type ReturnSweepView } from "./delegate-sweep-view.js";
 import { captureDelegateSourceSeal, delegateSweepDigest, validateDelegateSourceSeal, withDelegateSourceWriteFence, type DelegateSweepBinding } from "./delegate-source-seal.js";
 import { projectionBytesDigest, snapshotBytes } from "./projection-files.js";
+
+/**
+ * Prepare, but do not commit, checkpointed child inputs for the task archive.
+ * Links must be the matching result of inspectReturnSweepInputs on the sealed
+ * source. A queued input has no entry ID: use its submission identity, never
+ * invent a Pi entry. The model timestamp is a preparation timestamp, not a
+ * claim about when the person sent the input. The caller must still reconcile
+ * Chat, archive identities, checkpoint transfer and acknowledgement atomically.
+ */
+export function prepareChildInputArchive(
+  checkpoint: InputCheckpoint, links: readonly ReturnSweepInput[], generation: string, now: number,
+): IncomingItem[] {
+  const checked = parseInputCheckpoint(JSON.stringify(checkpoint), checkpoint.handoffId ?? "");
+  if (!/^gen-[\w-]+$/.test(generation) || !Number.isFinite(now) || links.length !== checked.inputs.length) {
+    throw new Error("Invalid child input archive preparation; the source was preserved.");
+  }
+  const items: IncomingItem[] = [];
+  for (const [index, input] of checked.inputs.entries()) {
+    const link = links[index]!;
+    if (link.submissionId !== input.submissionId || link.conversationId !== input.conversationId || link.placement !== input.placement ||
+        typeof link.active !== "boolean" || typeof link.contentVerified !== "boolean" ||
+        (link.placement === "queued" ? link.entryId !== null || link.active ||
+          (link.status !== "queued" && link.status !== "unanswered") || link.contentVerified !== (link.status === "queued") :
+          !Number.isSafeInteger(link.entryId) || (link.entryId as number) < 1 || !link.contentVerified ||
+          !["placed", "done", "unanswered"].includes(link.status))) {
+      throw new Error("Child input archive provenance conflicts with inspection; the source was preserved.");
+    }
+    if (input.conversationId === ROOT_CONVERSATION_ID) continue;
+    const text = userText(input.content);
+    const image = Array.isArray(input.content) && input.content.some((part) => part !== null && typeof part === "object" && !Array.isArray(part) && part.type === "image");
+    items.push({
+      id: `${generation}:submission:${input.submissionId}:x0`, layer: "ephemeral",
+      ephemeral: {
+        kind: "personMessage", text: text || (image ? "[image]" : ""),
+        model: [{ role: "user", content: structuredClone(input.content), timestamp: now }],
+        source: {
+          version: 2, generation, conversationId: input.conversationId, submissionId: input.submissionId,
+          entryId: link.entryId, entryKind: input.entry.kind,
+          ...(input.entry.data === undefined ? {} : { entryData: structuredClone(input.entry.data) }),
+          placement: input.placement, whenBusy: input.whenBusy, status: link.status, contentVerified: link.contentVerified,
+        },
+      },
+    });
+  }
+  return items;
+}
 
 /**
  * Make a prospective plan, not a source-deletion permit. The views must come
@@ -87,7 +133,7 @@ export async function prepareReturnSweepWithInputs(
   const pendingItems = plan.incoming.filter((item) => pendingEntries.has(item.ephemeral?.source?.entryId ?? -1));
   for (const item of pendingItems) {
     const source = item.ephemeral?.source;
-    if (source === undefined || item.ephemeral?.kind !== "personMessage" || item.id !== ephemeralItemId(generation, source.entryId, "x0")) {
+    if (source === undefined || source.version !== 1 || item.ephemeral?.kind !== "personMessage" || item.id !== ephemeralItemId(generation, source.entryId, "x0")) {
       throw new Error("A checkpointed input has an unexpected archive part; the source was preserved.");
     }
   }
@@ -107,6 +153,9 @@ export async function prepareReturnSweepWithInputs(
     incoming: plan.incoming.filter((item) => !pendingEntries.has(item.ephemeral?.source?.entryId ?? -1)),
     chatDuplicates: plan.chatDuplicates.filter((duplicate) => !pendingEntries.has(duplicate.entryId)),
     checkpointInputs: inspected,
+    // Candidates are not part of incoming or the bound sweep: checkpoint
+    // transfer and archive acknowledgement must first be integrated together.
+    childInputArchive: prepareChildInputArchive(checkpoint, inspected, generation, now),
     pendingItems,
     pendingChatDuplicates: plan.chatDuplicates.filter((duplicate) => pendingEntries.has(duplicate.entryId)),
     pendingChatIds,
