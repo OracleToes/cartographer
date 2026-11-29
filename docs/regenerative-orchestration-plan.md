@@ -366,9 +366,14 @@ caller can recompute the digest. The orchestration host does not yet use it and
 the multi-conversation guard remains unconditional. The plan now includes exact
 unanswered Pi input, write and continue records and binds them into the transfer.
 Their reason and detail survive a Brain commit and reopen, but Pi cannot
-reconstruct a withdrawn write's lost payload. A nonempty inventory blocks source
-cleanup and transfer acknowledgement until a lasting destination is implemented.
-Older experimental bindings without an inventory fail closed. The wrapper additionally requires a
+reconstruct a withdrawn write's lost payload. Nonempty inventories now also
+commit into separate pending Brain evidence atomically with the sweep and survive
+transfer acknowledgement and future collapses. Recovery and acknowledgement
+refuse missing or changed evidence, and a second sweep cannot overwrite an
+existing source's evidence. There is no person-facing resolution flow yet, and
+the inventory does not prove that the source contains no other recoverable
+payload, so source cleanup remains blocked. Older experimental bindings without
+an inventory, or committed transfers lacking matching evidence, fail closed. The wrapper additionally requires a
 creator receipt for both projection files, comparing it through Pi and the named
 SQLite store. A freshly rendered direct-session head records the receipt from
 its creator's projection; ordinary collapse commits the destination's expected
@@ -395,7 +400,8 @@ or changed record or inconsistent row blocks capture; this comparison does not
 open Pi's migration-writing SqliteStorage on the source. The host must still
 supply the actual backing storage: copies, replacement, relays, ABA changes and
 a subsequent path swap are not excluded. The scan cannot reconstruct withdrawn
-content. Terminal records have no lasting placement yet and keep cleanup blocked.
+content. Terminal records are retained as pending Brain evidence, but their Pi
+placement and person-facing resolution remain unfinished and cleanup stays blocked.
 These are point-in-time checks, not a pause or writer lock. The optional journal
 binding does not protect against ABA changes and filesystem races. The host must ensure the
 backing-store relationship and seal writers; a SQLite read snapshot is not a

@@ -218,7 +218,8 @@ export async function prepareReturnSweepWithRecords(
  * block. Each scan inventories all unanswered types and compares them with
  * the named source's SQLite submission rows; the comparison is point-in-time,
  * not source authentication or a lock. Pi cannot recover content already
- * discarded from an inbox. Terminal records have no lasting placement yet.
+ * discarded from an inbox. The Brain can retain terminal records as pending
+ * evidence, but Pi placement, resolution and safe source removal remain open.
  * The final source fingerprint is checked under a temporary SQLite write
  * fence, which is released before this function returns. The comparisons do
  * not protect a later commit, detect every ABA change or authenticate arbitrary

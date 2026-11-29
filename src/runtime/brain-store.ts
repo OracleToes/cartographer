@@ -30,7 +30,7 @@
  */
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { delegateReturnChat, parseReturnedDelegation, type DelegationTransfer } from "./delegation-record.js";
-import { validateInputTransfer, validateUnansweredSubmissions } from "./delegate-inputs.js";
+import { validateInputTransfer, validateUnansweredSubmissions, type UnansweredSubmission } from "./delegate-inputs.js";
 import { delegateSweepDigest, validateDelegateSourceSeal } from "./delegate-source-seal.js";
 import { projectionBytesDigest, snapshotBytes } from "./projection-files.js";
 import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
@@ -91,6 +91,8 @@ export interface BrainStore {
   /** Returned handoff retained across a committed collapse until placement. */
   readDelegationTransfer(): Promise<DelegationTransfer | undefined>;
   acknowledgeDelegationTransfer(expected: DelegationTransfer): Promise<void>;
+  /** Pending terminal Pi records, retained separately from temporary transfers. */
+  readDelegateSubmissionEvidence(): Promise<DelegateSubmissionEvidence[]>;
   /**
    * Every Chat record that still exists anywhere, in the Brain or the archive.
    * This is a storage query, not the agent's context: archived Chat must not be
@@ -143,6 +145,8 @@ const COLLAPSE_JOURNAL_TABLE = "CREATE TABLE IF NOT EXISTS collapse_journal (id 
 const COLLAPSE_HEAD_TABLE = "CREATE TABLE IF NOT EXISTS collapse_head (id INTEGER PRIMARY KEY CHECK (id = 1), generation TEXT NOT NULL, digest TEXT NOT NULL)";
 const CHAT_EDIT_TABLE = "CREATE TABLE IF NOT EXISTS chat_edit_journal (id INTEGER PRIMARY KEY CHECK (id = 1), document TEXT NOT NULL)";
 const DELEGATION_TRANSFER_TABLE = "CREATE TABLE IF NOT EXISTS delegation_transfer (id INTEGER PRIMARY KEY CHECK (id = 1), document TEXT NOT NULL)";
+/** Pending operational evidence, not Brain context or archive grace. */
+const DELEGATE_SUBMISSION_EVIDENCE_TABLE = "CREATE TABLE IF NOT EXISTS delegate_submission_evidence (source TEXT PRIMARY KEY, document TEXT NOT NULL)";
 const ARCHIVE_INSERT =
   "INSERT INTO archive_item (id, swept_at_collapse, swept_at_generation, pinned, document) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET swept_at_collapse = excluded.swept_at_collapse, swept_at_generation = excluded.swept_at_generation, pinned = excluded.pinned, document = excluded.document";
 const ARCHIVE_SELECT = "SELECT document FROM archive_item ORDER BY rowid";
@@ -180,6 +184,14 @@ export interface ContextEditJournal {
   before: string;
   messages: Message[];
   partJson?: string;
+}
+
+/** Exact source records kept until an explicit future resolution can handle them. */
+export interface DelegateSubmissionEvidence {
+  source: string;
+  handoffId: string;
+  sourceSweepDigest: string;
+  submissions: UnansweredSubmission[];
 }
 
 export interface CollapseJournal {
@@ -278,6 +290,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
   await database.exec(COLLAPSE_HEAD_TABLE);
   await database.exec(CHAT_EDIT_TABLE);
   await database.exec(DELEGATION_TRANSFER_TABLE);
+  await database.exec(DELEGATE_SUBMISSION_EVIDENCE_TABLE);
   await database.exec("INSERT OR IGNORE INTO archive_counter (id, collapses) VALUES (1, 0)");
 
   const decode = (document: string): CartoBrain => {
@@ -377,6 +390,47 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     return value;
   };
 
+  const evidenceOf = (transfer: DelegationTransfer): DelegateSubmissionEvidence | undefined => {
+    if (transfer.sourceSubmissions === undefined || transfer.sourceSubmissions.length === 0) return undefined;
+    validateUnansweredSubmissions(transfer.sourceSubmissions);
+    const active = parseReturnedDelegation(transfer.content).active;
+    if (!/^gen-[\w-]+$/.test(transfer.source) || active === null ||
+        typeof transfer.sourceSweepDigest !== "string" || !/^[0-9a-f]{64}$/.test(transfer.sourceSweepDigest)) {
+      throw new Error("Invalid delegate submission evidence; recovery data was preserved.");
+    }
+    return { source: transfer.source, handoffId: active.input.id, sourceSweepDigest: transfer.sourceSweepDigest, submissions: transfer.sourceSubmissions };
+  };
+
+  const readEvidenceFrom = async (source: SqliteExecutor, generation?: string): Promise<DelegateSubmissionEvidence[]> => {
+    const rows = generation === undefined
+      ? await source.all<{ source: string; document: string }>("SELECT source, document FROM delegate_submission_evidence ORDER BY rowid")
+      : await source.all<{ source: string; document: string }>("SELECT source, document FROM delegate_submission_evidence WHERE source = ?", generation);
+    return rows.map((row) => {
+      const value: unknown = JSON.parse(row.document);
+      if (value === null || typeof value !== "object" || Array.isArray(value) ||
+          Object.keys(value).length !== 4 || !Object.hasOwn(value, "submissions")) {
+        throw new Error("Invalid delegate submission evidence; recovery data was preserved.");
+      }
+      const item = value as DelegateSubmissionEvidence;
+      if (item.source !== row.source || !/^gen-[\w-]+$/.test(item.source) || typeof item.handoffId !== "string" || item.handoffId.length === 0 ||
+          typeof item.sourceSweepDigest !== "string" || !/^[0-9a-f]{64}$/.test(item.sourceSweepDigest)) {
+        throw new Error("Invalid delegate submission evidence; recovery data was preserved.");
+      }
+      validateUnansweredSubmissions(item.submissions);
+      if (item.submissions.length === 0) throw new Error("Invalid empty delegate submission evidence; recovery data was preserved.");
+      return item;
+    });
+  };
+
+  const requireEvidence = async (source: SqliteExecutor, transfer: DelegationTransfer): Promise<void> => {
+    const expected = evidenceOf(transfer);
+    if (expected === undefined) return;
+    const actual = await readEvidenceFrom(source, transfer.source);
+    if (actual.length !== 1 || JSON.stringify(actual[0]) !== JSON.stringify(expected)) {
+      throw new Error("Delegate submission evidence is missing or changed; recovery data was preserved.");
+    }
+  };
+
   const readChatEditFrom = async (source: SqliteExecutor): Promise<ContextEditJournal | undefined> => {
     const row = await source.get<{ document: string }>("SELECT document FROM chat_edit_journal WHERE id = 1");
     return row === undefined ? undefined : JSON.parse(row.document) as ContextEditJournal;
@@ -453,6 +507,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       // Hold SQLite's write lock while reconciling files: two recoveries must
       // not delete files after either has cleared and replaced the journal.
       const transfer = await readTransferFrom(tx);
+      if (journal.committed && transfer !== undefined) await requireEvidence(tx, transfer);
       if (journal.committed && transfer?.sourceSweepDigest !== undefined) {
         const head = await tx.get<{ generation: string; digest: string }>("SELECT generation, digest FROM collapse_head WHERE id = 1");
         if (transfer.source !== journal.source || transfer.destination !== journal.destination ||
@@ -475,11 +530,10 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       if (current === undefined) return;
       if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error("Delegation transfer changed; it was preserved.");
       if (await readJournalFrom(tx) !== undefined) throw new Error("Collapse recovery must finish before acknowledging a delegation transfer.");
-      if ((current.sourceSubmissions?.length ?? 0) > 0) {
-        throw new Error("Terminal delegate submissions have no durable destination; the transfer was preserved.");
-      }
+      await requireEvidence(tx, current);
       await tx.run("DELETE FROM delegation_transfer WHERE id = 1");
     }),
+    readDelegateSubmissionEvidence: () => readEvidenceFrom(database),
 
     apply: (writeToApply, now) =>
       database.transaction(async (tx) => {
@@ -670,6 +724,13 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
               throw new Error("Invalid delegate input transfer; the sweep was not committed.");
             }
             validateInputTransfer(transfer.inputCheckpoint, active.input.id);
+          }
+          const evidence = evidenceOf(transfer);
+          if (evidence !== undefined) {
+            if ((await readEvidenceFrom(tx, transfer.source)).length !== 0) {
+              throw new Error("Delegate submission evidence already exists for this source; the sweep was not committed.");
+            }
+            await tx.run("INSERT INTO delegate_submission_evidence (source, document) VALUES (?, ?)", evidence.source, JSON.stringify(evidence));
           }
           await tx.run("INSERT INTO delegation_transfer (id, document) VALUES (1, ?)", JSON.stringify(transfer));
         }

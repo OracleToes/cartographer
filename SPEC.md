@@ -847,12 +847,15 @@ is not a signature, a source-authentication mechanism or a writer lease, and an
 untrusted caller can recompute it. The captured plan also binds exact unanswered
 Pi submission records, including terminal writes and continues and their reason
 and detail. Pi may already have discarded a withdrawn write's payload; this
-inventory does not reconstruct it. The Brain retains those records in the sweep
-transfer, but their lasting destination is not implemented. Recovery must not
-remove the source, and transfer acknowledgement must not discard these records,
-while the inventory is nonempty. A previously committed experimental binding
-without the inventory fails closed. The guard remains unconditional and the host
-does not yet use this binding. It also requires a source-local receipt matching both projection
+inventory does not reconstruct it. The Brain now retains nonempty inventories
+as separate pending operational evidence in the same transaction as the sweep,
+independent of the temporary handoff transfer and archive grace. Recovery and
+transfer acknowledgement refuse missing or changed evidence; it survives
+acknowledgement, later collapses and reopening. There is not yet a person-facing
+resolution or deletion flow for this evidence. Because the source may contain
+additional recoverable payload, recovery still must not remove it while the
+inventory is nonempty. Experimental committed transfers without matching evidence
+fail closed. The guard remains unconditional and the host does not yet use this binding. It also requires a source-local receipt matching both projection
 files, checked through the Harness and the named SQLite store. A new direct
 session records this receipt from the projection its creator rendered, not by
 trusting a later file read. An ordinary collapse commits the creator's
@@ -886,7 +889,8 @@ must still supply the Harness's actual storage: copies, replacement, relays or
 path swaps can defeat source identity checks, and a scan cannot reconstruct
 withdrawn content. The capture now inventories unanswered context writes and
 continues as well as inputs, checks those records against the named source, and
-binds them to the sweep transfer; lasting placement and lost write payloads
+binds them to the sweep transfer and separate pending Brain evidence; handling
+them in Pi, person-facing resolution and potentially lost write payloads
 remain unresolved. These
 point-in-time scan and inspection checks do not stop scheduling or establish a
 lock. The head receipt depends on the creator and writer-sealing assumptions

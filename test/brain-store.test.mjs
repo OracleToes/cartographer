@@ -292,13 +292,45 @@ test("captured return sweep binds the transaction and projection without authori
     await store.close();
     store = await openBrain(path);
     assert.deepEqual((await store.readDelegationTransfer()).sourceSubmissions, terminals);
-    await assert.rejects(recoverCollapse(root, store), /Terminal delegate submissions have no durable destination/);
+    const evidence = { source: "gen-source", handoffId: "delegate:binding", sourceSweepDigest: transferAgain.sourceSweepDigest, submissions: terminals };
+    assert.deepEqual(await store.readDelegateSubmissionEvidence(), [evidence]);
+    const evidenceDb = await openNodeSqliteDatabase(path);
+    try {
+      const changed = structuredClone(evidence);
+      changed.submissions[0].detail.explanation = "changed";
+      await evidenceDb.run("UPDATE delegate_submission_evidence SET document = ? WHERE source = ?", JSON.stringify(changed), evidence.source);
+      await assert.rejects(store.recoverCollapseJournal(async () => { throw new Error("must not reach cleanup"); }), /evidence is missing or changed/);
+      await evidenceDb.run("DELETE FROM delegate_submission_evidence WHERE source = ?", evidence.source);
+      await assert.rejects(store.recoverCollapseJournal(async () => { throw new Error("must not reach cleanup"); }), /evidence is missing or changed/);
+      await evidenceDb.run("INSERT INTO delegate_submission_evidence (source, document) VALUES (?, ?)", evidence.source, JSON.stringify(evidence));
+    } finally { await evidenceDb.close(); }
+    await assert.rejects(recoverCollapse(root, store), /Terminal delegate submissions require source preservation/);
     assert.equal(existsSync(sourceFiles.store), true);
-    // Even an older recovery that cleared the journal must not acknowledge away
-    // the only retained copy of these terminal records.
+    // Once recovery has completed by an independently safe route, the evidence
+    // must outlive transfer acknowledgement and future ordinary collapses.
     await store.recoverCollapseJournal(async () => {});
-    await assert.rejects(store.acknowledgeDelegationTransfer(transferAgain), /no durable destination/);
-    assert.deepEqual(await store.readDelegationTransfer(), transferAgain);
+    const beforeAck = await openNodeSqliteDatabase(path);
+    try {
+      await beforeAck.run("DELETE FROM delegate_submission_evidence WHERE source = ?", evidence.source);
+      await assert.rejects(store.acknowledgeDelegationTransfer(transferAgain), /evidence is missing or changed/);
+      assert.deepEqual(await store.readDelegationTransfer(), transferAgain);
+      await beforeAck.run("INSERT INTO delegate_submission_evidence (source, document) VALUES (?, ?)", evidence.source, JSON.stringify(evidence));
+    } finally { await beforeAck.close(); }
+    await store.acknowledgeDelegationTransfer(transferAgain);
+    assert.equal(await store.readDelegationTransfer(), undefined);
+    const repeatedExpected = { brain: await store.read(), archive: await store.readArchive() };
+    const repeatedTransfer = { ...transferAgain, sourceSweepDigest: delegateSweepDigest({ ...bindingAgain, expected: repeatedExpected }) };
+    await store.beginCollapse(change.source, change.generation);
+    await assert.rejects(store.applyCollapse({ ...change, expected: repeatedExpected, delegationTransfer: repeatedTransfer }), /evidence already exists/);
+    assert.equal((await store.readCollapseJournal()).committed, false);
+    assert.deepEqual(await store.readDelegateSubmissionEvidence(), [evidence]);
+    await store.recoverCollapseJournal(async () => {});
+    await store.beginCollapse("gen-next", "gen-later");
+    await store.applyCollapse({ source: "gen-next", generation: "gen-later", expected: { brain: await store.read(), archive: await store.readArchive() }, writes: [], incoming: [], now: at(2) });
+    await store.recoverCollapseJournal(async () => {});
+    await store.close();
+    store = await openBrain(path);
+    assert.deepEqual(await store.readDelegateSubmissionEvidence(), [evidence]);
   } finally { await store.close(); cleanup(); }
 });
 
