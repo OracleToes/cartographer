@@ -354,7 +354,16 @@ and ABA remain possible. A dormant wrapper captures a plan between source
 fingerprints, with the final fingerprint checked while holding this temporary
 write-fence. It compares the Pi handoff, checkpoint and barrier with stored
 revisions, and rechecks projection and Brain/archive snapshots, but releases the
-fence before returning and cannot protect any later commit. It additionally requires a
+fence before returning and cannot protect any later commit. Capture now returns
+a digest of the source seal and head, stored handoff/checkpoint, expected Brain
+and archive, writes, incoming items, projection and capture time. An opt-in
+Brain sweep binding recomputes that digest from the actual transaction inputs,
+checks the rendered destination bytes and commits the binding and destination
+receipt with the journal. Recovery refuses an inconsistent receipt or changed
+destination bytes. This ties the supplied plan to that transaction, but does not
+authenticate its producer, prove complete source capture or seal writers: a
+caller can recompute the digest. The orchestration host does not yet use it and
+the multi-conversation guard remains unconditional. The wrapper additionally requires a
 creator receipt for both projection files, comparing it through Pi and the named
 SQLite store. A freshly rendered direct-session head records the receipt from
 its creator's projection; ordinary collapse commits the destination's expected

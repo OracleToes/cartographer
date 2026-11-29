@@ -3,8 +3,36 @@ import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
+import type { Archive, IncomingItem } from "../domain/archive.js";
+import type { BrainWrite } from "../domain/brain.js";
+import type { Projection } from "../domain/projection.js";
+import type { CartoBrain } from "../domain/records.js";
+import type { DelegationTransfer, StoredCheckpoint } from "./delegation-record.js";
 
 export type DelegateSourceSeal = { version: 1; algorithm: "sha256"; source: string; digest: string };
+
+/** The exact prospective inputs to a source-bound Brain sweep. */
+export type DelegateSweepBinding = {
+  sourceSeal: DelegateSourceSeal;
+  sourceHeadDigest: string;
+  stored: StoredCheckpoint & { inputCheckpoint: NonNullable<DelegationTransfer["inputCheckpoint"]> };
+  expected: { brain: CartoBrain; archive: Archive };
+  writes: readonly { write: BrainWrite; now: number }[];
+  incoming: readonly IncomingItem[];
+  projection: Projection;
+  now: number;
+};
+
+/**
+ * Bind a captured plan to the exact transaction inputs. This is a digest, not
+ * an authentication signature: an untrusted producer can recompute it. The
+ * host must still authenticate the capture and seal all writers until cleanup.
+ */
+export function delegateSweepDigest(binding: DelegateSweepBinding): string {
+  const payload = ["carto.delegate-sweep", 1, binding.sourceSeal, binding.sourceHeadDigest,
+    binding.stored, binding.expected, binding.writes, binding.incoming, binding.projection, binding.now];
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+}
 
 /** A seal is a change detector, not proof that a sweep was complete or committed. */
 export function validateDelegateSourceSeal(value: unknown, source: string): asserts value is DelegateSourceSeal {

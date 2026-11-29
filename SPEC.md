@@ -835,7 +835,17 @@ removal. A dormant capture wrapper obtains this
 plan between logical Pi-store fingerprints, compares the Pi handoff, checkpoint
 and barrier with their stored revisions, and rechecks the projection and Brain
 snapshots. Its final recheck uses the source write-fence, which is released before
-returning the plan and does not protect a later commit. It also requires a source-local receipt matching both projection
+returning the plan and does not protect a later commit. The capture also returns
+a digest over the source seal, source-head digest, stored handoff and input
+checkpoint, expected Brain and archive, planned writes and incoming items,
+destination projection, and capture time. An optional Brain sweep binding
+recomputes that digest from the actual transaction inputs and checks that the
+destination bytes match the captured projection. It commits the binding and
+destination receipt atomically with the sweep; recovery refuses conflicting
+receipts or changed destination bytes. This digest detects a mismatched plan; it
+is not a signature, a source-authentication mechanism or a writer lease, and an
+untrusted caller can recompute it. The guard remains unconditional and the host
+does not yet use this binding. It also requires a source-local receipt matching both projection
 files, checked through the Harness and the named SQLite store. A new direct
 session records this receipt from the projection its creator rendered, not by
 trusting a later file read. An ordinary collapse commits the creator's

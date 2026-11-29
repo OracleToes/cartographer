@@ -64,7 +64,7 @@ import { prepareReturnSweepArchive } from "../dist/runtime/delegate-sweep-chat.j
 import { prepareReturnSweepMarks, verifyReturnSweepReadPins } from "../dist/runtime/delegate-sweep-marks.js";
 import { inspectReturnSweepInputs } from "../dist/runtime/delegate-sweep-inputs.js";
 import { captureReturnSweepPlan, prepareReturnSweepWithInputs, prepareReturnSweepWithInputsAndPinRefresh, prepareReturnSweepWithRecords } from "../dist/runtime/delegate-sweep-reconcile.js";
-import { captureDelegateSourceSeal, withDelegateSourceWriteFence } from "../dist/runtime/delegate-source-seal.js";
+import { captureDelegateSourceSeal, delegateSweepDigest, withDelegateSourceWriteFence } from "../dist/runtime/delegate-source-seal.js";
 import { assessDelegateLimit, createDelegateLimitExtension, DelegateLimitDoc, hasDelegateLimitMarker } from "../dist/runtime/delegate-limit.js";
 
 const fixture = async () => {
@@ -1919,6 +1919,11 @@ test("person-ended delegate stops its in-flight work without a final report", as
     await main.commit((tx) => recordDelegateHeadReceipt(tx, root, "gen-end", oldHead, 1), BACKGROUND_CONTEXT);
     const capturedPlan = await capture();
     assert.equal(capturedPlan.sourceSeal.source, "gen-end");
+    const sweepBinding = { sourceSeal: capturedPlan.sourceSeal, sourceHeadDigest: capturedPlan.sourceHeadDigest,
+      stored: capturedPlan.stored, expected: capturedPlan.expected, writes: capturedPlan.writes,
+      incoming: capturedPlan.incoming, projection: capturedPlan.projection, now: 1 };
+    assert.equal(capturedPlan.sourceSweepDigest, delegateSweepDigest(sweepBinding));
+    assert.notEqual(capturedPlan.sourceSweepDigest, delegateSweepDigest({ ...sweepBinding, incoming: [] }), "omitting captured work changes the plan binding");
     assert.deepEqual(JSON.parse(capturedPlan.stored.inputCheckpoint.content), saved);
     assert.deepEqual(capturedPlan.expected.brain, await brain.read());
     assert.equal(capturedPlan.returnChat, undefined);

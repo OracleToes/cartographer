@@ -46,6 +46,10 @@ export type DelegationTransfer = StoredCheckpoint & {
   sourceSeal?: DelegateSourceSeal;
   /** Optional projection-byte change detector, used only with a source seal. */
   sourceHeadDigest?: string;
+  /** Digest of the captured plan committed with this transfer; not a deletion permit. */
+  sourceSweepDigest?: string;
+  /** Destination bytes bound with a captured plan for recovery checks. */
+  sweepDestinationDigest?: string;
   inputCheckpoint?: StoredCheckpoint & { barrier: StoredCheckpoint };
   /** Optional report message committed with this sweep; not a deletion permit. */
   returnChat?: ChatRecord;

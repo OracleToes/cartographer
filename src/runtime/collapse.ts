@@ -242,6 +242,14 @@ export async function recoverCollapse(root: string, brain: BrainStore, finishing
     } finally {
       await keepDatabase.close();
     }
+    if (journal.committed && transfer?.sourceSweepDigest !== undefined) {
+      let digest: string;
+      try { digest = projectionBytesDigest(readFileSync(keep.markdown), readFileSync(keep.sidecar)); }
+      catch { throw new Error("Delegate destination projection is unavailable; all generation files were preserved."); }
+      if (digest !== transfer.sweepDestinationDigest) {
+        throw new Error("Delegate destination projection changed after the sweep; all generation files were preserved.");
+      }
+    }
     const discardId = journal.committed ? journal.source : journal.destination;
     const discard = generationPaths(root, discardId);
     // A committed sweep may delete the source only if any handoff still in it

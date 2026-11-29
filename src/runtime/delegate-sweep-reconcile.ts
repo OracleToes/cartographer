@@ -19,7 +19,7 @@ import { captureReturnSweepHead, DelegateHeadReceiptDoc } from "./delegate-sweep
 import { prepareReturnSweepRecords } from "./delegate-sweep-records.js";
 import { prepareReturnSweepMarks, verifyReturnSweepFrozenPins, verifyReturnSweepReadPins } from "./delegate-sweep-marks.js";
 import { captureReturnSweepViews, requireReturnSweepQuiescence, type ReturnSweepView } from "./delegate-sweep-view.js";
-import { captureDelegateSourceSeal, withDelegateSourceWriteFence } from "./delegate-source-seal.js";
+import { captureDelegateSourceSeal, delegateSweepDigest, withDelegateSourceWriteFence } from "./delegate-source-seal.js";
 
 /**
  * Make a prospective plan, not a source-deletion permit. The views must come
@@ -225,7 +225,9 @@ export async function prepareReturnSweepWithRecords(
  * creator receipt binds hidden sidecar bytes only if the trusted creator
  * recorded its own projection, rather than reconstructing it from disk, and
  * writers were sealed; copied stores or forged receipts are not ruled out.
- * This does not commit, journal, establish a deletion
+ * The returned digest can bind these prospective inputs to an opt-in Brain
+ * transaction, but is not a signature and does not authenticate the producer
+ * or stop changes after capture. This does not commit, establish a deletion
  * permit, or replace the multi-conversation guard. Recheck inputs at commit.
  */
 export async function captureReturnSweepPlan(
@@ -371,5 +373,10 @@ export async function captureReturnSweepPlan(
       throw new Error("Return-sweep projection changed during capture; the source was preserved.");
     }
   });
-  return { ...captured.plan, expected, sourceSeal, stored };
+  const sourceSweepDigest = delegateSweepDigest({
+    sourceSeal, sourceHeadDigest: captured.plan.sourceHeadDigest,
+    stored: { documentId: stored.documentId, revision: stored.revision, content: stored.content, inputCheckpoint: stored.inputCheckpoint },
+    expected, writes: captured.plan.writes, incoming: captured.plan.incoming, projection: captured.plan.projection, now,
+  });
+  return { ...captured.plan, expected, sourceSeal, stored, sourceSweepDigest };
 }

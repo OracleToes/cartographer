@@ -31,9 +31,11 @@
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { delegateReturnChat, parseReturnedDelegation, type DelegationTransfer } from "./delegation-record.js";
 import { validateInputTransfer } from "./delegate-inputs.js";
-import { validateDelegateSourceSeal } from "./delegate-source-seal.js";
+import { delegateSweepDigest, validateDelegateSourceSeal } from "./delegate-source-seal.js";
+import { projectionBytesDigest, snapshotBytes } from "./projection-files.js";
 import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
 import type { Message } from "@earendil-works/pi-ai";
+import type { Projection } from "../domain/projection.js";
 import type { EntryId } from "@earendil-works/pi-durable";
 
 import { reconcileHandles } from "../domain/handles.js";
@@ -199,6 +201,8 @@ export interface CollapseChange {
   delegationTransfer?: DelegationTransfer;
   /** Destination bytes as rendered by the snapshot creator, committed with the sweep. */
   destinationHeadDigest?: string;
+  /** Captured return projection, required when binding a source sweep digest. */
+  delegateProjection?: Projection;
   /** State used to build the snapshot; reject concurrent edits rather than commit a stale head. */
   expected: { brain: CartoBrain; archive: Archive };
 
@@ -356,6 +360,12 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     if (value.sourceHeadDigest !== undefined && (value.sourceSeal === undefined || typeof value.sourceHeadDigest !== "string" || !/^[0-9a-f]{64}$/.test(value.sourceHeadDigest))) {
       throw new Error("Invalid delegate source head digest; recovery data was preserved.");
     }
+    if ((value.sourceSweepDigest === undefined) !== (value.sweepDestinationDigest === undefined) ||
+        (value.sourceSweepDigest !== undefined && (value.sourceSeal === undefined || value.sourceHeadDigest === undefined ||
+        value.inputCheckpoint === undefined || typeof value.sourceSweepDigest !== "string" || !/^[0-9a-f]{64}$/.test(value.sourceSweepDigest) ||
+        typeof value.sweepDestinationDigest !== "string" || !/^[0-9a-f]{64}$/.test(value.sweepDestinationDigest)))) {
+      throw new Error("Invalid delegate sweep binding; recovery data was preserved.");
+    }
     if (value.inputCheckpoint !== undefined) {
       if (active === null || value.inputCheckpoint === null || value.inputCheckpoint.documentId === value.documentId || value.inputCheckpoint.barrier?.documentId === value.documentId) {
         throw new Error("Invalid delegate input transfer; recovery data was preserved.");
@@ -441,6 +451,13 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       // Hold SQLite's write lock while reconciling files: two recoveries must
       // not delete files after either has cleared and replaced the journal.
       const transfer = await readTransferFrom(tx);
+      if (journal.committed && transfer?.sourceSweepDigest !== undefined) {
+        const head = await tx.get<{ generation: string; digest: string }>("SELECT generation, digest FROM collapse_head WHERE id = 1");
+        if (transfer.source !== journal.source || transfer.destination !== journal.destination ||
+            head?.generation !== journal.destination || head.digest !== transfer.sweepDestinationDigest) {
+          throw new Error("Committed delegate sweep and destination receipt conflict; recovery data was preserved.");
+        }
+      }
       if (journal.committed && transfer?.returnChat !== undefined) {
         const matches = (await readFrom(tx)).chat.filter((record) => record.id === transfer.returnChat!.id);
         if (matches.length !== 1 || JSON.stringify(matches[0]) !== JSON.stringify(transfer.returnChat)) {
@@ -555,6 +572,30 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         const archive = await readArchiveFrom(tx);
         if (JSON.stringify(brain) !== JSON.stringify(change.expected.brain) || JSON.stringify(archive) !== JSON.stringify(change.expected.archive)) {
           throw new Error("Brain or archive changed during collapse; refusing to commit a stale snapshot.");
+        }
+        const binding = change.delegationTransfer;
+        if (binding?.sourceSweepDigest !== undefined) {
+          if (binding.sourceSeal === undefined || binding.sourceHeadDigest === undefined || binding.inputCheckpoint === undefined ||
+              change.delegateProjection === undefined || change.destinationHeadDigest === undefined ||
+              binding.sweepDestinationDigest !== change.destinationHeadDigest || !/^[0-9a-f]{64}$/.test(binding.sourceSweepDigest)) {
+            throw new Error("Incomplete delegate sweep binding; the sweep was not committed.");
+          }
+          const active = parseReturnedDelegation(binding.content).active;
+          const requiredChat = active === null ? undefined : delegateReturnChat(binding.content, active.input.id, change.source, change.now);
+          if (JSON.stringify(requiredChat) !== JSON.stringify(binding.returnChat)) {
+            throw new Error("Delegate sweep report Chat is missing or conflicts; the sweep was not committed.");
+          }
+          const bytes = snapshotBytes(change.generation, change.delegateProjection, change.now);
+          if (projectionBytesDigest(bytes.markdown, bytes.sidecar) !== change.destinationHeadDigest ||
+              delegateSweepDigest({
+                sourceSeal: binding.sourceSeal, sourceHeadDigest: binding.sourceHeadDigest,
+                stored: { documentId: binding.documentId, revision: binding.revision, content: binding.content, inputCheckpoint: binding.inputCheckpoint },
+                expected: change.expected, writes: change.writes, incoming: change.incoming, projection: change.delegateProjection, now: change.now,
+              }) !== binding.sourceSweepDigest) {
+            throw new Error("Delegate sweep differs from its captured plan; the sweep was not committed.");
+          }
+        } else if (change.delegateProjection !== undefined || binding?.sweepDestinationDigest !== undefined) {
+          throw new Error("Delegate projection has no captured sweep binding; the sweep was not committed.");
         }
         const transferChat = change.delegationTransfer?.returnChat;
         if (transferChat !== undefined) {

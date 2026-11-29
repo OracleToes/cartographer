@@ -1,13 +1,18 @@
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { prepareReturnSweepRecords } from "../dist/runtime/delegate-sweep-records.js";
 import { delegateReturnChat, prepareDelegation, startDelegation, returnDelegation } from "../dist/runtime/delegation-record.js";
+import { delegateSweepDigest } from "../dist/runtime/delegate-source-seal.js";
+import { projectionBytesDigest, snapshotBytes, writeSnapshot } from "../dist/runtime/projection-files.js";
+import { generationPaths, recoverCollapse } from "../dist/runtime/collapse.js";
+import { projectContext } from "../dist/domain/projection.js";
 import { applyWrite } from "../dist/domain/brain.js";
 import { handleOf } from "../dist/domain/handles.js";
 
@@ -205,6 +210,74 @@ test("return record planning matches the Brain sweep and refuses overwriting arc
     assert.equal(applied.archive.items.find((item) => item.id === "past-work").restorePending, true);
     assert.ok(applied.archive.items.some((item) => item.id === "record:chat:archive"));
     assert.ok(applied.archive.items.some((item) => item.id === "live-work"));
+  } finally { await store.close(); cleanup(); }
+});
+
+test("captured return sweep binds the transaction and projection without authorizing deletion", async () => {
+  const { path, cleanup } = tempBrain();
+  let store = await openBrain(path);
+  try {
+    const expected = { brain: await store.read(), archive: await store.readArchive() };
+    const handoff = { active: null };
+    prepareDelegation(handoff, { id: "delegate:binding", role: "capture", instruction: "Inspect", doneWhen: "Report" });
+    startDelegation(handoff, "delegate:binding", 2);
+    returnDelegation(handoff, "delegate:binding", { kind: "person-ended", reason: "stop" });
+    const stored = {
+      documentId: 1, revision: 1, content: JSON.stringify(handoff),
+      inputCheckpoint: { documentId: 2, revision: 1, content: JSON.stringify({ handoffId: "delegate:binding", inputs: [] }),
+        barrier: { documentId: 3, revision: 1, content: JSON.stringify({ sourceId: "delegate:binding", admittedId: null, submissionId: null }) } },
+    };
+    const sourceSeal = { version: 1, algorithm: "sha256", source: "gen-source", digest: "a".repeat(64) };
+    const projection = projectContext(expected.brain, new Map(), "Person");
+    const binding = { sourceSeal, sourceHeadDigest: "b".repeat(64), stored, expected, writes: [], incoming: [], projection, now: at(1) };
+    const bytes = snapshotBytes("gen-next", projection, binding.now);
+    const destinationHeadDigest = projectionBytesDigest(bytes.markdown, bytes.sidecar);
+    const transfer = { source: "gen-source", destination: "gen-next", ...stored, sourceSeal,
+      sourceHeadDigest: binding.sourceHeadDigest, sourceSweepDigest: delegateSweepDigest(binding), sweepDestinationDigest: destinationHeadDigest };
+    const change = { source: "gen-source", generation: "gen-next", expected, writes: binding.writes, incoming: binding.incoming,
+      now: binding.now, delegationTransfer: transfer, delegateProjection: projection, destinationHeadDigest };
+    await store.beginCollapse(change.source, change.generation);
+    await assert.rejects(store.applyCollapse({ ...change, incoming: [{ id: "injected", layer: "ephemeral" }] }), /differs from its captured plan/);
+    await assert.rejects(store.applyCollapse({ ...change, now: at(2) }), /differs from its captured plan/);
+    await assert.rejects(store.applyCollapse({ ...change, delegateProjection: { ...projection, text: "changed" } }), /differs from its captured plan/);
+    await assert.rejects(store.applyCollapse({ ...change, destinationHeadDigest: "c".repeat(64) }), /Incomplete delegate sweep binding/);
+    await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...transfer, sourceHeadDigest: "d".repeat(64) } }), /differs from its captured plan/);
+    const reported = structuredClone(handoff);
+    reported.active.result = { kind: "delegate", report: { status: "done", findings: "found", changes: "none", checks: "none", uncertainty: "none", remaining: "none", mainMessage: "Report" } };
+    await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...transfer, content: JSON.stringify(reported) } }), /report Chat is missing/);
+    await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...transfer, sourceSweepDigest: undefined } }), /no captured sweep binding/);
+    assert.equal((await store.readCollapseJournal()).committed, false);
+    assert.deepEqual(await store.read(), expected.brain);
+    await store.applyCollapse(change);
+    await store.close();
+    store = await openBrain(path);
+    assert.deepEqual(await store.readDelegationTransfer(), transfer);
+    assert.deepEqual(await store.readCollapseHead(), { generation: "gen-next", digest: change.destinationHeadDigest });
+    const database = await openNodeSqliteDatabase(path);
+    try {
+      await database.run("UPDATE collapse_head SET digest = ? WHERE id = 1", "d".repeat(64));
+      await assert.rejects(store.recoverCollapseJournal(async () => { throw new Error("must not reach cleanup"); }), /destination receipt conflict/);
+      assert.equal((await store.readCollapseJournal()).committed, true);
+      await database.run("UPDATE collapse_head SET digest = ? WHERE id = 1", change.destinationHeadDigest);
+    } finally { await database.close(); }
+    const root = dirname(path);
+    writeSnapshot(root, "gen-source", projection, binding.now);
+    writeSnapshot(root, "gen-next", projection, binding.now);
+    const sourceFiles = generationPaths(root, "gen-source");
+    const destinationFiles = generationPaths(root, "gen-next");
+    const sourceDb = await openNodeSqliteDatabase(sourceFiles.store); await sourceDb.close();
+    const destinationDb = await openNodeSqliteDatabase(destinationFiles.store); await destinationDb.close();
+    const sidecar = readFileSync(destinationFiles.sidecar);
+    writeFileSync(destinationFiles.sidecar, "tampered");
+    await assert.rejects(recoverCollapse(root, store), /destination projection changed/);
+    assert.equal((await store.readCollapseJournal()).committed, true);
+    assert.equal(existsSync(sourceFiles.store), true);
+    assert.equal(existsSync(destinationFiles.store), true);
+    writeFileSync(destinationFiles.sidecar, sidecar);
+    await store.recoverCollapseJournal(async (journal, retained) => {
+      assert.equal(journal.committed, true);
+      assert.equal(retained.sourceSweepDigest, transfer.sourceSweepDigest);
+    });
   } finally { await store.close(); cleanup(); }
 });
 
