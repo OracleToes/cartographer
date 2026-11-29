@@ -123,8 +123,9 @@ ending intent and inputs intact for recovery rather than aborting them. A restar
 Pi scheduling to remain paused and aborts the owning main run before resuming;
 its unanswered inputs still require host handling. Before the recovery abort,
 a dormant transaction checkpoints active main and delegate run and inbox input
-content, submission identity and entry metadata in the source generation,
-excluding the delegate's own initial task instruction. It validates child
+content, submission and source-conversation identity and entry metadata in the source generation,
+excluding the delegate's own initial task instruction. Old nonempty checkpoints
+without conversation identity are preserved and refused. It validates child
 ownership, reuses the snapshot on retry, and refuses ambiguous inputs or queued
 context writes. The host must seal both conversations' input admission during
 capture and recovery. Dormant helpers scan Pi's storage-level main and child
@@ -156,10 +157,12 @@ path now transfers the checkpoint with its matching handoff using the existing
 Brain journal and verifies the source barrier and both documents. Placement is
 atomic in the destination; conflicts preserve both copies. Ordinary collapse
 still refuses an outstanding checkpoint, and ordinary session opening refuses
-one after placement. A dormant staging helper places the preserved inputs as
+one after placement. A dormant staging helper places preserved main inputs as
 ordered user-context entries before return admission using Pi transactional
 writes; it preserves content and entry metadata but does not reproduce Pi's
-original steer/follow-up submissions. Admission and acknowledgement also check
+original steer/follow-up submissions. It refuses a checkpoint containing child
+inputs, rather than silently presenting them as main inputs. A safe policy and
+recovery path for those inputs remains to be integrated. Admission and acknowledgement also check
 Pi's derived active context for the staged contributions and recheck its bounds
 and receipt on the transaction line; omitted or edited inputs block. The host
 must still seal context writers from staging through answer and acknowledgement,

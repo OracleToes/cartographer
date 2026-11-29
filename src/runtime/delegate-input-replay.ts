@@ -32,6 +32,9 @@ const requestId = (digest: string, submissionId: number) => `carto.delegate-repl
 async function validateReceipt(tx: Tx, mainId: ConversationId, id: string): Promise<{ checkpoint: InputCheckpoint; receipt: ReplayReceipt; digest: string }> {
   const checkpoint = await tx.doc(DelegateInputCheckpointDoc, mainId);
   parseInputCheckpoint(JSON.stringify(checkpoint), id);
+  if (checkpoint.inputs.some((input) => input.conversationId !== mainId)) {
+    throw new Error("Delegate child inputs cannot be staged as main inputs; the checkpoint was preserved.");
+  }
   const receipt = await tx.doc(DelegateInputReplayDoc, mainId);
   const digest = digestOf(checkpoint);
   if (Object.keys(receipt).length !== 3 || receipt.handoffId !== id || receipt.digest !== digest || !Array.isArray(receipt.submissions) || receipt.submissions.length > checkpoint.inputs.length) {
@@ -147,6 +150,9 @@ export async function stageNextDelegateInput(main: Conversation, id: string, con
     if (live.run !== undefined || inbox.items.length !== 0) throw new Error("Main must be idle with an empty inbox before staging delegate inputs.");
     const checkpoint = await tx.doc(DelegateInputCheckpointDoc, main.id);
     parseInputCheckpoint(JSON.stringify(checkpoint), id);
+    if (checkpoint.inputs.some((input) => input.conversationId !== main.id)) {
+      throw new Error("Delegate child inputs cannot be staged as main inputs; the checkpoint was preserved.");
+    }
     const receipt = await tx.doc(DelegateInputReplayDoc, main.id);
     const digest = digestOf(checkpoint);
     if (clearedInputReplay(receipt)) {

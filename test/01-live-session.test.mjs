@@ -849,7 +849,7 @@ test("delegate input checkpoints transfer with the handoff and survive interrupt
   let session = await openLiveSession(options);
   const content = [{ type: "text", text: "Keep this input" }, { type: "image", data: "aGVsbG8=", mimeType: "image/png" }];
   const checkpoint = { handoffId: "delegate:42", inputs: [
-    { submissionId: 7, placement: "queued", whenBusy: "followUp", content, entry: { kind: "carto.user", data: { chatRecordId: "chat:pending" } } },
+    { submissionId: 7, conversationId: 1, placement: "queued", whenBusy: "followUp", content, entry: { kind: "carto.user", data: { chatRecordId: "chat:pending" } } },
   ] };
   try {
     await brain.apply({ kind: "chat.record", record: { id: "chat:pending", author: "user", text: "Keep this input", createdAt: 1, updatedAt: 1 } }, 1);
@@ -972,8 +972,8 @@ test("checkpoint staging is resumable, ordered, and cleared only after the retur
     let main = await harness.root(BACKGROUND_CONTEXT, { agent: { model: ref, cwd: root, extensions: [barrier], compaction: { enabled: false } } });
     const image = [{ type: "text", text: "second" }, { type: "image", data: "aGVsbG8=", mimeType: "image/png" }];
     const checkpoint = { handoffId: "handoff", inputs: [
-      { submissionId: 4, placement: "placed", whenBusy: "followUp", content: "first", entry: { kind: "carto.user", data: { chatRecordId: "person:first" } } },
-      { submissionId: 9, placement: "queued", whenBusy: "steer", content: image, entry: { kind: "pi.user" } },
+      { submissionId: 4, conversationId: 1, placement: "placed", whenBusy: "followUp", content: "first", entry: { kind: "carto.user", data: { chatRecordId: "person:first" } } },
+      { submissionId: 9, conversationId: 1, placement: "queued", whenBusy: "steer", content: image, entry: { kind: "pi.user" } },
     ] };
     await main.commit(async (tx) => {
       const handoff = await tx.doc(DelegationDoc, main.id);
@@ -982,8 +982,18 @@ test("checkpoint staging is resumable, ordered, and cleared only after the retur
       const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
       saved.handoffId = checkpoint.handoffId; saved.inputs = checkpoint.inputs;
     }, BACKGROUND_CONTEXT);
+    await main.commit(async (tx) => { (await tx.doc(DelegateInputCheckpointDoc, main.id)).inputs[1].conversationId = 2; }, BACKGROUND_CONTEXT);
+    await assert.rejects(stageNextDelegateInput(main, "handoff", BACKGROUND_CONTEXT), /child inputs cannot be staged/);
+    assert.equal(await harness.snapshot(DelegateInputReplayDoc, main.id, BACKGROUND_CONTEXT), undefined);
+    await main.commit(async (tx) => { delete (await tx.doc(DelegateInputCheckpointDoc, main.id)).inputs[1].conversationId; }, BACKGROUND_CONTEXT);
+    await assert.rejects(stageNextDelegateInput(main, "handoff", BACKGROUND_CONTEXT), /Invalid delegate input checkpoint/);
+    await main.commit(async (tx) => { (await tx.doc(DelegateInputCheckpointDoc, main.id)).inputs = structuredClone(checkpoint.inputs); }, BACKGROUND_CONTEXT);
     await assert.rejects(admitDelegationReturn(main, "handoff", BACKGROUND_CONTEXT), /staging receipt/);
     assert.equal(await stageNextDelegateInput(main, "handoff", BACKGROUND_CONTEXT), true);
+    await main.commit(async (tx) => { (await tx.doc(DelegateInputCheckpointDoc, main.id)).inputs[1].conversationId = 2; }, BACKGROUND_CONTEXT);
+    await assert.rejects(admitDelegationReturn(main, "handoff", BACKGROUND_CONTEXT), /child inputs cannot be staged/);
+    await assert.rejects(stageNextDelegateInput(main, "handoff", BACKGROUND_CONTEXT), /child inputs cannot be staged/);
+    await main.commit(async (tx) => { (await tx.doc(DelegateInputCheckpointDoc, main.id)).inputs = structuredClone(checkpoint.inputs); }, BACKGROUND_CONTEXT);
     const unexpectedRestore = { ...brain, readArchive: async () => ({ version: 1, items: [{ restorePending: true }] }) };
     await assert.rejects(prepareDelegationDestination(unexpectedRestore, harness, main, "gen-destination", "handoff", BACKGROUND_CONTEXT, async () => {}), /after return staging/);
     await assert.rejects(admitDelegationReturn(main, "handoff", BACKGROUND_CONTEXT), /staging is incomplete/);
@@ -1031,7 +1041,7 @@ test("delegate return preserves a staged input omitted or edited in Pi context",
       returnDelegation(handoff, "handoff", { kind: "person-ended", reason: "" });
       const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
       saved.handoffId = "handoff";
-      saved.inputs = [{ submissionId: 7, placement: "queued", whenBusy: "followUp", content: "preserve", entry: { kind: "pi.user" } }];
+      saved.inputs = [{ submissionId: 7, conversationId: 1, placement: "queued", whenBusy: "followUp", content: "preserve", entry: { kind: "pi.user" } }];
     }, BACKGROUND_CONTEXT);
     assert.equal(await stageNextDelegateInput(main, "handoff", BACKGROUND_CONTEXT), true);
     assert.equal(await stageNextDelegateInput(main, "handoff", BACKGROUND_CONTEXT), false);
@@ -1530,7 +1540,7 @@ test("delegate barrier holds a queued child follow-up after its report", async (
     await assert.rejects(checkpointReturnedDelegateInputs(main, { scanSubmissions: async () => { throw new Error("scan unavailable"); } }, active.input.id, BACKGROUND_CONTEXT), /scan unavailable/);
     const saved = await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT);
     assert.deepEqual(saved.inputs.find((input) => input.submissionId === queued.id), {
-      submissionId: queued.id, placement: "placed", whenBusy: "followUp", content: "Preserve this follow-up", entry: { kind: "pi.user" },
+      submissionId: queued.id, conversationId: child.id, placement: "placed", whenBusy: "followUp", content: "Preserve this follow-up", entry: { kind: "pi.user" },
     });
     assert.equal((await queued.status(BACKGROUND_CONTEXT)).status, "placed", "a failed scan never aborts the held work");
     await checkpointReturnedDelegateInputs(main, storage, active.input.id, BACKGROUND_CONTEXT);
@@ -1773,7 +1783,7 @@ test("person-ended delegate stops its in-flight work without a final report", as
     assert.equal(await endDelegateNow(harness, main, storage, active.input.id, "", BACKGROUND_CONTEXT), true);
     const saved = await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT);
     assert.deepEqual(saved.inputs.find((input) => input.submissionId === pending.id), {
-      submissionId: pending.id, placement: "queued", whenBusy: "followUp", content: "Keep my follow-up", entry: { kind: "carto.user", data: { chatRecordId: "chat:followup" } },
+      submissionId: pending.id, conversationId: child.id, placement: "queued", whenBusy: "followUp", content: "Keep my follow-up", entry: { kind: "carto.user", data: { chatRecordId: "chat:followup" } },
     });
     assert.equal((await pending.status(BACKGROUND_CONTEXT)).status, "unanswered");
     assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
@@ -2163,10 +2173,10 @@ test("ending intent recovers before scheduler resumes and preserves unanswered m
     assert.equal((await (await harness.submission(submission.id, BACKGROUND_CONTEXT)).status(BACKGROUND_CONTEXT)).status, "unanswered");
     const checkpoint = await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT);
     assert.deepEqual(checkpoint, { handoffId: active.input.id, inputs: [
-      { submissionId: submission.id, placement: "placed", whenBusy: "followUp", content: "Keep this request", entry: { kind: "carto.user", data: { chatRecordId: "chat:original" } } },
-      { submissionId: queued.id, placement: "queued", whenBusy: "followUp", content: attachment, entry: { kind: "carto.user", data: { chatRecordId: "chat:queued" } } },
-      { submissionId: steering.id, placement: "queued", whenBusy: "steer", content: "A steer", entry: { kind: "pi.user" } },
-      { submissionId: childQueued.id, placement: "queued", whenBusy: "followUp", content: childInput, entry: { kind: "carto.user", data: { chatRecordId: "chat:child" } } },
+      { submissionId: submission.id, conversationId: main.id, placement: "placed", whenBusy: "followUp", content: "Keep this request", entry: { kind: "carto.user", data: { chatRecordId: "chat:original" } } },
+      { submissionId: queued.id, conversationId: main.id, placement: "queued", whenBusy: "followUp", content: attachment, entry: { kind: "carto.user", data: { chatRecordId: "chat:queued" } } },
+      { submissionId: steering.id, conversationId: main.id, placement: "queued", whenBusy: "steer", content: "A steer", entry: { kind: "pi.user" } },
+      { submissionId: childQueued.id, conversationId: child.id, placement: "queued", whenBusy: "followUp", content: childInput, entry: { kind: "carto.user", data: { chatRecordId: "chat:child" } } },
     ] });
     assert.equal((await (await harness.submission(childQueued.id, BACKGROUND_CONTEXT)).status(BACKGROUND_CONTEXT)).status, "unanswered");
     const views = await captureReturnSweepViews(harness, BACKGROUND_CONTEXT);
@@ -2215,7 +2225,14 @@ test("ending intent recovers before scheduler resumes and preserves unanswered m
     changedBounds[0].tail += 1;
     await assert.rejects(inspect(changedBounds), /view bounds or identity changed/);
     await assert.rejects(inspect(views.filter((view) => view.conversation.id !== child.id)), /missing an owned conversation/);
-    await main.commit(async (tx) => { (await tx.doc(DelegateInputCheckpointDoc, main.id)).inputs[0].content = "conflict"; }, BACKGROUND_CONTEXT);
+    await main.commit(async (tx) => { (await tx.doc(DelegateInputCheckpointDoc, main.id)).inputs[0].conversationId = child.id; }, BACKGROUND_CONTEXT);
+    await assert.rejects(inspect(), /belongs to another conversation/);
+    await assert.rejects(verifyReturnedDelegateInputs(main, storage, active.input.id, BACKGROUND_CONTEXT), /source conversation changed or disappeared/);
+    await main.commit(async (tx) => {
+      const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
+      saved.inputs = structuredClone(checkpoint.inputs);
+      saved.inputs[0].content = "conflict";
+    }, BACKGROUND_CONTEXT);
     await assert.rejects(inspect(), /placed input conflicts/);
     await main.commit(async (tx) => {
       const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);

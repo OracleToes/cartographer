@@ -1029,8 +1029,9 @@ before scheduling resumes, preserving its unanswered input for the host to
 handle. It does not roll back project changes or stop independent background
 jobs. Before restart recovery aborts that main run, a dormant Pi transaction
 records the active main and delegate run inputs and queued inputs, including
-their submission identities, full input content and entry metadata, in a
-source-generation checkpoint. The delegate's own initial task instruction is
+their submission and source-conversation identities, full input content and entry metadata, in a
+source-generation checkpoint. Older nonempty checkpoints without conversation
+identities are preserved and refused rather than guessed. The delegate's own initial task instruction is
 not a person input and is not carried. A running delegate must have a verified
 task owner and child identity. Repeating capture for the same handoff retains
 the original copy but checks current active and queued inputs against it; a new
@@ -1070,9 +1071,11 @@ and places the handoff and checkpoint together in the destination before
 acknowledging the transfer. Conflicts and interrupted transfers preserve the
 remaining copies. The source must have no concurrent writers. An ordinary
 collapse still refuses an outstanding checkpoint, and ordinary session opening
-refuses one. A dormant staging helper can place the checkpointed inputs in
+refuses one. A dormant staging helper can place main-conversation checkpointed inputs in
 submission order as separate user-context entries in the idle destination before
-admitting the delegate return. It preserves their content, including images,
+admitting the delegate return. A checkpoint containing child inputs blocks staging
+and acknowledgement until a safe child-input return policy exists; it is not
+silently treated as main input. It preserves content, including images,
 and entry kinds and data; the saved queue modes remain checkpoint provenance,
 not new Pi steering submissions. It uses transactional Pi write admissions and
 request identities, so retries do not duplicate entries. Return admission refuses

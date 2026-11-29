@@ -1,7 +1,7 @@
 /** Dormant immediate-end primitives; the host must control scheduling and return collapse. */
 import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
-import { LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Storage, type TaskId, type Tx } from "@earendil-works/pi-durable";
+import { LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type Storage, type SubmissionId, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import { CONTEXT_LIMIT_FAILURE, DelegateMainBarrierDoc, DelegationDoc, finishDelegationEnd, parseReturnedDelegation, requestContextLimitEnd, requestDelegationEnd, type Delegation } from "./delegation-record.js";
 import { DelegateLimitDoc, hasDelegateLimitMarker } from "./delegate-limit.js";
 import { requireSoleDelegateCall } from "./delegate-round.js";
@@ -106,7 +106,14 @@ async function verifyCheckpointedInputs(
     // running ones. Recheck Pi's live runs and inboxes on the transaction line
     // before abort so an admission after the saved checkpoint cannot be lost.
     await checkpointDelegateInputs(tx, main.id, id);
-    const captured = new Set(parseInputCheckpoint(content, id).inputs.map((input) => input.submissionId));
+    const captured = new Map(parseInputCheckpoint(content, id).inputs.map((input) => [input.submissionId, input]));
+    for (const input of captured.values()) {
+      const source = await tx.submission(input.submissionId as SubmissionId);
+      if (source?.type !== "input" || source.conversationId !== input.conversationId ||
+          (source.conversationId !== main.id && source.conversationId !== owned.childId)) {
+        throw new Error("A checkpoint input's source conversation changed or disappeared; it was preserved.");
+      }
+    }
     for (const submission of unanswered) {
       const current = await tx.submission(submission.id);
       if (!isDeepStrictEqual(current, submission)) {

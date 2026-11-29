@@ -8,6 +8,7 @@ import { DelegateChildIdentityDoc, delegateInitialInput } from "./delegate-conve
 
 export type CapturedInput = {
   submissionId: number;
+  conversationId: number;
   placement: "placed" | "queued";
   whenBusy: "steer" | "followUp";
   content: JsonValue;
@@ -25,8 +26,9 @@ export function parseInputCheckpoint(content: string, handoffId: string): InputC
   }
   let previous = 0;
   for (const item of value.inputs) {
-    if (!object(item) || !keys(item, ["submissionId", "placement", "whenBusy", "content", "entry"]) ||
+    if (!object(item) || !keys(item, ["submissionId", "conversationId", "placement", "whenBusy", "content", "entry"]) ||
         !Number.isSafeInteger(item.submissionId) || (item.submissionId as number) <= previous ||
+        !Number.isSafeInteger(item.conversationId) || (item.conversationId as number) < 1 ||
         (item.placement !== "placed" && item.placement !== "queued") ||
         (item.whenBusy !== "steer" && item.whenBusy !== "followUp") ||
         !object(item.entry) || !keys(item.entry, ["kind", "data"]) || typeof item.entry.kind !== "string" || item.entry.kind.length === 0) {
@@ -169,7 +171,7 @@ export async function checkpointDelegateInputs(tx: Tx, mainId: ConversationId, i
         throw new Error("A running input entry is missing or inconsistent; it was preserved.");
       }
       inputs.push({
-        submissionId, placement: "placed", whenBusy: "followUp",
+        submissionId, conversationId, placement: "placed", whenBusy: "followUp",
         content: JSON.parse(JSON.stringify(message.content)) as JsonValue,
         entry: { kind: entry.kind, ...(entry.data === undefined ? {} : { data: entry.data }) },
       });
@@ -182,7 +184,7 @@ export async function checkpointDelegateInputs(tx: Tx, mainId: ConversationId, i
       }
       if (submission.id === initialSubmission) continue;
       inputs.push({
-        submissionId: item.id, placement: "queued", whenBusy: item.mode,
+        submissionId: item.id, conversationId, placement: "queued", whenBusy: item.mode,
         content: item.content as JsonValue,
         entry: item.entry === undefined ? { kind: "pi.user" } : { kind: item.entry.kind, ...(item.entry.data === undefined ? {} : { data: item.entry.data }) },
       });

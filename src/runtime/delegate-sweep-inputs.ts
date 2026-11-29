@@ -74,7 +74,8 @@ export async function inspectReturnSweepInputs(
   const placedEntries = new Set<number>();
   for (const input of saved.inputs) {
     const submission = await tx.submission(input.submissionId as SubmissionId);
-    if (submission?.type !== "input" || (submission.conversationId !== mainId && submission.conversationId !== owned.childId)) {
+    if (submission?.type !== "input" || submission.conversationId !== input.conversationId ||
+        (submission.conversationId !== mainId && submission.conversationId !== owned.childId)) {
       throw new Error("A checkpoint submission is missing or belongs to another conversation; the source was preserved.");
     }
     if (submission.conversationId === owned.childId && submission.id === initial) {
