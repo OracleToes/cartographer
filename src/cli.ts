@@ -20,6 +20,7 @@ function usage(): string {
   return [
     "Usage: carto [--help] [--model <provider/modelId>] [--endpoint <url>] [--context-window <n>] [--collapse-warning <n>] [--user <name>] [--root <dir>] [--headless]",
     "       carto --inspect-delegate-evidence [--root <dir>]",
+    "       carto --inspect-delegate-child-archive [--root <dir>]",
 
     "",
     "Configuration lives in ~/.carto/config.json (override the directory with CARTO_HOME).",
@@ -44,6 +45,7 @@ function usage(): string {
     "  config: visionModels         Array of exact llama-swap model IDs that support images.",
     "  --root <dir>                Project root holding .brain/. Default: the current directory.",
     "  --inspect-delegate-evidence Print pending recovery evidence as JSON without starting a session.",
+    "  --inspect-delegate-child-archive  Print pending child archive dispositions as JSON.",
     "                              Output may contain private details; inspection does not resolve it.",
     "  --headless                  Run the line driver instead of the workspace.",
     "  -h, --help                  Show this help.",
@@ -79,6 +81,7 @@ const parsed = parseArgs({
     user: { type: "string" },
     root: { type: "string" },
     "inspect-delegate-evidence": { type: "boolean" },
+    "inspect-delegate-child-archive": { type: "boolean" },
     headless: { type: "boolean" },
   },
   allowPositionals: false,
@@ -92,13 +95,14 @@ if (values.help) {
 }
 
 try {
-  if (values["inspect-delegate-evidence"] === true) {
-    if (Object.keys(values).some((key) => key !== "inspect-delegate-evidence" && key !== "root")) {
-      throw new ConfigError("--inspect-delegate-evidence accepts only --root.");
+  if (values["inspect-delegate-evidence"] === true || values["inspect-delegate-child-archive"] === true) {
+    const option = values["inspect-delegate-evidence"] === true ? "inspect-delegate-evidence" : "inspect-delegate-child-archive";
+    if (Object.keys(values).some((key) => key !== option && key !== "root")) {
+      throw new ConfigError(`--${option} accepts only --root.`);
     }
-    const { inspectDelegateSubmissionEvidence } = await import("./runtime/brain-store.js");
+    const { inspectDelegateSubmissionEvidence, inspectDelegateChildArchiveReceipts } = await import("./runtime/brain-store.js");
     const path = existingBrainDatabasePath(resolveProjectRoot(values.root));
-    const evidence = await inspectDelegateSubmissionEvidence(path);
+    const evidence = option === "inspect-delegate-evidence" ? await inspectDelegateSubmissionEvidence(path) : await inspectDelegateChildArchiveReceipts(path);
     process.stderr.write("carto: evidence can contain private details; this inspection does not resolve it or permit source deletion. The listed rows may be incomplete and original payloads may be missing.\n");
     // JSON escaping keeps control characters in stored details from becoming
     // terminal commands, including the C1 control range not escaped by JSON.

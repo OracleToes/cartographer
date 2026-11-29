@@ -28,9 +28,10 @@
  * `history: "latest"` is honoured by construction: one row, one document,
  * overwritten in place.
  */
+import { createHash } from "node:crypto";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { delegateReturnChat, parseReturnedDelegation, type DelegationTransfer } from "./delegation-record.js";
-import { validateInputTransfer, validateUnansweredSubmissions, type UnansweredSubmission } from "./delegate-inputs.js";
+import { parseInputCheckpoint, validateInputTransfer, validateUnansweredSubmissions, type InputCheckpoint, type UnansweredSubmission } from "./delegate-inputs.js";
 import { delegateSweepDigest, validateDelegateSourceSeal } from "./delegate-source-seal.js";
 import { childInputArchiveDigest, requireChildInputArchive } from "./delegate-input-archive.js";
 import { projectionBytesDigest, snapshotBytes } from "./projection-files.js";
@@ -90,12 +91,16 @@ export interface BrainStore {
   /** Serialize filesystem recovery with other journal writers, clearing only after success. */
   recoverCollapseJournal(recover: (journal: CollapseJournal, transfer: DelegationTransfer | undefined) => Promise<void>): Promise<void>;
   /** Inspect generation files against pending evidence while excluding Brain writers. */
-  reconcileGenerationFiles<T>(reconcile: (evidence: readonly DelegateSubmissionEvidence[]) => T): Promise<T>;
+  reconcileGenerationFiles<T>(reconcile: (evidence: readonly DelegateSubmissionEvidence[], childReceipts: readonly DelegateChildArchiveReceipt[]) => T): Promise<T>;
   /** Returned handoff retained across a committed collapse until placement. */
   readDelegationTransfer(): Promise<DelegationTransfer | undefined>;
   acknowledgeDelegationTransfer(expected: DelegationTransfer): Promise<void>;
   /** Pending terminal Pi records, retained separately from temporary transfers. */
   readDelegateSubmissionEvidence(): Promise<DelegateSubmissionEvidence[]>;
+  /** Child archive dispositions retained after a transfer is placed. */
+  readDelegateChildArchiveReceipts(): Promise<DelegateChildArchiveReceipt[]>;
+  /** Check a destination checkpoint against its disposition and current archive. */
+  verifyDelegateChildArchive(destination: string, checkpoint: InputCheckpoint): Promise<DelegateChildArchiveReceipt>;
   /**
    * Every Chat record that still exists anywhere, in the Brain or the archive.
    * This is a storage query, not the agent's context: archived Chat must not be
@@ -150,6 +155,8 @@ const CHAT_EDIT_TABLE = "CREATE TABLE IF NOT EXISTS chat_edit_journal (id INTEGE
 const DELEGATION_TRANSFER_TABLE = "CREATE TABLE IF NOT EXISTS delegation_transfer (id INTEGER PRIMARY KEY CHECK (id = 1), document TEXT NOT NULL)";
 /** Pending operational evidence, not Brain context or archive grace. */
 const DELEGATE_SUBMISSION_EVIDENCE_TABLE = "CREATE TABLE IF NOT EXISTS delegate_submission_evidence (source TEXT PRIMARY KEY, document TEXT NOT NULL)";
+/** Pending child checkpoint dispositions; no input payload or archive grace. */
+const DELEGATE_CHILD_ARCHIVE_RECEIPT_TABLE = "CREATE TABLE IF NOT EXISTS delegate_child_archive_receipt (source TEXT PRIMARY KEY, destination TEXT NOT NULL UNIQUE, document TEXT NOT NULL)";
 const ARCHIVE_INSERT =
   "INSERT INTO archive_item (id, swept_at_collapse, swept_at_generation, pinned, document) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET swept_at_collapse = excluded.swept_at_collapse, swept_at_generation = excluded.swept_at_generation, pinned = excluded.pinned, document = excluded.document";
 const ARCHIVE_SELECT = "SELECT document FROM archive_item ORDER BY rowid";
@@ -195,6 +202,16 @@ export interface DelegateSubmissionEvidence {
   handoffId: string;
   sourceSweepDigest: string;
   submissions: UnansweredSubmission[];
+}
+
+/** Content hashes retained until a future cross-store checkpoint resolution. */
+export interface DelegateChildArchiveReceipt {
+  source: string;
+  destination: string;
+  handoffId: string;
+  sourceSweepDigest: string;
+  checkpointDigest: string;
+  childArchiveDigest: string;
 }
 
 export interface CollapseJournal {
@@ -303,6 +320,26 @@ async function readEvidenceFrom(source: SqliteExecutor, generation?: string): Pr
   });
 }
 
+const checkpointDigest = (checkpoint: InputCheckpoint): string => createHash("sha256").update(JSON.stringify(checkpoint)).digest("hex");
+
+/** Validate every disposition, including its indexed generation identities. */
+async function readChildReceiptsFrom(source: SqliteExecutor): Promise<DelegateChildArchiveReceipt[]> {
+  const rows = await source.all<{ source: string; destination: string; document: string }>("SELECT source, destination, document FROM delegate_child_archive_receipt ORDER BY rowid");
+  return rows.map((row) => {
+    const value: unknown = JSON.parse(row.document);
+    if (value === null || typeof value !== "object" || Array.isArray(value) ||
+        Object.keys(value).length !== 6) throw new Error("Invalid child archive disposition; recovery data was preserved.");
+    const receipt = value as DelegateChildArchiveReceipt;
+    if (receipt.source !== row.source || receipt.destination !== row.destination || receipt.source === receipt.destination ||
+        !/^gen-[\w-]+$/.test(receipt.source) || !/^gen-[\w-]+$/.test(receipt.destination) ||
+        typeof receipt.handoffId !== "string" || receipt.handoffId.length === 0 ||
+        ![receipt.sourceSweepDigest, receipt.checkpointDigest, receipt.childArchiveDigest].every((digest) => typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest))) {
+      throw new Error("Invalid child archive disposition; recovery data was preserved.");
+    }
+    return receipt;
+  });
+}
+
 /** Inspect an existing Brain without migrations, recovery, or opening a session. */
 export async function inspectDelegateSubmissionEvidence(databasePath: string): Promise<DelegateSubmissionEvidence[]> {
   const database = await openNodeSqliteDatabase(databasePath, { mode: "read-only" });
@@ -311,6 +348,17 @@ export async function inspectDelegateSubmissionEvidence(databasePath: string): P
   } finally {
     await database.close();
   }
+}
+
+/** Inspect child dispositions without creating a table in an older Brain. */
+export async function inspectDelegateChildArchiveReceipts(databasePath: string): Promise<DelegateChildArchiveReceipt[]> {
+  const database = await openNodeSqliteDatabase(databasePath, { mode: "read-only" });
+  try {
+    return await database.transaction(async (tx) => {
+      const table = await tx.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'delegate_child_archive_receipt'");
+      return table === undefined ? [] : readChildReceiptsFrom(tx);
+    });
+  } finally { await database.close(); }
 }
 
 export async function openBrain(databasePath: string): Promise<BrainStore> {
@@ -326,6 +374,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
   await database.exec(CHAT_EDIT_TABLE);
   await database.exec(DELEGATION_TRANSFER_TABLE);
   await database.exec(DELEGATE_SUBMISSION_EVIDENCE_TABLE);
+  await database.exec(DELEGATE_CHILD_ARCHIVE_RECEIPT_TABLE);
   await database.exec("INSERT OR IGNORE INTO archive_counter (id, collapses) VALUES (1, 0)");
 
   const decode = (document: string): CartoBrain => {
@@ -537,6 +586,9 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       if ((await readEvidenceFrom(tx, source)).length !== 0 || (await readEvidenceFrom(tx, destination)).length !== 0) {
         throw new Error("Delegate submission evidence already exists for a collapse generation; all recovery data was preserved.");
       }
+      if ((await readChildReceiptsFrom(tx)).some((item) => [source, destination].includes(item.source) || [source, destination].includes(item.destination))) {
+        throw new Error("A child archive disposition protects a collapse generation; all recovery data was preserved.");
+      }
       validate?.();
       await tx.run("INSERT INTO collapse_journal (id, source, destination, owner_pid, committed) VALUES (1, ?, ?, ?, 0)", source, destination, process.pid);
     }),
@@ -555,6 +607,9 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       const discard = journal.committed ? journal.source : journal.destination;
       if ((await readEvidenceFrom(tx, discard)).length !== 0) {
         throw new Error("Delegate submission evidence requires generation preservation; all recovery data was preserved.");
+      }
+      if ((await readChildReceiptsFrom(tx)).some((item) => item.source === discard || item.destination === discard)) {
+        throw new Error("A child archive disposition requires generation preservation; all recovery data was preserved.");
       }
       if (journal.committed && transfer?.sourceSweepDigest !== undefined) {
         const head = await tx.get<{ generation: string; digest: string }>("SELECT generation, digest FROM collapse_head WHERE id = 1");
@@ -576,7 +631,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       // The prior recovery can be followed by another process reserving a
       // journal. Do not reconcile files against an already stale Brain view.
       if (await readJournalFrom(tx) !== undefined) throw new Error("A collapse is in progress or awaiting recovery; generation files were preserved.");
-      return reconcile(await readEvidenceFrom(tx));
+      return reconcile(await readEvidenceFrom(tx), await readChildReceiptsFrom(tx));
     }),
     readDelegationTransfer: () => readTransferFrom(database),
     acknowledgeDelegationTransfer: (expected) => database.transaction(async (tx) => {
@@ -586,9 +641,41 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       if (await readJournalFrom(tx) !== undefined) throw new Error("Collapse recovery must finish before acknowledging a delegation transfer.");
       await requireEvidence(tx, current);
       await requireChildArchive(tx, current);
+      if (current.childArchiveDigest !== undefined && current.inputCheckpoint !== undefined && current.sourceSweepDigest !== undefined) {
+        const active = parseReturnedDelegation(current.content).active;
+        if (active === null) throw new Error("Invalid delegation transfer; recovery data was preserved.");
+        const checkpoint = validateInputTransfer(current.inputCheckpoint, active.input.id);
+        if (!/^gen-[\w-]+$/.test(current.source) || !/^gen-[\w-]+$/.test(current.destination) || current.source === current.destination) {
+          throw new Error("Invalid child archive disposition generations; the transfer was preserved.");
+        }
+        const receipt: DelegateChildArchiveReceipt = {
+          source: current.source, destination: current.destination, handoffId: active.input.id,
+          sourceSweepDigest: current.sourceSweepDigest, checkpointDigest: checkpointDigest(checkpoint), childArchiveDigest: current.childArchiveDigest,
+        };
+        if ((await readChildReceiptsFrom(tx)).some((item) => item.source === receipt.source || item.destination === receipt.destination ||
+            item.source === receipt.destination || item.destination === receipt.source)) {
+          throw new Error("A child archive disposition already protects a generation; the transfer was preserved.");
+        }
+        await tx.run("INSERT INTO delegate_child_archive_receipt (source, destination, document) VALUES (?, ?, ?)", receipt.source, receipt.destination, JSON.stringify(receipt));
+      }
       await tx.run("DELETE FROM delegation_transfer WHERE id = 1");
     }),
     readDelegateSubmissionEvidence: () => readEvidenceFrom(database),
+    readDelegateChildArchiveReceipts: () => readChildReceiptsFrom(database),
+    verifyDelegateChildArchive: (destination, checkpoint) => database.transaction(async (tx) => {
+      const checked = parseInputCheckpoint(JSON.stringify(checkpoint), checkpoint.handoffId ?? "");
+      const matches = (await readChildReceiptsFrom(tx)).filter((item) => item.destination === destination);
+      const receipt = matches[0];
+      if (matches.length !== 1 || receipt === undefined || checked.handoffId !== receipt.handoffId ||
+          checkpointDigest(checked) !== receipt.checkpointDigest ||
+          !checked.inputs.some((input) => input.conversationId !== ROOT_CONVERSATION_ID)) {
+        throw new Error("Child archive disposition conflicts with the checkpoint; recovery data was preserved.");
+      }
+      if (childInputArchiveDigest(checked, receipt.source, (await readArchiveFrom(tx)).items) !== receipt.childArchiveDigest) {
+        throw new Error("Child input archive changed; recovery data was preserved.");
+      }
+      return receipt;
+    }),
 
     apply: (writeToApply, now) =>
       database.transaction(async (tx) => {
@@ -684,6 +771,10 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         }
         if ((await readEvidenceFrom(tx, change.source)).length !== 0 || (await readEvidenceFrom(tx, change.generation)).length !== 0) {
           throw new Error("Delegate submission evidence already exists for a collapse generation; the sweep was not committed.");
+        }
+        if ((await readChildReceiptsFrom(tx)).some((item) => [change.source, change.generation].includes(item.source) ||
+            [change.source, change.generation].includes(item.destination))) {
+          throw new Error("A child archive disposition protects a collapse generation; the sweep was not committed.");
         }
         let brain = await readFrom(tx);
         const archive = await readArchiveFrom(tx);

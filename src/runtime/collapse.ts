@@ -315,8 +315,12 @@ export async function reconcileGenerations(root: string, brain: BrainStore): Pro
   // Hold the Brain write transaction through the evidence check and file
   // reconciliation, so another cooperating Brain writer cannot add evidence
   // or reserve a collapse between them. This does not fence filesystem writers.
-  return brain.reconcileGenerationFiles((evidence) => {
+  return brain.reconcileGenerationFiles((evidence, childReceipts) => {
     const generations = discoverGenerations(root);
+    const protectedChildGenerations = new Set(childReceipts.flatMap((item) => [item.source, item.destination]));
+    if (generations.some((generation) => protectedChildGenerations.has(generation.generation))) {
+      throw new Error("A generation has a pending child archive disposition; all generation files were preserved for recovery.");
+    }
     const protectedSources = new Set(evidence.map((item) => item.source));
     if (generations.some((generation) => protectedSources.has(generation.generation))) {
       throw new Error("A generation has pending delegate submission evidence; all generation files were preserved for recovery.");

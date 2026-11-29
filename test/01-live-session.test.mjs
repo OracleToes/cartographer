@@ -750,7 +750,8 @@ test("return collapse and old committed recovery preserve a multi-conversation P
         await assert.rejects(sourceWriter.exec("BEGIN IMMEDIATE"), /locked|busy/i);
         assert.equal(await tryExternalWriter(), "busy", "another process cannot acquire the source writer lock");
       });
-      assert.equal(await tryExternalWriter(), "acquired", "the fence releases after its callback");
+      await sourceWriter.exec("BEGIN IMMEDIATE");
+      await sourceWriter.exec("ROLLBACK"); // The success path also releases the cross-process SQLite fence.
       await assert.rejects(withDelegateSourceWriteFence(sourcePaths.store, seal, async () => { throw new Error("inspection failed"); }), /inspection failed/);
       await sourceWriter.exec("BEGIN IMMEDIATE");
       await sourceWriter.exec("ROLLBACK");

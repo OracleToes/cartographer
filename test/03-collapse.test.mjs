@@ -127,6 +127,22 @@ test("reconciliation preserves generations named by pending delegate evidence", 
     assert.equal(result.live.generation, "gen-unrelated");
     assert.deepEqual(result.removed, ["gen-orphan"]);
     assert.deepEqual(await brain.readDelegateSubmissionEvidence(), [evidence]);
+    const receipt = { source: "gen-child-source", destination: "gen-child-destination", handoffId: "delegate:child", sourceSweepDigest: "a".repeat(64), checkpointDigest: "b".repeat(64), childArchiveDigest: "c".repeat(64) };
+    const receiptDb = await openNodeSqliteDatabase(brainPath);
+    try {
+      await receiptDb.run("INSERT INTO delegate_child_archive_receipt (source, destination, document) VALUES (?, ?, ?)", receipt.source, receipt.destination, JSON.stringify(receipt));
+      for (const generation of [receipt.source, receipt.destination]) {
+        writeSnapshot(root, generation, projectContext(emptyBrain()), at(1));
+        await assert.rejects(reconcileGenerations(root, brain), /pending child archive disposition/);
+        const files = generationPaths(root, generation);
+        assert.equal(existsSync(files.markdown), true);
+        rmSync(files.markdown); rmSync(files.sidecar);
+      }
+      await receiptDb.run("UPDATE delegate_child_archive_receipt SET document = ?", "{}");
+      await assert.rejects(reconcileGenerations(root, brain), /Invalid child archive disposition/);
+      assert.equal(existsSync(generationPaths(root, "gen-unrelated").store), true);
+      await receiptDb.run("DELETE FROM delegate_child_archive_receipt");
+    } finally { await receiptDb.close(); }
     await brain.beginCollapse("gen-unrelated", "gen-new");
     await assert.rejects(brain.reconcileGenerationFiles(() => { throw new Error("must not reconcile"); }), /collapse is in progress/);
     await brain.recoverCollapseJournal(async () => {});

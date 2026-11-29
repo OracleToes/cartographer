@@ -1092,7 +1092,15 @@ identified Chat archive contents in that transaction; committed-journal recovery
 and transfer acknowledgement recheck those contents and refuse a missing or
 changed receipt. Older child transfers without a receipt remain preserved. This
 receipt is a change detector, not proof of destination placement, producer
-authenticity or writer sealing. Their explicit restore can place them into an isolated passive child destination,
+authenticity or writer sealing. When the caller acknowledges a placed transfer,
+Brain atomically retains a payload-free disposition binding its source,
+destination, handoff, checkpoint digest and archive digest. A separate check can
+compare the disposition to the destination checkpoint and current archive; it
+does not itself prove Pi placement or seal writers. Both named generations are
+protected from collapse and startup file reconciliation while the disposition
+is pending, including legacy journals. The pending disposition has no automatic
+resolution yet and can be inspected with `--inspect-delegate-child-archive`.
+Their explicit restore can place them into an isolated passive child destination,
 never main. Until checkpoint acknowledgement is implemented safely, a checkpoint
 containing child inputs blocks staging and acknowledgement; it is not silently
 treated as main input. The multi-conversation source-deletion guard remains. Main staging preserves content, including images,

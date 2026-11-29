@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 
-import { openBrain } from "../dist/runtime/brain-store.js";
+import { openBrain, inspectDelegateChildArchiveReceipts } from "../dist/runtime/brain-store.js";
 import { prepareReturnSweepRecords } from "../dist/runtime/delegate-sweep-records.js";
 import { prepareBoundReturnSweep, prepareChildInputArchive } from "../dist/runtime/delegate-sweep-reconcile.js";
 import { delegateReturnChat, prepareDelegation, startDelegation, returnDelegation } from "../dist/runtime/delegation-record.js";
@@ -424,9 +424,37 @@ test("a bound sweep atomically archives child inputs and their Chat without send
       await db.run("UPDATE delegation_transfer SET document = ? WHERE id = 1", JSON.stringify(missingReceipt));
       await assert.rejects(store.acknowledgeDelegationTransfer(missingReceipt), /receipt is missing/);
       await db.run("UPDATE delegation_transfer SET document = ? WHERE id = 1", JSON.stringify(transfer));
+      const conflict = { source: "gen-other", destination: "gen-next", handoffId: "other", sourceSweepDigest: "a".repeat(64), checkpointDigest: "b".repeat(64), childArchiveDigest: "c".repeat(64) };
+      await db.run("INSERT INTO delegate_child_archive_receipt (source, destination, document) VALUES (?, ?, ?)", conflict.source, conflict.destination, JSON.stringify(conflict));
+      await assert.rejects(store.acknowledgeDelegationTransfer(transfer), /already protects a generation/);
+      assert.deepEqual(await store.readDelegationTransfer(), transfer);
+      await db.run("DELETE FROM delegate_child_archive_receipt WHERE source = ?", conflict.source);
       await store.acknowledgeDelegationTransfer(transfer);
       assert.equal(await store.readDelegationTransfer(), undefined);
+      const receipts = await store.readDelegateChildArchiveReceipts();
+      assert.equal(receipts.length, 1);
+      assert.equal(receipts[0].source, "gen-source");
+      assert.equal(receipts[0].destination, "gen-next");
+      assert.equal(receipts[0].childArchiveDigest, transfer.childArchiveDigest);
+      assert.equal(JSON.stringify(receipts).includes("pending"), false, "receipt does not store the input payload");
+      assert.deepEqual(await inspectDelegateChildArchiveReceipts(path), receipts);
+      assert.deepEqual(await store.verifyDelegateChildArchive("gen-next", checkpoint), receipts[0]);
+      const changedCheckpoint = structuredClone(checkpoint); changedCheckpoint.inputs[0].content[0].text = "different";
+      await assert.rejects(store.verifyDelegateChildArchive("gen-next", changedCheckpoint), /conflicts with the checkpoint/);
+      await assert.rejects(store.verifyDelegateChildArchive("gen-other", checkpoint), /conflicts with the checkpoint/);
+      await db.run("UPDATE archive_item SET document = ? WHERE id = ?", JSON.stringify(damaged), input.id);
+      await assert.rejects(store.verifyDelegateChildArchive("gen-next", checkpoint), /Child input archive changed/);
+      await db.run("UPDATE archive_item SET document = ? WHERE id = ?", row.document, input.id);
+      await assert.rejects(store.beginCollapse("gen-next", "gen-later"), /child archive disposition protects/);
+      await assert.rejects(store.beginCollapse("gen-other", "gen-next"), /child archive disposition protects/);
+      // Old writers may have reserved a journal before the disposition existed.
+      await db.run("INSERT INTO collapse_journal (id, source, destination, owner_pid, committed) VALUES (1, ?, ?, ?, 0)", "gen-other", "gen-next", process.pid);
+      await assert.rejects(store.recoverCollapseJournal(async () => { throw new Error("must not clean up"); }), /child archive disposition requires/);
+      await assert.rejects(store.applyCollapse({ source: "gen-other", generation: "gen-next", expected: { brain: await store.read(), archive: await store.readArchive() }, writes: [], incoming: [], now: at(2) }), /child archive disposition protects/);
+      await db.run("DELETE FROM collapse_journal WHERE id = 1");
     } finally { await db.close(); }
+    await store.close(); store = await openBrain(path);
+    assert.deepEqual(await store.verifyDelegateChildArchive("gen-next", checkpoint), (await store.readDelegateChildArchiveReceipts())[0]);
     assert.deepEqual((await store.readDelegateSubmissionEvidence())[0].submissions, terminals);
   } finally { await store.close(); cleanup(); }
 });

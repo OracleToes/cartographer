@@ -676,12 +676,16 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     };
     try {
       await brain.beginCollapse("gen-source", "gen-destination");
+      const receipt = { source: "gen-child", destination: "gen-child-next", handoffId: "delegate:child", sourceSweepDigest: "a".repeat(64), checkpointDigest: "b".repeat(64), childArchiveDigest: "c".repeat(64) };
       const db = await openNodeSqliteDatabase(brainPath);
-      try { await db.run("INSERT INTO delegate_submission_evidence (source, document) VALUES (?, ?)", evidence.source, JSON.stringify(evidence)); }
-      finally { await db.close(); }
+      try {
+        await db.run("INSERT INTO delegate_submission_evidence (source, document) VALUES (?, ?)", evidence.source, JSON.stringify(evidence));
+        await db.run("INSERT INTO delegate_child_archive_receipt (source, destination, document) VALUES (?, ?, ?)", receipt.source, receipt.destination, JSON.stringify(receipt));
+      } finally { await db.close(); }
       const args = ["--inspect-delegate-evidence", "--root", root];
-      const output = await runCli(args, { home });
+      const [output, childOutput] = await Promise.all([runCli(args, { home }), runCli(["--inspect-delegate-child-archive", "--root", root], { home })]);
       assert.deepEqual(JSON.parse(output), [evidence]);
+      assert.deepEqual(JSON.parse(childOutput), [receipt]);
       assert.equal(output.includes("\u001b"), false);
       assert.equal(output.includes("\u009b"), false);
       assert.deepEqual(await brain.readDelegateSubmissionEvidence(), [evidence]);

@@ -175,9 +175,14 @@ same transaction. The assembler and Brain transaction check the input, Chat move
 and terminal evidence. Brain computes a content receipt from the committed child
 archive rows and checks it during journal recovery and transfer acknowledgement;
 missing, changed or legacy unreceipted child archives block those operations.
-Pin and mark metadata are not part of this content receipt. It authenticates
-neither producer nor writer sealing and does not prove destination placement.
-A restored candidate can use the existing passive child destination,
+Pin and mark metadata are not part of this content receipt. Transfer
+acknowledgement now atomically retains a payload-free disposition with source,
+destination, handoff and checkpoint/archive hashes. It can be inspected via
+`--inspect-delegate-child-archive` and checked against a checkpoint and the
+current archive. It protects both generations from collapse and startup file
+reconciliation, including older journals; there is no resolution/deletion path
+yet. It authenticates neither producer nor writer sealing and does not prove
+Pi placement. A restored candidate can use the existing passive child destination,
 never main. Safe checkpoint acknowledgement remains to be integrated, and the
 source-deletion guard remains. Admission and acknowledgement also check
 Pi's derived active context for the staged contributions and recheck its bounds
