@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type Harness, type SubmissionId, type Tx } from "@earendil-works/pi-durable";
+import { defineDoc, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type EntryId, type Harness, type SubmissionId, type Tx } from "@earendil-works/pi-durable";
 import type { BrainStore, DelegateChildArchiveReceipt } from "./brain-store.js";
 import type { ArchivedItem } from "../domain/archive.js";
 import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, type Delegation } from "./delegation-record.js";
@@ -294,8 +294,11 @@ export async function recordDelegationAnswerWithChildArchive(
   brain: BrainStore, main: Conversation, generation: string, id: string, submissionId: SubmissionId, context: Context,
 ): Promise<boolean> {
   if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegation answer verification requires main.");
-  return withStagedMainInputsAndChildArchive(brain, main, generation, id, context, (check) => main.commit(async (tx) => {
-    await requireAnsweredReturn(tx, main.id, id, submissionId);
+  return withStagedMainInputsAndChildArchive(brain, main, generation, id, context, async (check) => {
+    const proof = await captureAnsweredReturnContext(main, id, submissionId, context);
+    if (proof === undefined) throw new Error("No matching returned delegation is available.");
+    return main.commit(async (tx) => {
+    await requireAnsweredReturnContext(tx, main.id, id, submissionId, proof);
     await check(tx);
     const child = await tx.doc(DelegateChildArchiveMarkerDoc, main.id);
     if (child.receipt === null) throw new Error("Child archive marker is missing; all data was preserved.");
@@ -307,10 +310,11 @@ export async function recordDelegationAnswerWithChildArchive(
     if (answer.answer !== null) return false;
     answer.answer = expected;
     return true;
-  }, context));
+    }, context);
+  });
 }
 
-async function requireAnsweredReturn(tx: Tx, mainId: ConversationId, id: string, submissionId: SubmissionId): Promise<void> {
+async function requireAnsweredReturn(tx: Tx, mainId: ConversationId, id: string, submissionId: SubmissionId): Promise<{ entry: EntryId; answer: EntryId }> {
   const submission = await tx.submission(submissionId);
   const active = returned((await tx.doc(DelegationDoc, mainId)).active, id);
   const marker = await tx.doc(DelegateMainBarrierDoc, mainId);
@@ -321,6 +325,53 @@ async function requireAnsweredReturn(tx: Tx, mainId: ConversationId, id: string,
     throw new Error("The matching delegation return has not been answered; the handoff was preserved.");
   }
   await requireReturnSubmission(tx, mainId, active, submissionId);
+  const live = await tx.doc(LiveDoc, mainId);
+  const inbox = await tx.doc(InboxDoc, mainId);
+  // Pi can settle an input as done before afterRun work finishes.
+  if (live.run !== undefined || inbox.items.length !== 0) {
+    throw new Error("Delegate return work is not idle; the handoff was preserved.");
+  }
+  return { entry: submission.entry, answer: submission.answer };
+}
+
+type AnswerContextProof = { entry: EntryId; answer: EntryId; tail: EntryId | undefined; head: EntryId | undefined };
+
+/** Verify the return and answer contributions, not just their raw Pi entries. */
+async function captureAnsweredReturnContext(main: Conversation, id: string, submissionId: SubmissionId, context: Context): Promise<AnswerContextProof | undefined> {
+  const before = await main.commit(async (tx) => {
+    if ((await tx.doc(DelegationDoc, main.id)).active === null) return undefined;
+    const ids = await requireAnsweredReturn(tx, main.id, id, submissionId);
+    const input = await tx.entry(ids.entry);
+    const answer = await tx.entry(ids.answer);
+    if (answer?.conversationId !== main.id || answer.model?.length !== 1 || answer.model[0]?.role !== "assistant" ||
+        input?.conversationId !== main.id || input.model?.length !== 1 || ids.entry >= ids.answer) {
+      throw new Error("The delegate return answer conflicts with its submission; the handoff was preserved.");
+    }
+    return { ...ids, tail: await tx.latestEntryId(main.id), head: (await tx.latestHeadMarker(main.id))?.id,
+      input: JSON.parse(JSON.stringify(input.model)), output: JSON.parse(JSON.stringify(answer.model)) };
+  }, context);
+  if (before === undefined) return undefined;
+  const view = await main.context(context, before.tail === undefined ? undefined : { at: before.tail });
+  if (view.head?.id !== before.head || view.entries.length !== view.contributions.length) {
+    throw new Error("Delegate return context changed; the handoff was preserved.");
+  }
+  for (const [entry, expected] of [[before.entry, before.input], [before.answer, before.output]] as const) {
+    const positions = view.entries.flatMap((candidate, index) => candidate.id === entry ? [index] : []);
+    if (positions.length !== 1 || !isDeepStrictEqual(view.contributions[positions[0]!], expected)) {
+      throw new Error("The delegate return or answer is absent or edited in the active context; the handoff was preserved.");
+    }
+  }
+  const proof = { entry: before.entry, answer: before.answer, tail: before.tail, head: before.head };
+  await main.commit((tx) => requireAnsweredReturnContext(tx, main.id, id, submissionId, proof), context);
+  return proof;
+}
+
+async function requireAnsweredReturnContext(tx: Tx, mainId: ConversationId, id: string, submissionId: SubmissionId, proof: AnswerContextProof): Promise<void> {
+  const ids = await requireAnsweredReturn(tx, mainId, id, submissionId);
+  if (ids.entry !== proof.entry || ids.answer !== proof.answer || await tx.latestEntryId(mainId) !== proof.tail ||
+      (await tx.latestHeadMarker(mainId))?.id !== proof.head) {
+    throw new Error("Delegate return context changed; the handoff was preserved.");
+  }
 }
 
 /** Clear only the handoff whose own input was successfully answered by main. */
@@ -329,10 +380,15 @@ export async function acknowledgeDelegationReturn(
 ): Promise<boolean> {
   if (conversation.id !== ROOT_CONVERSATION_ID) throw new Error("Delegation return acknowledgement requires main.");
   const proof = await captureStagedDelegateContext(conversation, id, context);
+  const answerProof = await captureAnsweredReturnContext(conversation, id, submissionId, context);
   return conversation.commit(async (tx) => {
     const record = await tx.doc(DelegationDoc, conversation.id);
-    if (record.active === null) return false;
-    await requireAnsweredReturn(tx, conversation.id, id, submissionId);
+    if (record.active === null) {
+      if (answerProof !== undefined) throw new Error("Delegation return changed; the handoff was preserved.");
+      return false;
+    }
+    if (answerProof === undefined) throw new Error("Delegation return changed; the handoff was preserved.");
+    await requireAnsweredReturnContext(tx, conversation.id, id, submissionId, answerProof);
     const marker = await tx.doc(DelegateMainBarrierDoc, conversation.id);
     await requireStagedDelegateContext(tx, conversation.id, id, proof);
     if (await requireStagedDelegateInputs(tx, conversation.id, id)) {

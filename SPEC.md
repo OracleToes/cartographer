@@ -1111,8 +1111,12 @@ verify every staged main input in Pi's derived context, and admit the matching
 return once. It retains the handoff and checkpoint, and retries compare Pi's
 request and entry. A separate dormant answer-evidence helper rechecks the
 archive, pending restores, staged context, return submission and its done status
-under the Brain lock, then records a matching Pi marker. A retry after a Pi commit
-rechecks these facts, and conflicting evidence blocks. It retains the handoff,
+under the Brain lock, then records a matching Pi marker. The helper also requires
+an idle main run and empty inbox, and verifies that both the return input and its
+actual Pi answer remain unedited in the derived context, rechecking context bounds
+and submission identities on the commit line. Pi can mark an input done while
+its after-run work is still running, so done alone is not enough. A retry after
+a Pi commit rechecks these facts, and conflicting evidence blocks. It retains the handoff,
 checkpoint, replay and child markers and Brain disposition; it does not
 acknowledge the answer or authorize cleanup. The host must seal Pi admissions
 and context writers through the answer and check and prevent request-hook changes. Older dispositions lacking the handoff digest stay preserved and cannot
@@ -1132,8 +1136,10 @@ not new Pi steering submissions. It uses transactional Pi write admissions and
 request identities, so retries do not duplicate entries. Return admission refuses
 an incomplete or inconsistent staging; admission and acknowledgement also check
 Pi's derived active context for each staged contribution and recheck its bounds
-and receipt on the transaction line. Omitted or changed content blocks the
-operation. Only an answered return clears the checkpoint and staging receipt
+and receipt on the transaction line. Answer acknowledgement also requires main
+to be idle with an empty inbox, and verifies that the return input and its Pi
+answer are still present and unedited in the derived context. Omitted or changed
+content blocks the operation. Only an answered return clears the checkpoint and staging receipt
 together. A dormant destination preparation
 composes transfer placement, resumable staging and return admission in that
 order; a retry reuses an admitted request, and it does not acknowledge an

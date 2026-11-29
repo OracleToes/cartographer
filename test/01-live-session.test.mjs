@@ -11,7 +11,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
-import { InboxDoc, LiveDoc, Harness, MemoryStorage, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { InboxDoc, LiveDoc, Harness, MemoryStorage, createRegistry, defineExtension, defineTool, GenerationTask, hook } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -1040,14 +1040,20 @@ test("checkpoint staging is resumable, ordered, and cleared only after the retur
   }
 });
 
-test("delegate return preserves a staged input omitted or edited in Pi context", async () => {
+test("delegate return preserves staged inputs and answers omitted or edited in Pi context", async () => {
   const { root, cleanup } = await fixture();
   const { faux, models, ref, factory } = fauxSetup();
   const barrier = createDelegateMainBarrier();
-  const registry = createRegistry(); registry.install(barrier);
+  let releaseAfterRun; let afterRunStarted;
+  const held = new Promise((resolve) => { releaseAfterRun = resolve; });
+  const started = new Promise((resolve) => { afterRunStarted = resolve; });
+  const afterRun = defineExtension({ name: "test.after-return", hooks: [hook(GenerationTask, {
+    afterRun: async () => { afterRunStarted(); await held; },
+  })] });
+  const registry = createRegistry(); registry.install(barrier); registry.install(afterRun);
   const harness = await Harness.open(new MemoryStorage(), { models, registry }, BACKGROUND_CONTEXT);
   try {
-    const main = await harness.root(BACKGROUND_CONTEXT, { agent: { model: ref, cwd: root, extensions: [barrier], compaction: { enabled: false } } });
+    const main = await harness.root(BACKGROUND_CONTEXT, { agent: { model: ref, cwd: root, extensions: [barrier, afterRun], compaction: { enabled: false } } });
     await main.commit(async (tx) => {
       const handoff = await tx.doc(DelegationDoc, main.id);
       prepareDelegation(handoff, { id: "handoff", role: "capture", instruction: "Inspect", doneWhen: "Report" });
@@ -1059,8 +1065,8 @@ test("delegate return preserves a staged input omitted or edited in Pi context",
     assert.equal(await stageNextDelegateInput(main, "handoff", BACKGROUND_CONTEXT), true);
     assert.equal(await stageNextDelegateInput(main, "handoff", BACKGROUND_CONTEXT), false);
     const entry = (await main.context(BACKGROUND_CONTEXT)).entries.find((item) => item.kind === "pi.user");
-    const edit = async (change) => {
-      const write = await main.submit({ type: "write", entry: { kind: "test.context-edit", edits: [{ target: entry.id, ...change }] } }, BACKGROUND_CONTEXT);
+    const edit = async (change, target = entry.id) => {
+      const write = await main.submit({ type: "write", entry: { kind: "test.context-edit", edits: [{ target, ...change }] } }, BACKGROUND_CONTEXT);
       assert.equal((await write.wait(BACKGROUND_CONTEXT)).status, "done");
     };
     await edit({ action: "omit" });
@@ -1070,14 +1076,27 @@ test("delegate return preserves a staged input omitted or edited in Pi context",
     await edit({ action: "replace", messages: entry.model });
     faux.setResponses([factory(() => fauxAssistantMessage("reconciled"))]);
     const id = await admitDelegationReturn(main, "handoff", BACKGROUND_CONTEXT);
-    assert.equal((await (await harness.submission(id, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT)).status, "done");
+    const submission = await (await harness.submission(id, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+    assert.equal(submission.status, "done");
+    await started;
+    await assert.rejects(acknowledgeDelegationReturn(main, "handoff", id, BACKGROUND_CONTEXT), /not idle/);
+    releaseAfterRun();
     await main.waitForIdle(BACKGROUND_CONTEXT);
     await edit({ action: "replace", messages: [{ role: "user", content: "changed", timestamp: 1 }] });
     await assert.rejects(acknowledgeDelegationReturn(main, "handoff", id, BACKGROUND_CONTEXT), /absent or edited/);
     assert.equal((await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT)).handoffId, "handoff");
     await edit({ action: "replace", messages: entry.model });
+    const view = await main.context(BACKGROUND_CONTEXT);
+    const returned = view.entries.find((item) => item.id === submission.entry);
+    const answer = view.entries.find((item) => item.id === submission.answer);
+    await edit({ action: "omit" }, returned.id);
+    await assert.rejects(acknowledgeDelegationReturn(main, "handoff", id, BACKGROUND_CONTEXT), /return or answer is absent or edited/);
+    await edit({ action: "replace", messages: returned.model }, returned.id);
+    await edit({ action: "omit" }, answer.id);
+    await assert.rejects(acknowledgeDelegationReturn(main, "handoff", id, BACKGROUND_CONTEXT), /return or answer is absent or edited/);
+    await edit({ action: "replace", messages: answer.model }, answer.id);
     assert.equal(await acknowledgeDelegationReturn(main, "handoff", id, BACKGROUND_CONTEXT), true);
-  } finally { await harness.close(BACKGROUND_CONTEXT); await cleanup(); }
+  } finally { releaseAfterRun(); await harness.close(BACKGROUND_CONTEXT); await cleanup(); }
 });
 
 test("return admission refuses a request ID collision and a conflicting recorded input", async () => {
@@ -1669,9 +1688,12 @@ test("main barrier permits only the admitted return run and holds the next queue
     assert.equal((await (await harness.submission(id, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT)).status, "done");
     await blocked;
     assert.equal(faux.state.callCount, 1);
-    assert.equal(await acknowledgeDelegationReturn(main, "transferred", id, BACKGROUND_CONTEXT), true);
+    await assert.rejects(acknowledgeDelegationReturn(main, "transferred", id, BACKGROUND_CONTEXT), /not idle/);
+    assert.equal((await harness.snapshot(DelegationDoc, main.id, BACKGROUND_CONTEXT)).active.input.id, "transferred");
     await main.abort(BACKGROUND_CONTEXT);
     assert.equal((await queued.wait(BACKGROUND_CONTEXT)).status, "unanswered");
+    await main.waitForIdle(BACKGROUND_CONTEXT);
+    assert.equal(await acknowledgeDelegationReturn(main, "transferred", id, BACKGROUND_CONTEXT), true);
     assert.equal(faux.state.callCount, 1, "acknowledgement never releases an already held request");
     const next = await main.submit({ type: "input", content: "Resubmit queued input" }, BACKGROUND_CONTEXT);
     assert.equal((await next.wait(BACKGROUND_CONTEXT)).status, "done");
