@@ -312,13 +312,13 @@ test("captured return sweep binds the transaction and projection without authori
       await assert.rejects(store.recoverCollapseJournal(async () => { throw new Error("must not reach cleanup"); }), /evidence is missing or changed/);
       await evidenceDb.run("INSERT INTO delegate_submission_evidence (source, document) VALUES (?, ?)", evidence.source, JSON.stringify(evidence));
     } finally { await evidenceDb.close(); }
-    await assert.rejects(recoverCollapse(root, store), /Terminal delegate submissions require source preservation/);
+    await assert.rejects(recoverCollapse(root, store), /evidence requires generation preservation/);
     assert.equal(existsSync(sourceFiles.store), true);
-    // Once recovery has completed by an independently safe route, the evidence
-    // must outlive transfer acknowledgement and future ordinary collapses.
-    await store.recoverCollapseJournal(async () => {});
+    // Simulate a future independently safe resolution of the journal. This
+    // test-only mutation is not a production cleanup or resolution path.
     const beforeAck = await openNodeSqliteDatabase(path);
     try {
+      await beforeAck.run("DELETE FROM collapse_journal WHERE id = 1");
       await beforeAck.run("DELETE FROM delegate_submission_evidence WHERE source = ?", evidence.source);
       await assert.rejects(store.acknowledgeDelegationTransfer(transferAgain), /evidence is missing or changed/);
       assert.deepEqual(await store.readDelegationTransfer(), transferAgain);
@@ -328,11 +328,29 @@ test("captured return sweep binds the transaction and projection without authori
     assert.equal(await store.readDelegationTransfer(), undefined);
     const repeatedExpected = { brain: await store.read(), archive: await store.readArchive() };
     const repeatedTransfer = { ...transferAgain, sourceSweepDigest: delegateSweepDigest({ ...bindingAgain, expected: repeatedExpected }) };
-    await store.beginCollapse(change.source, change.generation);
-    await assert.rejects(store.applyCollapse({ ...change, expected: repeatedExpected, delegationTransfer: repeatedTransfer }), /evidence already exists/);
-    assert.equal((await store.readCollapseJournal()).committed, false);
+    await assert.rejects(store.beginCollapse(change.source, change.generation), /evidence already exists/);
+    await assert.rejects(store.beginCollapse("gen-other", evidence.source), /evidence already exists/);
+    assert.equal(await store.readCollapseJournal(), undefined);
+    // Simulate journals reserved by older code: neither source cleanup after a
+    // commit nor destination cleanup before a commit may reach the callback.
+    const legacy = await openNodeSqliteDatabase(path);
+    try {
+      for (const [source, destination, committed] of [[evidence.source, "gen-next", 1], ["gen-other", evidence.source, 0]]) {
+        await legacy.run("INSERT INTO collapse_journal (id, source, destination, owner_pid, committed) VALUES (1, ?, ?, ?, ?)", source, destination, process.pid, committed);
+        await assert.rejects(store.recoverCollapseJournal(async () => { throw new Error("must not reach cleanup"); }), /evidence requires generation preservation/);
+        assert.equal((await store.readCollapseJournal()).committed, Boolean(committed));
+        await legacy.run("DELETE FROM collapse_journal WHERE id = 1");
+      }
+      await legacy.run("INSERT INTO collapse_journal (id, source, destination, owner_pid, committed) VALUES (1, ?, ?, ?, 0)", change.source, change.generation, process.pid);
+      await assert.rejects(store.applyCollapse({ ...change, expected: repeatedExpected, delegationTransfer: repeatedTransfer }), /evidence already exists/);
+      await assert.rejects(store.applyCollapse({ source: change.source, generation: change.generation, expected: repeatedExpected, writes: [], incoming: [], now: at(2) }), /evidence already exists/);
+      assert.equal((await store.readCollapseJournal()).committed, false);
+      await legacy.run("DELETE FROM collapse_journal WHERE id = 1");
+      await legacy.run("INSERT INTO collapse_journal (id, source, destination, owner_pid, committed) VALUES (1, ?, ?, ?, 0)", "gen-other", evidence.source, process.pid);
+      await assert.rejects(store.applyCollapse({ source: "gen-other", generation: evidence.source, expected: repeatedExpected, writes: [], incoming: [], now: at(2) }), /evidence already exists/);
+      await legacy.run("DELETE FROM collapse_journal WHERE id = 1");
+    } finally { await legacy.close(); }
     assert.deepEqual(await store.readDelegateSubmissionEvidence(), [evidence]);
-    await store.recoverCollapseJournal(async () => {});
     await store.beginCollapse("gen-next", "gen-later");
     await store.applyCollapse({ source: "gen-next", generation: "gen-later", expected: { brain: await store.read(), archive: await store.readArchive() }, writes: [], incoming: [], now: at(2) });
     await store.recoverCollapseJournal(async () => {});

@@ -498,6 +498,11 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       await requireNoPendingEdit(tx);
       if (await readJournalFrom(tx) !== undefined) throw new Error("A collapse is already in progress or awaiting recovery.");
       if (await readTransferFrom(tx) !== undefined) throw new Error("A delegation transfer is awaiting placement; reopen the session before collapsing.");
+      // Neither end may reuse a generation with unresolved evidence: a source
+      // can be removed at commit, and an uncommitted destination on recovery.
+      if ((await readEvidenceFrom(tx, source)).length !== 0 || (await readEvidenceFrom(tx, destination)).length !== 0) {
+        throw new Error("Delegate submission evidence already exists for a collapse generation; all recovery data was preserved.");
+      }
       validate?.();
       await tx.run("INSERT INTO collapse_journal (id, source, destination, owner_pid, committed) VALUES (1, ?, ?, ?, 0)", source, destination, process.pid);
     }),
@@ -508,6 +513,12 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       // not delete files after either has cleared and replaced the journal.
       const transfer = await readTransferFrom(tx);
       if (journal.committed && transfer !== undefined) await requireEvidence(tx, transfer);
+      // Older or externally altered journals can name a protected generation
+      // even without a transfer. Do not invoke a cleanup callback for it.
+      const discard = journal.committed ? journal.source : journal.destination;
+      if ((await readEvidenceFrom(tx, discard)).length !== 0) {
+        throw new Error("Delegate submission evidence requires generation preservation; all recovery data was preserved.");
+      }
       if (journal.committed && transfer?.sourceSweepDigest !== undefined) {
         const head = await tx.get<{ generation: string; digest: string }>("SELECT generation, digest FROM collapse_head WHERE id = 1");
         if (transfer.source !== journal.source || transfer.destination !== journal.destination ||
@@ -626,6 +637,9 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         const journal = await readJournalFrom(tx);
         if (journal === undefined || journal.committed || journal.source !== change.source || journal.destination !== change.generation) {
           throw new Error("Collapse has no matching uncommitted journal.");
+        }
+        if ((await readEvidenceFrom(tx, change.source)).length !== 0 || (await readEvidenceFrom(tx, change.generation)).length !== 0) {
+          throw new Error("Delegate submission evidence already exists for a collapse generation; the sweep was not committed.");
         }
         let brain = await readFrom(tx);
         const archive = await readArchiveFrom(tx);

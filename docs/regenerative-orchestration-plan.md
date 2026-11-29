@@ -373,8 +373,15 @@ reconstruct a withdrawn write's lost payload. Nonempty inventories now also
 commit into separate pending Brain evidence atomically with the sweep and survive
 transfer acknowledgement and future collapses. Recovery and acknowledgement
 refuse missing or changed evidence, and a second sweep cannot overwrite an
-existing source's evidence. There is no person-facing resolution flow yet, and
-the inventory does not prove that the source contains no other recoverable
+existing source's evidence. Reservation and commit also refuse to reuse a
+protected generation as either collapse source or destination; recovery blocks
+before its cleanup callback if the discarded generation has pending evidence,
+including older journals without a transfer. A cooperative project lease kept
+inside `.brain` was considered but not adopted: preserving its inode across
+wipe conflicts with the current requirement to remove the entire directory.
+SQLite alone cannot protect against nonparticipating writers or path replacement,
+so a lease would not by itself justify source deletion. There is no person-facing
+resolution flow yet, and the inventory does not prove that the source contains no other recoverable
 payload, so source cleanup remains blocked. Older experimental bindings without
 an inventory, or committed transfers lacking matching evidence, fail closed. The wrapper additionally requires a
 creator receipt for both projection files, comparing it through Pi and the named

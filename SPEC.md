@@ -854,10 +854,14 @@ inventory does not reconstruct it. The Brain now retains nonempty inventories
 as separate pending operational evidence in the same transaction as the sweep,
 independent of the temporary handoff transfer and archive grace. Recovery and
 transfer acknowledgement refuse missing or changed evidence; it survives
-acknowledgement, later collapses and reopening. There is not yet a person-facing
-resolution or deletion flow for this evidence. Because the source may contain
-additional recoverable payload, recovery still must not remove it while the
-inventory is nonempty. Experimental committed transfers without matching evidence
+acknowledgement, later collapses and reopening. Collapse reservation and commit
+refuse to reuse a generation named by pending evidence as either source or
+destination. Recovery also refuses to invoke cleanup when its discarded
+source or destination has pending evidence, including for an older journal
+without a matching transfer. There is not yet a person-facing resolution or
+deletion flow for this evidence. Because the source may contain additional
+recoverable payload, recovery still must not remove it while the inventory is
+nonempty. Experimental committed transfers without matching evidence
 fail closed. The guard remains unconditional and the host does not yet use this binding. It also requires a source-local receipt matching both projection
 files, checked through the Harness and the named SQLite store. A new direct
 session records this receipt from the projection its creator rendered, not by
