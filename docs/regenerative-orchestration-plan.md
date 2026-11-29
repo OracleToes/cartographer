@@ -167,12 +167,15 @@ writes; it preserves content and entry metadata but does not reproduce Pi's
 original steer/follow-up submissions. It refuses a checkpoint containing child
 inputs, rather than silently presenting them as main inputs. The person chose
 to keep unanswered child messages with the task's archived work, not deliver
-them to main. The planner now prepares separate child-input archive candidates
-with submission and conversation provenance, full content and the inspection's
-verification status; queued inputs do not invent entry IDs. A restored candidate
-can use the existing passive child destination, never main. These candidates are
-not yet included in the bound sweep, and safe checkpoint/archive transfer and
-acknowledgement remain to be integrated. Admission and acknowledgement also check
+them to main. The planner prepares child-input archive candidates with submission
+and conversation provenance, full content and the inspection's verification
+status; queued inputs do not invent entry IDs. The prospective bound sweep now
+includes them and moves any identified child Chat from Brain to archive in the
+same transaction. The assembler and Brain transaction check the input, Chat move
+and terminal evidence; the digest authenticates neither the producer nor writer
+sealing. A restored candidate can use the existing passive child destination,
+never main. Safe checkpoint acknowledgement remains to be integrated, and the
+source-deletion guard remains. Admission and acknowledgement also check
 Pi's derived active context for the staged contributions and recheck its bounds
 and receipt on the transaction line; omitted or edited inputs block. The host
 must still seal context writers from staging through answer and acknowledgement,

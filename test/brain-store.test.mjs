@@ -8,7 +8,7 @@ import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { prepareReturnSweepRecords } from "../dist/runtime/delegate-sweep-records.js";
-import { prepareBoundReturnSweep } from "../dist/runtime/delegate-sweep-reconcile.js";
+import { prepareBoundReturnSweep, prepareChildInputArchive } from "../dist/runtime/delegate-sweep-reconcile.js";
 import { delegateReturnChat, prepareDelegation, startDelegation, returnDelegation } from "../dist/runtime/delegation-record.js";
 import { delegateSweepDigest } from "../dist/runtime/delegate-source-seal.js";
 import { projectionBytesDigest, snapshotBytes, writeSnapshot } from "../dist/runtime/projection-files.js";
@@ -357,6 +357,53 @@ test("captured return sweep binds the transaction and projection without authori
     await store.close();
     store = await openBrain(path);
     assert.deepEqual(await store.readDelegateSubmissionEvidence(), [evidence]);
+  } finally { await store.close(); cleanup(); }
+});
+
+test("a bound sweep atomically archives child inputs and their Chat without sending them to main", async () => {
+  const { path, cleanup } = tempBrain();
+  let store = await openBrain(path);
+  try {
+    const person = chat("child-chat", "pending", at(1));
+    await store.apply({ kind: "chat.record", record: person }, at(1));
+    const expected = { brain: await store.read(), archive: await store.readArchive() };
+    const handoff = { active: null };
+    prepareDelegation(handoff, { id: "delegate:child", role: "capture", instruction: "Inspect", doneWhen: "Report" });
+    startDelegation(handoff, "delegate:child", 2);
+    returnDelegation(handoff, "delegate:child", { kind: "person-ended", reason: "" });
+    const content = [{ type: "text", text: "pending" }, { type: "image", data: "YQ==", mimeType: "image/png" }];
+    const checkpoint = { handoffId: "delegate:child", inputs: [{ submissionId: 7, conversationId: 2, placement: "queued", whenBusy: "steer", content, entry: { kind: "carto.user", data: { chatRecordId: person.id } } }] };
+    const links = [{ submissionId: 7, conversationId: 2, placement: "queued", status: "unanswered", entryId: null, active: false, contentVerified: false }];
+    const input = prepareChildInputArchive(checkpoint, links, "gen-source", at(1))[0];
+    const incoming = [input, { id: "record:chat:child-chat", layer: "record", record: { kind: "chat", value: person } }];
+    const writes = [{ write: { kind: "delete", target: "chat", id: person.id }, now: at(1) }];
+    const projection = projectContext(applyWrite(expected.brain, writes[0].write, at(1)), new Map(), "Person");
+    const terminals = [{ id: 7, conversationId: 2, type: "input", status: "unanswered", reason: "aborted" }];
+    const stored = { documentId: 1, revision: 1, content: JSON.stringify(handoff), inputCheckpoint: {
+      documentId: 2, revision: 1, content: JSON.stringify(checkpoint), barrier: { documentId: 3, revision: 1, content: JSON.stringify({ sourceId: "delegate:child", admittedId: null, submissionId: null }) },
+    } };
+    const binding = { sourceSeal: { version: 1, algorithm: "sha256", source: "gen-source", digest: "a".repeat(64) }, sourceHeadDigest: "b".repeat(64),
+      stored, sourceSubmissions: terminals, expected, writes, incoming, projection, now: at(1) };
+    const captured = { ...binding, sourceSweepDigest: delegateSweepDigest(binding), returnChat: undefined };
+    const { change } = prepareBoundReturnSweep(captured, "gen-next");
+    const absent = { ...binding, incoming: [incoming[1]] };
+    assert.throws(() => prepareBoundReturnSweep({ ...captured, ...absent, sourceSweepDigest: delegateSweepDigest(absent) }, "gen-next"), /Child input archive is incomplete/);
+    await store.beginCollapse("gen-source", "gen-next");
+    await assert.rejects(store.applyCollapse({ ...change, incoming: absent.incoming, delegationTransfer: { ...change.delegationTransfer, sourceSweepDigest: delegateSweepDigest(absent) } }), /Child input archive is incomplete/);
+    const altered = structuredClone(binding); altered.incoming[0].ephemeral.model[0].content[0].text = "changed";
+    await assert.rejects(store.applyCollapse({ ...change, incoming: altered.incoming, delegationTransfer: { ...change.delegationTransfer, sourceSweepDigest: delegateSweepDigest(altered) } }), /differs from its checkpoint/);
+    const noMove = { ...binding, writes: [] };
+    await assert.rejects(store.applyCollapse({ ...change, writes: [], delegationTransfer: { ...change.delegationTransfer, sourceSweepDigest: delegateSweepDigest(noMove) } }), /Child input Chat archive conflicts/);
+    assert.deepEqual(await store.read(), expected.brain);
+    assert.deepEqual(await store.readArchive(), expected.archive);
+    await store.applyCollapse(change);
+    await store.close(); store = await openBrain(path);
+    assert.equal((await store.read()).chat.length, 0);
+    const archived = await store.readArchive();
+    assert.deepEqual(archived.items.find((item) => item.id === input.id).ephemeral.model[0].content, content);
+    assert.deepEqual(archived.items.find((item) => item.id === incoming[1].id).record.value, person);
+    assert.deepEqual((await store.readChat()).map((record) => record.id), [person.id]);
+    await assert.rejects(store.recoverCollapseJournal(async () => {}), /evidence requires generation preservation/);
   } finally { await store.close(); cleanup(); }
 });
 

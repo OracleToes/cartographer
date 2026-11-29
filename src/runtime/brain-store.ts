@@ -32,6 +32,7 @@ import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { delegateReturnChat, parseReturnedDelegation, type DelegationTransfer } from "./delegation-record.js";
 import { validateInputTransfer, validateUnansweredSubmissions, type UnansweredSubmission } from "./delegate-inputs.js";
 import { delegateSweepDigest, validateDelegateSourceSeal } from "./delegate-source-seal.js";
+import { requireChildInputArchive } from "./delegate-input-archive.js";
 import { projectionBytesDigest, snapshotBytes } from "./projection-files.js";
 import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
 import type { Message } from "@earendil-works/pi-ai";
@@ -677,7 +678,11 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
           }
           validateUnansweredSubmissions(binding.sourceSubmissions);
           const active = parseReturnedDelegation(binding.content).active;
-          const requiredChat = active === null ? undefined : delegateReturnChat(binding.content, active.input.id, change.source, change.now);
+          if (active?.phase !== "returned") throw new Error("Invalid delegate sweep handoff; the sweep was not committed.");
+          const checkpoint = validateInputTransfer(binding.inputCheckpoint, active.input.id);
+          requireChildInputArchive(checkpoint, active.conversationId, change.source, change.now, binding.sourceSubmissions,
+            change.expected, change.incoming, change.writes, change.delegateProjection);
+          const requiredChat = delegateReturnChat(binding.content, active.input.id, change.source, change.now);
           if (JSON.stringify(requiredChat) !== JSON.stringify(binding.returnChat)) {
             throw new Error("Delegate sweep return Chat is missing or conflicts; the sweep was not committed.");
           }

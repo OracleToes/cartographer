@@ -1083,12 +1083,15 @@ addressed to a returning or ended delegate with that delegate's archived work,
 without delivering it to main. A dormant planner prepares separate task-archive
 candidates from inspected checkpoint inputs, retaining submission and conversation
 identity, placement, queue mode, content including images, and whether Pi still
-verified that content. A queued input has no invented entry ID. These candidates
-are not yet committed by the sweep. Their explicit restore can place them into
-an isolated passive child destination, never main. Until archive transfer and
-checkpoint acknowledgement are implemented safely, a checkpoint containing child
-inputs blocks staging and acknowledgement; it is not silently treated as main
-input. Main staging preserves content, including images,
+verified that content. A queued input has no invented entry ID. The prospective
+bound sweep includes these candidates and moves any identified child Chat record
+from the Brain into the archive in the same transaction. Its assembler and Brain
+transaction reject missing or changed candidates, conflicting Chat moves and
+terminal evidence; a digest does not authenticate the producer or seal writers.
+Their explicit restore can place them into an isolated passive child destination,
+never main. Until checkpoint acknowledgement is implemented safely, a checkpoint
+containing child inputs blocks staging and acknowledgement; it is not silently
+treated as main input. The multi-conversation source-deletion guard remains. Main staging preserves content, including images,
 and entry kinds and data; the saved queue modes remain checkpoint provenance,
 not new Pi steering submissions. It uses transactional Pi write admissions and
 request identities, so retries do not duplicate entries. Return admission refuses

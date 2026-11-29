@@ -1887,8 +1887,10 @@ test("person-ended delegate stops its in-flight work without a final report", as
     assert.deepEqual(planningBrain, beforePlan, "freshness and projection are prospective, not Brain mutations");
     assert.equal(complete.incoming.find((item) => item.id === "record:atlas:outgoing").record.value.stale, true);
     assert.equal(complete.nextBrain.atlas.find((node) => node.id === "fresh").stale, undefined);
-    assert.ok(complete.nextBrain.chat.some((record) => record.id === "chat:followup"));
-    assert.ok(!complete.projection.chatIds.includes("chat:followup"), "checkpointed Chat is replayed, not duplicated in the head");
+    assert.ok(!complete.nextBrain.chat.some((record) => record.id === "chat:followup"), "child Chat leaves main");
+    assert.ok(complete.incoming.some((item) => item.record?.kind === "chat" && item.record.value.id === "chat:followup"));
+    assert.ok(complete.incoming.some((item) => item.ephemeral?.source?.version === 2 && item.ephemeral.source.submissionId === pending.id));
+    assert.ok(!complete.projection.chatIds.includes("chat:followup"), "child Chat is archived, not sent to main");
     assert.ok(complete.projection.chatIds.includes("restored"));
     assert.match(complete.projection.text, /restored chat/);
     assert.equal(complete.projection.ephemeralItems.find(({ item }) => item.id === "old:1:r").item.text, "export const answer = 42;\n");
@@ -1961,6 +1963,8 @@ test("person-ended delegate stops its in-flight work without a final report", as
     assert.equal(bound.change.destinationHeadDigest, projectionBytesDigest(bound.snapshot.markdown, bound.snapshot.sidecar));
     assert.equal(await brain.readCollapseJournal(), undefined, "preparation does not commit or reserve a journal");
     assert.notEqual(capturedPlan.sourceSweepDigest, delegateSweepDigest({ ...sweepBinding, incoming: [] }), "omitting captured work changes the plan binding");
+    const missingChild = { ...sweepBinding, incoming: sweepBinding.incoming.filter((item) => item.ephemeral?.source?.version !== 2) };
+    assert.throws(() => prepareBoundReturnSweep({ ...capturedPlan, ...missingChild, sourceSweepDigest: delegateSweepDigest(missingChild) }, "gen-bound-preview"), /Child input archive is incomplete/);
     assert.ok(capturedPlan.sourceSubmissions.some((record) => record.id === pendingWrite.id && record.type === "write" && record.reason === "aborted"));
     assert.deepEqual(capturedPlan.sourceSubmissions.find((record) => record.id === endedContinue.id), endedContinue);
     assert.notEqual(capturedPlan.sourceSweepDigest, delegateSweepDigest({ ...sweepBinding, sourceSubmissions: [] }), "terminal submissions are bound to the plan");
