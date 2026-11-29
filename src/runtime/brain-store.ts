@@ -32,12 +32,12 @@ import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { delegateReturnChat, parseReturnedDelegation, type DelegationTransfer } from "./delegation-record.js";
 import { validateInputTransfer, validateUnansweredSubmissions, type UnansweredSubmission } from "./delegate-inputs.js";
 import { delegateSweepDigest, validateDelegateSourceSeal } from "./delegate-source-seal.js";
-import { requireChildInputArchive } from "./delegate-input-archive.js";
+import { childInputArchiveDigest, requireChildInputArchive } from "./delegate-input-archive.js";
 import { projectionBytesDigest, snapshotBytes } from "./projection-files.js";
 import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Projection } from "../domain/projection.js";
-import type { EntryId } from "@earendil-works/pi-durable";
+import { ROOT_CONVERSATION_ID, type EntryId } from "@earendil-works/pi-durable";
 
 import { reconcileHandles } from "../domain/handles.js";
 import { parseEditedRecord, type EditableRecord } from "../domain/record-editor.js";
@@ -419,6 +419,10 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       throw new Error("Bound delegate return Chat is missing; recovery data was preserved.");
     }
     if (value.sourceSubmissions !== undefined) validateUnansweredSubmissions(value.sourceSubmissions);
+    if (value.childArchiveDigest !== undefined && (value.sourceSweepDigest === undefined || value.inputCheckpoint === undefined ||
+        typeof value.childArchiveDigest !== "string" || !/^[0-9a-f]{64}$/.test(value.childArchiveDigest))) {
+      throw new Error("Invalid child input archive receipt; recovery data was preserved.");
+    }
     if (value.inputCheckpoint !== undefined) {
       if (active === null || value.inputCheckpoint === null || value.inputCheckpoint.documentId === value.documentId || value.inputCheckpoint.barrier?.documentId === value.documentId) {
         throw new Error("Invalid delegate input transfer; recovery data was preserved.");
@@ -446,6 +450,19 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     if (actual.length !== 1 || JSON.stringify(actual[0]) !== JSON.stringify(expected)) {
       throw new Error("Delegate submission evidence is missing or changed; recovery data was preserved.");
     }
+  };
+
+  const requireChildArchive = async (source: SqliteExecutor, transfer: DelegationTransfer): Promise<void> => {
+    if (transfer.inputCheckpoint === undefined) return;
+    const active = parseReturnedDelegation(transfer.content).active;
+    if (active === null) throw new Error("Invalid delegation transfer; recovery data was preserved.");
+    const checkpoint = validateInputTransfer(transfer.inputCheckpoint, active.input.id);
+    const hasChild = checkpoint.inputs.some((input) => input.conversationId !== ROOT_CONVERSATION_ID);
+    if (hasChild && transfer.childArchiveDigest === undefined) {
+      throw new Error("Child input archive receipt is missing; recovery data was preserved.");
+    }
+    const digest = childInputArchiveDigest(checkpoint, transfer.source, (await readArchiveFrom(source)).items);
+    if (digest !== transfer.childArchiveDigest) throw new Error("Child input archive changed; recovery data was preserved.");
   };
 
   const readChatEditFrom = async (source: SqliteExecutor): Promise<ContextEditJournal | undefined> => {
@@ -529,7 +546,10 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       // Hold SQLite's write lock while reconciling files: two recoveries must
       // not delete files after either has cleared and replaced the journal.
       const transfer = await readTransferFrom(tx);
-      if (journal.committed && transfer !== undefined) await requireEvidence(tx, transfer);
+      if (journal.committed && transfer !== undefined) {
+        await requireEvidence(tx, transfer);
+        await requireChildArchive(tx, transfer);
+      }
       // Older or externally altered journals can name a protected generation
       // even without a transfer. Do not invoke a cleanup callback for it.
       const discard = journal.committed ? journal.source : journal.destination;
@@ -565,6 +585,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error("Delegation transfer changed; it was preserved.");
       if (await readJournalFrom(tx) !== undefined) throw new Error("Collapse recovery must finish before acknowledging a delegation transfer.");
       await requireEvidence(tx, current);
+      await requireChildArchive(tx, current);
       await tx.run("DELETE FROM delegation_transfer WHERE id = 1");
     }),
     readDelegateSubmissionEvidence: () => readEvidenceFrom(database),
@@ -670,6 +691,9 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
           throw new Error("Brain or archive changed during collapse; refusing to commit a stale snapshot.");
         }
         const binding = change.delegationTransfer;
+        // This receipt is computed by Brain from the validated sweep, never
+        // accepted from a caller as evidence of its own archive contents.
+        if (binding?.childArchiveDigest !== undefined) throw new Error("Child input archive receipt must be computed by Brain.");
         if (binding?.sourceSweepDigest !== undefined) {
           if (binding.sourceSeal === undefined || binding.sourceHeadDigest === undefined || binding.inputCheckpoint === undefined || binding.sourceSubmissions === undefined ||
               change.delegateProjection === undefined || change.destinationHeadDigest === undefined ||
@@ -766,14 +790,20 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
             }
             validateInputTransfer(transfer.inputCheckpoint, active.input.id);
           }
-          const evidence = evidenceOf(transfer);
+          let committedTransfer = transfer;
+          if (transfer.sourceSweepDigest !== undefined && transfer.inputCheckpoint !== undefined && active !== null) {
+            const checkpoint = validateInputTransfer(transfer.inputCheckpoint, active.input.id);
+            const digest = childInputArchiveDigest(checkpoint, transfer.source, nextArchive.items);
+            if (digest !== undefined) committedTransfer = { ...transfer, childArchiveDigest: digest };
+          }
+          const evidence = evidenceOf(committedTransfer);
           if (evidence !== undefined) {
             if ((await readEvidenceFrom(tx, transfer.source)).length !== 0) {
               throw new Error("Delegate submission evidence already exists for this source; the sweep was not committed.");
             }
             await tx.run("INSERT INTO delegate_submission_evidence (source, document) VALUES (?, ?)", evidence.source, JSON.stringify(evidence));
           }
-          await tx.run("INSERT INTO delegation_transfer (id, document) VALUES (1, ?)", JSON.stringify(transfer));
+          await tx.run("INSERT INTO delegation_transfer (id, document) VALUES (1, ?)", JSON.stringify(committedTransfer));
         }
         // The creator's destination head digest is committed with the sweep,
         // never inferred from a later read of the files. Legacy callers leave

@@ -1,13 +1,37 @@
 /** Child checkpoint input archive preparation and bound-sweep checks. */
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { userText } from "../domain/chat-identity.js";
-import type { Archive, IncomingItem } from "../domain/archive.js";
+import type { Archive, ArchivedItem, IncomingItem } from "../domain/archive.js";
 import type { BrainWrite } from "../domain/brain.js";
 import type { CartoBrain } from "../domain/records.js";
 import type { Projection } from "../domain/projection.js";
 import { parseInputCheckpoint, type InputCheckpoint, type UnansweredSubmission } from "./delegate-inputs.js";
 import type { ReturnSweepInput } from "./delegate-sweep-inputs.js";
+
+/** Hash only the archive rows selected by this checkpoint, in deterministic order. */
+export function childInputArchiveDigest(checkpoint: InputCheckpoint, generation: string, items: readonly (IncomingItem | ArchivedItem)[]): string | undefined {
+  const checked = parseInputCheckpoint(JSON.stringify(checkpoint), checkpoint.handoffId ?? "");
+  const child = checked.inputs.filter((input) => input.conversationId !== ROOT_CONVERSATION_ID);
+  if (child.length === 0) return undefined;
+  const ids = new Set<string>();
+  for (const input of child) {
+    ids.add(`${generation}:submission:${input.submissionId}:x0`);
+    const data = input.entry.data;
+    if (input.entry.kind === "carto.user" && data !== null && typeof data === "object" && !Array.isArray(data) && "chatRecordId" in data && typeof data.chatRecordId === "string") {
+      ids.add(`record:chat:${data.chatRecordId}`);
+    }
+  }
+  const selected = [...ids].sort().map((id) => {
+    const matches = items.filter((item) => item.id === id);
+    if (matches.length !== 1) throw new Error("Child input archive receipt is missing or ambiguous; recovery data was preserved.");
+    // Archive metadata is assigned by Brain after the bound sweep is checked.
+    const { id: itemId, layer, ephemeral, record } = matches[0]!;
+    return { id: itemId, layer, ...(ephemeral === undefined ? {} : { ephemeral }), ...(record === undefined ? {} : { record }) };
+  });
+  return createHash("sha256").update(JSON.stringify(selected)).digest("hex");
+}
 
 /** Prepare candidates from inspected inputs; this does not commit or seal the source. */
 export function prepareChildInputArchive(

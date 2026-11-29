@@ -1087,8 +1087,12 @@ verified that content. A queued input has no invented entry ID. The prospective
 bound sweep includes these candidates and moves any identified child Chat record
 from the Brain into the archive in the same transaction. Its assembler and Brain
 transaction reject missing or changed candidates, conflicting Chat moves and
-terminal evidence; a digest does not authenticate the producer or seal writers.
-Their explicit restore can place them into an isolated passive child destination,
+terminal evidence. Brain computes a receipt over the committed child input and
+identified Chat archive contents in that transaction; committed-journal recovery
+and transfer acknowledgement recheck those contents and refuse a missing or
+changed receipt. Older child transfers without a receipt remain preserved. This
+receipt is a change detector, not proof of destination placement, producer
+authenticity or writer sealing. Their explicit restore can place them into an isolated passive child destination,
 never main. Until checkpoint acknowledgement is implemented safely, a checkpoint
 containing child inputs blocks staging and acknowledgement; it is not silently
 treated as main input. The multi-conversation source-deletion guard remains. Main staging preserves content, including images,

@@ -49,6 +49,8 @@ export type DelegationTransfer = StoredCheckpoint & {
   sourceHeadDigest?: string;
   /** Digest of the captured plan committed with this transfer; not a deletion permit. */
   sourceSweepDigest?: string;
+  /** Brain-computed digest of child input and Chat archive items in that sweep. */
+  childArchiveDigest?: string;
   /** Destination bytes bound with a captured plan for recovery checks. */
   sweepDestinationDigest?: string;
   /** Exact terminal Pi records; retained until a durable destination exists. */

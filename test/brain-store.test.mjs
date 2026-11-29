@@ -396,6 +396,7 @@ test("a bound sweep atomically archives child inputs and their Chat without send
     await assert.rejects(store.applyCollapse({ ...change, writes: [], delegationTransfer: { ...change.delegationTransfer, sourceSweepDigest: delegateSweepDigest(noMove) } }), /Child input Chat archive conflicts/);
     assert.deepEqual(await store.read(), expected.brain);
     assert.deepEqual(await store.readArchive(), expected.archive);
+    await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...change.delegationTransfer, childArchiveDigest: "a".repeat(64) } }), /must be computed by Brain/);
     await store.applyCollapse(change);
     await store.close(); store = await openBrain(path);
     assert.equal((await store.read()).chat.length, 0);
@@ -403,7 +404,30 @@ test("a bound sweep atomically archives child inputs and their Chat without send
     assert.deepEqual(archived.items.find((item) => item.id === input.id).ephemeral.model[0].content, content);
     assert.deepEqual(archived.items.find((item) => item.id === incoming[1].id).record.value, person);
     assert.deepEqual((await store.readChat()).map((record) => record.id), [person.id]);
-    await assert.rejects(store.recoverCollapseJournal(async () => {}), /evidence requires generation preservation/);
+    const transfer = await store.readDelegationTransfer();
+    assert.match(transfer.childArchiveDigest, /^[0-9a-f]{64}$/);
+    const db = await openNodeSqliteDatabase(path);
+    try {
+      const row = await db.get("SELECT document FROM archive_item WHERE id = ?", input.id);
+      const damaged = JSON.parse(row.document); damaged.ephemeral.model[0].content[0].text = "changed";
+      await db.run("UPDATE archive_item SET document = ? WHERE id = ?", JSON.stringify(damaged), input.id);
+      await assert.rejects(store.recoverCollapseJournal(async () => { throw new Error("must not clean up"); }), /Child input archive changed/);
+      // Model a future safe resolution of the journal, not a cleanup path.
+      await db.run("DELETE FROM collapse_journal WHERE id = 1");
+      await assert.rejects(store.acknowledgeDelegationTransfer(transfer), /Child input archive changed/);
+      assert.deepEqual(await store.readDelegationTransfer(), transfer);
+      await db.run("DELETE FROM archive_item WHERE id = ?", input.id);
+      await assert.rejects(store.acknowledgeDelegationTransfer(transfer), /missing or ambiguous/);
+      await db.run("INSERT INTO archive_item (id, swept_at_collapse, swept_at_generation, pinned, document) VALUES (?, ?, ?, ?, ?)",
+        input.id, archived.items.find((item) => item.id === input.id).sweptAtCollapse, "gen-next", null, row.document);
+      const missingReceipt = { ...transfer }; delete missingReceipt.childArchiveDigest;
+      await db.run("UPDATE delegation_transfer SET document = ? WHERE id = 1", JSON.stringify(missingReceipt));
+      await assert.rejects(store.acknowledgeDelegationTransfer(missingReceipt), /receipt is missing/);
+      await db.run("UPDATE delegation_transfer SET document = ? WHERE id = 1", JSON.stringify(transfer));
+      await store.acknowledgeDelegationTransfer(transfer);
+      assert.equal(await store.readDelegationTransfer(), undefined);
+    } finally { await db.close(); }
+    assert.deepEqual((await store.readDelegateSubmissionEvidence())[0].submissions, terminals);
   } finally { await store.close(); cleanup(); }
 });
 

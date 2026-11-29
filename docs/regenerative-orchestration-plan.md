@@ -172,8 +172,12 @@ and conversation provenance, full content and the inspection's verification
 status; queued inputs do not invent entry IDs. The prospective bound sweep now
 includes them and moves any identified child Chat from Brain to archive in the
 same transaction. The assembler and Brain transaction check the input, Chat move
-and terminal evidence; the digest authenticates neither the producer nor writer
-sealing. A restored candidate can use the existing passive child destination,
+and terminal evidence. Brain computes a content receipt from the committed child
+archive rows and checks it during journal recovery and transfer acknowledgement;
+missing, changed or legacy unreceipted child archives block those operations.
+Pin and mark metadata are not part of this content receipt. It authenticates
+neither producer nor writer sealing and does not prove destination placement.
+A restored candidate can use the existing passive child destination,
 never main. Safe checkpoint acknowledgement remains to be integrated, and the
 source-deletion guard remains. Admission and acknowledgement also check
 Pi's derived active context for the staged contributions and recheck its bounds
