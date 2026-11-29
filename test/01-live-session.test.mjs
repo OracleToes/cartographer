@@ -1890,7 +1890,12 @@ test("person-ended delegate stops its in-flight work without a final report", as
     conflictingArchive.items.push({ id: "other-archive-id", layer: "record", record: { kind: "chat", value: reported.returnChat }, sweptAtGeneration: "gen-old", sweptAtCollapse: 1, sweptAt: 1 });
     await assert.rejects(prepareReport(planningBrain, conflictingArchive), /return Chat identity already exists/);
     await main.commit(async (tx) => { (await tx.doc(DelegationDoc, main.id)).active.result = { kind: "failure", explanation: "No report available" }; }, BACKGROUND_CONTEXT);
-    assert.equal((await prepareReport()).returnChat, undefined, "a failure cannot fabricate the missing report message");
+    const failedPlan = await prepareReport();
+    assert.equal(failedPlan.returnChat.author, "system", "a failure is not attributed to the delegate");
+    assert.match(failedPlan.returnChat.text, /No report available/);
+    assert.match(failedPlan.returnChat.text, /Inspect the partial work/);
+    assert.ok(failedPlan.projection.chatIds.includes(failedPlan.returnChat.id));
+    assert.equal(failedPlan.writes.filter((step) => step.write.kind === "chat.record" && step.write.record.id === failedPlan.returnChat.id).length, 1);
     await main.commit(async (tx) => { (await tx.doc(DelegationDoc, main.id)).active.result = { kind: "person-ended", reason: "" }; }, BACKGROUND_CONTEXT);
     // Capture the plan against the actual SQLite generation and Brain, then
     // introduce a source write between planning and the second seal.

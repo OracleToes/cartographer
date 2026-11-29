@@ -414,6 +414,9 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         (value.sourceSweepDigest === undefined && value.sourceSubmissions !== undefined)) {
       throw new Error("Invalid delegate sweep binding; recovery data was preserved.");
     }
+    if (value.sourceSweepDigest !== undefined && active?.phase === "returned" && active.result.kind !== "person-ended" && value.returnChat === undefined) {
+      throw new Error("Bound delegate return Chat is missing; recovery data was preserved.");
+    }
     if (value.sourceSubmissions !== undefined) validateUnansweredSubmissions(value.sourceSubmissions);
     if (value.inputCheckpoint !== undefined) {
       if (active === null || value.inputCheckpoint === null || value.inputCheckpoint.documentId === value.documentId || value.inputCheckpoint.barrier?.documentId === value.documentId) {
@@ -676,7 +679,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
           const active = parseReturnedDelegation(binding.content).active;
           const requiredChat = active === null ? undefined : delegateReturnChat(binding.content, active.input.id, change.source, change.now);
           if (JSON.stringify(requiredChat) !== JSON.stringify(binding.returnChat)) {
-            throw new Error("Delegate sweep report Chat is missing or conflicts; the sweep was not committed.");
+            throw new Error("Delegate sweep return Chat is missing or conflicts; the sweep was not committed.");
           }
           const bytes = snapshotBytes(change.generation, change.delegateProjection, change.now);
           if (projectionBytesDigest(bytes.markdown, bytes.sidecar) !== change.destinationHeadDigest ||

@@ -253,7 +253,7 @@ test("captured return sweep binds the transaction and projection without authori
     await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...transfer, sourceSubmissions: [{ id: 1, conversationId: 1, type: "continue", status: "unanswered", reason: "faulted" }] } }), /differs from its captured plan/);
     const reported = structuredClone(handoff);
     reported.active.result = { kind: "delegate", report: { status: "done", findings: "found", changes: "none", checks: "none", uncertainty: "none", remaining: "none", mainMessage: "Report" } };
-    await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...transfer, content: JSON.stringify(reported) } }), /report Chat is missing/);
+    await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...transfer, content: JSON.stringify(reported) } }), /return Chat is missing/);
     await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...transfer, sourceSweepDigest: undefined } }), /no captured sweep binding/);
     assert.equal((await store.readCollapseJournal()).committed, false);
     assert.deepEqual(await store.read(), expected.brain);
@@ -357,6 +357,57 @@ test("captured return sweep binds the transaction and projection without authori
     await store.close();
     store = await openBrain(path);
     assert.deepEqual(await store.readDelegateSubmissionEvidence(), [evidence]);
+  } finally { await store.close(); cleanup(); }
+});
+
+test("a missing delegate report commits a bound system notice without inventing findings", async () => {
+  const { path, cleanup } = tempBrain();
+  let store = await openBrain(path);
+  try {
+    const expected = { brain: await store.read(), archive: await store.readArchive() };
+    const handoff = { active: null };
+    prepareDelegation(handoff, { id: "delegate:failure", role: "implementation", instruction: "Change only the requested part", doneWhen: "Report" });
+    startDelegation(handoff, "delegate:failure", 2);
+    const explanation = 'provider overflow: "window exceeded"';
+    returnDelegation(handoff, "delegate:failure", { kind: "failure", explanation });
+    const content = JSON.stringify(handoff);
+    const stored = { documentId: 1, revision: 1, content,
+      inputCheckpoint: { documentId: 2, revision: 1, content: JSON.stringify({ handoffId: "delegate:failure", inputs: [] }),
+        barrier: { documentId: 3, revision: 1, content: JSON.stringify({ sourceId: "delegate:failure", admittedId: null, submissionId: null }) } } };
+    const notice = delegateReturnChat(content, "delegate:failure", "gen-source", at(1));
+    assert.equal(notice.author, "system");
+    assert.match(notice.text, /without a report/);
+    assert.ok(notice.text.includes(JSON.stringify(explanation)), "preserve and quote the actual failure detail");
+    assert.match(notice.text, /Inspect the partial work/);
+    const write = { write: { kind: "chat.record", record: notice }, now: at(1) };
+    const projection = projectContext(applyWrite(expected.brain, write.write, at(1)), new Map(), "Person");
+    assert.ok(projection.chatIds.includes(notice.id));
+    assert.match(projection.text, /\[system\]/);
+    const binding = { sourceSeal: { version: 1, algorithm: "sha256", source: "gen-source", digest: "a".repeat(64) },
+      sourceHeadDigest: "b".repeat(64), stored, sourceSubmissions: [], expected, writes: [write], incoming: [], projection, now: at(1) };
+    const captured = { ...binding, returnChat: notice, sourceSweepDigest: delegateSweepDigest(binding) };
+    const { change } = prepareBoundReturnSweep(captured, "gen-next");
+    assert.throws(() => prepareBoundReturnSweep({ ...captured, returnChat: undefined }, "gen-next"), /differs from its captured plan/);
+    await store.beginCollapse(change.source, change.generation);
+    await assert.rejects(store.applyCollapse({ ...change, delegationTransfer: { ...change.delegationTransfer, returnChat: undefined } }), /return Chat is missing/);
+    await assert.rejects(store.applyCollapse({ ...change, writes: [] }), /differs from its captured plan/);
+    await store.applyCollapse(change);
+    await store.close();
+    store = await openBrain(path);
+    assert.deepEqual((await store.read()).chat, [notice]);
+    const transfer = await store.readDelegationTransfer();
+    const raw = await openNodeSqliteDatabase(path);
+    try {
+      const withoutNotice = { ...transfer }; delete withoutNotice.returnChat;
+      await raw.run("UPDATE delegation_transfer SET document = ? WHERE id = 1", JSON.stringify(withoutNotice));
+      await assert.rejects(store.recoverCollapseJournal(async () => { throw new Error("must not reach cleanup"); }), /return Chat is missing/);
+      await raw.run("UPDATE delegation_transfer SET document = ? WHERE id = 1", JSON.stringify(transfer));
+    } finally { await raw.close(); }
+    await store.apply({ kind: "chat.update", id: notice.id, text: "forged", updatedAt: notice.updatedAt }, at(1));
+    await assert.rejects(store.recoverCollapseJournal(async () => { throw new Error("must not reach cleanup"); }), /return Chat changed/);
+    await store.apply({ kind: "chat.update", id: notice.id, text: notice.text, updatedAt: notice.updatedAt }, at(1));
+    await store.recoverCollapseJournal(async (_journal, retained) => assert.deepEqual(retained, transfer));
+    assert.deepEqual((await store.read()).chat, [notice]);
   } finally { await store.close(); cleanup(); }
 });
 

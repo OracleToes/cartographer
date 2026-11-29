@@ -812,16 +812,19 @@ also prepares ordinary Atlas freshness writes before record marks and renders
 the next head with the ordinary projection, excluding checkpointed Chat IDs.
 For a delegate-authored report it prepares the report's exact required main
 message as one agent Chat record in the same prospective sweep writes, with an
-identity derived from source generation and handoff. Conflicting Brain or
-archived Chat identities block rather than being overwritten. Person-ended and
-failure returns produce no invented delegate Chat. The Brain collapse transaction
-can optionally bind that report Chat to the transferred handoff: it checks the
-source, message, identity, existing records and exactly one matching write, and
-commits the Chat, transfer and journal together. Recovery refuses cleanup if
-that committed Chat changed or disappeared. This opt-in binding is not a proof
-of a complete sweep, source authenticity or permission to delete a multi-
-conversation source; it is not yet used by an orchestration host. A system
-notice for a failure and end-to-end delivery remain unfinished. The plan uses
+identity derived from source generation and handoff. A missing-report failure
+instead prepares a system Chat notice containing the quoted recorded failure
+detail, asking main to inspect partial work and determine a safe continuation.
+It does not invent a report or findings; a person-ended return invents no
+message. Conflicting Brain or archived Chat identities block rather than being
+overwritten. The Brain collapse transaction can optionally bind this report or
+notice to the transferred handoff: it checks the source, message, identity,
+existing records and exactly one matching write, and commits the Chat, transfer
+and journal together. Recovery refuses cleanup if that committed Chat changed
+or disappeared, and a bound transfer without the required Chat is invalid. This
+opt-in binding is not a proof of a complete sweep, source authenticity or
+permission to delete a multi-conversation source; it is not yet used by an
+orchestration host. End-to-end delivery remains unfinished. The plan uses
 the original Brain as the expected commit snapshot and does not write freshness separately. These filesystem reads are not atomic or locked; archived
 Atlas restores retain ordinary collapse's existing freshness ordering. The plan
 neither advances archive grace nor commits; writer sealing, child restore and

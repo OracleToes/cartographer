@@ -151,12 +151,11 @@ export async function prepareReturnSweepWithSourceHead(
 }
 
 /**
- * Prepare the required main Chat message from a reported return. This is a
+ * Prepare the required report message or system failure notice. This is a
  * write for the sweep transaction, not an independent delivery or an
  * exactly-once protocol. The generation and handoff together define its ID;
  * an existing Brain or archive Chat identity is a conflict, not permission to
- * overwrite or duplicate it. Person-ended and failure returns have no report
- * message and must not be turned into invented delegate speech.
+ * overwrite or duplicate it. Person-ended returns do not invent delegate speech.
  */
 export function prepareDelegateReturnChat(
   content: string, id: string, generation: string, brain: CartoBrain, archive: Archive, now: number,
@@ -175,9 +174,10 @@ export function prepareDelegateReturnChat(
  * ordinary collapse's Atlas freshness and projection. The original Brain must
  * be used as the expected commit snapshot; freshness is a prospective write,
  * not a separate mutation. Pending checkpoint Chat identities stay out of the
- * head. A delegate report's required main Chat is prepared as a Brain write in
- * the same plan; no message is fabricated for an early end or failure. The
- * person name must be the one resolved for the destination session.
+ * head. A delegate report's required main Chat or a system failure notice is
+ * prepared as a Brain write in the same plan. No delegate report is fabricated
+ * for an early end or failure. The person name must be the one resolved for
+ * the destination session.
  * This is not a journalled commit, a writer lock or permission to delete the
  * source; hidden source-head metadata still needs independent authentication,
  * and pending child restores still have no destination.
