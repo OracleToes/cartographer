@@ -362,8 +362,11 @@ checks the rendered destination bytes and commits the binding and destination
 receipt with the journal. Recovery refuses an inconsistent receipt or changed
 destination bytes. This ties the supplied plan to that transaction, but does not
 authenticate its producer, prove complete source capture or seal writers: a
-caller can recompute the digest. The orchestration host does not yet use it and
-the multi-conversation guard remains unconditional. The plan now includes exact
+caller can recompute the digest. A dormant assembler checks that digest and
+handoff, then produces the existing Brain collapse change and exact destination
+snapshot bytes from detached captured data. It does not reserve or commit a
+journal, write files, hold a lease or authorize cleanup. The orchestration host
+does not yet use it and the multi-conversation guard remains unconditional. The plan now includes exact
 unanswered Pi input, write and continue records and binds them into the transfer.
 Their reason and detail survive a Brain commit and reopen, but Pi cannot
 reconstruct a withdrawn write's lost payload. Nonempty inventories now also

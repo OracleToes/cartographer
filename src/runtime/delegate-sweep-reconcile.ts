@@ -10,8 +10,8 @@ import { projectContext } from "../domain/projection.js";
 import type { Archive } from "../domain/archive.js";
 import type { CartoBrain, ChatRecord, PinnedEphemeral } from "../domain/records.js";
 import { ephemeralItemId, generationPaths, prepareCollapseFreshness, prepareCollapsePinRefresh, readStoredDelegation, readStoredMainCheckpoint } from "./collapse.js";
-import type { BrainStore } from "./brain-store.js";
-import { DelegateInputCheckpointDoc, findUnansweredInputs, findUnansweredSubmissions, parseInputCheckpoint, validateUnansweredSubmissions, type UnansweredSubmission } from "./delegate-inputs.js";
+import type { BrainStore, CollapseChange } from "./brain-store.js";
+import { DelegateInputCheckpointDoc, findUnansweredInputs, findUnansweredSubmissions, parseInputCheckpoint, validateInputTransfer, validateUnansweredSubmissions, type UnansweredSubmission } from "./delegate-inputs.js";
 import { verifyReturnedDelegateInputs } from "./delegate-control.js";
 import { delegateReturnChat, DelegateCaptureDoc, DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation } from "./delegation-record.js";
 import { inspectReturnSweepInputs } from "./delegate-sweep-inputs.js";
@@ -19,7 +19,8 @@ import { captureReturnSweepHead, DelegateHeadReceiptDoc } from "./delegate-sweep
 import { prepareReturnSweepRecords } from "./delegate-sweep-records.js";
 import { prepareReturnSweepMarks, verifyReturnSweepFrozenPins, verifyReturnSweepReadPins } from "./delegate-sweep-marks.js";
 import { captureReturnSweepViews, requireReturnSweepQuiescence, type ReturnSweepView } from "./delegate-sweep-view.js";
-import { captureDelegateSourceSeal, delegateSweepDigest, withDelegateSourceWriteFence } from "./delegate-source-seal.js";
+import { captureDelegateSourceSeal, delegateSweepDigest, validateDelegateSourceSeal, withDelegateSourceWriteFence, type DelegateSweepBinding } from "./delegate-source-seal.js";
+import { projectionBytesDigest, snapshotBytes } from "./projection-files.js";
 
 /**
  * Make a prospective plan, not a source-deletion permit. The views must come
@@ -382,10 +383,52 @@ export async function captureReturnSweepPlan(
       throw new Error("Return-sweep projection changed during capture; the source was preserved.");
     }
   });
+  const sourceStored = { documentId: stored.documentId, revision: stored.revision, content: stored.content, inputCheckpoint: stored.inputCheckpoint };
   const sourceSweepDigest = delegateSweepDigest({
-    sourceSeal, sourceHeadDigest: captured.plan.sourceHeadDigest,
-    stored: { documentId: stored.documentId, revision: stored.revision, content: stored.content, inputCheckpoint: stored.inputCheckpoint },
+    sourceSeal, sourceHeadDigest: captured.plan.sourceHeadDigest, stored: sourceStored,
     sourceSubmissions, expected, writes: captured.plan.writes, incoming: captured.plan.incoming, projection: captured.plan.projection, now,
   });
-  return { ...captured.plan, expected, sourceSeal, stored, sourceSubmissions, sourceSweepDigest };
+  return { ...captured.plan, expected, sourceSeal, stored: sourceStored, sourceSubmissions, sourceSweepDigest, now };
+}
+
+/**
+ * Assemble exactly the captured plan into the existing Brain collapse change.
+ * This does not reserve a journal, write destination files, commit the Brain,
+ * seal writers or grant permission to remove a generation. The host must hold
+ * the missing project-wide lease and recheck the source through cleanup. The
+ * returned bytes are the same bytes written by ordinary `writeSnapshot`.
+ */
+export function prepareBoundReturnSweep(
+  captured: DelegateSweepBinding & { sourceSweepDigest: string; returnChat: ChatRecord | undefined }, destination: string,
+): { change: CollapseChange; snapshot: { markdown: Buffer; sidecar: Buffer } } {
+  const plan = structuredClone(captured);
+  const source = plan.sourceSeal.source;
+  validateDelegateSourceSeal(plan.sourceSeal, source);
+  if (!/^gen-[\w-]+$/.test(source) || !/^gen-[\w-]+$/.test(destination) || source === destination ||
+      !Number.isFinite(plan.now) || !/^[0-9a-f]{64}$/.test(plan.sourceHeadDigest) ||
+      !/^[0-9a-f]{64}$/.test(plan.sourceSweepDigest)) {
+    throw new Error("Invalid bound return sweep; the source was preserved.");
+  }
+  validateUnansweredSubmissions(plan.sourceSubmissions);
+  const active = parseReturnedDelegation(plan.stored.content).active;
+  if (active === null) throw new Error("Invalid bound return handoff; the source was preserved.");
+  validateInputTransfer(plan.stored.inputCheckpoint, active.input.id);
+  const returnChat = delegateReturnChat(plan.stored.content, active.input.id, source, plan.now);
+  if (!isDeepStrictEqual(returnChat, plan.returnChat) || delegateSweepDigest(plan) !== plan.sourceSweepDigest) {
+    throw new Error("Bound return sweep differs from its captured plan; the source was preserved.");
+  }
+  const snapshot = snapshotBytes(destination, plan.projection, plan.now);
+  const destinationHeadDigest = projectionBytesDigest(snapshot.markdown, snapshot.sidecar);
+  return {
+    snapshot,
+    change: {
+      source, generation: destination, now: plan.now, expected: plan.expected, writes: plan.writes, incoming: plan.incoming,
+      delegateProjection: plan.projection, destinationHeadDigest,
+      delegationTransfer: {
+        source, destination, ...plan.stored, sourceSeal: plan.sourceSeal, sourceHeadDigest: plan.sourceHeadDigest,
+        sourceSubmissions: [...plan.sourceSubmissions], sourceSweepDigest: plan.sourceSweepDigest, sweepDestinationDigest: destinationHeadDigest,
+        ...(returnChat === undefined ? {} : { returnChat }),
+      },
+    },
+  };
 }

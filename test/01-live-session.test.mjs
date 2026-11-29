@@ -63,7 +63,7 @@ import { captureReturnSweepHead, DelegateHeadReceiptDoc, recordDelegateHeadRecei
 import { prepareReturnSweepArchive } from "../dist/runtime/delegate-sweep-chat.js";
 import { prepareReturnSweepMarks, verifyReturnSweepReadPins } from "../dist/runtime/delegate-sweep-marks.js";
 import { inspectReturnSweepInputs } from "../dist/runtime/delegate-sweep-inputs.js";
-import { captureReturnSweepPlan, prepareReturnSweepWithInputs, prepareReturnSweepWithInputsAndPinRefresh, prepareReturnSweepWithRecords } from "../dist/runtime/delegate-sweep-reconcile.js";
+import { captureReturnSweepPlan, prepareBoundReturnSweep, prepareReturnSweepWithInputs, prepareReturnSweepWithInputsAndPinRefresh, prepareReturnSweepWithRecords } from "../dist/runtime/delegate-sweep-reconcile.js";
 import { captureDelegateSourceSeal, delegateSweepDigest, withDelegateSourceWriteFence } from "../dist/runtime/delegate-source-seal.js";
 import { assessDelegateLimit, createDelegateLimitExtension, DelegateLimitDoc, hasDelegateLimitMarker } from "../dist/runtime/delegate-limit.js";
 
@@ -1924,6 +1924,12 @@ test("person-ended delegate stops its in-flight work without a final report", as
       stored: capturedPlan.stored, sourceSubmissions: capturedPlan.sourceSubmissions, expected: capturedPlan.expected, writes: capturedPlan.writes,
       incoming: capturedPlan.incoming, projection: capturedPlan.projection, now: 1 };
     assert.equal(capturedPlan.sourceSweepDigest, delegateSweepDigest(sweepBinding));
+    const bound = prepareBoundReturnSweep(capturedPlan, "gen-bound-preview");
+    assert.deepEqual(bound.change.incoming, capturedPlan.incoming);
+    assert.deepEqual(bound.change.delegationTransfer.sourceSubmissions, capturedPlan.sourceSubmissions);
+    assert.equal(bound.change.delegationTransfer.sourceSweepDigest, capturedPlan.sourceSweepDigest);
+    assert.equal(bound.change.destinationHeadDigest, projectionBytesDigest(bound.snapshot.markdown, bound.snapshot.sidecar));
+    assert.equal(await brain.readCollapseJournal(), undefined, "preparation does not commit or reserve a journal");
     assert.notEqual(capturedPlan.sourceSweepDigest, delegateSweepDigest({ ...sweepBinding, incoming: [] }), "omitting captured work changes the plan binding");
     assert.ok(capturedPlan.sourceSubmissions.some((record) => record.id === pendingWrite.id && record.type === "write" && record.reason === "aborted"));
     assert.deepEqual(capturedPlan.sourceSubmissions.find((record) => record.id === endedContinue.id), endedContinue);

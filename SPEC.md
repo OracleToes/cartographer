@@ -844,7 +844,10 @@ destination bytes match the captured projection. It commits the binding and
 destination receipt atomically with the sweep; recovery refuses conflicting
 receipts or changed destination bytes. This digest detects a mismatched plan; it
 is not a signature, a source-authentication mechanism or a writer lease, and an
-untrusted caller can recompute it. The captured plan also binds exact unanswered
+untrusted caller can recompute it. A dormant assembler converts the captured
+plan into the existing Brain collapse change and exact destination snapshot
+bytes, rejecting a changed plan and detaching its data. It does not reserve or
+commit a journal, write files, seal writers or authorize cleanup. The captured plan also binds exact unanswered
 Pi submission records, including terminal writes and continues and their reason
 and detail. Pi may already have discarded a withdrawn write's payload; this
 inventory does not reconstruct it. The Brain now retains nonempty inventories

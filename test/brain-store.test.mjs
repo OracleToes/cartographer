@@ -8,6 +8,7 @@ import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { prepareReturnSweepRecords } from "../dist/runtime/delegate-sweep-records.js";
+import { prepareBoundReturnSweep } from "../dist/runtime/delegate-sweep-reconcile.js";
 import { delegateReturnChat, prepareDelegation, startDelegation, returnDelegation } from "../dist/runtime/delegation-record.js";
 import { delegateSweepDigest } from "../dist/runtime/delegate-source-seal.js";
 import { projectionBytesDigest, snapshotBytes, writeSnapshot } from "../dist/runtime/projection-files.js";
@@ -230,12 +231,19 @@ test("captured return sweep binds the transaction and projection without authori
     const sourceSeal = { version: 1, algorithm: "sha256", source: "gen-source", digest: "a".repeat(64) };
     const projection = projectContext(expected.brain, new Map(), "Person");
     const binding = { sourceSeal, sourceHeadDigest: "b".repeat(64), stored, sourceSubmissions: [], expected, writes: [], incoming: [], projection, now: at(1) };
+    const captured = { ...binding, sourceSweepDigest: delegateSweepDigest(binding), returnChat: undefined };
+    const prepared = prepareBoundReturnSweep(captured, "gen-next");
+    const change = prepared.change;
+    const transfer = change.delegationTransfer;
     const bytes = snapshotBytes("gen-next", projection, binding.now);
-    const destinationHeadDigest = projectionBytesDigest(bytes.markdown, bytes.sidecar);
-    const transfer = { source: "gen-source", destination: "gen-next", ...stored, sourceSeal, sourceSubmissions: binding.sourceSubmissions,
-      sourceHeadDigest: binding.sourceHeadDigest, sourceSweepDigest: delegateSweepDigest(binding), sweepDestinationDigest: destinationHeadDigest };
-    const change = { source: "gen-source", generation: "gen-next", expected, writes: binding.writes, incoming: binding.incoming,
-      now: binding.now, delegationTransfer: transfer, delegateProjection: projection, destinationHeadDigest };
+    assert.deepEqual(prepared.snapshot, bytes);
+    assert.equal(change.destinationHeadDigest, projectionBytesDigest(bytes.markdown, bytes.sidecar));
+    assert.throws(() => prepareBoundReturnSweep(captured, "gen-source"), /Invalid bound return sweep/);
+    assert.throws(() => prepareBoundReturnSweep({ ...captured, incoming: [{ id: "changed", layer: "ephemeral" }] }, "gen-next"), /differs from its captured plan/);
+    const mutable = structuredClone(captured);
+    const detached = prepareBoundReturnSweep(mutable, "gen-next");
+    mutable.projection.text = "later mutation";
+    assert.equal(detached.change.delegateProjection.text, projection.text);
     await store.beginCollapse(change.source, change.generation);
     await assert.rejects(store.applyCollapse({ ...change, incoming: [{ id: "injected", layer: "ephemeral" }] }), /differs from its captured plan/);
     await assert.rejects(store.applyCollapse({ ...change, now: at(2) }), /differs from its captured plan/);
