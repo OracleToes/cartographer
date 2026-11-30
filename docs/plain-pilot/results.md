@@ -1,4 +1,9 @@
-# Parser pilot: observed results, not an adoption decision
+# Parser pilot: observed results
+
+The person chose the Python reference parser as the preferred direction, subject
+to the remaining safety and feasibility checks; direct mode must not depend on
+Python and orchestration must fail closed if the parser is unavailable. This is
+not unconditional adoption or a specification transition.
 
 This is a bounded, non-authoritative feasibility probe. The draft does not
 replace `SPEC.md`, and no generated code, parser integration, new product
@@ -57,6 +62,19 @@ whole module and every scenario were valid. Both parsers accepted links outside
 the module directory and a symlink to an outside file in this disposable probe;
 Carto needs its own project/path policy before reading linked resources. A path
 check after a parser has already read a resource would be too late.
+
+Review of the installed reference artifact confirms this is not confined by the
+CLI: `check` opens linked resources; module and test parsing loads Liquid
+includes; `config.yaml` can select absolute test and template directories; and
+resource resolution follows filesystem paths. `parse` avoids reading linked
+resource contents but still loads modules, templates and test files and probes
+linked-file existence. `NodeExecutionEnv` is a local execution environment, not
+a subprocess filesystem sandbox. A temporary working directory or a post-parse
+path check alone does not prevent `../` or symlink escapes. Carto's existing
+file-scope checks and `observeEvidenceFiles` are useful inputs, but their own
+comments explicitly disclaim an atomic or hostile-filesystem snapshot. Until a
+safe pre-read boundary is designed and verified, do not run the parser directly
+on an untrusted project as product behavior or expose its output to a model.
 
 ## Comparison with Carto
 

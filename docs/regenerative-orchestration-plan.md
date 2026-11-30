@@ -577,6 +577,12 @@ The person asked that answers be recorded and committed as the discussion
 continues, rather than left only in conversation. These decisions refine earlier
 proposal text; unresolved details are not implicitly decided by them.
 
+- **Parser direction.** The person chose the published Python reference parser
+  as the preferred direction if the remaining safety and feasibility checks pass.
+  Orchestration would require Python 3.11+ and fail closed when the parser is
+  unavailable; direct mode remains independent. This is not approval to skip the
+  checks, adopt an unsafe parser path, transition `SPEC.md`, or enable unfinished
+  orchestration.
 - **Specification lives in the project.** The maintained project specification
   is kept in project files alongside the code, not solely in the Brain, so it
   can be versioned and shared and survives a Brain wipe. The Brain may hold

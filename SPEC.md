@@ -721,7 +721,12 @@ There is not yet a person-facing control to select orchestration. If settings
 already request `orchestration`, Carto refuses to open the session with a clear
 error rather than silently running in direct mode or claiming orchestration is
 active. This storage foundation does not implement delegation, capture, a project
-specification format, or the rest of regenerative coding.
+specification format, or the rest of regenerative coding. The person selected
+the Python ***plain reference parser as the preferred direction, conditional on
+remaining safety and feasibility checks. If adopted, orchestration requires
+Python 3.11+ and fails closed when the parser is unavailable; direct mode does not
+require it. This choice does not transition this specification or enable
+orchestration.
 
 A dormant handoff-record foundation uses a Pi Durable conversation document in
 the main generation's store. It can record one prepared task, its transition to
