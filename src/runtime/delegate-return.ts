@@ -11,7 +11,7 @@ import type { BrainStore, DelegateChildArchiveReceipt } from "./brain-store.js";
 import type { ArchivedItem } from "../domain/archive.js";
 import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, type Delegation } from "./delegation-record.js";
 import { DelegateInputCheckpointDoc, parseInputCheckpoint, validateInputTransfer } from "./delegate-inputs.js";
-import { captureStagedDelegateContext, clearedChildArchiveMarker, clearedChildReturnAnswer, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateChildReturnAnswerDoc, DelegateInputReplayDoc, markDelegateChildArchive, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput, stageNextMainInputWithChildArchive, withStagedMainInputsAndChildArchive } from "./delegate-input-replay.js";
+import { captureStagedDelegateContext, clearedChildArchiveMarker, clearedChildReturnAnswer, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateChildReturnAnswerDoc, DelegateInputReplayDoc, markDelegateChildArchive, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput, stageNextMainInputWithChildArchive, withCheckedStagedChildContext, withStagedMainInputsAndChildArchive } from "./delegate-input-replay.js";
 
 export { DelegateChildReturnAnswerDoc } from "./delegate-input-replay.js";
 
@@ -313,6 +313,35 @@ export async function recordDelegationAnswerWithChildArchive(
     return true;
     }, context);
   });
+}
+
+/**
+ * Retain a checked Pi answer in the Brain disposition, without consuming any
+ * evidence. The host supplies the real backing generation and seals Pi
+ * admissions, scheduling and context writers from staging through this check;
+ * it must also prevent request-hook mutation. The Brain lock covers its archive
+ * and pending restores, not external Pi writers. A crash after the Brain commit
+ * is retryable: even an existing status is rechecked against Pi. No callback
+ * calls Brain under its lock. This is not acknowledgement or cleanup authority.
+ */
+export async function persistDelegationAnswerWithChildArchive(
+  brain: BrainStore, main: Conversation, generation: string, id: string, submissionId: SubmissionId, context: Context,
+): Promise<boolean> {
+  if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegation answer verification requires main.");
+  const checkpoint = await main.commit(async (tx) => parseInputCheckpoint(JSON.stringify(await tx.doc(DelegateInputCheckpointDoc, main.id)), id), context);
+  return brain.recordDelegateChildAnswer(generation, checkpoint, submissionId, (disposition) =>
+    withCheckedStagedChildContext(main, id, context, checkpoint, disposition, async (check) => {
+      const proof = await captureAnsweredReturnContext(main, id, submissionId, context);
+      if (proof === undefined) throw new Error("No matching returned delegation is available.");
+      await main.commit(async (tx) => {
+        await requireAnsweredReturnContext(tx, main.id, id, submissionId, proof);
+        await check(tx);
+        const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
+        if (Object.keys(answer).length !== 1 || !isDeepStrictEqual(answer.answer, { receipt: disposition, submissionId })) {
+          throw new Error("Delegate answer evidence conflicts; all data was preserved.");
+        }
+      }, context);
+    }));
 }
 
 async function requireAnsweredReturn(tx: Tx, mainId: ConversationId, id: string, submissionId: SubmissionId): Promise<{ entry: EntryId; answer: EntryId }> {

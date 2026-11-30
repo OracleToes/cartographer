@@ -200,8 +200,15 @@ an idle Pi run and empty inbox: Pi can settle an input before its after-run task
 finish. It verifies both the return input and the referenced assistant answer in
 Pi's derived context and rechecks bounds and submission identities on the commit
 line; ordinary acknowledgement uses the same check. Omission or modification
-blocks. The marker is not a proof of model receipt or a cleanup permit; the complete handoff and checkpoint, Pi
-markers and Brain disposition remain. Changed evidence and pending restores
+blocks. A further dormant helper can retain the checked answer submission ID in
+the Brain disposition while rechecking the Pi marker, staged and answer contexts,
+idle state, archive and pending restores under the Brain lock. Pi markers continue
+to bind the immutable disposition fields, not its new Brain-side status. A retry
+even after a Brain commit rechecks Pi; a conflicting submission blocks. The host
+must provide the actual backing store and seal Pi writers, and the locked callback
+must never call Brain. This is evidence, not acknowledgement or proof of model
+receipt; the handoff, checkpoint, Pi markers, archive and generation protections
+remain. Changed evidence and pending restores
 block retries. An orphaned or malformed answer marker independently blocks
 ordinary opening, transfer, staging, admission and collapse, even if its child
 marker and checkpoint were cleared; mixed retries reject a mismatched answer

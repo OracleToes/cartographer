@@ -265,18 +265,30 @@ export async function withStagedMainInputsAndChildArchive<T>(
 ): Promise<T> {
   if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegate input staging requires main.");
   const checkpoint = await main.commit(async (tx) => parseInputCheckpoint(JSON.stringify(await tx.doc(DelegateInputCheckpointDoc, main.id)), id), context);
-  return brain.withVerifiedDelegateChildArchive(generation, checkpoint, async (disposition) => {
-    const child = { checkpoint, disposition };
-    const proof = await captureStagedContext(main, id, context, child);
-    if (proof === undefined) throw new Error("Delegate input staging is missing; the checkpoint was preserved.");
-    let active = true;
-    try {
-      return await use(async (tx) => {
-        if (!active) throw new Error("Child archive context check has expired; all data was preserved.");
-        await requireStagedContext(tx, main.id, id, proof, child);
-      });
-    } finally { active = false; }
-  }, { requireNoPendingRestores: true });
+  return brain.withVerifiedDelegateChildArchive(generation, checkpoint, (disposition) =>
+    withCheckedStagedChildContext(main, id, context, checkpoint, disposition, use), { requireNoPendingRestores: true });
+}
+
+/**
+ * Pi-only part of the mixed context check. Caller must already hold Brain's
+ * lock and have verified the supplied checkpoint and disposition there, with
+ * no pending restores. It must seal Pi writers and never call Brain from use.
+ */
+export async function withCheckedStagedChildContext<T>(
+  main: Conversation, id: string, context: Context, checkpoint: InputCheckpoint, disposition: DelegateChildArchiveReceipt,
+  use: (check: (tx: Tx) => Promise<void>) => Promise<T>,
+): Promise<T> {
+  if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegate input staging requires main.");
+  const child = { checkpoint, disposition };
+  const proof = await captureStagedContext(main, id, context, child);
+  if (proof === undefined) throw new Error("Delegate input staging is missing; the checkpoint was preserved.");
+  let active = true;
+  try {
+    return await use(async (tx) => {
+      if (!active) throw new Error("Child archive context check has expired; all data was preserved.");
+      await requireStagedContext(tx, main.id, id, proof, child);
+    });
+  } finally { active = false; }
 }
 
 /**

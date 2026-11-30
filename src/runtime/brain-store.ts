@@ -103,6 +103,8 @@ export interface BrainStore {
   verifyDelegateChildArchive(destination: string, checkpoint: InputCheckpoint): Promise<DelegateChildArchiveReceipt>;
   /** Hold the Brain write lock while placing a marker in the separate Pi store. Do not call Brain from the callback. */
   withVerifiedDelegateChildArchive<T>(destination: string, checkpoint: InputCheckpoint, place: (receipt: DelegateChildArchiveReceipt) => Promise<T>, options?: { requireNoPendingRestores: boolean }): Promise<T>;
+  /** Retain checked Pi answer evidence under the Brain lock; the callback must not call Brain. */
+  recordDelegateChildAnswer(destination: string, checkpoint: InputCheckpoint, submissionId: number, check: (receipt: DelegateChildArchiveReceipt) => Promise<void>): Promise<boolean>;
   /**
    * Every Chat record that still exists anywhere, in the Brain or the archive.
    * This is a storage query, not the agent's context: archived Chat must not be
@@ -216,6 +218,8 @@ export type DelegateChildArchiveReceipt = {
   childArchiveDigest: string;
   /** Older dispositions lack row identities and protect their entire sweep. */
   archiveIds?: string[];
+  /** Brain-side answer evidence; it is not a permit to release this disposition. */
+  answerSubmissionId?: number;
   /** Older dispositions did not bind the returned handoff and cannot authorize a marker. */
   handoffDigest?: string;
 };
@@ -328,14 +332,20 @@ async function readEvidenceFrom(source: SqliteExecutor, generation?: string): Pr
 
 const checkpointDigest = (checkpoint: InputCheckpoint): string => createHash("sha256").update(JSON.stringify(checkpoint)).digest("hex");
 
+/** Pi markers bind the immutable disposition, not its later Brain-side status. */
+function childReceiptForPi(receipt: DelegateChildArchiveReceipt): DelegateChildArchiveReceipt {
+  const { answerSubmissionId: _answer, ...base } = receipt;
+  return base;
+}
+
 /** Validate every disposition, including its indexed generation identities. */
 async function readChildReceiptsFrom(source: SqliteExecutor): Promise<DelegateChildArchiveReceipt[]> {
   const rows = await source.all<{ source: string; destination: string; document: string }>("SELECT source, destination, document FROM delegate_child_archive_receipt ORDER BY rowid");
   return rows.map((row) => {
     const value: unknown = JSON.parse(row.document);
     if (value === null || typeof value !== "object" || Array.isArray(value) ||
-        Object.keys(value).length < 6 || Object.keys(value).length > 8 ||
-        Object.keys(value).some((key) => !["source", "destination", "handoffId", "sourceSweepDigest", "checkpointDigest", "childArchiveDigest", "handoffDigest", "archiveIds"].includes(key))) {
+        Object.keys(value).length < 6 || Object.keys(value).length > 9 ||
+        Object.keys(value).some((key) => !["source", "destination", "handoffId", "sourceSweepDigest", "checkpointDigest", "childArchiveDigest", "handoffDigest", "archiveIds", "answerSubmissionId"].includes(key))) {
       throw new Error("Invalid child archive disposition; recovery data was preserved.");
     }
     const receipt = value as DelegateChildArchiveReceipt;
@@ -343,6 +353,7 @@ async function readChildReceiptsFrom(source: SqliteExecutor): Promise<DelegateCh
         !/^gen-[\w-]+$/.test(receipt.source) || !/^gen-[\w-]+$/.test(receipt.destination) ||
         typeof receipt.handoffId !== "string" || receipt.handoffId.length === 0 ||
         (receipt.handoffDigest !== undefined && (typeof receipt.handoffDigest !== "string" || !/^[0-9a-f]{64}$/.test(receipt.handoffDigest))) ||
+        (receipt.answerSubmissionId !== undefined && (!Number.isSafeInteger(receipt.answerSubmissionId) || receipt.answerSubmissionId < 1)) ||
         (receipt.archiveIds !== undefined && (!Array.isArray(receipt.archiveIds) || receipt.archiveIds.length === 0 ||
           receipt.archiveIds.some((id, index) => typeof id !== "string" || id.length === 0 || (index > 0 && receipt.archiveIds![index - 1]! >= id)))) ||
         ![receipt.sourceSweepDigest, receipt.checkpointDigest, receipt.childArchiveDigest].every((digest) => typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest))) {
@@ -749,7 +760,28 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       // Chord takes BEGIN IMMEDIATE for this transaction. Pi is a separate
       // database: its commit can survive a later Brain transaction failure, so
       // the callback must be idempotent and no Brain method may be called in it.
-      return place(receipt);
+      return place(childReceiptForPi(receipt));
+    }),
+    recordDelegateChildAnswer: (destination, checkpoint, submissionId, check) => database.transaction(async (tx) => {
+      if (!Number.isSafeInteger(submissionId) || submissionId < 1) throw new Error("Invalid delegate answer submission; recovery data was preserved.");
+      if (await readJournalFrom(tx) !== undefined || await readTransferFrom(tx) !== undefined) {
+        throw new Error("Collapse or delegation transfer is still pending; the child archive disposition was preserved.");
+      }
+      const receipt = await verifiedChildArchive(tx, destination, checkpoint);
+      if (receipt.handoffDigest === undefined) throw new Error("Child archive disposition lacks a handoff binding; recovery data was preserved.");
+      if (receipt.answerSubmissionId !== undefined && receipt.answerSubmissionId !== submissionId) {
+        throw new Error("Brain delegate answer evidence conflicts; all data was preserved.");
+      }
+      if ((await readArchiveFrom(tx)).items.some((item) => item.restorePending === true)) {
+        throw new Error("Pending archive restores must be placed before recording delegate answer evidence; recovery data was preserved.");
+      }
+      // Pi is a separate database. The check may read Pi but must not call
+      // Brain; recheck it even on retry. Neither this status nor the callback
+      // releases the disposition, checkpoint, archive rows or generations.
+      await check(childReceiptForPi(receipt));
+      if (receipt.answerSubmissionId !== undefined) return false;
+      await tx.run("UPDATE delegate_child_archive_receipt SET document = ? WHERE source = ?", JSON.stringify({ ...receipt, answerSubmissionId: submissionId }), receipt.source);
+      return true;
     }),
 
     apply: (writeToApply, now) =>

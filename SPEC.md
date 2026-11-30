@@ -1118,8 +1118,16 @@ and submission identities on the commit line. Pi can mark an input done while
 its after-run work is still running, so done alone is not enough. A retry after
 a Pi commit rechecks these facts, and conflicting evidence blocks. It retains the handoff,
 checkpoint, replay and child markers and Brain disposition; it does not
-acknowledge the answer or authorize cleanup. The host must seal Pi admissions
-and context writers through the answer and check and prevent request-hook changes. Older dispositions lacking the handoff digest stay preserved and cannot
+acknowledge the answer or authorize cleanup. A separate dormant helper can retain
+the checked answer's submission ID in that Brain disposition, after rechecking
+Pi's answer marker, staged context, answer, idle state, archive and pending
+restores while holding the Brain writer lock. Pi markers continue to bind the
+unchanged disposition fields. A retry after the Brain commit rechecks the same
+evidence; a conflicting submission blocks. Neither status is a cleanup permit,
+and all checkpoints, markers, archived rows and generation protections remain.
+The host must provide the real backing store, seal Pi admissions and context
+writers through the answer and check, prevent request-hook changes, and never call
+Brain from a Brain-locked callback. Older dispositions lacking the handoff digest stay preserved and cannot
 install this marker. A pending child marker or answer-evidence document, even
 without its companion checkpoint or marker, blocks ordinary session opening,
 transfer placement, ordinary staging, ordinary return admission and collapse.
