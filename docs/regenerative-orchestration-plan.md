@@ -937,7 +937,10 @@ misleadingly incomplete contract.
 
 A bounded, explicitly non-authoritative draft for this pilot is in
 [`plain-pilot/`](plain-pilot/README.md). It does not transition any part of
-`SPEC.md` or decide the format. Its parser compatibility remains to be measured.
+`SPEC.md` or decide the format. An initial published-version probe and its
+limitations are recorded in [`plain-pilot/results.md`](plain-pilot/results.md);
+its incompatible empty-section results and untested cases do not establish an
+adoptable parser profile.
 
 Before selecting a dependency or proposing a fallback, evaluate on a small,
 read-only pilot containing a Carto behavior with cross-cutting constraints,

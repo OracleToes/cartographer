@@ -10,11 +10,13 @@ not a blanket claim that this pilot captures it.
 
 The module and test file follow the 0.4-style headings and two test sections in
 the [reference examples](https://github.com/plainlang/plainlang-examples/tree/c2ddfd790b3abd878ea4d75d5a036fee5b2605d0/hello-world/python).
-The config requests binding the test file. No parser or scenario has been run
-against these files yet. A parser pass would show only structural acceptance,
-not semantic equivalence, correctness, implementation conformance or approval.
+The config requests binding the test file. The initial, bounded versioned parser
+probe and its limitations are documented in [`results.md`](results.md). No
+scenario was executed as a Carto conformance test. A parser pass shows only
+structural acceptance, not semantic equivalence, correctness, implementation
+conformance or approval.
 
 Candidate sources and the broader compatibility matrix are recorded in
 [`../regenerative-orchestration-plan.md`](../regenerative-orchestration-plan.md),
-sections 2 and 4. The pilot must include actual versioned parser results,
-including negative and compatibility cases, before recommending adoption.
+sections 2 and 4. The pilot needs the remaining compatibility cases before
+recommending adoption.
