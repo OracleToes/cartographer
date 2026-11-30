@@ -519,6 +519,36 @@ why SQLite coordination and unlink are not a fence for arbitrary writers; it is
 not a proof that every possible platform-level design is impossible. No safe
 mechanism covering the person's required older and unrelated writers has yet been
 established, so the multi-conversation deletion guard remains unconditional.
+
+The candidate boundaries have different failure modes:
+
+- A lock, permission change, rename or digest applied at return cannot by itself
+  revoke every previously opened writable handle or rule out pathname replacement.
+  Keeping an old copy also does not prove the captured report and archive include
+  a write that arrived later. The caller must not acknowledge a supposedly complete
+  return merely because the old file is still present.
+- A protected store created under a separate OS authority *before any writer can
+  open it* is a possible design to investigate, not an established solution. It
+  would need control of the database, its WAL/SHM/journal, projection files and
+  directory entries, including inherited descriptors and crash/restart handling.
+  The current `.brain` is inside the person's project and the current installer
+  does not provide a separate service identity. A service-controlled location or
+  privileges would be a deployment and storage-design change, not something the
+  existing `.brain` lease supplies. Legacy stores already accessible to other
+  writers would still require preservation. Protection from a privileged actor
+  able to alter that authority or storage cannot simply be assumed.
+- Linux sealed anonymous memory is another investigation, not a drop-in durable
+  Pi store: it needs a persistent backing and recovery design across process and
+  machine restarts, Pi's SQLite WAL sidecars, and a way to establish that every
+  durable copy is protected. It cannot justify opening the current guard.
+
+Any candidate must demonstrate the actual end-to-end return, including
+concurrent older Carto and direct runtime callers, unrelated raw file writers,
+open descriptors, path and sidecar replacement, crashes and retries, and a
+failure path that preserves source and reports the block. Ordinary direct mode
+must remain independent of an unsupported isolation mechanism. No candidate
+has passed that gate.
+
 There is no person-facing resolution flow yet, and the inventory does not prove that the source contains no other recoverable
 payload, so source cleanup remains blocked. Older experimental bindings without
 an inventory, or committed transfers lacking matching evidence, fail closed. The wrapper additionally requires a
