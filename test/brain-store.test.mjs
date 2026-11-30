@@ -20,7 +20,7 @@ import { DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc, clearedInputRepl
 import { delegateSweepDigest } from "../dist/runtime/delegate-source-seal.js";
 import { projectionBytesDigest, snapshotBytes, writeSnapshot } from "../dist/runtime/projection-files.js";
 import { generationPaths, readStoredDelegation, recoverCollapse } from "../dist/runtime/collapse.js";
-import { acknowledgeDelegationReturn, admitDelegationReturn, admitDelegationReturnWithChildArchive, DelegateChildReturnAnswerDoc, persistDelegationAnswerWithChildArchive, placeDelegationTransfer, prepareDelegationDestinationWithChildArchive, preserveAcknowledgedChildCheckpoint, recordDelegationAnswerWithChildArchive } from "../dist/runtime/delegate-return.js";
+import { acknowledgeDelegationReturn, admitDelegationReturn, admitDelegationReturnWithChildArchive, DelegateChildReturnAnswerDoc, persistDelegationAnswerWithChildArchive, placeDelegationTransfer, prepareDelegationDestinationWithChildArchive, preserveAcknowledgedChildCheckpoint, recordDelegationAnswerWithChildArchive, restoreAcknowledgedChildCheckpoint } from "../dist/runtime/delegate-return.js";
 import { createDelegateMainBarrier } from "../dist/runtime/delegate-barrier.js";
 import { projectContext } from "../dist/domain/projection.js";
 import { applyWrite } from "../dist/domain/brain.js";
@@ -751,7 +751,44 @@ test("a bound sweep atomically archives child inputs and their Chat without send
       await assert.rejects(acknowledgeDelegationReturn(main, checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /Child archive marker awaits reconciliation/);
       await main.commit(async (tx) => { (await tx.doc(DelegateChildReturnAnswerDoc, main.id)).checkpointBackup.inputs[1].content[0].text = "changed"; }, BACKGROUND_CONTEXT);
       await assert.rejects(preserveAcknowledgedChildCheckpoint(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /disposition conflicts/);
+      await assert.rejects(restoreAcknowledgedChildCheckpoint(main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /recovery evidence conflicts/);
       await main.commit(async (tx) => { (await tx.doc(DelegateChildReturnAnswerDoc, main.id)).checkpointBackup = structuredClone(checkpoint); }, BACKGROUND_CONTEXT);
+      await main.commit(async (tx) => { (await tx.doc(DelegateChildArchiveMarkerDoc, main.id)).receipt.childArchiveDigest = "0".repeat(64); }, BACKGROUND_CONTEXT);
+      await assert.rejects(restoreAcknowledgedChildCheckpoint(main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /recovery evidence conflicts/);
+      await main.commit(async (tx) => { (await tx.doc(DelegateChildArchiveMarkerDoc, main.id)).receipt = structuredClone(disposition); }, BACKGROUND_CONTEXT);
+      await assert.rejects(restoreAcknowledgedChildCheckpoint(main, "gen-other", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /recovery evidence conflicts/);
+      await main.commit(async (tx) => { (await tx.doc(DelegateInputCheckpointDoc, main.id)).handoffId = "another-handoff"; }, BACKGROUND_CONTEXT);
+      await assert.rejects(restoreAcknowledgedChildCheckpoint(main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /recovery evidence conflicts/);
+      assert.equal((await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT)).handoffId, "another-handoff");
+      await main.commit(async (tx) => { (await tx.doc(DelegateInputCheckpointDoc, main.id)).handoffId = null; }, BACKGROUND_CONTEXT);
+      // A new restore and an edited context prevent forward acknowledgement,
+      // but must not prevent putting the full checkpoint back for recovery.
+      await edit({ action: "omit" });
+      await otherBrain.run("UPDATE archive_item SET document = ? WHERE id = ?", JSON.stringify(pendingRestore), input.id);
+      const interruptedRollback = { id: main.id, commit: async (...args) => {
+        await main.commit(...args); throw new Error("crash after checkpoint restoration");
+      } };
+      await assert.rejects(restoreAcknowledgedChildCheckpoint(interruptedRollback, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /crash after checkpoint restoration/);
+      assert.deepEqual(await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT), checkpoint);
+      assert.deepEqual(await harness.snapshot(DelegateChildReturnAnswerDoc, main.id, BACKGROUND_CONTEXT), { answer: { receipt: disposition, submissionId: returnId } });
+      await otherBrain.run("DELETE FROM archive_item WHERE id = ?", input.id);
+      await harness.close(BACKGROUND_CONTEXT); await piDb.close();
+      piDb = await openNodeSqliteDatabase(piPath);
+      harness = await Harness.open(await SqliteStorage.open(piDb, { prefix: "live_" }), options, BACKGROUND_CONTEXT);
+      main = await harness.root(BACKGROUND_CONTEXT);
+      assert.equal(await restoreAcknowledgedChildCheckpoint(main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), false);
+      await otherBrain.run("INSERT INTO archive_item (id, swept_at_collapse, swept_at_generation, pinned, document) VALUES (?, ?, ?, ?, ?)",
+        input.id, protectedInput.sweptAtCollapse, "gen-next", null, JSON.stringify(pendingRestore));
+      await assert.rejects(preserveAcknowledgedChildCheckpoint(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /Pending archive restores/);
+      await otherBrain.run("UPDATE archive_item SET document = ? WHERE id = ?", archivedRow.document, input.id);
+      await assert.rejects(preserveAcknowledgedChildCheckpoint(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /absent or edited/);
+      await edit({ action: "replace", messages: stagedEntry.model });
+      assert.equal(await preserveAcknowledgedChildCheckpoint(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), true);
+      await otherBrain.run("DELETE FROM archive_item WHERE id = ?", input.id);
+      assert.equal(await restoreAcknowledgedChildCheckpoint(main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), true, "a missing archive cannot strand the backup");
+      assert.deepEqual(await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT), checkpoint);
+      await otherBrain.run("INSERT INTO archive_item (id, swept_at_collapse, swept_at_generation, pinned, document) VALUES (?, ?, ?, ?, ?)",
+        input.id, protectedInput.sweptAtCollapse, "gen-next", null, archivedRow.document);
       await assert.rejects(store.beginCollapse("gen-next", "gen-later"), /child archive disposition protects/);
       assert.deepEqual(await harness.snapshot(DelegationDoc, main.id, BACKGROUND_CONTEXT), handoff);
       assert.deepEqual(await harness.snapshot(DelegateInputReplayDoc, main.id, BACKGROUND_CONTEXT), replayBeforeOrphan);

@@ -9,7 +9,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type EntryId, type Harness, type SubmissionId, type Tx } from "@earendil-works/pi-durable";
 import type { BrainStore, DelegateChildArchiveReceipt } from "./brain-store.js";
 import type { ArchivedItem } from "../domain/archive.js";
-import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, type Delegation } from "./delegation-record.js";
+import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, returnedDelegationDigest, type Delegation } from "./delegation-record.js";
 import { DelegateInputCheckpointDoc, parseInputCheckpoint, validateInputTransfer } from "./delegate-inputs.js";
 import { captureStagedDelegateContext, clearedChildArchiveMarker, clearedChildReturnAnswer, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateChildReturnAnswerDoc, DelegateInputReplayDoc, markDelegateChildArchive, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput, stageNextMainInputWithChildArchive, withCheckedStagedChildContext, withStagedMainInputsAndChildArchive } from "./delegate-input-replay.js";
 
@@ -396,6 +396,50 @@ export async function preserveAcknowledgedChildCheckpoint(
         return true;
       }, context);
     }, state.backup));
+}
+
+/**
+ * Restore the moved checkpoint in one Pi transaction, retaining all other
+ * evidence. Archive availability, pending restores and derived context are
+ * deliberately irrelevant to this recovery-only operation. It grants no
+ * acknowledgement or cleanup authority. The host must provide the real
+ * generation and seal destination writers.
+ */
+export async function restoreAcknowledgedChildCheckpoint(
+  main: Conversation, generation: string, id: string, submissionId: SubmissionId, context: Context,
+): Promise<boolean> {
+  if (main.id !== ROOT_CONVERSATION_ID || !/^gen-[\w-]+$/.test(generation) ||
+      !Number.isSafeInteger(submissionId) || submissionId < 1) {
+    throw new Error("Invalid delegate checkpoint recovery identity; all data was preserved.");
+  }
+  return main.commit(async (tx) => {
+    const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
+    const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
+    const hasBackup = answer.checkpointBackup !== undefined;
+    if (Object.keys(answer).length !== (hasBackup ? 2 : 1) || (hasBackup && !clearedInputCheckpoint(saved))) {
+      throw new Error("Delegate checkpoint recovery evidence conflicts; all data was preserved.");
+    }
+    const checkpoint = parseInputCheckpoint(JSON.stringify(hasBackup ? answer.checkpointBackup : saved), id);
+    const record = await tx.doc(DelegationDoc, main.id);
+    const active = returned(record.active, id);
+    const barrier = await tx.doc(DelegateMainBarrierDoc, main.id);
+    const child = await tx.doc(DelegateChildArchiveMarkerDoc, main.id);
+    const receipt = child.receipt;
+    if (Object.keys(child).length !== 1 || receipt === null || receipt.destination !== generation || receipt.handoffId !== id ||
+        receipt.checkpointDigest !== createHash("sha256").update(JSON.stringify(checkpoint)).digest("hex") ||
+        receipt.handoffDigest !== returnedDelegationDigest(JSON.stringify(record)) ||
+        checkpoint.inputs.some((input) => input.conversationId !== main.id && input.conversationId !== active.conversationId) ||
+        Object.keys(barrier).length !== 3 || barrier.sourceId !== null || barrier.admittedId !== delegationReturnId(active) || barrier.submissionId !== submissionId ||
+        !isDeepStrictEqual(answer.answer, { receipt, submissionId })) {
+      throw new Error("Delegate checkpoint recovery evidence conflicts; all data was preserved.");
+    }
+    if (!hasBackup) return false;
+    const copy = JSON.parse(JSON.stringify(checkpoint)) as typeof checkpoint;
+    saved.handoffId = copy.handoffId;
+    saved.inputs = copy.inputs;
+    delete answer.checkpointBackup;
+    return true;
+  }, context);
 }
 
 async function requireAnsweredReturn(tx: Tx, mainId: ConversationId, id: string, submissionId: SubmissionId): Promise<{ entry: EntryId; answer: EntryId }> {

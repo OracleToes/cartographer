@@ -395,9 +395,10 @@ test("return sweep captures each Pi context with its own head and edits", async 
 });
 
 test("return sweep recognizes only proven main person Chat duplicates", async () => {
-  const { root, brain, cleanup } = await fixture();
+  const { root, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
-  const session = await openLiveSession({ root, brain, models, model: ref });
+  const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry() }, BACKGROUND_CONTEXT);
+  const session = { harness, conversation: await harness.root(BACKGROUND_CONTEXT, { agent: { model: ref, cwd: root } }), generation: "gen-test" };
   try {
     const main = session.conversation;
     const child = await session.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: ref, cwd: root } }, BACKGROUND_CONTEXT);
@@ -437,7 +438,7 @@ test("return sweep recognizes only proven main person Chat duplicates", async ()
     assert.ok(duplicateRecords.parts.some((part) => part.entryData?.chatRecordId === "exact-a" && part.conversationId === main.id));
     assert.throws(() => prepareReturnSweepArchive(views.filter(({ conversation }) => conversation.id !== main.id), session.generation, records, new Set()), /exactly one main/);
   } finally {
-    await closeLiveSession(session).catch(() => undefined);
+    await harness.close(BACKGROUND_CONTEXT);
     await cleanup();
   }
 });
@@ -495,7 +496,8 @@ test("return sweep preserves chat calls and deduplicates only proven main agent 
 test("return sweep reconciles pins and deletions without carrying child work into main", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
-  const session = await openLiveSession({ root, brain, models, model: ref });
+  const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry() }, BACKGROUND_CONTEXT);
+  const session = { harness, conversation: await harness.root(BACKGROUND_CONTEXT, { agent: { model: ref, cwd: root } }), generation: "gen-test" };
   try {
     const main = session.conversation;
     const child = await session.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: ref, cwd: root } }, BACKGROUND_CONTEXT);
@@ -543,7 +545,7 @@ test("return sweep reconciles pins and deletions without carrying child work int
     repeated.ephemera.push(repeated.ephemera[0]);
     assert.throws(() => prepareReturnSweepMarks(views, session.generation, repeated, new Set(), new Set(["old:1:x0"]), 5), /Duplicate pin/);
   } finally {
-    await closeLiveSession(session).catch(() => undefined);
+    await harness.close(BACKGROUND_CONTEXT);
     await cleanup();
   }
 });

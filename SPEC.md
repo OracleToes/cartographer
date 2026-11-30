@@ -1129,7 +1129,12 @@ rechecking Brain's recorded answer, archive and pending restores and Pi's staged
 and answered contexts. A retry after a Pi commit verifies the backup and contexts
 again. The handoff, barrier, replay and child marker stay in place, and the
 answer evidence continues to block ordinary operations; this is a recoverable
-checkpoint move, not final acknowledgement or a cleanup permit. Archived rows
+checkpoint move, not final acknowledgement or a cleanup permit. A dormant rollback
+can atomically restore that backup to the checkpoint while retaining the handoff,
+answer evidence, replay, child marker and Brain disposition. It checks the checkpoint against the retained Pi receipts, handoff and markers,
+and retries safely after a Pi commit; it does not require archive availability,
+unchanged context or an empty restore queue, since those can
+necessitate recovery. Forward acknowledgement still rechecks both. Archived rows
 and generation protections remain. The host must provide the real backing store, seal Pi admissions and context
 writers through the answer and check, prevent request-hook changes, and never call
 Brain from a Brain-locked callback. Older dispositions lacking the handoff digest stay preserved and cannot
