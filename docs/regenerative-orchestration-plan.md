@@ -935,6 +935,10 @@ misleadingly incomplete contract.
 
 ## 4. Parser and format feasibility gate
 
+A bounded, explicitly non-authoritative draft for this pilot is in
+[`plain-pilot/`](plain-pilot/README.md). It does not transition any part of
+`SPEC.md` or decide the format. Its parser compatibility remains to be measured.
+
 Before selecting a dependency or proposing a fallback, evaluate on a small,
 read-only pilot containing a Carto behavior with cross-cutting constraints,
 linked resources and scenarios. Compare:

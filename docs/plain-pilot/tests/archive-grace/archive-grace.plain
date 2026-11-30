@@ -1,0 +1,17 @@
+---
+module: archive-grace
+func_id: archive-grace
+---
+
+***conformance tests***
+
+# unpinned-item-gets-one-period
+An unpinned :ArchiveItem: archived during a :Collapse: remains in the archive after that collapse and is deleted at the next :Collapse: if it has not been pinned or restored.
+
+# pinned-item-survives
+An :ArchiveItem: with an :ArchivePin: survives later ordinary :Collapse: sweeps until it is unpinned or restored.
+
+# restored-item-is-not-automatically-pinned
+Restoring an :ArchiveItem: returns it to its original layer and type without automatically adding a pin.
+
+***acceptance tests***
