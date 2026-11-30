@@ -218,8 +218,11 @@ is retryable. A further dormant transition can move the returned handoff into
 that Pi evidence under the same Brain and context checks, retaining every other
 marker and protection. Its retry restores the handoff before rechecking, so a
 failed retry leaves it recoverable. A Pi-only rollback also restores it when the
-archive or context changed, without overwriting conflicting handoff data.
-Ordinary opening and collapse remain blocked. This is recoverable
+archive or context changed, without overwriting conflicting handoff data. A
+combined Pi-only rollback checks and restores the handoff and checkpoint together,
+including after a partial rollback; a conflict in either target prevents both
+writes and a crash after commit is retryable. It requires neither archive
+availability nor an empty restore queue. Ordinary opening and collapse remain blocked. This is recoverable
 staging for acknowledgement, not a final acknowledgement, proof of model receipt
 or cleanup permit; archive and generation protections remain. Changed evidence and pending restores
 block retries. An orphaned or malformed answer marker independently blocks

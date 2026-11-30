@@ -412,34 +412,7 @@ export async function restoreAcknowledgedChildCheckpoint(
       !Number.isSafeInteger(submissionId) || submissionId < 1) {
     throw new Error("Invalid delegate checkpoint recovery identity; all data was preserved.");
   }
-  return main.commit(async (tx) => {
-    const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
-    const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
-    const hasBackup = answer.checkpointBackup !== undefined;
-    if (Object.keys(answer).length !== (hasBackup ? 2 : 1) || (hasBackup && !clearedInputCheckpoint(saved))) {
-      throw new Error("Delegate checkpoint recovery evidence conflicts; all data was preserved.");
-    }
-    const checkpoint = parseInputCheckpoint(JSON.stringify(hasBackup ? answer.checkpointBackup : saved), id);
-    const record = await tx.doc(DelegationDoc, main.id);
-    const active = returned(record.active, id);
-    const barrier = await tx.doc(DelegateMainBarrierDoc, main.id);
-    const child = await tx.doc(DelegateChildArchiveMarkerDoc, main.id);
-    const receipt = child.receipt;
-    if (Object.keys(child).length !== 1 || receipt === null || receipt.destination !== generation || receipt.handoffId !== id ||
-        receipt.checkpointDigest !== createHash("sha256").update(JSON.stringify(checkpoint)).digest("hex") ||
-        receipt.handoffDigest !== returnedDelegationDigest(JSON.stringify(record)) ||
-        checkpoint.inputs.some((input) => input.conversationId !== main.id && input.conversationId !== active.conversationId) ||
-        Object.keys(barrier).length !== 3 || barrier.sourceId !== null || barrier.admittedId !== delegationReturnId(active) || barrier.submissionId !== submissionId ||
-        !isDeepStrictEqual(answer.answer, { receipt, submissionId })) {
-      throw new Error("Delegate checkpoint recovery evidence conflicts; all data was preserved.");
-    }
-    if (!hasBackup) return false;
-    const copy = JSON.parse(JSON.stringify(checkpoint)) as typeof checkpoint;
-    saved.handoffId = copy.handoffId;
-    saved.inputs = copy.inputs;
-    delete answer.checkpointBackup;
-    return true;
-  }, context);
+  return main.commit((tx) => restoreChildEvidence(tx, main.id, generation, id, submissionId, "checkpoint"), context);
 }
 
 /**
@@ -454,34 +427,64 @@ export async function restoreAcknowledgedChildHandoff(
       !Number.isSafeInteger(submissionId) || submissionId < 1) {
     throw new Error("Invalid delegate handoff recovery identity; all data was preserved.");
   }
-  return main.commit(async (tx) => {
-    const record = await tx.doc(DelegationDoc, main.id);
-    const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
-    const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
-    const child = await tx.doc(DelegateChildArchiveMarkerDoc, main.id);
-    const barrier = await tx.doc(DelegateMainBarrierDoc, main.id);
-    const hasBackup = answer.handoffBackup !== undefined;
-    if (Object.keys(answer).length !== (hasBackup ? 3 : 2) || answer.checkpointBackup === undefined ||
-        !clearedInputCheckpoint(saved) || Object.keys(record).length !== 1 || (hasBackup && record.active !== null)) {
-      throw new Error("Delegate handoff recovery evidence conflicts; all data was preserved.");
-    }
-    const handoff = parseReturnedDelegation(JSON.stringify(hasBackup ? answer.handoffBackup : record));
-    const active = returned(handoff.active, id);
-    const checkpoint = parseInputCheckpoint(JSON.stringify(answer.checkpointBackup), id);
-    const receipt = child.receipt;
-    if (Object.keys(child).length !== 1 || receipt === null || receipt.destination !== generation || receipt.handoffId !== id ||
-        receipt.checkpointDigest !== createHash("sha256").update(JSON.stringify(checkpoint)).digest("hex") ||
-        receipt.handoffDigest !== returnedDelegationDigest(JSON.stringify(handoff)) ||
-        checkpoint.inputs.some((input) => input.conversationId !== main.id && input.conversationId !== active.conversationId) ||
-        Object.keys(barrier).length !== 3 || barrier.sourceId !== null || barrier.admittedId !== delegationReturnId(active) || barrier.submissionId !== submissionId ||
-        !isDeepStrictEqual(answer.answer, { receipt, submissionId })) {
-      throw new Error("Delegate handoff recovery evidence conflicts; all data was preserved.");
-    }
-    if (!hasBackup) return false;
+  return main.commit((tx) => restoreChildEvidence(tx, main.id, generation, id, submissionId, "handoff"), context);
+}
+
+/**
+ * Restore the handoff and full checkpoint together, or finish an interrupted
+ * partial rollback. This is a Pi-only recovery operation: archive availability,
+ * pending restores and derived context do not prevent it. The host must supply
+ * the actual generation and seal destination writers. It does not acknowledge
+ * the return or release any Brain, archive, marker or generation protection.
+ */
+export async function restoreAcknowledgedChildReturn(
+  main: Conversation, generation: string, id: string, submissionId: SubmissionId, context: Context,
+): Promise<boolean> {
+  if (main.id !== ROOT_CONVERSATION_ID || !/^gen-[\w-]+$/.test(generation) ||
+      !Number.isSafeInteger(submissionId) || submissionId < 1) {
+    throw new Error("Invalid delegate return recovery identity; all data was preserved.");
+  }
+  return main.commit((tx) => restoreChildEvidence(tx, main.id, generation, id, submissionId, "both"), context);
+}
+
+/** Validate every copy before changing either target, on one Pi mutation line. */
+async function restoreChildEvidence(
+  tx: Tx, mainId: ConversationId, generation: string, id: string, submissionId: SubmissionId,
+  mode: "checkpoint" | "handoff" | "both",
+): Promise<boolean> {
+  const error = () => new Error(`Delegate ${mode === "both" ? "return" : mode} recovery evidence conflicts; all data was preserved.`);
+  const saved = await tx.doc(DelegateInputCheckpointDoc, mainId);
+  const record = await tx.doc(DelegationDoc, mainId);
+  const answer = await tx.doc(DelegateChildReturnAnswerDoc, mainId);
+  const child = await tx.doc(DelegateChildArchiveMarkerDoc, mainId);
+  const barrier = await tx.doc(DelegateMainBarrierDoc, mainId);
+  const checkpointBackup = answer.checkpointBackup !== undefined;
+  const handoffBackup = answer.handoffBackup !== undefined;
+  if (Object.keys(answer).length !== 1 + Number(checkpointBackup) + Number(handoffBackup) ||
+      (handoffBackup && !checkpointBackup) || (mode === "handoff" && !checkpointBackup) ||
+      (mode === "checkpoint" && handoffBackup) || (checkpointBackup && !clearedInputCheckpoint(saved)) ||
+      Object.keys(record).length !== 1 || (handoffBackup && record.active !== null)) throw error();
+  const checkpoint = parseInputCheckpoint(JSON.stringify(checkpointBackup ? answer.checkpointBackup : saved), id);
+  const handoff = parseReturnedDelegation(JSON.stringify(handoffBackup ? answer.handoffBackup : record));
+  const active = returned(handoff.active, id);
+  const receipt = child.receipt;
+  if (Object.keys(child).length !== 1 || receipt == null || receipt.destination !== generation || receipt.handoffId !== id ||
+      receipt.checkpointDigest !== createHash("sha256").update(JSON.stringify(checkpoint)).digest("hex") ||
+      receipt.handoffDigest !== returnedDelegationDigest(JSON.stringify(handoff)) ||
+      checkpoint.inputs.some((input) => input.conversationId !== mainId && input.conversationId !== active.conversationId) ||
+      Object.keys(barrier).length !== 3 || barrier.sourceId !== null || barrier.admittedId !== delegationReturnId(active) || barrier.submissionId !== submissionId ||
+      !isDeepStrictEqual(answer.answer, { receipt, submissionId })) throw error();
+  if (handoffBackup && mode !== "checkpoint") {
     record.active = JSON.parse(JSON.stringify(active)) as Returned;
     delete answer.handoffBackup;
-    return true;
-  }, context);
+  }
+  if (checkpointBackup && mode !== "handoff") {
+    const copy = JSON.parse(JSON.stringify(checkpoint)) as typeof checkpoint;
+    saved.handoffId = copy.handoffId;
+    saved.inputs = copy.inputs;
+    delete answer.checkpointBackup;
+  }
+  return (handoffBackup && mode !== "checkpoint") || (checkpointBackup && mode !== "handoff");
 }
 
 /**

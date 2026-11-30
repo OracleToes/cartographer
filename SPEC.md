@@ -1141,6 +1141,10 @@ replay, child marker, checkpoint backup and Brain disposition. A retry first
 restores the handoff and then repeats all forward checks; if those checks fail,
 the handoff remains restored. A separate Pi-only rollback restores it even if
 the archive or context changed, refusing to overwrite a conflicting handoff.
+A combined Pi-only rollback can instead restore the handoff and checkpoint in
+one atomic transaction, including after an interrupted partial rollback; a retry
+checks the restored copies. It checks both targets before changing either and
+refuses conflicts, even if the archive is missing or restores are pending.
 Neither transition acknowledges the return or releases protections. Forward
 acknowledgement still rechecks both. Archived rows and generation protections
 remain. The host must provide the real backing store, seal Pi admissions and context
