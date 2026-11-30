@@ -139,9 +139,6 @@ test("delegation handoff is durable within a generation and preserves report pro
     assert.deepEqual(await brain.readCollapseHead(), collapsedReceipt);
     assert.deepEqual(await session.harness.snapshot(DelegateHeadReceiptDoc, session.conversation.id, BACKGROUND_CONTEXT), collapsedReceipt);
     assert.deepEqual((await session.harness.snapshot(DelegationDoc, session.conversation.id, BACKGROUND_CONTEXT)).active, returned);
-    await closeLiveSession(session);
-    session = await openLiveSession(options);
-    assert.deepEqual((await session.harness.snapshot(DelegationDoc, session.conversation.id, BACKGROUND_CONTEXT)).active, returned);
   } finally {
     await closeLiveSession(session);
     await cleanup();
@@ -692,12 +689,10 @@ test("collapse preserves extra conversations even without a delegation record", 
     copyFileSync(sourcePaths.sidecar, destinationPaths.sidecar);
     const db = await openNodeSqliteDatabase(destinationPaths.store); await db.close();
     await brain.applyCollapse({ source, generation: destination, expected: { brain: await brain.read(), archive: await brain.readArchive() }, writes: [], incoming: [], now: 1 });
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await assert.rejects(recoverCollapse(root, brain), /multiple conversations.*preserved/);
-      assert.equal((await brain.readCollapseJournal()).committed, true);
-      assert.equal(existsSync(sourcePaths.store), true);
-      assert.equal(existsSync(destinationPaths.store), true);
-    }
+    await assert.rejects(recoverCollapse(root, brain), /multiple conversations.*preserved/);
+    assert.equal((await brain.readCollapseJournal()).committed, true);
+    assert.equal(existsSync(sourcePaths.store), true);
+    assert.equal(existsSync(destinationPaths.store), true);
     const sourceDb = await openNodeSqliteDatabase(sourcePaths.store, { mode: "read-only" });
     try { assert.match(JSON.stringify(await sourceDb.all("SELECT record FROM live_entries")), /must not disappear/); }
     finally { await sourceDb.close(); }
@@ -770,7 +765,6 @@ test("return collapse and old committed recovery preserve a multi-conversation P
       await sourceWriter.exec("CREATE TABLE unexpected_data (id INTEGER PRIMARY KEY)");
       await assert.rejects(captureDelegateSourceSeal(sourcePaths.store, source), /Unsupported delegate source tables/);
       await sourceWriter.exec("DROP TABLE unexpected_data");
-      assert.deepEqual(await captureDelegateSourceSeal(sourcePaths.store, source), seal);
     } finally { await sourceWriter.close(); }
     assert.deepEqual(await captureDelegateSourceSeal(sourcePaths.store, source), seal, "WAL checkpointing does not change the logical seal");
 

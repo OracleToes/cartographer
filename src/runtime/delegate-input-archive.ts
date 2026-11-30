@@ -10,11 +10,10 @@ import type { Projection } from "../domain/projection.js";
 import { parseInputCheckpoint, type InputCheckpoint, type UnansweredSubmission } from "./delegate-inputs.js";
 import type { ReturnSweepInput } from "./delegate-sweep-inputs.js";
 
-/** Hash only the archive rows selected by this checkpoint, in deterministic order. */
-export function childInputArchiveDigest(checkpoint: InputCheckpoint, generation: string, items: readonly (IncomingItem | ArchivedItem)[]): string | undefined {
+/** Archive identities named by a checked child checkpoint, in digest order. */
+export function childInputArchiveIds(checkpoint: InputCheckpoint, generation: string): string[] {
   const checked = parseInputCheckpoint(JSON.stringify(checkpoint), checkpoint.handoffId ?? "");
   const child = checked.inputs.filter((input) => input.conversationId !== ROOT_CONVERSATION_ID);
-  if (child.length === 0) return undefined;
   const ids = new Set<string>();
   for (const input of child) {
     ids.add(`${generation}:submission:${input.submissionId}:x0`);
@@ -23,7 +22,12 @@ export function childInputArchiveDigest(checkpoint: InputCheckpoint, generation:
       ids.add(`record:chat:${data.chatRecordId}`);
     }
   }
-  const selected = [...ids].sort().map((id) => {
+  return [...ids].sort();
+}
+
+/** Hash the selected archive contents, not mutable pin, mark or grace metadata. */
+export function archiveRowsDigest(ids: readonly string[], items: readonly (IncomingItem | ArchivedItem)[]): string {
+  const selected = ids.map((id) => {
     const matches = items.filter((item) => item.id === id);
     if (matches.length !== 1) throw new Error("Child input archive receipt is missing or ambiguous; recovery data was preserved.");
     // Archive metadata is assigned by Brain after the bound sweep is checked.
@@ -31,6 +35,12 @@ export function childInputArchiveDigest(checkpoint: InputCheckpoint, generation:
     return { id: itemId, layer, ...(ephemeral === undefined ? {} : { ephemeral }), ...(record === undefined ? {} : { record }) };
   });
   return createHash("sha256").update(JSON.stringify(selected)).digest("hex");
+}
+
+/** Hash only the archive rows selected by this checkpoint, in deterministic order. */
+export function childInputArchiveDigest(checkpoint: InputCheckpoint, generation: string, items: readonly (IncomingItem | ArchivedItem)[]): string | undefined {
+  const ids = childInputArchiveIds(checkpoint, generation);
+  return ids.length === 0 ? undefined : archiveRowsDigest(ids, items);
 }
 
 /** Prepare candidates from inspected inputs; this does not commit or seal the source. */

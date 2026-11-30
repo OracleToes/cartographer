@@ -428,6 +428,8 @@ test("a bound sweep atomically archives child inputs and their Chat without send
     // The pending transfer already protects its sweep, even before placement.
     await assert.rejects(store.applyArchive({ kind: "drop", id: input.id }), /protects this sweep/);
     await assert.rejects(store.editArchivedRecord(protectedChat, JSON.stringify({ ...person, text: "changed" }), at(2)), /protects this sweep/);
+    const sibling = { id: "sibling-work", layer: "ephemeral", ephemeral: { kind: "plainText", text: "task work" } };
+    await assert.rejects(store.archiveEphemeral(sibling, "gen-next", at(2)), /protects this sweep/);
     const db = await openNodeSqliteDatabase(path);
     try {
       const row = await db.get("SELECT document FROM archive_item WHERE id = ?", input.id);
@@ -458,9 +460,32 @@ test("a bound sweep atomically archives child inputs and their Chat without send
       assert.equal(receipts[0].source, "gen-source");
       assert.equal(receipts[0].destination, "gen-next");
       assert.equal(receipts[0].childArchiveDigest, transfer.childArchiveDigest);
+      assert.deepEqual(receipts[0].archiveIds, [input.id, incoming[1].id].sort());
       assert.equal(JSON.stringify(receipts).includes("pending"), false, "receipt does not store the input payload");
       assert.deepEqual(await inspectDelegateChildArchiveReceipts(path), receipts);
       assert.deepEqual(await store.verifyDelegateChildArchive("gen-next", checkpoint), receipts[0]);
+      await store.archiveEphemeral(sibling, "gen-next", at(2));
+      // Older receipts lack IDs and still protect every row in the sweep.
+      const older = { ...receipts[0] }; delete older.archiveIds;
+      await db.run("UPDATE delegate_child_archive_receipt SET document = ?", JSON.stringify(older));
+      await assert.rejects(store.applyArchive({ kind: "drop", id: sibling.id }), /protects this sweep/);
+      await db.run("UPDATE delegate_child_archive_receipt SET document = ?", JSON.stringify(receipts[0]));
+      // A corrupted identity list cannot be used to narrow protection.
+      const wrongIds = { ...receipts[0], archiveIds: [sibling.id] };
+      await db.run("UPDATE delegate_child_archive_receipt SET document = ?", JSON.stringify(wrongIds));
+      await assert.rejects(store.applyArchive({ kind: "drop", id: input.id }), /Child input archive changed/);
+      await assert.rejects(store.verifyDelegateChildArchive("gen-next", checkpoint), /Child input archive changed/);
+      await db.run("UPDATE delegate_child_archive_receipt SET document = ?", JSON.stringify(receipts[0]));
+      const malformedIds = { ...receipts[0], archiveIds: [input.id, input.id] };
+      await db.run("UPDATE delegate_child_archive_receipt SET document = ?", JSON.stringify(malformedIds));
+      await assert.rejects(store.applyArchive({ kind: "drop", id: sibling.id }), /Invalid child archive disposition/);
+      await db.run("UPDATE delegate_child_archive_receipt SET document = ?", JSON.stringify(receipts[0]));
+      // With verified identities, unrelated rows from that sweep remain usable.
+      await store.applyArchive({ kind: "drop", id: sibling.id });
+      // The exact-ID guard does not rely on mutable sweep metadata.
+      await db.run("UPDATE archive_item SET document = ? WHERE id = ?", JSON.stringify({ ...protectedInput, sweptAtGeneration: "gen-other" }), input.id);
+      await assert.rejects(store.applyArchive({ kind: "drop", id: input.id }), /protects this sweep/);
+      await db.run("UPDATE archive_item SET document = ? WHERE id = ?", row.document, input.id);
       await assert.rejects(store.editArchivedEphemeral(protectedInput, "changed"), /protects this sweep/);
       for (const write of [{ kind: "drop", id: input.id }, { kind: "restore", id: input.id },
         { kind: "restore-complete", id: input.id, expected: protectedInput }, { kind: "restore", id: protectedChat.id }]) {
@@ -677,6 +702,7 @@ test("a bound sweep atomically archives child inputs and their Chat without send
         Object.assign(await tx.doc(DelegateMainBarrierDoc, main.id), structuredClone(barrierBeforeOrphan));
       }, BACKGROUND_CONTEXT);
       await otherBrain.run("DELETE FROM archive_item WHERE id = ?", input.id);
+      await assert.rejects(store.archiveEphemeral(input, "gen-other", at(2)), /missing or ambiguous/);
       await assert.rejects(admitDelegationReturnWithChildArchive(store, main, "gen-next", checkpoint.handoffId, BACKGROUND_CONTEXT), /missing or ambiguous/);
       await assert.rejects(recordDelegationAnswerWithChildArchive(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /missing or ambiguous/);
       assert.deepEqual(await harness.snapshot(DelegationDoc, main.id, BACKGROUND_CONTEXT), handoff);

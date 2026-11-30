@@ -33,7 +33,7 @@ import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { delegateReturnChat, parseReturnedDelegation, returnedDelegationDigest, type DelegationTransfer } from "./delegation-record.js";
 import { parseInputCheckpoint, validateInputTransfer, validateUnansweredSubmissions, type InputCheckpoint, type UnansweredSubmission } from "./delegate-inputs.js";
 import { delegateSweepDigest, validateDelegateSourceSeal } from "./delegate-source-seal.js";
-import { childInputArchiveDigest, requireChildInputArchive } from "./delegate-input-archive.js";
+import { archiveRowsDigest, childInputArchiveDigest, childInputArchiveIds, requireChildInputArchive } from "./delegate-input-archive.js";
 import { projectionBytesDigest, snapshotBytes } from "./projection-files.js";
 import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
 import type { Message } from "@earendil-works/pi-ai";
@@ -214,6 +214,8 @@ export type DelegateChildArchiveReceipt = {
   sourceSweepDigest: string;
   checkpointDigest: string;
   childArchiveDigest: string;
+  /** Older dispositions lack row identities and protect their entire sweep. */
+  archiveIds?: string[];
   /** Older dispositions did not bind the returned handoff and cannot authorize a marker. */
   handoffDigest?: string;
 };
@@ -332,8 +334,8 @@ async function readChildReceiptsFrom(source: SqliteExecutor): Promise<DelegateCh
   return rows.map((row) => {
     const value: unknown = JSON.parse(row.document);
     if (value === null || typeof value !== "object" || Array.isArray(value) ||
-        (Object.keys(value).length !== 6 && Object.keys(value).length !== 7) ||
-        Object.keys(value).some((key) => !["source", "destination", "handoffId", "sourceSweepDigest", "checkpointDigest", "childArchiveDigest", "handoffDigest"].includes(key))) {
+        Object.keys(value).length < 6 || Object.keys(value).length > 8 ||
+        Object.keys(value).some((key) => !["source", "destination", "handoffId", "sourceSweepDigest", "checkpointDigest", "childArchiveDigest", "handoffDigest", "archiveIds"].includes(key))) {
       throw new Error("Invalid child archive disposition; recovery data was preserved.");
     }
     const receipt = value as DelegateChildArchiveReceipt;
@@ -341,6 +343,8 @@ async function readChildReceiptsFrom(source: SqliteExecutor): Promise<DelegateCh
         !/^gen-[\w-]+$/.test(receipt.source) || !/^gen-[\w-]+$/.test(receipt.destination) ||
         typeof receipt.handoffId !== "string" || receipt.handoffId.length === 0 ||
         (receipt.handoffDigest !== undefined && (typeof receipt.handoffDigest !== "string" || !/^[0-9a-f]{64}$/.test(receipt.handoffDigest))) ||
+        (receipt.archiveIds !== undefined && (!Array.isArray(receipt.archiveIds) || receipt.archiveIds.length === 0 ||
+          receipt.archiveIds.some((id, index) => typeof id !== "string" || id.length === 0 || (index > 0 && receipt.archiveIds![index - 1]! >= id)))) ||
         ![receipt.sourceSweepDigest, receipt.checkpointDigest, receipt.childArchiveDigest].every((digest) => typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest))) {
       throw new Error("Invalid child archive disposition; recovery data was preserved.");
     }
@@ -531,18 +535,17 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         !checked.inputs.some((input) => input.conversationId !== ROOT_CONVERSATION_ID)) {
       throw new Error("Child archive disposition conflicts with the checkpoint; recovery data was preserved.");
     }
-    if (childInputArchiveDigest(checked, receipt.source, (await readArchiveFrom(source)).items) !== receipt.childArchiveDigest) {
+    if ((receipt.archiveIds !== undefined && JSON.stringify(receipt.archiveIds) !== JSON.stringify(childInputArchiveIds(checked, receipt.source))) ||
+        childInputArchiveDigest(checked, receipt.source, (await readArchiveFrom(source)).items) !== receipt.childArchiveDigest) {
       throw new Error("Child input archive changed; recovery data was preserved.");
     }
     return receipt;
   };
 
-  // A disposition stores hashes rather than the checkpoint's archive IDs. Until
-  // resolution can verify and consume both stores, protect the whole destination
-  // sweep rather than guessing which of its rows belong to the child. Include a
-  // transfer that has not yet become a disposition. Pins and marks remain usable;
-  // applying them or changing content must wait. Older/nonparticipating writers
-  // are not covered by this cooperative Brain transaction guard.
+  // Pending transfers and legacy dispositions protect their whole sweep. New
+  // dispositions also retain row identities; validate their selected contents
+  // against the existing digest before using those identities to narrow a guard.
+  // This excludes cooperating writers only, not older or external writers.
   const protectedChildSweeps = async (source: SqliteExecutor): Promise<Set<string>> => {
     const protectedGenerations = new Set((await readChildReceiptsFrom(source)).map((item) => item.destination));
     const transfer = await readTransferFrom(source);
@@ -554,9 +557,30 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     }
     return protectedGenerations;
   };
-  const requireUnprotectedArchiveItem = async (source: SqliteExecutor, item: ArchivedItem): Promise<void> => {
-    if ((await protectedChildSweeps(source)).has(item.sweptAtGeneration)) {
-      throw new Error("A child archive disposition protects this sweep; archive content was preserved.");
+  const requireUnprotectedArchiveItem = async (source: SqliteExecutor, item: ArchivedItem, adding = false): Promise<void> => {
+    const receipts = await readChildReceiptsFrom(source);
+    const archive = await readArchiveFrom(source);
+    for (const receipt of receipts) {
+      if (receipt.archiveIds === undefined) {
+        // Without identities, a new row might replace missing evidence even if
+        // its supplied sweep stamp names an unrelated generation.
+        if (adding || receipt.destination === item.sweptAtGeneration) throw new Error("A child archive disposition protects this sweep; archive content was preserved.");
+      } else {
+        if (archiveRowsDigest(receipt.archiveIds, archive.items) !== receipt.childArchiveDigest) {
+          throw new Error("Child input archive changed; recovery data was preserved.");
+        }
+        if (receipt.archiveIds.includes(item.id)) throw new Error("A child archive disposition protects this sweep; archive content was preserved.");
+      }
+    }
+    const transfer = await readTransferFrom(source);
+    if (transfer?.inputCheckpoint !== undefined) {
+      const active = parseReturnedDelegation(transfer.content).active;
+      if (active === null) throw new Error("Invalid delegation transfer; recovery data was preserved.");
+      const checkpoint = validateInputTransfer(transfer.inputCheckpoint, active.input.id);
+      const ids = childInputArchiveIds(checkpoint, transfer.source);
+      if (ids.length !== 0 && (transfer.destination === item.sweptAtGeneration || ids.includes(item.id))) {
+        throw new Error("A child archive disposition protects this sweep; archive content was preserved.");
+      }
     }
   };
 
@@ -700,7 +724,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         const receipt: DelegateChildArchiveReceipt = {
           source: current.source, destination: current.destination, handoffId: active.input.id,
           sourceSweepDigest: current.sourceSweepDigest, checkpointDigest: checkpointDigest(checkpoint), childArchiveDigest: current.childArchiveDigest,
-          handoffDigest: returnedDelegationDigest(current.content),
+          archiveIds: childInputArchiveIds(checkpoint, current.source), handoffDigest: returnedDelegationDigest(current.content),
         };
         if ((await readChildReceiptsFrom(tx)).some((item) => item.source === receipt.source || item.destination === receipt.destination ||
             item.source === receipt.destination || item.destination === receipt.source)) {
@@ -1032,7 +1056,10 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         if (current.items.some((candidate) => candidate.id === item.id)) return;
         const counter = await tx.get<{ collapses: number }>("SELECT collapses FROM archive_counter WHERE id = 1");
         const added = sweep(emptyArchive(), generation, counter?.collapses ?? 0, now, [item]).items[0];
-        if (added !== undefined) await writeArchiveItem(tx, added);
+        if (added !== undefined) {
+          await requireUnprotectedArchiveItem(tx, added, true);
+          await writeArchiveItem(tx, added);
+        }
       }),
 
     applyRecordAction: (change) =>
@@ -1061,7 +1088,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
             sweptAt: change.now,
           };
           const replaced = archive.items.find((candidate) => candidate.id === item.id);
-          if (replaced !== undefined) await requireUnprotectedArchiveItem(tx, replaced);
+          await requireUnprotectedArchiveItem(tx, replaced ?? item, replaced === undefined);
           archive = { ...archive, items: [...archive.items.filter((candidate) => candidate.id !== item.id), item] };
         }
         await tx.run(UPSERT, JSON.stringify(next));

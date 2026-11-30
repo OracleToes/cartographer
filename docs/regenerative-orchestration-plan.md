@@ -209,15 +209,18 @@ marker. Ordinary staging and admission still block while a marker is pending, as
 ordinary opening, transfer placement and collapse. The host must seal
 Pi admissions and avoid work that calls Brain while the lock is held. The
 receipt protects both generations from collapse and startup file reconciliation,
-including older journals; there is no resolution/deletion path yet. The receipt
-has no archive row IDs, so cooperating Brain operations also conservatively block
-content edits, immediate restores/deletions and replacement of any row in its
-destination sweep, including while a mixed transfer is pending. Pin and mark
+including older journals; there is no resolution/deletion path yet. New receipts
+also retain the archive row IDs derived from the verified checkpoint. Cooperating
+Brain operations check those rows against the existing content digest before
+allowing other archive content changes, and block edits, immediate restores,
+deletions and replacement of the named rows. Unrelated rows, even in the same
+sweep, remain editable. Older receipts without row IDs instead conservatively
+protect the entire destination sweep and block new archive rows; a pending mixed
+transfer protects its destination sweep and checkpoint IDs. Pin and mark
 selection remains possible. Any new or already-reserved collapse is blocked
-while a disposition is pending because grace and marks can remove those rows;
-unrelated immediate archive operations remain available. This deliberately
-trades availability for recoverability and does not protect against older code
-or external writers. It authenticates neither producer nor writer sealing and
+while a disposition is pending because grace and marks can remove those rows.
+This deliberately trades availability for recoverability and does not protect
+against older code or external writers. It authenticates neither producer nor writer sealing and
 does not prove Pi store identity. Once safely resolved, a restored candidate can
 use the existing passive child destination, never main. Safe checkpoint acknowledgement remains to be integrated, and the
 source-deletion guard remains. Admission and acknowledgement also check
