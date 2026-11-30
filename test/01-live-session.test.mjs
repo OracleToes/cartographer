@@ -67,15 +67,15 @@ import { captureReturnSweepPlan, prepareBoundReturnSweep, prepareChildInputArchi
 import { captureDelegateSourceSeal, delegateSweepDigest, withDelegateSourceWriteFence } from "../dist/runtime/delegate-source-seal.js";
 import { assessDelegateLimit, createDelegateLimitExtension, DelegateLimitDoc, hasDelegateLimitMarker } from "../dist/runtime/delegate-limit.js";
 
-const fixture = async () => {
+const fixture = async ({ withBrain = true } = {}) => {
   const root = mkdtempSync(join(tmpdir(), "carto-live-"));
   mkdirSync(join(root, ".brain"), { recursive: true });
   mkdirSync(join(root, "src"), { recursive: true });
   writeFileSync(join(root, "src", "verify-me.ts"), "export const answer = 42;\n");
-  // These cases reopen the durable session, not the Brain. Persistence of the
-  // Brain itself is exercised separately; keep the real live store on disk.
-  const brain = await openBrain(":memory:");
-  return { root, brain, cleanup: async () => { await brain.close(); rmSync(root, { recursive: true, force: true }); } };
+  // Pi-only cases need no Brain; keep the real live store on disk when used.
+  // Brain persistence is exercised separately.
+  const brain = withBrain ? await openBrain(":memory:") : undefined;
+  return { root, brain, cleanup: async () => { if (brain) await brain.close(); rmSync(root, { recursive: true, force: true }); } };
 };
 const fauxSetup = () => {
   const faux = fauxProvider({ provider: "faux-test", models: [{ id: "faux-model", contextWindow: 100_000 }] });
@@ -95,7 +95,7 @@ const blockOf = (messages) => messages.find((message) => message.role === "user"
 const flatten = (messages) => JSON.stringify(messages);
 
 // Independent cases own separate projects and harnesses.
-test.describe("live session (continued)", { concurrency: 8 }, () => {
+test.describe("live session (continued)", { concurrency: 5 }, () => {
 test("delegation handoff is durable within a generation and preserves report provenance", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
@@ -396,7 +396,7 @@ test("return sweep captures each Pi context with its own head and edits", async 
 });
 
 test("return sweep recognizes only proven main person Chat duplicates", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { models, ref } = fauxSetup();
   const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry() }, BACKGROUND_CONTEXT);
   const session = { harness, conversation: await harness.root(BACKGROUND_CONTEXT, { agent: { model: ref, cwd: root } }), generation: "gen-test" };
@@ -552,7 +552,7 @@ test("return sweep reconciles pins and deletions without carrying child work int
 });
 
 test("return-sweep provenance survives archive operations and blocks child restoration into main", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { models, ref } = fauxSetup();
   const path = join(root, ".brain", "provenance-test.sqlite");
   let brain = await openBrain(path);
@@ -1043,7 +1043,7 @@ test("checkpoint staging is resumable, ordered, and cleared only after the retur
 });
 
 test("delegate return preserves staged inputs and answers omitted or edited in Pi context", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref, factory } = fauxSetup();
   const barrier = createDelegateMainBarrier();
   let releaseAfterRun; let afterRunStarted;
@@ -1102,7 +1102,7 @@ test("delegate return preserves staged inputs and answers omitted or edited in P
 });
 
 test("return admission refuses a request ID collision and a conflicting recorded input", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref } = fauxSetup();
   const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry() }, BACKGROUND_CONTEXT);
   try {
@@ -1180,7 +1180,7 @@ test("a collapsed return is admitted once and retained until main answers", asyn
 });
 
 test("a separate Pi conversation runs with its own context and no inherited tools", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref, captured, factory } = fauxSetup();
   faux.setResponses([
     factory(() => fauxAssistantMessage([fauxText("main response")])),
@@ -1211,7 +1211,7 @@ test("a separate Pi conversation runs with its own context and no inherited tool
 });
 
 test("delegate creation is atomic, replay-safe and task-owned with an isolated agent", async () => {
-  const { root: cwd, cleanup } = await fixture();
+  const { root: cwd, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref, captured, factory } = fauxSetup();
   const input = { id: "delegate-1", role: "capture", instruction: "Inspect this entry", doneWhen: "Report sources" };
   let childId;
@@ -1272,7 +1272,7 @@ test("delegate creation is atomic, replay-safe and task-owned with an isolated a
 });
 
 test("a returned handoff prevents admission of a not-yet-started delegate", async () => {
-  const { root: cwd, cleanup } = await fixture();
+  const { root: cwd, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref } = fauxSetup();
   const input = { id: "ended-before-input", role: "implementation", instruction: "Do work", doneWhen: "Report" };
   let childId;
@@ -1315,7 +1315,7 @@ test("a returned handoff prevents admission of a not-yet-started delegate", asyn
 });
 
 test("a selected delegate report commits once and cannot be forged or replaced", async () => {
-  const { root: cwd, cleanup } = await fixture();
+  const { root: cwd, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref } = fauxSetup();
   const input = { id: "report-1", role: "implementation", instruction: "Inspect", doneWhen: "Return a report" };
   const report = { status: "blocked", findings: "Unexpected dependency", changes: "partial edit", checks: "not run", uncertainty: "impact", remaining: "ask the person", mainMessage: "Approval needed" };
@@ -1406,7 +1406,7 @@ test("the delegation tool runs a focused capture using Carto's existing scoped r
 
 test("delegate context boundary reserves a reporting request and holds further work", async () => {
   for (const outcome of ["report", "blocked", "answer", "overflow"]) {
-    const { root, cleanup } = await fixture();
+    const { root, cleanup } = await fixture({ withBrain: false });
     const { faux, models, ref, captured, factory } = fauxSetup();
     let harness, notifyBlocked, reads = 0;
     const blocked = new Promise((resolve) => { notifyBlocked = resolve; });
@@ -1484,7 +1484,7 @@ test("delegate context boundary reserves a reporting request and holds further w
 });
 
 test("context-limit stop recovers from durable intent before scheduling resumes", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref } = fauxSetup();
   let harness, notifyBlocked;
   const blocked = new Promise((resolve) => { notifyBlocked = resolve; });
@@ -1541,7 +1541,7 @@ test("context-limit stop recovers from durable intent before scheduling resumes"
 });
 
 test("delegate barrier holds a queued child follow-up after its report", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref, factory } = fauxSetup();
   let childStarted, unblockReport, notifyBlocked;
   const started = new Promise((resolve) => { childStarted = resolve; });
@@ -1614,7 +1614,7 @@ test("delegate barrier holds a queued child follow-up after its report", async (
 });
 
 test("main barrier holds queued inference after a delegate returns and refuses source admission", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref, factory } = fauxSetup();
   let started, release, notifyBlocked;
   const childStarted = new Promise((resolve) => { started = resolve; });
@@ -1663,7 +1663,7 @@ test("main barrier holds queued inference after a delegate returns and refuses s
 });
 
 test("main barrier permits only the admitted return run and holds the next queued run", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref, factory } = fauxSetup();
   let started, release, notifyBlocked;
   const running = new Promise((resolve) => { started = resolve; });
@@ -1722,7 +1722,7 @@ test("delegation round guard fails closed on nested, mismatched, or missing task
 });
 
 test("mixed delegation and report rounds cannot create or return a handoff", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref, captured, factory } = fauxSetup();
   let markers = 0;
   const marker = defineTool({ name: "marker", description: "Record a normal call", parameters: obj({}), execute: async () => {
@@ -2076,7 +2076,7 @@ test("person-ended delegate stops its in-flight work without a final report", as
 
 test("Pi submission scan detects withdrawn main and child inputs across restart without inventing content", async () => {
   for (const target of ["main", "child"]) {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref } = fauxSetup();
   let markStarted;
   const started = new Promise((resolve) => { markStarted = resolve; });
@@ -2341,7 +2341,7 @@ test("ending intent recovers before scheduler resumes and preserves unanswered m
 });
 
 test("a delegate ending without a report records a failure rather than inventing one", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref } = fauxSetup();
   const delegate = createDelegateTool({ cwd: root });
   const mainExtension = defineExtension({ name: "test-main", tools: [delegate] });
@@ -2368,7 +2368,7 @@ test("a delegate ending without a report records a failure rather than inventing
 });
 
 test("a delegate overflow returns Pi's failure detail without inventing a report", async () => {
-  const { root, cleanup } = await fixture();
+  const { root, cleanup } = await fixture({ withBrain: false });
   const { faux, models, ref } = fauxSetup();
   const delegate = createDelegateTool({ cwd: root });
   const mainExtension = defineExtension({ name: "test-main-overflow", tools: [delegate] });

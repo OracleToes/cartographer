@@ -683,7 +683,11 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
         await db.run("INSERT INTO delegate_child_archive_receipt (source, destination, document) VALUES (?, ?, ?)", receipt.source, receipt.destination, JSON.stringify(receipt));
       } finally { await db.close(); }
       const args = ["--inspect-delegate-evidence", "--root", root];
-      const [output, childOutput] = await Promise.all([runCli(args, { home }), runCli(["--inspect-delegate-child-archive", "--root", root], { home })]);
+      const [output, childOutput] = await Promise.all([
+        runCli(args, { home }),
+        runCli(["--inspect-delegate-child-archive", "--root", root], { home }),
+        assert.rejects(runCli([...args, "--model", "llama-swap/x"], { home }), (error) => /accepts only --root/.test(error.stderr)),
+      ]);
       assert.deepEqual(JSON.parse(output), [evidence]);
       assert.deepEqual(JSON.parse(childOutput), [receipt]);
       assert.equal(output.includes("\u001b"), false);
@@ -691,7 +695,6 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
       assert.deepEqual(await brain.readDelegateSubmissionEvidence(), [evidence]);
       assert.equal((await brain.readCollapseJournal()).source, "gen-source");
       assert.equal(existsSync(join(home, "config.json")), false);
-      await assert.rejects(runCli([...args, "--model", "llama-swap/x"], { home }), (error) => /accepts only --root/.test(error.stderr));
       const db2 = await openNodeSqliteDatabase(brainPath);
       try { await db2.run("UPDATE delegate_submission_evidence SET document = ?", "{}"); }
       finally { await db2.close(); }
