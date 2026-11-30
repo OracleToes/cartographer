@@ -490,7 +490,12 @@ refuse missing or changed evidence, and a second sweep cannot overwrite an
 existing source's evidence. Reservation and commit also refuse to reuse a
 protected generation as either collapse source or destination; recovery blocks
 before its cleanup callback if the discarded generation has pending evidence,
-including older journals without a transfer. Startup reconciliation also holds
+including older journals without a transfer. Uncommitted recovery now also
+refuses to remove a destination with observed SQLite schema objects, nonzero
+application or user version, or SQLite sidecars. This preserves apparent work
+and the journal rather than assuming the destination is disposable; it is not a
+writer fence and cannot establish that an apparently empty destination is unused.
+Startup reconciliation also holds
 the Brain write transaction while checking and reconciling generation files;
 it refuses discovered evidence-named sources, even if only a projection remains,
 and checks that no new journal was reserved. This excludes cooperating Brain

@@ -301,6 +301,29 @@ export async function recoverCollapse(root: string, brain: BrainStore, finishing
         await requireSingleConversationCollapse(discard.store);
       }
     }
+    if (!journal.committed) {
+      // Carto creates only an empty SQLite destination before committing the
+      // sweep. A destination with observed database content or sidecars may
+      // have been used by someone else; an uncommitted journal is not proof
+      // that their work is disposable. This is an additional refusal, not a
+      // writer fence: callers still have to stop filesystem and SQLite writers.
+      if ([`${discard.store}-wal`, `${discard.store}-shm`, `${discard.store}-journal`].some(existsSync)) {
+        throw new Error("An uncommitted collapse destination has SQLite sidecars; all generation files were preserved.");
+      }
+      if (existsSync(discard.store)) {
+        const database = await openNodeSqliteDatabase(discard.store, { mode: "read-only" });
+        try {
+          const object = await database.get<{ name: string }>("SELECT name FROM sqlite_master LIMIT 1");
+          const userVersion = await database.get<{ user_version: number }>("PRAGMA user_version");
+          const applicationId = await database.get<{ application_id: number }>("PRAGMA application_id");
+          if (object !== undefined || userVersion?.user_version !== 0 || applicationId?.application_id !== 0) {
+            throw new Error("An uncommitted collapse destination contains database content; all generation files were preserved.");
+          }
+        } finally {
+          await database.close();
+        }
+      }
+    }
     // A partially written destination is disposable only before the Brain commit;
     // after commit, the old source is disposable only because the archive owns it.
     unlinkIfExists(discard.store);

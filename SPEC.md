@@ -310,7 +310,11 @@ its new generation, it records the intended handoff; the handoff becomes committ
 in the same transaction as the Brain and archive changes. Recovery keeps the old
 store if that transaction did not commit, and keeps the new generation if it did.
 When missing or ambiguous files prevent a safe decision, recovery preserves the
-stores and reports the problem instead of guessing which one to delete.
+stores and reports the problem instead of guessing which one to delete. Before
+removing an uncommitted destination, recovery also refuses one with observed
+SQLite schema objects, nonzero application or user version, or SQLite sidecars;
+it preserves the journal and both generations. These checks do not fence
+writers or prove that an apparently empty destination is unused.
 
 **The agent collapses when it is appropriate**, and what makes it appropriate is
 that it has finished a piece of work and put what it needs into its Brain. A

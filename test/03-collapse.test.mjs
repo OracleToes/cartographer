@@ -650,6 +650,51 @@ test("recovery discards an incomplete destination when the sweep has not committ
   }
 });
 
+test("uncommitted recovery preserves a destination with observed database content or sidecars", async () => {
+  for (const kind of ["database", "sidecar"]) {
+    const root = tempRoot();
+    const sourceId = "gen-20261116T020000Z-recovery-source";
+    const destination = "gen-20261116T030000Z-recovery-destination";
+    let store;
+    try {
+      const source = await realGeneration(root, sourceId, 1_700_000_100, []);
+      const dest = generationPaths(root, destination);
+      if (kind === "database") {
+        await realGeneration(root, destination, 1_700_000_200, [
+          { kind: "pi.user", model: [{ role: "user", content: "destination work must survive" }] },
+        ]);
+      } else {
+        writeFileSync(dest.markdown, "partial destination");
+        writeFileSync(`${dest.store}-wal`, "unresolved sidecar");
+      }
+      store = await openBrain(":memory:");
+      await store.beginCollapse(sourceId, destination);
+      const journal = await store.readCollapseJournal();
+      for (let retry = 0; retry < 2; retry++) {
+        // All fixture connections are closed. Remove only their incidental WAL
+        // metadata so this case exercises the schema check on every retry.
+        if (kind === "database") {
+          rmSync(`${dest.store}-wal`, { force: true });
+          rmSync(`${dest.store}-shm`, { force: true });
+        }
+        await assert.rejects(recoverCollapse(root, store), kind === "database" ? /destination contains database content/ : /destination has SQLite sidecars/);
+        assert.deepEqual(await store.readCollapseJournal(), journal);
+        assert.equal(existsSync(source.store), true);
+        assert.equal(existsSync(dest.markdown), true);
+        if (kind === "database") {
+          assert.equal(existsSync(dest.store), true);
+          assert.ok((await readGenerationEphemera(dest.store, destination)).some((item) => item.ephemeral?.text === "destination work must survive"));
+        } else {
+          assert.equal(readFileSync(`${dest.store}-wal`, "utf8"), "unresolved sidecar");
+        }
+      }
+    } finally {
+      if (store) await store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
 test("reconciliation cannot mistake a still-running collapse for a crash", async () => {
   const root = tempRoot();
   try {
