@@ -344,6 +344,60 @@ export async function persistDelegationAnswerWithChildArchive(
     }));
 }
 
+/**
+ * Move the full mixed checkpoint into the existing Pi answer evidence, not out
+ * of recovery. Brain must already retain this answer. The transaction leaves
+ * the handoff, barrier, staging receipt, child marker and Brain disposition
+ * intact, so ordinary paths stay blocked. Retry verifies the backup and derived
+ * contexts again. This does not release archive or generation protection.
+ *
+ * The host must supply the actual backing generation, seal Pi admissions,
+ * scheduling and context writers through this operation, prevent request-hook
+ * changes, and never call Brain from a callback under the Brain lock.
+ */
+export async function preserveAcknowledgedChildCheckpoint(
+  brain: BrainStore, main: Conversation, generation: string, id: string, submissionId: SubmissionId, context: Context,
+): Promise<boolean> {
+  if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegate checkpoint acknowledgement requires main.");
+  const state = await main.commit(async (tx) => {
+    const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
+    const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
+    if (answer.checkpointBackup !== undefined) {
+      if (Object.keys(answer).length !== 2 || !clearedInputCheckpoint(saved)) throw new Error("Delegate checkpoint recovery evidence conflicts; all data was preserved.");
+      return { backup: true, checkpoint: parseInputCheckpoint(JSON.stringify(answer.checkpointBackup), id) };
+    }
+    if (Object.keys(answer).length !== 1) throw new Error("Delegate answer evidence conflicts; all data was preserved.");
+    return { backup: false, checkpoint: parseInputCheckpoint(JSON.stringify(saved), id) };
+  }, context);
+  return brain.withVerifiedDelegateChildAnswer(generation, state.checkpoint, submissionId, (disposition) =>
+    withCheckedStagedChildContext(main, id, context, state.checkpoint, disposition, async (check) => {
+      const proof = await captureAnsweredReturnContext(main, id, submissionId, context);
+      if (proof === undefined) throw new Error("No matching returned delegation is available.");
+      return main.commit(async (tx) => {
+        await requireAnsweredReturnContext(tx, main.id, id, submissionId, proof);
+        await check(tx);
+        const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
+        const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
+        if (!isDeepStrictEqual(answer.answer, { receipt: disposition, submissionId })) {
+          throw new Error("Delegate answer evidence conflicts; all data was preserved.");
+        }
+        if (state.backup) {
+          if (!clearedInputCheckpoint(saved) || Object.keys(answer).length !== 2 || !isDeepStrictEqual(answer.checkpointBackup, state.checkpoint)) {
+            throw new Error("Delegate checkpoint recovery evidence conflicts; all data was preserved.");
+          }
+          return false;
+        }
+        if (Object.keys(answer).length !== 1 || !isDeepStrictEqual(saved, state.checkpoint)) {
+          throw new Error("Delegate checkpoint recovery evidence conflicts; all data was preserved.");
+        }
+        answer.checkpointBackup = JSON.parse(JSON.stringify(state.checkpoint)) as typeof state.checkpoint;
+        saved.handoffId = null;
+        saved.inputs = [];
+        return true;
+      }, context);
+    }, state.backup));
+}
+
 async function requireAnsweredReturn(tx: Tx, mainId: ConversationId, id: string, submissionId: SubmissionId): Promise<{ entry: EntryId; answer: EntryId }> {
   const submission = await tx.submission(submissionId);
   const active = returned((await tx.doc(DelegationDoc, mainId)).active, id);

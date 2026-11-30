@@ -22,6 +22,8 @@ export const DelegateChildArchiveMarkerDoc = defineDoc<{ receipt: DelegateChildA
 /** A checked answer is recovery evidence, not permission to clear anything. */
 export const DelegateChildReturnAnswerDoc = defineDoc<{
   answer: { receipt: DelegateChildArchiveReceipt; submissionId: number } | null;
+  /** Present only after the checkpoint is atomically moved into recovery evidence. */
+  checkpointBackup?: InputCheckpoint;
 }>({
   kind: "carto.delegate-child-return-answer", version: 1, scope: "conversation", history: "latest", fork: "initial",
   initial: () => ({ answer: null }), checkpointWhen: () => true,
@@ -97,11 +99,17 @@ export function clearedInputReplay(value: unknown): boolean {
 const digestOf = (checkpoint: InputCheckpoint) => createHash("sha256").update(JSON.stringify(checkpoint)).digest("hex");
 const requestId = (digest: string, submissionId: number) => `carto.delegate-replay:${digest}:${submissionId}`;
 
-type VerifiedChildArchive = { checkpoint: InputCheckpoint; disposition: DelegateChildArchiveReceipt };
+type VerifiedChildArchive = { checkpoint: InputCheckpoint; disposition: DelegateChildArchiveReceipt; fromBackup?: boolean };
 
 /** Check the receipt against actual committed Pi writes and their user entries. */
 async function validateReceipt(tx: Tx, mainId: ConversationId, id: string, child?: VerifiedChildArchive): Promise<{ checkpoint: InputCheckpoint; inputs: InputCheckpoint["inputs"]; receipt: ReplayReceipt; digest: string }> {
-  const checkpoint = await tx.doc(DelegateInputCheckpointDoc, mainId);
+  const saved = await tx.doc(DelegateInputCheckpointDoc, mainId);
+  const backupAnswer = child?.fromBackup ? await tx.doc(DelegateChildReturnAnswerDoc, mainId) : undefined;
+  if (child?.fromBackup && (!clearedInputCheckpoint(saved) || backupAnswer?.checkpointBackup === undefined ||
+      Object.keys(backupAnswer).length !== 2)) {
+    throw new Error("Delegate checkpoint recovery evidence conflicts; all data was preserved.");
+  }
+  const checkpoint = child?.fromBackup ? backupAnswer!.checkpointBackup! : saved;
   parseInputCheckpoint(JSON.stringify(checkpoint), id);
   if (child === undefined && checkpoint.inputs.some((input) => input.conversationId !== mainId)) {
     throw new Error("Delegate child inputs cannot be staged as main inputs; the checkpoint was preserved.");
@@ -122,7 +130,7 @@ async function validateReceipt(tx: Tx, mainId: ConversationId, id: string, child
     if (!clearedChildReturnAnswer(answer)) {
       const barrier = await tx.doc(DelegateMainBarrierDoc, mainId);
       const submission = barrier.submissionId === null ? undefined : await tx.submission(barrier.submissionId as SubmissionId);
-      if (Object.keys(answer).length !== 1 || Object.keys(barrier).length !== 3 || barrier.sourceId !== null ||
+      if (Object.keys(answer).length !== (child.fromBackup ? 2 : 1) || Object.keys(barrier).length !== 3 || barrier.sourceId !== null ||
           barrier.admittedId === null || !Number.isSafeInteger(barrier.submissionId) || (barrier.submissionId ?? 0) < 1 ||
           !isDeepStrictEqual(answer.answer, { receipt: child.disposition, submissionId: barrier.submissionId }) ||
           submission?.type !== "input" || submission.conversationId !== mainId || submission.status !== "done") {
@@ -276,10 +284,10 @@ export async function withStagedMainInputsAndChildArchive<T>(
  */
 export async function withCheckedStagedChildContext<T>(
   main: Conversation, id: string, context: Context, checkpoint: InputCheckpoint, disposition: DelegateChildArchiveReceipt,
-  use: (check: (tx: Tx) => Promise<void>) => Promise<T>,
+  use: (check: (tx: Tx) => Promise<void>) => Promise<T>, fromBackup = false,
 ): Promise<T> {
   if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegate input staging requires main.");
-  const child = { checkpoint, disposition };
+  const child = { checkpoint, disposition, fromBackup };
   const proof = await captureStagedContext(main, id, context, child);
   if (proof === undefined) throw new Error("Delegate input staging is missing; the checkpoint was preserved.");
   let active = true;

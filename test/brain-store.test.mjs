@@ -20,7 +20,7 @@ import { DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc, clearedInputRepl
 import { delegateSweepDigest } from "../dist/runtime/delegate-source-seal.js";
 import { projectionBytesDigest, snapshotBytes, writeSnapshot } from "../dist/runtime/projection-files.js";
 import { generationPaths, readStoredDelegation, recoverCollapse } from "../dist/runtime/collapse.js";
-import { acknowledgeDelegationReturn, admitDelegationReturn, admitDelegationReturnWithChildArchive, DelegateChildReturnAnswerDoc, persistDelegationAnswerWithChildArchive, placeDelegationTransfer, prepareDelegationDestinationWithChildArchive, recordDelegationAnswerWithChildArchive } from "../dist/runtime/delegate-return.js";
+import { acknowledgeDelegationReturn, admitDelegationReturn, admitDelegationReturnWithChildArchive, DelegateChildReturnAnswerDoc, persistDelegationAnswerWithChildArchive, placeDelegationTransfer, prepareDelegationDestinationWithChildArchive, preserveAcknowledgedChildCheckpoint, recordDelegationAnswerWithChildArchive } from "../dist/runtime/delegate-return.js";
 import { createDelegateMainBarrier } from "../dist/runtime/delegate-barrier.js";
 import { projectContext } from "../dist/domain/projection.js";
 import { applyWrite } from "../dist/domain/brain.js";
@@ -683,6 +683,7 @@ test("a bound sweep atomically archives child inputs and their Chat without send
       await assert.rejects(persistDelegationAnswerWithChildArchive(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /answer evidence conflicts/);
       assert.deepEqual((await store.readDelegateChildArchiveReceipts())[0], disposition);
       await main.commit(async (tx) => { (await tx.doc(DelegateChildReturnAnswerDoc, main.id)).answer = { receipt: structuredClone(disposition), submissionId: returnId }; }, BACKGROUND_CONTEXT);
+      await assert.rejects(preserveAcknowledgedChildCheckpoint(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /Brain delegate answer evidence is missing/);
       await otherBrain.run("UPDATE archive_item SET document = ? WHERE id = ?", JSON.stringify(pendingRestore), input.id);
       await assert.rejects(persistDelegationAnswerWithChildArchive(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /Pending archive restores/);
       await otherBrain.run("UPDATE archive_item SET document = ? WHERE id = ?", archivedRow.document, input.id);
@@ -727,6 +728,33 @@ test("a bound sweep atomically archives child inputs and their Chat without send
       assert.deepEqual(await harness.snapshot(DelegationDoc, main.id, BACKGROUND_CONTEXT), handoff);
       assert.deepEqual(await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT), checkpoint);
       assert.deepEqual(await harness.snapshot(DelegateChildArchiveMarkerDoc, main.id, BACKGROUND_CONTEXT), { receipt: disposition });
+      await otherBrain.run("INSERT INTO archive_item (id, swept_at_collapse, swept_at_generation, pinned, document) VALUES (?, ?, ?, ?, ?)",
+        input.id, protectedInput.sweptAtCollapse, "gen-next", null, archivedRow.document);
+      await otherBrain.run("UPDATE archive_item SET document = ? WHERE id = ?", JSON.stringify(pendingRestore), input.id);
+      await assert.rejects(preserveAcknowledgedChildCheckpoint(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /Pending archive restores/);
+      await otherBrain.run("UPDATE archive_item SET document = ? WHERE id = ?", archivedRow.document, input.id);
+      await edit({ action: "omit" });
+      await assert.rejects(preserveAcknowledgedChildCheckpoint(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /absent or edited/);
+      await edit({ action: "replace", messages: stagedEntry.model });
+      const interruptedCheckpoint = { ...store, withVerifiedDelegateChildAnswer: async (...args) => {
+        await store.withVerifiedDelegateChildAnswer(...args); throw new Error("crash after checkpoint move");
+      } };
+      await assert.rejects(preserveAcknowledgedChildCheckpoint(interruptedCheckpoint, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /crash after checkpoint move/);
+      assert.deepEqual(await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT), { handoffId: null, inputs: [] });
+      assert.deepEqual(await harness.snapshot(DelegateChildReturnAnswerDoc, main.id, BACKGROUND_CONTEXT), { answer: { receipt: disposition, submissionId: returnId }, checkpointBackup: checkpoint });
+      await harness.close(BACKGROUND_CONTEXT); await piDb.close();
+      piDb = await openNodeSqliteDatabase(piPath);
+      harness = await Harness.open(await SqliteStorage.open(piDb, { prefix: "live_" }), options, BACKGROUND_CONTEXT);
+      main = await harness.root(BACKGROUND_CONTEXT);
+      assert.equal(await preserveAcknowledgedChildCheckpoint(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), false);
+      await assert.rejects(readStoredDelegation(piPath, true), /child archive marker is awaiting reconciliation/);
+      await assert.rejects(acknowledgeDelegationReturn(main, checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /Child archive marker awaits reconciliation/);
+      await main.commit(async (tx) => { (await tx.doc(DelegateChildReturnAnswerDoc, main.id)).checkpointBackup.inputs[1].content[0].text = "changed"; }, BACKGROUND_CONTEXT);
+      await assert.rejects(preserveAcknowledgedChildCheckpoint(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /disposition conflicts/);
+      await main.commit(async (tx) => { (await tx.doc(DelegateChildReturnAnswerDoc, main.id)).checkpointBackup = structuredClone(checkpoint); }, BACKGROUND_CONTEXT);
+      await assert.rejects(store.beginCollapse("gen-next", "gen-later"), /child archive disposition protects/);
+      assert.deepEqual(await harness.snapshot(DelegationDoc, main.id, BACKGROUND_CONTEXT), handoff);
+      assert.deepEqual(await harness.snapshot(DelegateInputReplayDoc, main.id, BACKGROUND_CONTEXT), replayBeforeOrphan);
     } finally { release(); await harness.close(BACKGROUND_CONTEXT); await piDb.close(); await otherBrain.close(); }
   } finally { await store.close(); cleanup(); }
 });

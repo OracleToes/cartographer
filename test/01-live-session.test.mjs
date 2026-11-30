@@ -281,10 +281,10 @@ test("return sweep captures and checks the source projection, without authentica
 test("return sweep captures each Pi context with its own head and edits", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
-  const session = await openLiveSession({ root, brain, models, model: ref });
+  const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry() }, BACKGROUND_CONTEXT);
   try {
-    const main = session.conversation;
-    const child = await session.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: ref, cwd: root } }, BACKGROUND_CONTEXT);
+    const main = await harness.root(BACKGROUND_CONTEXT, { agent: { model: ref, cwd: root } });
+    const child = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: ref, cwd: root } }, BACKGROUND_CONTEXT);
     const write = async (conversation, entry) => conversation.submit({ type: "write", entry }, BACKGROUND_CONTEXT);
     const user = (text) => [{ role: "user", content: text, timestamp: 1 }];
     await write(main, { kind: "test.old", model: user("main discarded") });
@@ -301,7 +301,7 @@ test("return sweep captures each Pi context with its own head and edits", async 
     await write(child, { kind: "carto.user", data: { chatRecordId: "child-chat" }, model: [{ role: "user", content: [{ type: "text", text: "child image" }, { type: "image", data: "aGVsbG8=", mimeType: "image/png" }], timestamp: 1 }] });
     await write(child, { kind: "test.image-only", model: [{ role: "user", content: [{ type: "image", data: "YQ==", mimeType: "image/png" }], timestamp: 1 }] });
 
-    const captured = await captureReturnSweepViews(session.harness, BACKGROUND_CONTEXT);
+    const captured = await captureReturnSweepViews(harness, BACKGROUND_CONTEXT);
     assert.deepEqual(captured.map((item) => item.conversation.id), [main.id, child.id]);
     assert.deepEqual(captured[0].view, await main.context(BACKGROUND_CONTEXT));
     assert.deepEqual(captured[1].view, await child.context(BACKGROUND_CONTEXT));
@@ -387,9 +387,9 @@ test("return sweep captures each Pi context with its own head and edits", async 
 
     const tail = captured[0].tail;
     await main.fork(tail, { ownership: { kind: "ownerless" } }, BACKGROUND_CONTEXT);
-    await assert.rejects(captureReturnSweepViews(session.harness, BACKGROUND_CONTEXT), /Forked conversation sweep is unsupported/);
+    await assert.rejects(captureReturnSweepViews(harness, BACKGROUND_CONTEXT), /Forked conversation sweep is unsupported/);
   } finally {
-    await closeLiveSession(session).catch(() => undefined);
+    await harness.close(BACKGROUND_CONTEXT);
     await cleanup();
   }
 });

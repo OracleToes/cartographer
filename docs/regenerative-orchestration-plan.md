@@ -206,9 +206,14 @@ idle state, archive and pending restores under the Brain lock. Pi markers contin
 to bind the immutable disposition fields, not its new Brain-side status. A retry
 even after a Brain commit rechecks Pi; a conflicting submission blocks. The host
 must provide the actual backing store and seal Pi writers, and the locked callback
-must never call Brain. This is evidence, not acknowledgement or proof of model
-receipt; the handoff, checkpoint, Pi markers, archive and generation protections
-remain. Changed evidence and pending restores
+must never call Brain. A further dormant Pi transition requires that Brain
+status, verifies the archive and both Pi contexts again, and atomically moves
+the complete checkpoint into the answer-evidence document. It retains the
+handoff, barrier, replay and child marker; a retry after a Pi commit checks the
+backup and contexts again. Ordinary opening and collapse remain blocked. This
+is recoverable staging for acknowledgement, not a final acknowledgement, proof
+of model receipt or cleanup permit; archive and generation protections remain.
+Changed evidence and pending restores
 block retries. An orphaned or malformed answer marker independently blocks
 ordinary opening, transfer, staging, admission and collapse, even if its child
 marker and checkpoint were cleared; mixed retries reject a mismatched answer
