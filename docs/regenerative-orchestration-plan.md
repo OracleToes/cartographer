@@ -506,8 +506,15 @@ shutdown and wipe, which retains the lock inode and recreates the ignore file
 while deleting project data. Competing updated CLI processes and cooperating
 wipes are refused. SQLite alone cannot protect against old versions, direct
 runtime callers, nonparticipating writers, path replacement or ABA, so this
-lease does not by itself justify source deletion. There is no person-facing
-resolution flow yet, and the inventory does not prove that the source contains no other recoverable
+lease does not by itself justify source deletion. A disposable Linux probe held a
+SQLite `BEGIN IMMEDIATE`: a second SQLite writer was locked out, but a raw write
+through an already-open descriptor still succeeded; after unlink, the descriptor
+could still be written although the pathname no longer existed. This demonstrates
+why SQLite coordination and unlink are not a fence for arbitrary writers; it is
+not a proof that every possible platform-level design is impossible. No safe
+mechanism covering the person's required older and unrelated writers has yet been
+established, so the multi-conversation deletion guard remains unconditional.
+There is no person-facing resolution flow yet, and the inventory does not prove that the source contains no other recoverable
 payload, so source cleanup remains blocked. Older experimental bindings without
 an inventory, or committed transfers lacking matching evidence, fail closed. The wrapper additionally requires a
 creator receipt for both projection files, comparing it through Pi and the named
