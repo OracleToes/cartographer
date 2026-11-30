@@ -90,6 +90,31 @@ Do not adopt this exploratory namespace recipe without a complete design and
 platform-specific tests; unsupported or failed isolation must not silently run
 the parser unconfined.
 
+## Published dependency metadata
+
+PyPI's metadata for [`plain-parser` 0.2.0](https://pypi.org/pypi/plain-parser/0.2.0/json)
+reports `Requires-Python: >=3.11`, an MIT license expression and four runtime
+requirements: `mistletoe>=1.6.0,<2`, `python-frontmatter>=1.3.0,<2`,
+`python-liquid2>=0.4.0,<0.5` and `pyyaml>=6,<7`. The published wheel's SHA-256
+is `5f84ab8fab65d43bc1188a22dfbddbc8d83900631c24b766159cd603b5efa0f1`.
+These ranges are not a lock: pinning only the parser leaves transitive versions
+free to change. This metadata inspection is not a new parser execution and does
+not establish what the earlier disposable environment actually installed.
+
+As of this metadata inspection, the latest published releases of those four
+requirements are 1.6.0, 1.3.0, 0.4.0 and 6.0.4 respectively, and their PyPI
+metadata reports MIT licensing. The `python-liquid2` metadata adds Babel,
+MarkupSafe, python-dateutil, pytz and typing-extensions. Current latest metadata
+reports BSD-3-Clause for Babel 2.19.0, MarkupSafe 3.0.4 and python-dateutil
+4.0.0; MIT for pytz 2026.6; and PSF-2.0 for typing-extensions 4.16.0.
+python-dateutil 4.0.0 declares tzdata, whose 2026.6 PyPI metadata says Apache-2.0.
+This is a review of registry declarations, not an exhaustive license audit,
+legal conclusion, resolved lockfile, compatibility test or claim about any
+other artifact/version. A future integration needs a verified, reproducible
+per-platform dependency set, license texts/attribution as applicable, and a
+safe installation/deployment process; it must not download packages silently as
+a substitute for the isolation gate.
+
 ## Comparison with Carto
 
 The draft is intentionally narrower than the authoritative archive, pin and mark
@@ -107,9 +132,9 @@ The agreed gate still needs broader tests of import and requires graphs and
 cycles, multiple test folders and config resolution beyond the cases above,
 version migrations, Liquid template expansion, source-path containment and race
 handling, error locations, malformed files, graph completeness, and the actual
-runtime/deployment policy. Check the
-published packages and their dependencies for licensing and compatibility before
-adoption. The parser cannot decide whether a captured behavior was dictated,
+runtime/deployment policy. Complete the artifact and dependency license review
+and compatibility checks before adoption; the metadata inspection above does
+not close that gate. The parser cannot decide whether a captured behavior was dictated,
 accepted or merely observed; those statuses and the authority transition remain
 product decisions. The full orchestration host, safe final acknowledgement and
 source-cleanup lifecycle are also not implemented. Do not enable orchestration

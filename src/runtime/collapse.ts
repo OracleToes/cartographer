@@ -210,7 +210,7 @@ export async function requireSingleConversationCollapse(storePath: string): Prom
     }
     const extra = await database.get<{ id: number }>("SELECT id FROM live_conversations WHERE id <> 1 LIMIT 1");
     if (extra !== undefined) {
-      throw new Error("A collapse with multiple conversations is not yet safe; the generation store was preserved.");
+      throw new Error("A collapse with multiple conversations is not yet safe: protection against older Carto versions and unrelated source writers is not established; the generation store was preserved.");
     }
     const root = await database.get<{ id: number }>("SELECT id FROM live_conversations WHERE id = 1");
     if (root === undefined) throw new Error("A collapse has no root conversation; the generation store was preserved.");

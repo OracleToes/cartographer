@@ -723,7 +723,8 @@ settings with the rest of `.brain`.
 
 There is not yet a person-facing control to select orchestration. If settings
 already request `orchestration`, Carto refuses to open the session with a clear
-error rather than silently running in direct mode or claiming orchestration is
+error that identifies the unfinished safe return and specification parsing,
+rather than silently running in direct mode or claiming orchestration is
 active. This storage foundation does not implement delegation, capture, a project
 specification format, or the rest of regenerative coding. The person selected
 the Python ***plain reference parser as the preferred direction, conditional on
@@ -749,7 +750,9 @@ sweep and recovery are implemented, any source with an additional Pi conversatio
 refuses ordinary collapse, even without a delegation record; committed recovery
 also refuses to delete such a source from an older sweep. A live-session preflight
 refuses before interrupting it, and collapse checks again after closing it. The
-source and any journal remain available for recovery. The person requires source
+source and any journal remain available for recovery. The refusal reports that
+protection against older Carto versions and unrelated source writers has not
+been established. The person requires source
 protection against older Carto versions and unrelated writers, not only updated
 cooperating CLI processes. Keep this guard until that protection is established;
 if it cannot be established, preserve the source and report the block. The lease

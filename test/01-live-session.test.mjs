@@ -674,7 +674,7 @@ test("collapse preserves extra conversations even without a delegation record", 
   try {
     const child = await session.harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: ref, cwd: root } }, BACKGROUND_CONTEXT);
     await child.submit({ type: "write", entry: { kind: "test.child", model: [{ role: "user", content: "must not disappear", timestamp: 1 }] } }, BACKGROUND_CONTEXT);
-    await assert.rejects(collapseLiveSession(session, options, "person requested"), /multiple conversations.*preserved/);
+    await assert.rejects(collapseLiveSession(session, options, "person requested"), /multiple conversations.*older Carto versions and unrelated source writers.*preserved/);
     await session.conversation.submit({ type: "write", entry: { kind: "test.still-open" } }, BACKGROUND_CONTEXT);
     const source = session.generation;
     const sourcePaths = generationPaths(root, source);

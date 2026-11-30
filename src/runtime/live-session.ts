@@ -166,7 +166,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   ensureBrainDirectory(root);
   const projectSettings = readProjectSettings(root);
   if (projectSettings.executionMode === "orchestration") {
-    throw new Error("Orchestration mode is not yet available; this project cannot open in orchestration mode.");
+    throw new Error("Orchestration mode is not yet available: safe delegate return and specification parsing are unfinished; this project cannot open in orchestration mode.");
   }
 
   // Generation: reuse the live one (crash recovery reopens identical bytes),

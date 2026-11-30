@@ -496,7 +496,7 @@ test("execution mode preference is per project and cannot silently start unfinis
     writeProjectSettings(a.root, { readOnly: false });
     assert.deepEqual(readProjectSettings(a.root), { readOnly: false, pathScope: "relaxed", executionMode: "orchestration" });
     assert.equal(readProjectSettings(b.root).executionMode, "direct");
-    await assert.rejects(openLiveSession({ root: a.root, brain: a.brain, models, model: ref }), /Orchestration mode is not yet available/);
+    await assert.rejects(openLiveSession({ root: a.root, brain: a.brain, models, model: ref }), /Orchestration mode is not yet available: safe delegate return and specification parsing are unfinished/);
     assert.equal(readProjectSettings(a.root).executionMode, "orchestration", "refusing startup does not erase the choice");
     assert.throws(() => writeProjectSettings(a.root, { executionMode: "other" }), /executionMode/);
     assert.equal(readProjectSettings(a.root).executionMode, "orchestration");
