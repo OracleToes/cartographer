@@ -257,16 +257,14 @@ test("reopening an existing generation store with a changed model updates pi.age
   }
 });
 
-test("recovered and clean restarted requests use the configured model over HTTP", async () => {
+test("recovered requests use the configured model over HTTP", async () => {
   const home = mkdtempSync(join(tmpdir(), "carto-recover-model-home-"));
   const root = mkdtempSync(join(tmpdir(), "carto-recover-model-project-"));
   const seen = [];
   let firstArrived;
   let secondArrived;
-  let thirdArrived;
   const firstRequest = new Promise((resolve) => { firstArrived = resolve; });
   const secondRequest = new Promise((resolve) => { secondArrived = resolve; });
-  const thirdRequest = new Promise((resolve) => { thirdArrived = resolve; });
   let restarted = false;
   const server = createServer((req, res) => {
     if (req.method === "GET" && req.url === "/v1/models") {
@@ -286,8 +284,7 @@ test("recovered and clean restarted requests use the configured model over HTTP"
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.write(frame({ role: "assistant", tool_calls: [{ index: 0, id: `sleep-recovered-${seen.length}`, type: "function", function: { name: "sleep", arguments: "{}" } }] }, null));
         res.end(`${frame({}, "tool_calls")}data: [DONE]\n\n`);
-        if (seen.length === 2) secondArrived();
-        else thirdArrived();
+        secondArrived();
       });
     } else {
       res.writeHead(404);
@@ -310,7 +307,6 @@ test("recovered and clean restarted requests use the configured model over HTTP"
   };
   let first;
   let second;
-  let third;
   try {
     await saveGlobalConfig({ version: 1, model: "llama-swap/Swift", llamaSwapEndpoint: endpoint }, home);
     first = start();
@@ -347,21 +343,11 @@ test("recovered and clean restarted requests use the configured model over HTTP"
     assert.equal(outcome.code, 0, outcome.errors);
     assert.deepEqual(seen, ["Swift", "DaisyRose"], "the resumed request must not send the stale checkpoint's model");
     assert.deepEqual(readdirSync(context).filter((file) => file.endsWith(".sqlite")), stores, "the existing generation was preserved, not collapsed");
-    // Reuse this real HTTP project for the clean-restart case rather than
-    // booting another two CLI processes and duplicating setup.
-    await saveGlobalConfig({ version: 1, model: "llama-swap/Swift", llamaSwapEndpoint: endpoint }, home);
-    third = start();
-    third.child.stdin.write("after clean restart\n");
-    await thirdRequest;
-    third.child.stdin.end();
-    const clean = await third.exited;
-    assert.equal(clean.code, 0, clean.errors);
-    assert.deepEqual(seen, ["Swift", "DaisyRose", "Swift"], "a clean restart also sends the configured model");
-    assert.deepEqual(readdirSync(context).filter((file) => file.endsWith(".sqlite")), stores);
+    // Clean reopening with a changed model is covered by the preceding test;
+    // this process-level case exercises the distinct interrupted HTTP request.
   } finally {
     first?.child.kill("SIGKILL");
     second?.child.kill("SIGKILL");
-    third?.child.kill("SIGKILL");
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     rmSync(home, { recursive: true, force: true });

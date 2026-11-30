@@ -95,7 +95,7 @@ const blockOf = (messages) => messages.find((message) => message.role === "user"
 const flatten = (messages) => JSON.stringify(messages);
 
 // Independent cases own separate projects and harnesses.
-test.describe("live session (continued)", { concurrency: 5 }, () => {
+test.describe("live session (continued)", { concurrency: 6 }, () => {
 test("delegation handoff is durable within a generation and preserves report provenance", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
@@ -244,7 +244,8 @@ test("a returned handoff survives crashes after sweep and after destination plac
 test("return sweep captures and checks the source projection, without authenticating hidden sidecar fields", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
-  const session = await openLiveSession({ root, brain, models, model: ref });
+  const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry() }, BACKGROUND_CONTEXT);
+  const session = { harness, conversation: await harness.root(BACKGROUND_CONTEXT, { agent: { model: ref, cwd: root } }), generation: "gen-test" };
   try {
     const frozen = await brain.read();
     frozen.chat.push({ id: "chat:head", author: "user", text: "hello", createdAt: 1, updatedAt: 1 });
@@ -275,7 +276,7 @@ test("return sweep captures and checks the source projection, without authentica
     rmSync(paths.sidecar);
     assert.throws(() => captureReturnSweepHead(root, session.generation, views), /unavailable/);
     assert.throws(() => captureReturnSweepHead(root, "../bad", views), /Invalid return-sweep generation/);
-  } finally { await closeLiveSession(session); await cleanup(); }
+  } finally { await harness.close(BACKGROUND_CONTEXT); await cleanup(); }
 });
 
 test("return sweep captures each Pi context with its own head and edits", async () => {
@@ -1179,18 +1180,19 @@ test("a collapsed return is admitted once and retained until main answers", asyn
 });
 
 test("a separate Pi conversation runs with its own context and no inherited tools", async () => {
-  const { root, brain, cleanup } = await fixture();
+  const { root, cleanup } = await fixture();
   const { faux, models, ref, captured, factory } = fauxSetup();
   faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "main-sleep" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxText("main response")])),
     factory(() => fauxAssistantMessage([fauxText("separate response")])),
   ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry() }, BACKGROUND_CONTEXT);
   try {
-    const main = await submitInput(session, "main private context");
-    await main.wait(BACKGROUND_CONTEXT);
-    await waitForRunEnd(session);
-    const child = await session.harness.createConversation({
+    const main = await harness.root(BACKGROUND_CONTEXT, { agent: { model: ref, cwd: root, compaction: { enabled: false } } });
+    const mainInput = await main.submit({ type: "input", content: "main private context" }, BACKGROUND_CONTEXT);
+    await mainInput.wait(BACKGROUND_CONTEXT);
+    await main.waitForIdle(BACKGROUND_CONTEXT);
+    const child = await harness.createConversation({
       ownership: { kind: "ownerless" },
       agent: { model: ref, extensions: [], tools: [], instructions: "Answer this focused request only.", cwd: root, compaction: { enabled: false } },
     }, BACKGROUND_CONTEXT);
@@ -1203,7 +1205,7 @@ test("a separate Pi conversation runs with its own context and no inherited tool
     assert.deepEqual((await child.agent(BACKGROUND_CONTEXT)).tools, []);
     assert.match(JSON.stringify((await child.context(BACKGROUND_CONTEXT)).messages), /separate response/);
   } finally {
-    await closeLiveSession(session);
+    await harness.close(BACKGROUND_CONTEXT);
     await cleanup();
   }
 });

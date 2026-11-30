@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type EntryId, type SubmissionId, type Tx, type UserInput } from "@earendil-works/pi-durable";
 import { DelegateInputCheckpointDoc, parseInputCheckpoint, type InputCheckpoint } from "./delegate-inputs.js";
-import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, returnedDelegationDigest } from "./delegation-record.js";
+import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, returnedDelegationDigest, type DelegationRecord } from "./delegation-record.js";
 import type { BrainStore, DelegateChildArchiveReceipt } from "./brain-store.js";
 
 type ReplayReceipt = { handoffId: string | null; digest: string | null; submissions: number[] };
@@ -24,6 +24,8 @@ export const DelegateChildReturnAnswerDoc = defineDoc<{
   answer: { receipt: DelegateChildArchiveReceipt; submissionId: number } | null;
   /** Present only after the checkpoint is atomically moved into recovery evidence. */
   checkpointBackup?: InputCheckpoint;
+  /** Present only while the returned handoff is held in recovery evidence. */
+  handoffBackup?: DelegationRecord;
 }>({
   kind: "carto.delegate-child-return-answer", version: 1, scope: "conversation", history: "latest", fork: "initial",
   initial: () => ({ answer: null }), checkpointWhen: () => true,

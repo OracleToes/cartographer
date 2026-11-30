@@ -614,7 +614,7 @@ test("unknown handles are explicit errors, never guesses", async () => {
 });
 
 test("ephemeral restore puts the actual text in model context, is idempotent, and rejects unsupported kinds", async () => {
-  const { root, brain, cleanup } = await fixture();
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { models, ref } = fauxSetup();
   const session = await openLiveSession({ root, brain, models, model: ref, now: () => 1_700_000_000_000 });
   try {
@@ -647,7 +647,8 @@ test("ephemeral restore puts the actual text in model context, is idempotent, an
 });
 
 test("a committed ephemeral restore survives a crash and is retried on reopen", async () => {
-  const { root, brain, cleanup } = await fixture();
+  // The Pi generation is reopened on disk; this case does not reopen Brain.
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { models, ref } = fauxSetup();
   const options = { root, brain, models, model: ref };
   let session = await openLiveSession(options);
@@ -672,7 +673,7 @@ test("a committed ephemeral restore survives a crash and is retried on reopen", 
 });
 
 test("work restores retain their actual Pi messages and tool result pairing", async () => {
-  const { root, brain, cleanup } = await fixture();
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { models, ref } = fauxSetup();
   const session = await openLiveSession({ root, brain, models, model: ref });
   try {
@@ -824,7 +825,7 @@ test("drift rides the collapse: the frozen projection carries the marks", async 
 });
 
 test("a person-triggered collapse with no run in flight: interrupt is a no-op and the rebuild happens", async () => {
-  const { root, brain, cleanup } = await fixture();
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, ref } = fauxSetup();
   const options = () => ({ root, brain, models, model: ref, now: () => 1_700_000_000_000 });
   void faux;

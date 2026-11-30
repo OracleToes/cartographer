@@ -442,6 +442,93 @@ export async function restoreAcknowledgedChildCheckpoint(
   }, context);
 }
 
+/**
+ * Recover a handoff moved into answer evidence, without requiring Brain or an
+ * unchanged context. No other evidence is cleared and no cleanup is authorized.
+ * The host supplies the real generation and seals destination writers.
+ */
+export async function restoreAcknowledgedChildHandoff(
+  main: Conversation, generation: string, id: string, submissionId: SubmissionId, context: Context,
+): Promise<boolean> {
+  if (main.id !== ROOT_CONVERSATION_ID || !/^gen-[\w-]+$/.test(generation) ||
+      !Number.isSafeInteger(submissionId) || submissionId < 1) {
+    throw new Error("Invalid delegate handoff recovery identity; all data was preserved.");
+  }
+  return main.commit(async (tx) => {
+    const record = await tx.doc(DelegationDoc, main.id);
+    const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
+    const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
+    const child = await tx.doc(DelegateChildArchiveMarkerDoc, main.id);
+    const barrier = await tx.doc(DelegateMainBarrierDoc, main.id);
+    const hasBackup = answer.handoffBackup !== undefined;
+    if (Object.keys(answer).length !== (hasBackup ? 3 : 2) || answer.checkpointBackup === undefined ||
+        !clearedInputCheckpoint(saved) || Object.keys(record).length !== 1 || (hasBackup && record.active !== null)) {
+      throw new Error("Delegate handoff recovery evidence conflicts; all data was preserved.");
+    }
+    const handoff = parseReturnedDelegation(JSON.stringify(hasBackup ? answer.handoffBackup : record));
+    const active = returned(handoff.active, id);
+    const checkpoint = parseInputCheckpoint(JSON.stringify(answer.checkpointBackup), id);
+    const receipt = child.receipt;
+    if (Object.keys(child).length !== 1 || receipt === null || receipt.destination !== generation || receipt.handoffId !== id ||
+        receipt.checkpointDigest !== createHash("sha256").update(JSON.stringify(checkpoint)).digest("hex") ||
+        receipt.handoffDigest !== returnedDelegationDigest(JSON.stringify(handoff)) ||
+        checkpoint.inputs.some((input) => input.conversationId !== main.id && input.conversationId !== active.conversationId) ||
+        Object.keys(barrier).length !== 3 || barrier.sourceId !== null || barrier.admittedId !== delegationReturnId(active) || barrier.submissionId !== submissionId ||
+        !isDeepStrictEqual(answer.answer, { receipt, submissionId })) {
+      throw new Error("Delegate handoff recovery evidence conflicts; all data was preserved.");
+    }
+    if (!hasBackup) return false;
+    record.active = JSON.parse(JSON.stringify(active)) as Returned;
+    delete answer.handoffBackup;
+    return true;
+  }, context);
+}
+
+/**
+ * Move the returned handoff into Pi recovery evidence after all Brain and Pi
+ * checks. The barrier, replay, child marker, checkpoint backup and Brain
+ * disposition stay protected. A retry first restores the handoff, then repeats
+ * the full checks; if those fail the handoff remains restored. This is not
+ * final acknowledgement or authority to delete/unprotect anything.
+ * The host must seal destination admissions, scheduling and context writers,
+ * prevent request-hook mutation, and supply the actual backing generation.
+ * No Brain method may be called from the Brain-locked callback.
+ */
+export async function preserveAcknowledgedChildHandoff(
+  brain: BrainStore, main: Conversation, generation: string, id: string, submissionId: SubmissionId, context: Context,
+): Promise<boolean> {
+  const retry = await restoreAcknowledgedChildHandoff(main, generation, id, submissionId, context);
+  const checkpoint = await main.commit(async (tx) => {
+    const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
+    if (Object.keys(answer).length !== 2 || answer.checkpointBackup === undefined ||
+        !clearedInputCheckpoint(await tx.doc(DelegateInputCheckpointDoc, main.id))) {
+      throw new Error("Delegate checkpoint recovery evidence conflicts; all data was preserved.");
+    }
+    return parseInputCheckpoint(JSON.stringify(answer.checkpointBackup), id);
+  }, context);
+  await brain.withVerifiedDelegateChildAnswer(generation, checkpoint, submissionId, (disposition) =>
+    withCheckedStagedChildContext(main, id, context, checkpoint, disposition, async (check) => {
+      const proof = await captureAnsweredReturnContext(main, id, submissionId, context);
+      if (proof === undefined) throw new Error("No matching returned delegation is available.");
+      await main.commit(async (tx) => {
+        await requireAnsweredReturnContext(tx, main.id, id, submissionId, proof);
+        await check(tx);
+        const record = await tx.doc(DelegationDoc, main.id);
+        const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
+        const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
+        if (Object.keys(answer).length !== 2 || !clearedInputCheckpoint(saved) ||
+            !isDeepStrictEqual(answer.checkpointBackup, checkpoint) || !isDeepStrictEqual(answer.answer, { receipt: disposition, submissionId })) {
+          throw new Error("Delegate handoff recovery evidence conflicts; all data was preserved.");
+        }
+        const handoff = parseReturnedDelegation(JSON.stringify(record));
+        returned(handoff.active, id);
+        answer.handoffBackup = JSON.parse(JSON.stringify(handoff)) as typeof handoff;
+        record.active = null;
+      }, context);
+    }, true));
+  return !retry;
+}
+
 async function requireAnsweredReturn(tx: Tx, mainId: ConversationId, id: string, submissionId: SubmissionId): Promise<{ entry: EntryId; answer: EntryId }> {
   const submission = await tx.submission(submissionId);
   const active = returned((await tx.doc(DelegationDoc, mainId)).active, id);

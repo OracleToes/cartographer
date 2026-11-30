@@ -1134,8 +1134,16 @@ can atomically restore that backup to the checkpoint while retaining the handoff
 answer evidence, replay, child marker and Brain disposition. It checks the checkpoint against the retained Pi receipts, handoff and markers,
 and retries safely after a Pi commit; it does not require archive availability,
 unchanged context or an empty restore queue, since those can
-necessitate recovery. Forward acknowledgement still rechecks both. Archived rows
-and generation protections remain. The host must provide the real backing store, seal Pi admissions and context
+necessitate recovery. A subsequent dormant transition can move the returned
+handoff into the same Pi answer evidence after checking Brain's recorded answer,
+archive and pending restores, and both Pi contexts. It retains the barrier,
+replay, child marker, checkpoint backup and Brain disposition. A retry first
+restores the handoff and then repeats all forward checks; if those checks fail,
+the handoff remains restored. A separate Pi-only rollback restores it even if
+the archive or context changed, refusing to overwrite a conflicting handoff.
+Neither transition acknowledges the return or releases protections. Forward
+acknowledgement still rechecks both. Archived rows and generation protections
+remain. The host must provide the real backing store, seal Pi admissions and context
 writers through the answer and check, prevent request-hook changes, and never call
 Brain from a Brain-locked callback. Older dispositions lacking the handoff digest stay preserved and cannot
 install this marker. A pending child marker or answer-evidence document, even
