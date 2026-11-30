@@ -537,6 +537,29 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     return receipt;
   };
 
+  // A disposition stores hashes rather than the checkpoint's archive IDs. Until
+  // resolution can verify and consume both stores, protect the whole destination
+  // sweep rather than guessing which of its rows belong to the child. Include a
+  // transfer that has not yet become a disposition. Pins and marks remain usable;
+  // applying them or changing content must wait. Older/nonparticipating writers
+  // are not covered by this cooperative Brain transaction guard.
+  const protectedChildSweeps = async (source: SqliteExecutor): Promise<Set<string>> => {
+    const protectedGenerations = new Set((await readChildReceiptsFrom(source)).map((item) => item.destination));
+    const transfer = await readTransferFrom(source);
+    if (transfer?.inputCheckpoint !== undefined) {
+      const active = parseReturnedDelegation(transfer.content).active;
+      if (active === null) throw new Error("Invalid delegation transfer; recovery data was preserved.");
+      const checkpoint = validateInputTransfer(transfer.inputCheckpoint, active.input.id);
+      if (checkpoint.inputs.some((input) => input.conversationId !== ROOT_CONVERSATION_ID)) protectedGenerations.add(transfer.destination);
+    }
+    return protectedGenerations;
+  };
+  const requireUnprotectedArchiveItem = async (source: SqliteExecutor, item: ArchivedItem): Promise<void> => {
+    if ((await protectedChildSweeps(source)).has(item.sweptAtGeneration)) {
+      throw new Error("A child archive disposition protects this sweep; archive content was preserved.");
+    }
+  };
+
   const readChatEditFrom = async (source: SqliteExecutor): Promise<ContextEditJournal | undefined> => {
     const row = await source.get<{ document: string }>("SELECT document FROM chat_edit_journal WHERE id = 1");
     return row === undefined ? undefined : JSON.parse(row.document) as ContextEditJournal;
@@ -612,6 +635,9 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       if ((await readChildReceiptsFrom(tx)).some((item) => [source, destination].includes(item.source) || [source, destination].includes(item.destination))) {
         throw new Error("A child archive disposition protects a collapse generation; all recovery data was preserved.");
       }
+      // Even an unrelated collapse can apply archive marks or expire the rows
+      // needed to verify a disposition. Do not reserve one until resolution.
+      if ((await protectedChildSweeps(tx)).size !== 0) throw new Error("A child archive disposition protects the archive from collapse; all recovery data was preserved.");
       validate?.();
       await tx.run("INSERT INTO collapse_journal (id, source, destination, owner_pid, committed) VALUES (1, ?, ?, ?, 0)", source, destination, process.pid);
     }),
@@ -749,6 +775,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       if (found === undefined || JSON.stringify(found) !== JSON.stringify(original)) {
         throw new Error("The archived item changed or disappeared while the editor was open; no changes were applied.");
       }
+      await requireUnprotectedArchiveItem(tx, found);
       const item: ArchivedItem = { ...found, record: { kind: edited.kind, value: edited.value } };
       await writeArchiveItem(tx, item);
       return { ...current, items: current.items.map((candidate) => candidate.id === item.id ? item : candidate) };
@@ -761,6 +788,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       if (found === undefined || JSON.stringify(found) !== JSON.stringify(original)) {
         throw new Error("The archived item changed or disappeared while the editor was open; no changes were applied.");
       }
+      await requireUnprotectedArchiveItem(tx, found);
       await writeArchiveItem(tx, changed);
       return { ...current, items: current.items.map((item) => item.id === changed.id ? changed : item) };
     }),
@@ -801,6 +829,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
             [change.source, change.generation].includes(item.destination))) {
           throw new Error("A child archive disposition protects a collapse generation; the sweep was not committed.");
         }
+        if ((await protectedChildSweeps(tx)).size !== 0) throw new Error("A child archive disposition protects the archive from collapse; the sweep was not committed.");
         let brain = await readFrom(tx);
         const archive = await readArchiveFrom(tx);
         if (JSON.stringify(brain) !== JSON.stringify(change.expected.brain) || JSON.stringify(archive) !== JSON.stringify(change.expected.archive)) {
@@ -972,6 +1001,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         }
         const item = current.items.find((candidate) => candidate.id === write.id);
         if (item === undefined) return { archive: current, refused: false };
+        await requireUnprotectedArchiveItem(tx, item);
         if (write.kind === "restore" && item.layer === "ephemeral") {
           // The caller must place it in the live store before acknowledging it.
           return { archive: current, item, refused: false };
@@ -1030,6 +1060,8 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
             sweptAtCollapse: counter?.collapses ?? 0,
             sweptAt: change.now,
           };
+          const replaced = archive.items.find((candidate) => candidate.id === item.id);
+          if (replaced !== undefined) await requireUnprotectedArchiveItem(tx, replaced);
           archive = { ...archive, items: [...archive.items.filter((candidate) => candidate.id !== item.id), item] };
         }
         await tx.run(UPSERT, JSON.stringify(next));

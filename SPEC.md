@@ -1126,10 +1126,18 @@ transfer placement, ordinary staging, ordinary return admission and collapse.
 Mixed-checkpoint retries also reject an answer marker that conflicts with its
 archive disposition or admitted, completed submission. Both named generations are
 protected from collapse and startup file reconciliation while the disposition
-is pending, including legacy journals. The pending disposition has no automatic
-resolution yet and can be inspected with `--inspect-delegate-child-archive`.
-Their explicit restore can place them into an isolated passive child destination,
-never main. Until checkpoint acknowledgement is implemented safely, a checkpoint
+is pending, including legacy journals. Because the disposition does not retain
+archive row identities, cooperating Brain operations conservatively protect its
+entire destination sweep: content edits, immediate deletion and restoration,
+and overwriting an existing row are blocked. Pins and marks may still be set;
+they cannot be applied while protected. Any collapse is blocked while a child
+disposition is pending, including a previously reserved unrelated collapse,
+because archive grace and marks could otherwise remove its evidence. The same
+sweep protection applies while a mixed-input transfer awaits placement. This is
+not a lock on old versions or external writers. The pending disposition has no
+automatic resolution yet and can be inspected with `--inspect-delegate-child-archive`.
+When safe resolution permits explicit child restoration, it must place them
+into an isolated passive child destination, never main. Until checkpoint acknowledgement is implemented safely, a checkpoint
 containing child inputs blocks ordinary staging and acknowledgement; the explicit
 mixed-input helper stages only proven main inputs. The multi-conversation
 source-deletion guard remains. Main staging preserves content, including images,

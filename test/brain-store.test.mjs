@@ -423,6 +423,11 @@ test("a bound sweep atomically archives child inputs and their Chat without send
     assert.deepEqual((await store.readChat()).map((record) => record.id), [person.id]);
     const transfer = await store.readDelegationTransfer();
     assert.match(transfer.childArchiveDigest, /^[0-9a-f]{64}$/);
+    const protectedInput = archived.items.find((item) => item.id === input.id);
+    const protectedChat = archived.items.find((item) => item.id === incoming[1].id);
+    // The pending transfer already protects its sweep, even before placement.
+    await assert.rejects(store.applyArchive({ kind: "drop", id: input.id }), /protects this sweep/);
+    await assert.rejects(store.editArchivedRecord(protectedChat, JSON.stringify({ ...person, text: "changed" }), at(2)), /protects this sweep/);
     const db = await openNodeSqliteDatabase(path);
     try {
       const row = await db.get("SELECT document FROM archive_item WHERE id = ?", input.id);
@@ -455,6 +460,30 @@ test("a bound sweep atomically archives child inputs and their Chat without send
       assert.equal(receipts[0].childArchiveDigest, transfer.childArchiveDigest);
       assert.equal(JSON.stringify(receipts).includes("pending"), false, "receipt does not store the input payload");
       assert.deepEqual(await inspectDelegateChildArchiveReceipts(path), receipts);
+      assert.deepEqual(await store.verifyDelegateChildArchive("gen-next", checkpoint), receipts[0]);
+      await assert.rejects(store.editArchivedEphemeral(protectedInput, "changed"), /protects this sweep/);
+      for (const write of [{ kind: "drop", id: input.id }, { kind: "restore", id: input.id },
+        { kind: "restore-complete", id: input.id, expected: protectedInput }, { kind: "restore", id: protectedChat.id }]) {
+        await assert.rejects(store.applyArchive(write), /protects this sweep/);
+      }
+      // Marks and pins can still be chosen, but cannot be applied while pending.
+      await store.applyArchive({ kind: "mark", id: input.id, action: "delete", author: "user" });
+      await store.applyArchive({ kind: "pin", id: input.id, pinned: "user" });
+      assert.deepEqual(await store.verifyDelegateChildArchive("gen-next", checkpoint), receipts[0]);
+      await store.applyArchive({ kind: "mark", id: input.id, action: null, author: "user" });
+      await store.applyArchive({ kind: "pin", id: input.id, pinned: null });
+      await store.apply({ kind: "chat.record", record: person }, at(2));
+      await assert.rejects(store.applyRecordAction({ kind: "chat", id: person.id, action: "archive", generation: "gen-other", now: at(2) }), /protects this sweep/);
+      assert.equal((await store.read()).chat.some((item) => item.id === person.id), true);
+      await store.apply({ kind: "delete", target: "chat", id: person.id }, at(2));
+      const unrelated = { id: "unrelated", layer: "ephemeral", ephemeral: { kind: "plainText", text: "other" } };
+      await store.archiveEphemeral(unrelated, "gen-other", at(2));
+      await store.applyArchive({ kind: "drop", id: unrelated.id });
+      await assert.rejects(store.beginCollapse("gen-other", "gen-later"), /protects the archive from collapse/);
+      // Recheck on the commit line for a journal reserved by an older writer.
+      await db.run("INSERT INTO collapse_journal (id, source, destination, owner_pid, committed) VALUES (1, ?, ?, ?, 0)", "gen-other", "gen-later", process.pid);
+      await assert.rejects(store.applyCollapse({ source: "gen-other", generation: "gen-later", expected: { brain: await store.read(), archive: await store.readArchive() }, writes: [], incoming: [], now: at(2) }), /protects the archive from collapse/);
+      await db.run("DELETE FROM collapse_journal WHERE id = 1");
       assert.deepEqual(await store.verifyDelegateChildArchive("gen-next", checkpoint), receipts[0]);
       const changedCheckpoint = structuredClone(checkpoint); changedCheckpoint.inputs[1].content[0].text = "different";
       await assert.rejects(store.verifyDelegateChildArchive("gen-next", changedCheckpoint), /conflicts with the checkpoint/);
