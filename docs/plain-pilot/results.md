@@ -76,6 +76,20 @@ comments explicitly disclaim an atomic or hostile-filesystem snapshot. Until a
 safe pre-read boundary is designed and verified, do not run the parser directly
 on an untrusted project as product behavior or expose its output to a model.
 
+A disposable Linux feasibility probe used an unprivileged user, mount, PID and
+network namespace, a private mount namespace and `chroot`, read-only bind mounts
+for Python and its dependencies, and `setpriv` to drop the capability bounding
+set and set `no_new_privs`. In this environment the reference parser checked a
+copied fixture inside that root, and `/etc/hostname` outside it was not visible.
+This is not a reusable sandbox or a safety proof. The prototype mounted broad
+system library directories, has not checked every inherited descriptor, mount,
+capability, adversarial path or concurrent writer, and has no portable fallback.
+Linux Landlock alone is also not enough here: the installed kernel interface
+notes that `stat` is not restricted, and the parser probes resource existence.
+Do not adopt this exploratory namespace recipe without a complete design and
+platform-specific tests; unsupported or failed isolation must not silently run
+the parser unconfined.
+
 ## Comparison with Carto
 
 The draft is intentionally narrower than the authoritative archive, pin and mark
