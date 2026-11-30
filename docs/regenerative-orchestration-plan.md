@@ -210,8 +210,15 @@ must never call Brain. Another dormant helper can retain a private Brain recover
 copy of the complete checkpoint, returned handoff and main replay receipt on the
 same disposition row. It rechecks the recorded answer, archive and Pi contexts;
 retry rechecks Pi and compares the existing copy. Receipt inspection returns only
-the copy's digest, never its person content. The copy persists and does not
-release protections or authorize cleanup. A further dormant Pi transition requires that Brain
+the copy's digest, never its person content. Another dormant helper restores the
+handoff, checkpoint and replay receipt in one Pi commit from that checked Brain
+copy under the Brain lock. It requires the matching answer, child marker and
+barrier, and accepts only empty or identical targets and backups; a conflict
+blocks all writes. It works without archive content or unchanged context, keeps
+all protections and the Brain copy, and is retryable if Pi commits before a Brain
+failure. The host must seal destination writers and provide the actual generation;
+this recovery does not validate replay for forward progress or authorize cleanup.
+A further dormant Pi transition requires that Brain
 status, verifies the archive and both Pi contexts again, and atomically moves
 the complete checkpoint into the answer-evidence document. It retains the
 handoff, barrier, replay and child marker; a retry after a Pi commit checks the

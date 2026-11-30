@@ -1129,9 +1129,17 @@ replay receipt in a private Brain column on the same disposition row. It checks
 Brain's recorded answer and archive and Pi's staged and answered contexts under
 the Brain writer lock, compares existing copies on retry and rejects conflicts.
 The receipt contains only a digest of that copy; receipt inspection does not
-expose its person content. The copy is recovery data, not model context, final
-acknowledgement or a cleanup permit, and remains protected until a future safe
-resolution. A dormant Pi transition can then
+expose its person content. A dormant recovery-only helper can restore the
+handoff, checkpoint and main replay receipt atomically in Pi from the checked
+Brain copy, even if archive content or derived context is unavailable. It holds
+the Brain writer lock across the Pi commit, requires the matching Pi answer,
+child marker and barrier, and refuses conflicting targets or backups. It retains
+the Brain copy and all protections; a retry checks the same evidence. The host
+must provide the actual generation and seal destination writers. Because the
+stores are independent, a Pi commit may survive a later Brain failure. The copy
+and restoration are recovery data, not model context, final acknowledgement,
+proof that replayed inputs remain valid, or a cleanup permit, and remain protected
+until a future safe resolution. A dormant Pi transition can then
 move the full checkpoint atomically into the answer-evidence document, after
 rechecking Brain's recorded answer, archive and pending restores and Pi's staged
 and answered contexts. A retry after a Pi commit verifies the backup and contexts

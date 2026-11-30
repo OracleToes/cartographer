@@ -111,6 +111,8 @@ export interface BrainStore {
   recordDelegateChildRecovery(destination: string, checkpoint: InputCheckpoint, submissionId: number, capture: (receipt: DelegateChildArchiveReceipt) => Promise<DelegateChildRecovery>): Promise<boolean>;
   /** Read the protected recovery copy, including person content; not model context. */
   readDelegateChildRecovery(destination: string): Promise<DelegateChildRecovery | undefined>;
+  /** Hold the Brain lock while using a checked recovery copy; callback must not call Brain. */
+  withDelegateChildRecovery<T>(destination: string, handoffId: string, submissionId: number, use: (receipt: DelegateChildArchiveReceipt, recovery: DelegateChildRecovery) => Promise<T>): Promise<T>;
   /**
    * Every Chat record that still exists anywhere, in the Brain or the archive.
    * This is a storage query, not the agent's context: archived Chat must not be
@@ -401,6 +403,14 @@ function parseChildRecovery(content: string, receipt: DelegateChildArchiveReceip
       replay.submissions.some((submission) => !Number.isSafeInteger(submission) || submission < 1) ||
       new Set(replay.submissions).size !== replay.submissions.length) throw error();
   return copy;
+}
+
+async function readChildRecoveryFrom(source: SqliteExecutor, receipt: DelegateChildArchiveReceipt): Promise<DelegateChildRecovery | undefined> {
+  const row = await source.get<{ recovery: string | null }>("SELECT recovery FROM delegate_child_archive_receipt WHERE source = ? AND destination = ?", receipt.source, receipt.destination);
+  if (row === undefined || (row.recovery === null) !== (receipt.recoveryDigest === undefined)) {
+    throw new Error("Delegate child recovery copy conflicts; all data was preserved.");
+  }
+  return row.recovery === null ? undefined : parseChildRecovery(row.recovery, receipt);
 }
 
 /** Inspect an existing Brain without migrations, recovery, or opening a session. */
@@ -829,12 +839,22 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     }),
     readDelegateChildRecovery: (destination) => database.transaction(async (tx) => {
       const receipt = (await readChildReceiptsFrom(tx)).find((item) => item.destination === destination);
-      if (receipt === undefined) return undefined;
-      const row = await tx.get<{ recovery: string | null }>("SELECT recovery FROM delegate_child_archive_receipt WHERE source = ? AND destination = ?", receipt.source, destination);
-      if (row === undefined || (row.recovery === null) !== (receipt.recoveryDigest === undefined)) {
-        throw new Error("Delegate child recovery copy conflicts; all data was preserved.");
+      return receipt === undefined ? undefined : readChildRecoveryFrom(tx, receipt);
+    }),
+    withDelegateChildRecovery: (destination, handoffId, submissionId, use) => database.transaction(async (tx) => {
+      if (!/^gen-[\w-]+$/.test(destination) || !handoffId || !Number.isSafeInteger(submissionId) || submissionId < 1) {
+        throw new Error("Invalid delegate child recovery identity; all data was preserved.");
       }
-      return row.recovery === null ? undefined : parseChildRecovery(row.recovery, receipt);
+      const receipt = (await readChildReceiptsFrom(tx)).find((item) => item.destination === destination);
+      if (receipt === undefined || receipt.handoffId !== handoffId || receipt.answerSubmissionId !== submissionId) {
+        throw new Error("Delegate child recovery disposition conflicts; all data was preserved.");
+      }
+      const copy = await readChildRecoveryFrom(tx, receipt);
+      if (copy === undefined) throw new Error("Delegate child recovery copy is missing; all data was preserved.");
+      // Recovery deliberately does not require archive availability, an empty
+      // restore queue or an unchanged context. Pi is a separate database and
+      // its commit can survive a Brain failure; callbacks must not call Brain.
+      return use(childReceiptForPi(receipt), copy);
     }),
     recordDelegateChildRecovery: (destination, checkpoint, submissionId, capture) => database.transaction(async (tx) => {
       if (!Number.isSafeInteger(submissionId) || submissionId < 1) throw new Error("Invalid delegate answer submission; recovery data was preserved.");

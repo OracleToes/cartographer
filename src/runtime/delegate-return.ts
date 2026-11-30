@@ -484,6 +484,56 @@ export async function restoreAcknowledgedChildReturn(
   return main.commit((tx) => restoreChildEvidence(tx, main.id, generation, id, submissionId, "both"), context);
 }
 
+/**
+ * Restore lost Pi return evidence from the independently retained Brain copy.
+ * The matching Pi answer, child marker and barrier must still exist; empty or
+ * identical targets and backups are the only accepted states. Brain archive
+ * availability and derived context are irrelevant to this recovery-only step.
+ * The host must supply the actual generation and seal destination writers.
+ * No acknowledgement, replay admission or source cleanup is authorized.
+ */
+export async function restoreDelegateChildRecovery(
+  brain: BrainStore, main: Conversation, generation: string, id: string, submissionId: SubmissionId, context: Context,
+): Promise<boolean> {
+  if (main.id !== ROOT_CONVERSATION_ID || !/^gen-[\w-]+$/.test(generation) || !id ||
+      !Number.isSafeInteger(submissionId) || submissionId < 1) {
+    throw new Error("Invalid delegate child recovery identity; all data was preserved.");
+  }
+  return brain.withDelegateChildRecovery(generation, id, submissionId, (receipt, recovery) => main.commit(async (tx) => {
+    const error = () => new Error("Delegate child recovery evidence conflicts; all data was preserved.");
+    const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
+    const record = await tx.doc(DelegationDoc, main.id);
+    const replay = await tx.doc(DelegateInputReplayDoc, main.id);
+    const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
+    const child = await tx.doc(DelegateChildArchiveMarkerDoc, main.id);
+    const barrier = await tx.doc(DelegateMainBarrierDoc, main.id);
+    const active = returned(recovery.handoff.active, id);
+    const checkpointBackup = answer.checkpointBackup !== undefined;
+    const handoffBackup = answer.handoffBackup !== undefined;
+    if (Object.keys(answer).length !== 1 + Number(checkpointBackup) + Number(handoffBackup) ||
+        (checkpointBackup && !isDeepStrictEqual(answer.checkpointBackup, recovery.checkpoint)) ||
+        (handoffBackup && !isDeepStrictEqual(answer.handoffBackup, recovery.handoff)) ||
+        !isDeepStrictEqual(answer.answer, { receipt, submissionId }) ||
+        !isDeepStrictEqual(child, { receipt }) ||
+        !isDeepStrictEqual(barrier, { sourceId: null, admittedId: delegationReturnId(active), submissionId }) ||
+        Object.keys(record).length !== 1 || !(record.active === null || isDeepStrictEqual(record, recovery.handoff)) ||
+        !(clearedInputCheckpoint(saved) || isDeepStrictEqual(saved, recovery.checkpoint)) ||
+        !(clearedInputReplay(replay) || isDeepStrictEqual(replay, recovery.replay))) throw error();
+    const changed = !isDeepStrictEqual(record, recovery.handoff) || !isDeepStrictEqual(saved, recovery.checkpoint) ||
+      !isDeepStrictEqual(replay, recovery.replay) || checkpointBackup || handoffBackup;
+    const copy = JSON.parse(JSON.stringify(recovery)) as DelegateChildRecovery;
+    record.active = copy.handoff.active;
+    saved.handoffId = copy.checkpoint.handoffId;
+    saved.inputs = copy.checkpoint.inputs;
+    replay.handoffId = copy.replay.handoffId;
+    replay.digest = copy.replay.digest;
+    replay.submissions = copy.replay.submissions;
+    delete answer.checkpointBackup;
+    delete answer.handoffBackup;
+    return changed;
+  }, context));
+}
+
 /** Validate every copy before changing either target, on one Pi mutation line. */
 async function restoreChildEvidence(
   tx: Tx, mainId: ConversationId, generation: string, id: string, submissionId: SubmissionId,
