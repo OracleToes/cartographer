@@ -1123,7 +1123,15 @@ the checked answer's submission ID in that Brain disposition, after rechecking
 Pi's answer marker, staged context, answer, idle state, archive and pending
 restores while holding the Brain writer lock. Pi markers continue to bind the
 unchanged disposition fields. A retry after the Brain commit rechecks the same
-evidence; a conflicting submission blocks. A dormant Pi transition can then
+evidence; a conflicting submission blocks. A further dormant helper can retain
+an independent recovery copy of the full checkpoint, returned handoff and main
+replay receipt in a private Brain column on the same disposition row. It checks
+Brain's recorded answer and archive and Pi's staged and answered contexts under
+the Brain writer lock, compares existing copies on retry and rejects conflicts.
+The receipt contains only a digest of that copy; receipt inspection does not
+expose its person content. The copy is recovery data, not model context, final
+acknowledgement or a cleanup permit, and remains protected until a future safe
+resolution. A dormant Pi transition can then
 move the full checkpoint atomically into the answer-evidence document, after
 rechecking Brain's recorded answer, archive and pending restores and Pi's staged
 and answered contexts. A retry after a Pi commit verifies the backup and contexts

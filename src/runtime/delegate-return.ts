@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
 import { InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type EntryId, type Harness, type SubmissionId, type Tx } from "@earendil-works/pi-durable";
-import type { BrainStore, DelegateChildArchiveReceipt } from "./brain-store.js";
+import type { BrainStore, DelegateChildArchiveReceipt, DelegateChildRecovery } from "./brain-store.js";
 import type { ArchivedItem } from "../domain/archive.js";
 import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, returnedDelegationDigest, type Delegation } from "./delegation-record.js";
 import { DelegateInputCheckpointDoc, parseInputCheckpoint, validateInputTransfer } from "./delegate-inputs.js";
@@ -340,6 +340,43 @@ export async function persistDelegationAnswerWithChildArchive(
         if (Object.keys(answer).length !== 1 || !isDeepStrictEqual(answer.answer, { receipt: disposition, submissionId })) {
           throw new Error("Delegate answer evidence conflicts; all data was preserved.");
         }
+      }, context);
+    }));
+}
+
+/**
+ * Retain an independent Brain recovery copy of the full Pi checkpoint,
+ * returned handoff and replay receipt after rechecking the answer and both
+ * contexts under Brain's writer lock. The copy contains private person input;
+ * it is not model context, final acknowledgement or cleanup authority.
+ * A retry rechecks Pi, including after a Brain commit. If Pi has moved its
+ * backups, restore them first; a failed forward check leaves them restored.
+ * The host must supply the actual generation, seal Pi scheduling, admissions
+ * and context writers, and prevent request-hook mutation. No locked callback
+ * may call Brain.
+ */
+export async function retainDelegateChildRecovery(
+  brain: BrainStore, main: Conversation, generation: string, id: string, submissionId: SubmissionId, context: Context,
+): Promise<boolean> {
+  await restoreAcknowledgedChildReturn(main, generation, id, submissionId, context);
+  const checkpoint = await main.commit(async (tx) => parseInputCheckpoint(JSON.stringify(await tx.doc(DelegateInputCheckpointDoc, main.id)), id), context);
+  return brain.recordDelegateChildRecovery(generation, checkpoint, submissionId, (disposition) =>
+    withCheckedStagedChildContext(main, id, context, checkpoint, disposition, async (check) => {
+      const proof = await captureAnsweredReturnContext(main, id, submissionId, context);
+      if (proof === undefined) throw new Error("No matching returned delegation is available.");
+      return main.commit(async (tx) => {
+        await requireAnsweredReturnContext(tx, main.id, id, submissionId, proof);
+        await check(tx);
+        const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
+        const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
+        if (Object.keys(answer).length !== 1 || !isDeepStrictEqual(answer.answer, { receipt: disposition, submissionId }) ||
+            !isDeepStrictEqual(saved, checkpoint)) {
+          throw new Error("Delegate child recovery evidence conflicts; all data was preserved.");
+        }
+        const handoff = await tx.doc(DelegationDoc, main.id);
+        const replay = await tx.doc(DelegateInputReplayDoc, main.id);
+        // Pi document values are proxies, so copy as JSON, not structuredClone.
+        return JSON.parse(JSON.stringify({ checkpoint: saved, handoff, replay })) as DelegateChildRecovery;
       }, context);
     }));
 }

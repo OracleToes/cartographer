@@ -30,7 +30,7 @@
  */
 import { createHash } from "node:crypto";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
-import { delegateReturnChat, parseReturnedDelegation, returnedDelegationDigest, type DelegationTransfer } from "./delegation-record.js";
+import { delegateReturnChat, parseReturnedDelegation, returnedDelegationDigest, type DelegationRecord, type DelegationTransfer } from "./delegation-record.js";
 import { parseInputCheckpoint, validateInputTransfer, validateUnansweredSubmissions, type InputCheckpoint, type UnansweredSubmission } from "./delegate-inputs.js";
 import { delegateSweepDigest, validateDelegateSourceSeal } from "./delegate-source-seal.js";
 import { archiveRowsDigest, childInputArchiveDigest, childInputArchiveIds, requireChildInputArchive } from "./delegate-input-archive.js";
@@ -107,6 +107,10 @@ export interface BrainStore {
   recordDelegateChildAnswer(destination: string, checkpoint: InputCheckpoint, submissionId: number, check: (receipt: DelegateChildArchiveReceipt) => Promise<void>): Promise<boolean>;
   /** Hold the Brain lock over a Pi transition after requiring recorded answer evidence. */
   withVerifiedDelegateChildAnswer<T>(destination: string, checkpoint: InputCheckpoint, submissionId: number, use: (receipt: DelegateChildArchiveReceipt) => Promise<T>): Promise<T>;
+  /** Retain a checked Pi recovery copy under the disposition; callback must not call Brain. */
+  recordDelegateChildRecovery(destination: string, checkpoint: InputCheckpoint, submissionId: number, capture: (receipt: DelegateChildArchiveReceipt) => Promise<DelegateChildRecovery>): Promise<boolean>;
+  /** Read the protected recovery copy, including person content; not model context. */
+  readDelegateChildRecovery(destination: string): Promise<DelegateChildRecovery | undefined>;
   /**
    * Every Chat record that still exists anywhere, in the Brain or the archive.
    * This is a storage query, not the agent's context: archived Chat must not be
@@ -161,8 +165,8 @@ const CHAT_EDIT_TABLE = "CREATE TABLE IF NOT EXISTS chat_edit_journal (id INTEGE
 const DELEGATION_TRANSFER_TABLE = "CREATE TABLE IF NOT EXISTS delegation_transfer (id INTEGER PRIMARY KEY CHECK (id = 1), document TEXT NOT NULL)";
 /** Pending operational evidence, not Brain context or archive grace. */
 const DELEGATE_SUBMISSION_EVIDENCE_TABLE = "CREATE TABLE IF NOT EXISTS delegate_submission_evidence (source TEXT PRIMARY KEY, document TEXT NOT NULL)";
-/** Pending child checkpoint dispositions; no input payload or archive grace. */
-const DELEGATE_CHILD_ARCHIVE_RECEIPT_TABLE = "CREATE TABLE IF NOT EXISTS delegate_child_archive_receipt (source TEXT PRIMARY KEY, destination TEXT NOT NULL UNIQUE, document TEXT NOT NULL)";
+/** Pending dispositions are payload-free; a separate nullable column holds private recovery data. */
+const DELEGATE_CHILD_ARCHIVE_RECEIPT_TABLE = "CREATE TABLE IF NOT EXISTS delegate_child_archive_receipt (source TEXT PRIMARY KEY, destination TEXT NOT NULL UNIQUE, document TEXT NOT NULL, recovery TEXT)";
 const ARCHIVE_INSERT =
   "INSERT INTO archive_item (id, swept_at_collapse, swept_at_generation, pinned, document) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET swept_at_collapse = excluded.swept_at_collapse, swept_at_generation = excluded.swept_at_generation, pinned = excluded.pinned, document = excluded.document";
 const ARCHIVE_SELECT = "SELECT document FROM archive_item ORDER BY rowid";
@@ -224,6 +228,15 @@ export type DelegateChildArchiveReceipt = {
   answerSubmissionId?: number;
   /** Older dispositions did not bind the returned handoff and cannot authorize a marker. */
   handoffDigest?: string;
+  /** Digest of the separate Brain recovery copy, not part of the Pi marker. */
+  recoveryDigest?: string;
+};
+
+/** Sensitive recovery data, never sent to main and never exposed by receipt inspection. */
+export type DelegateChildRecovery = {
+  checkpoint: InputCheckpoint;
+  handoff: DelegationRecord;
+  replay: { handoffId: string | null; digest: string | null; submissions: number[] };
 };
 
 export interface CollapseJournal {
@@ -336,7 +349,7 @@ const checkpointDigest = (checkpoint: InputCheckpoint): string => createHash("sh
 
 /** Pi markers bind the immutable disposition, not its later Brain-side status. */
 function childReceiptForPi(receipt: DelegateChildArchiveReceipt): DelegateChildArchiveReceipt {
-  const { answerSubmissionId: _answer, ...base } = receipt;
+  const { answerSubmissionId: _answer, recoveryDigest: _recovery, ...base } = receipt;
   return base;
 }
 
@@ -346,8 +359,8 @@ async function readChildReceiptsFrom(source: SqliteExecutor): Promise<DelegateCh
   return rows.map((row) => {
     const value: unknown = JSON.parse(row.document);
     if (value === null || typeof value !== "object" || Array.isArray(value) ||
-        Object.keys(value).length < 6 || Object.keys(value).length > 9 ||
-        Object.keys(value).some((key) => !["source", "destination", "handoffId", "sourceSweepDigest", "checkpointDigest", "childArchiveDigest", "handoffDigest", "archiveIds", "answerSubmissionId"].includes(key))) {
+        Object.keys(value).length < 6 || Object.keys(value).length > 10 ||
+        Object.keys(value).some((key) => !["source", "destination", "handoffId", "sourceSweepDigest", "checkpointDigest", "childArchiveDigest", "handoffDigest", "archiveIds", "answerSubmissionId", "recoveryDigest"].includes(key))) {
       throw new Error("Invalid child archive disposition; recovery data was preserved.");
     }
     const receipt = value as DelegateChildArchiveReceipt;
@@ -356,6 +369,7 @@ async function readChildReceiptsFrom(source: SqliteExecutor): Promise<DelegateCh
         typeof receipt.handoffId !== "string" || receipt.handoffId.length === 0 ||
         (receipt.handoffDigest !== undefined && (typeof receipt.handoffDigest !== "string" || !/^[0-9a-f]{64}$/.test(receipt.handoffDigest))) ||
         (receipt.answerSubmissionId !== undefined && (!Number.isSafeInteger(receipt.answerSubmissionId) || receipt.answerSubmissionId < 1)) ||
+        (receipt.recoveryDigest !== undefined && (receipt.answerSubmissionId === undefined || typeof receipt.recoveryDigest !== "string" || !/^[0-9a-f]{64}$/.test(receipt.recoveryDigest))) ||
         (receipt.archiveIds !== undefined && (!Array.isArray(receipt.archiveIds) || receipt.archiveIds.length === 0 ||
           receipt.archiveIds.some((id, index) => typeof id !== "string" || id.length === 0 || (index > 0 && receipt.archiveIds![index - 1]! >= id)))) ||
         ![receipt.sourceSweepDigest, receipt.checkpointDigest, receipt.childArchiveDigest].every((digest) => typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest))) {
@@ -363,6 +377,30 @@ async function readChildReceiptsFrom(source: SqliteExecutor): Promise<DelegateCh
     }
     return receipt;
   });
+}
+
+/** Check the private recovery copy against the immutable, payload-free disposition. */
+function parseChildRecovery(content: string, receipt: DelegateChildArchiveReceipt): DelegateChildRecovery {
+  const error = () => new Error("Delegate child recovery copy conflicts; all data was preserved.");
+  if (receipt.recoveryDigest !== createHash("sha256").update(content).digest("hex")) throw error();
+  const value: unknown = JSON.parse(content);
+  if (value === null || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3 ||
+      !Object.hasOwn(value, "checkpoint") || !Object.hasOwn(value, "handoff") || !Object.hasOwn(value, "replay")) throw error();
+  const copy = value as DelegateChildRecovery;
+  const checkpoint = parseInputCheckpoint(JSON.stringify(copy.checkpoint), receipt.handoffId);
+  const handoff = parseReturnedDelegation(JSON.stringify(copy.handoff));
+  const active = handoff.active;
+  const replay = copy.replay;
+  if (active?.phase !== "returned" || active.input.id !== receipt.handoffId ||
+      returnedDelegationDigest(JSON.stringify(handoff)) !== receipt.handoffDigest || checkpointDigest(checkpoint) !== receipt.checkpointDigest ||
+      !checkpoint.inputs.some((input) => input.conversationId !== ROOT_CONVERSATION_ID) ||
+      checkpoint.inputs.some((input) => input.conversationId !== ROOT_CONVERSATION_ID && input.conversationId !== active.conversationId) ||
+      replay === null || typeof replay !== "object" || Array.isArray(replay) || Object.keys(replay).length !== 3 ||
+      replay.handoffId !== receipt.handoffId || replay.digest !== receipt.checkpointDigest || !Array.isArray(replay.submissions) ||
+      replay.submissions.length !== checkpoint.inputs.filter((input) => input.conversationId === ROOT_CONVERSATION_ID).length ||
+      replay.submissions.some((submission) => !Number.isSafeInteger(submission) || submission < 1) ||
+      new Set(replay.submissions).size !== replay.submissions.length) throw error();
+  return copy;
 }
 
 /** Inspect an existing Brain without migrations, recovery, or opening a session. */
@@ -400,6 +438,15 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
   await database.exec(DELEGATION_TRANSFER_TABLE);
   await database.exec(DELEGATE_SUBMISSION_EVIDENCE_TABLE);
   await database.exec(DELEGATE_CHILD_ARCHIVE_RECEIPT_TABLE);
+  // An in-memory Brain was just created above. Upgrade persistent legacy
+  // Brains while serializing competing cooperating openers.
+  if (databasePath !== ":memory:") {
+    const columns = await database.all<{ name: string }>("PRAGMA table_info(delegate_child_archive_receipt)");
+    if (!columns.some((column) => column.name === "recovery")) await database.transaction(async (tx) => {
+      const current = await tx.all<{ name: string }>("PRAGMA table_info(delegate_child_archive_receipt)");
+      if (!current.some((column) => column.name === "recovery")) await tx.exec("ALTER TABLE delegate_child_archive_receipt ADD COLUMN recovery TEXT");
+    });
+  }
   await database.exec("INSERT OR IGNORE INTO archive_counter (id, collapses) VALUES (1, 0)");
 
   const decode = (document: string): CartoBrain => {
@@ -779,6 +826,45 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       // The callback may commit Pi but must never call Brain. A Pi commit may
       // survive a later Brain failure; callers must retain retry evidence.
       return use(childReceiptForPi(receipt));
+    }),
+    readDelegateChildRecovery: (destination) => database.transaction(async (tx) => {
+      const receipt = (await readChildReceiptsFrom(tx)).find((item) => item.destination === destination);
+      if (receipt === undefined) return undefined;
+      const row = await tx.get<{ recovery: string | null }>("SELECT recovery FROM delegate_child_archive_receipt WHERE source = ? AND destination = ?", receipt.source, destination);
+      if (row === undefined || (row.recovery === null) !== (receipt.recoveryDigest === undefined)) {
+        throw new Error("Delegate child recovery copy conflicts; all data was preserved.");
+      }
+      return row.recovery === null ? undefined : parseChildRecovery(row.recovery, receipt);
+    }),
+    recordDelegateChildRecovery: (destination, checkpoint, submissionId, capture) => database.transaction(async (tx) => {
+      if (!Number.isSafeInteger(submissionId) || submissionId < 1) throw new Error("Invalid delegate answer submission; recovery data was preserved.");
+      if (await readJournalFrom(tx) !== undefined || await readTransferFrom(tx) !== undefined) {
+        throw new Error("Collapse or delegation transfer is still pending; the child archive disposition was preserved.");
+      }
+      const receipt = await verifiedChildArchive(tx, destination, checkpoint);
+      if (receipt.handoffDigest === undefined || receipt.answerSubmissionId !== submissionId) {
+        throw new Error("Brain delegate answer evidence is missing or conflicts; all data was preserved.");
+      }
+      if ((await readArchiveFrom(tx)).items.some((item) => item.restorePending === true)) {
+        throw new Error("Pending archive restores must be placed before retaining delegate recovery data.");
+      }
+      // Pi and Brain have independent commits. Capture must not call Brain;
+      // the callback checks Pi again even when a copy already exists.
+      const content = JSON.stringify(await capture(childReceiptForPi(receipt)));
+      const digest = createHash("sha256").update(content).digest("hex");
+      parseChildRecovery(content, { ...receipt, recoveryDigest: digest });
+      const row = await tx.get<{ recovery: string | null }>("SELECT recovery FROM delegate_child_archive_receipt WHERE source = ? AND destination = ?", receipt.source, destination);
+      if (row === undefined || (row.recovery === null) !== (receipt.recoveryDigest === undefined)) {
+        throw new Error("Delegate child recovery copy conflicts; all data was preserved.");
+      }
+      if (row.recovery !== null) {
+        parseChildRecovery(row.recovery, receipt);
+        if (row.recovery !== content) throw new Error("Delegate child recovery copy conflicts; all data was preserved.");
+        return false;
+      }
+      await tx.run("UPDATE delegate_child_archive_receipt SET document = ?, recovery = ? WHERE source = ? AND destination = ?",
+        JSON.stringify({ ...receipt, recoveryDigest: digest }), content, receipt.source, destination);
+      return true;
     }),
     recordDelegateChildAnswer: (destination, checkpoint, submissionId, check) => database.transaction(async (tx) => {
       if (!Number.isSafeInteger(submissionId) || submissionId < 1) throw new Error("Invalid delegate answer submission; recovery data was preserved.");

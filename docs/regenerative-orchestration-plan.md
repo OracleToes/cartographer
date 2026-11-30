@@ -206,7 +206,12 @@ idle state, archive and pending restores under the Brain lock. Pi markers contin
 to bind the immutable disposition fields, not its new Brain-side status. A retry
 even after a Brain commit rechecks Pi; a conflicting submission blocks. The host
 must provide the actual backing store and seal Pi writers, and the locked callback
-must never call Brain. A further dormant Pi transition requires that Brain
+must never call Brain. Another dormant helper can retain a private Brain recovery
+copy of the complete checkpoint, returned handoff and main replay receipt on the
+same disposition row. It rechecks the recorded answer, archive and Pi contexts;
+retry rechecks Pi and compares the existing copy. Receipt inspection returns only
+the copy's digest, never its person content. The copy persists and does not
+release protections or authorize cleanup. A further dormant Pi transition requires that Brain
 status, verifies the archive and both Pi contexts again, and atomically moves
 the complete checkpoint into the answer-evidence document. It retains the
 handoff, barrier, replay and child marker; a retry after a Pi commit checks the

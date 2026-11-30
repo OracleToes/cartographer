@@ -20,7 +20,7 @@ import { DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc, clearedInputRepl
 import { delegateSweepDigest } from "../dist/runtime/delegate-source-seal.js";
 import { projectionBytesDigest, snapshotBytes, writeSnapshot } from "../dist/runtime/projection-files.js";
 import { generationPaths, readStoredDelegation, recoverCollapse } from "../dist/runtime/collapse.js";
-import { acknowledgeDelegationReturn, admitDelegationReturn, admitDelegationReturnWithChildArchive, DelegateChildReturnAnswerDoc, persistDelegationAnswerWithChildArchive, placeDelegationTransfer, prepareDelegationDestinationWithChildArchive, preserveAcknowledgedChildCheckpoint, preserveAcknowledgedChildHandoff, recordDelegationAnswerWithChildArchive, restoreAcknowledgedChildCheckpoint, restoreAcknowledgedChildHandoff, restoreAcknowledgedChildReturn } from "../dist/runtime/delegate-return.js";
+import { acknowledgeDelegationReturn, admitDelegationReturn, admitDelegationReturnWithChildArchive, DelegateChildReturnAnswerDoc, persistDelegationAnswerWithChildArchive, placeDelegationTransfer, prepareDelegationDestinationWithChildArchive, preserveAcknowledgedChildCheckpoint, preserveAcknowledgedChildHandoff, recordDelegationAnswerWithChildArchive, restoreAcknowledgedChildCheckpoint, restoreAcknowledgedChildHandoff, restoreAcknowledgedChildReturn, retainDelegateChildRecovery } from "../dist/runtime/delegate-return.js";
 import { createDelegateMainBarrier } from "../dist/runtime/delegate-barrier.js";
 import { projectContext } from "../dist/domain/projection.js";
 import { applyWrite } from "../dist/domain/brain.js";
@@ -51,6 +51,25 @@ test("a fresh Brain opens empty, and a write survives reopening", async () => {
   } finally {
     cleanup();
   }
+});
+
+test("legacy child dispositions gain a private recovery column without changing their receipt", async () => {
+  const { path, cleanup } = tempBrain();
+  const receipt = { source: "gen-source", destination: "gen-next", handoffId: "legacy", sourceSweepDigest: "a".repeat(64), checkpointDigest: "b".repeat(64), childArchiveDigest: "c".repeat(64) };
+  try {
+    const legacy = await openNodeSqliteDatabase(path);
+    await legacy.exec("CREATE TABLE delegate_child_archive_receipt (source TEXT PRIMARY KEY, destination TEXT NOT NULL UNIQUE, document TEXT NOT NULL)");
+    await legacy.run("INSERT INTO delegate_child_archive_receipt (source, destination, document) VALUES (?, ?, ?)", receipt.source, receipt.destination, JSON.stringify(receipt));
+    await legacy.close();
+    assert.deepEqual(await inspectDelegateChildArchiveReceipts(path), [receipt]);
+    const store = await openBrain(path);
+    try {
+      assert.deepEqual(await store.readDelegateChildArchiveReceipts(), [receipt]);
+      assert.equal(await store.readDelegateChildRecovery(receipt.destination), undefined);
+      await assert.rejects(store.beginCollapse("gen-other", "gen-later"), /protects the archive from collapse/);
+    } finally { await store.close(); }
+    assert.deepEqual(await inspectDelegateChildArchiveReceipts(path), [receipt]);
+  } finally { cleanup(); }
 });
 
 test("structured book edits validate JSON and reject concurrent changes", async () => {
@@ -702,6 +721,32 @@ test("a bound sweep atomically archives child inputs and their Chat without send
       await assert.rejects(store.beginCollapse("gen-other", "gen-later"), /protects the archive from collapse/);
       const replayBeforeOrphan = await harness.snapshot(DelegateInputReplayDoc, main.id, BACKGROUND_CONTEXT);
       const barrierBeforeOrphan = await harness.snapshot(DelegateMainBarrierDoc, main.id, BACKGROUND_CONTEXT);
+      assert.equal(await store.readDelegateChildRecovery("gen-next"), undefined);
+      await edit({ action: "omit" });
+      await assert.rejects(retainDelegateChildRecovery(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /absent or edited/);
+      await edit({ action: "replace", messages: stagedEntry.model });
+      await otherBrain.run("UPDATE archive_item SET document = ? WHERE id = ?", JSON.stringify(pendingRestore), input.id);
+      await assert.rejects(retainDelegateChildRecovery(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /Pending archive restores/);
+      await otherBrain.run("UPDATE archive_item SET document = ? WHERE id = ?", archivedRow.document, input.id);
+      const interruptedRecovery = { ...store, recordDelegateChildRecovery: async (...args) => {
+        await store.recordDelegateChildRecovery(...args); throw new Error("crash after Brain recovery copy");
+      } };
+      await assert.rejects(retainDelegateChildRecovery(interruptedRecovery, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /crash after Brain recovery copy/);
+      await store.close(); store = await openBrain(path);
+      assert.deepEqual(await store.readDelegateChildRecovery("gen-next"), { checkpoint, handoff, replay: replayBeforeOrphan });
+      const recoveryReceipt = (await inspectDelegateChildArchiveReceipts(path))[0];
+      assert.match(recoveryReceipt.recoveryDigest, /^[0-9a-f]{64}$/);
+      assert.equal(JSON.stringify(recoveryReceipt).includes("main pending"), false, "inspection does not expose recovery content");
+      assert.equal(await retainDelegateChildRecovery(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), false);
+      const recoveryRow = await otherBrain.get("SELECT recovery FROM delegate_child_archive_receipt WHERE destination = ?", "gen-next");
+      await otherBrain.run("UPDATE delegate_child_archive_receipt SET recovery = ? WHERE destination = ?", "{}", "gen-next");
+      await assert.rejects(store.readDelegateChildRecovery("gen-next"), /recovery copy conflicts/);
+      await assert.rejects(retainDelegateChildRecovery(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /recovery copy conflicts/);
+      await otherBrain.run("UPDATE delegate_child_archive_receipt SET recovery = ? WHERE destination = ?", recoveryRow.recovery, "gen-next");
+      await otherBrain.run("DELETE FROM archive_item WHERE id = ?", input.id);
+      assert.deepEqual(await store.readDelegateChildRecovery("gen-next"), { checkpoint, handoff, replay: replayBeforeOrphan }, "recovery data remains readable even when archive is missing");
+      await otherBrain.run("INSERT INTO archive_item (id, swept_at_collapse, swept_at_generation, pinned, document) VALUES (?, ?, ?, ?, ?)",
+        input.id, protectedInput.sweptAtCollapse, "gen-next", null, archivedRow.document);
       await main.commit(async (tx) => {
         (await tx.doc(DelegationDoc, main.id)).active = null;
         Object.assign(await tx.doc(DelegateInputCheckpointDoc, main.id), { handoffId: null, inputs: [] });
