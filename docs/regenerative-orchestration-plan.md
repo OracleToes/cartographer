@@ -219,6 +219,12 @@ without archive content or unchanged context, keeps
 all protections and the Brain copy, and is retryable if Pi commits before a Brain
 failure. The host must seal destination writers and provide the actual generation;
 this recovery does not validate replay for forward progress or authorize cleanup.
+A separate dormant point-in-time verifier compares that Brain copy to the restored
+Pi checkpoint, handoff and replay under the Brain lock, while rechecking archive,
+answer, pending restores and both Pi contexts. It rejects pending journals and
+transfers and missing or conflicting copies. It changes no evidence, expires on
+lock release, and is not acknowledgement or permission to clean up; the host
+must still seal Pi writers and prevent request-hook mutation.
 A further dormant Pi transition requires that Brain
 status, verifies the archive and both Pi contexts again, and atomically moves
 the complete checkpoint into the answer-evidence document. It retains the

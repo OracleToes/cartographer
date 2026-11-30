@@ -1141,7 +1141,14 @@ must provide the actual generation and seal destination writers. Because the
 stores are independent, a Pi commit may survive a later Brain failure. The copy
 and restoration are recovery data, not model context, final acknowledgement,
 proof that replayed inputs remain valid, or a cleanup permit, and remain protected
-until a future safe resolution. A dormant Pi transition can then
+until a future safe resolution. A separate dormant point-in-time verification
+checks that the retained Brain copy matches Pi's restored checkpoint, handoff and
+replay, while rechecking the Brain archive, recorded answer and pending restores
+and Pi's staged and answered contexts under the Brain writer lock. It refuses a
+pending journal or transfer and conflicting or missing copies; it does not itself
+restore, consume or change evidence. Its result expires when the lock is released,
+so it is neither final acknowledgement nor a cleanup permit. The host must still
+seal Pi writers and prevent request-hook mutation. A dormant Pi transition can then
 move the full checkpoint atomically into the answer-evidence document, after
 rechecking Brain's recorded answer, archive and pending restores and Pi's staged
 and answered contexts. A retry after a Pi commit verifies the backup and contexts

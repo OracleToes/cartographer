@@ -113,6 +113,8 @@ export interface BrainStore {
   readDelegateChildRecovery(destination: string): Promise<DelegateChildRecovery | undefined>;
   /** Hold the Brain lock while using a checked recovery copy; callback must not call Brain. */
   withDelegateChildRecovery<T>(destination: string, handoffId: string, submissionId: number, use: (receipt: DelegateChildArchiveReceipt, recovery: DelegateChildRecovery) => Promise<T>): Promise<T>;
+  /** Check archive, answer and recovery together under the Brain lock; callback must not call Brain. */
+  withVerifiedDelegateChildRecovery<T>(destination: string, checkpoint: InputCheckpoint, submissionId: number, use: (receipt: DelegateChildArchiveReceipt, recovery: DelegateChildRecovery) => Promise<T>): Promise<T>;
   /**
    * Every Chat record that still exists anywhere, in the Brain or the archive.
    * This is a storage query, not the agent's context: archived Chat must not be
@@ -854,6 +856,24 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       // Recovery deliberately does not require archive availability, an empty
       // restore queue or an unchanged context. Pi is a separate database and
       // its commit can survive a Brain failure; callbacks must not call Brain.
+      return use(childReceiptForPi(receipt), copy);
+    }),
+    withVerifiedDelegateChildRecovery: (destination, checkpoint, submissionId, use) => database.transaction(async (tx) => {
+      if (!Number.isSafeInteger(submissionId) || submissionId < 1) throw new Error("Invalid delegate answer submission; recovery data was preserved.");
+      if (await readJournalFrom(tx) !== undefined || await readTransferFrom(tx) !== undefined) {
+        throw new Error("Collapse or delegation transfer is still pending; the child archive disposition was preserved.");
+      }
+      const receipt = await verifiedChildArchive(tx, destination, checkpoint);
+      if (receipt.handoffDigest === undefined || receipt.answerSubmissionId !== submissionId) {
+        throw new Error("Brain delegate answer evidence is missing or conflicts; all data was preserved.");
+      }
+      if ((await readArchiveFrom(tx)).items.some((item) => item.restorePending === true)) {
+        throw new Error("Pending archive restores must be placed before delegate recovery verification; all data was preserved.");
+      }
+      const copy = await readChildRecoveryFrom(tx, receipt);
+      if (copy === undefined) throw new Error("Delegate child recovery copy is missing; all data was preserved.");
+      // Pi and Brain commit separately. The callback must not call Brain and
+      // any future mutation must tolerate a Pi commit followed by Brain failure.
       return use(childReceiptForPi(receipt), copy);
     }),
     recordDelegateChildRecovery: (destination, checkpoint, submissionId, capture) => database.transaction(async (tx) => {

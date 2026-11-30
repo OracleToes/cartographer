@@ -382,6 +382,40 @@ export async function retainDelegateChildRecovery(
 }
 
 /**
+ * Recheck the retained Brain recovery copy against the current archive, answer,
+ * Pi records and derived contexts while holding the Brain writer lock. This
+ * is a point-in-time check, not acknowledgement, proof of model receipt or
+ * authority to release protections. It never restores or consumes evidence.
+ * The host must supply the actual generation and seal Pi scheduling, admissions
+ * and context writers, and prevent request-hook mutation. No Brain method may
+ * be called inside the locked callback; Pi and Brain remain separate stores.
+ */
+export async function verifyDelegateChildRecovery(
+  brain: BrainStore, main: Conversation, generation: string, id: string, submissionId: SubmissionId, context: Context,
+): Promise<void> {
+  if (main.id !== ROOT_CONVERSATION_ID) throw new Error("Delegate recovery verification requires main.");
+  const checkpoint = await main.commit(async (tx) => parseInputCheckpoint(JSON.stringify(await tx.doc(DelegateInputCheckpointDoc, main.id)), id), context);
+  await brain.withVerifiedDelegateChildRecovery(generation, checkpoint, submissionId, (disposition, recovery) =>
+    withCheckedStagedChildContext(main, id, context, checkpoint, disposition, async (check) => {
+      const proof = await captureAnsweredReturnContext(main, id, submissionId, context);
+      if (proof === undefined) throw new Error("No matching returned delegation is available.");
+      await main.commit(async (tx) => {
+        await requireAnsweredReturnContext(tx, main.id, id, submissionId, proof);
+        await check(tx);
+        const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
+        const saved = await tx.doc(DelegateInputCheckpointDoc, main.id);
+        const handoff = await tx.doc(DelegationDoc, main.id);
+        const replay = await tx.doc(DelegateInputReplayDoc, main.id);
+        if (Object.keys(answer).length !== 1 || !isDeepStrictEqual(answer.answer, { receipt: disposition, submissionId }) ||
+            !isDeepStrictEqual(saved, checkpoint) || !isDeepStrictEqual(saved, recovery.checkpoint) ||
+            !isDeepStrictEqual(handoff, recovery.handoff) || !isDeepStrictEqual(replay, recovery.replay)) {
+          throw new Error("Delegate child recovery evidence conflicts; all data was preserved.");
+        }
+      }, context);
+    }));
+}
+
+/**
  * Move the full mixed checkpoint into the existing Pi answer evidence, not out
  * of recovery. Brain must already retain this answer. The transaction leaves
  * the handoff, barrier, staging receipt, child marker and Brain disposition
