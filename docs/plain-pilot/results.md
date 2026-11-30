@@ -42,6 +42,9 @@ the entire feasibility gate in the orchestration plan.
 | Valid-shaped scenario file bound to a nonexistent functionality | Reject | Parse and check reject; graph reports a test-file error. |
 | Duplicate function ID, duplicate scenario ID, invalid scenario ID, or old bullet-style functionality | Reject in the corresponding case | Parse and check reject in the corresponding case. |
 | Missing linked resource | Reject | Parse and check reject. |
+| Missing import or a two-module circular import | Reject | Parse and check reject; graph still returns partial nodes. |
+| A simple `requires` chain with one scenario file for each module | Pass; parse lists the base before the entry module and binds both files | Explicit parse and check pass; graph lists both modules and both test files. |
+| Two configured test folders with one file for the same functionality in each | Pass; parse binds both files, with 4 conformance and 2 acceptance scenarios total | The explicitly supplied single `testDir` binds only the first file, 3 conformance and 1 acceptance. Default check passes with its conformance-off warning; graph sees the default folder only. This compares different available configurations, not identical options. |
 | Linked resource via `../` outside the module directory, or a symlink to `/etc/hostname` | Pass | Parse and check pass. |
 
 The two parsers disagree about the empty-section form used by the reference
@@ -68,10 +71,11 @@ remain outside this tiny draft. No Carto behavior or tests were changed for it.
 
 ## Outstanding before a choice
 
-The agreed gate still needs broader tests of imports, requires chains and cycles,
-multiple test folders and config resolution, version migrations, Liquid template
-expansion, source-path containment and race handling, error locations, malformed
-files, graph completeness, and the actual runtime/deployment policy. Check the
+The agreed gate still needs broader tests of import and requires graphs and
+cycles, multiple test folders and config resolution beyond the cases above,
+version migrations, Liquid template expansion, source-path containment and race
+handling, error locations, malformed files, graph completeness, and the actual
+runtime/deployment policy. Check the
 published packages and their dependencies for licensing and compatibility before
 adoption. The parser cannot decide whether a captured behavior was dictated,
 accepted or merely observed; those statuses and the authority transition remain
