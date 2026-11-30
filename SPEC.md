@@ -1132,9 +1132,11 @@ The receipt contains only a digest of that copy; receipt inspection does not
 expose its person content. A dormant recovery-only helper can restore the
 handoff, checkpoint and main replay receipt atomically in Pi from the checked
 Brain copy, even if archive content or derived context is unavailable. It holds
-the Brain writer lock across the Pi commit, requires the matching Pi answer,
-child marker and barrier, and refuses conflicting targets or backups. It retains
-the Brain copy and all protections; a retry checks the same evidence. The host
+the Brain writer lock across the Pi commit. If at most one of the Pi answer,
+child marker and barrier is exactly empty, it may restore that marker in the same
+commit provided the other two match; two missing markers or any conflict block
+all writes. Targets and backups must be empty or identical. It retains the Brain
+copy and all protections; a retry checks the same evidence. The host
 must provide the actual generation and seal destination writers. Because the
 stores are independent, a Pi commit may survive a later Brain failure. The copy
 and restoration are recovery data, not model context, final acknowledgement,

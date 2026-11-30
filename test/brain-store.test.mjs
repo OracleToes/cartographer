@@ -760,9 +760,11 @@ test("a bound sweep atomically archives child inputs and their Chat without send
       await main.commit(async (tx) => {
         Object.assign(await tx.doc(DelegateInputReplayDoc, main.id), { handoffId: null, digest: null, submissions: [] });
         (await tx.doc(DelegateChildArchiveMarkerDoc, main.id)).receipt = null;
+        Object.assign(await tx.doc(DelegateMainBarrierDoc, main.id), { sourceId: null, admittedId: null, submissionId: null });
       }, BACKGROUND_CONTEXT);
-      await assert.rejects(restoreDelegateChildRecovery(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /recovery evidence conflicts/);
-      await main.commit(async (tx) => { (await tx.doc(DelegateChildArchiveMarkerDoc, main.id)).receipt = structuredClone(disposition); }, BACKGROUND_CONTEXT);
+      await assert.rejects(restoreDelegateChildRecovery(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /recovery evidence conflicts/, "two missing markers are ambiguous");
+      assert.deepEqual(await harness.snapshot(DelegationDoc, main.id, BACKGROUND_CONTEXT), { active: null }, "no target is restored when markers are ambiguous");
+      await main.commit(async (tx) => { Object.assign(await tx.doc(DelegateMainBarrierDoc, main.id), structuredClone(barrierBeforeOrphan)); }, BACKGROUND_CONTEXT);
       await otherBrain.run("DELETE FROM archive_item WHERE id = ?", input.id);
       const pendingDuringRecovery = { ...pendingRestore, id: "pending-during-recovery", sweptAtGeneration: "gen-other" };
       await otherBrain.run("INSERT INTO archive_item (id, swept_at_collapse, swept_at_generation, pinned, document) VALUES (?, ?, ?, ?, ?)",
@@ -777,7 +779,22 @@ test("a bound sweep atomically archives child inputs and their Chat without send
       assert.deepEqual(await harness.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT), checkpoint);
       assert.deepEqual(await harness.snapshot(DelegateInputReplayDoc, main.id, BACKGROUND_CONTEXT), replayBeforeOrphan);
       assert.deepEqual(await harness.snapshot(DelegateMainBarrierDoc, main.id, BACKGROUND_CONTEXT), barrierBeforeOrphan);
+      assert.deepEqual(await harness.snapshot(DelegateChildArchiveMarkerDoc, main.id, BACKGROUND_CONTEXT), { receipt: disposition }, "missing child marker was restored in the same Pi commit");
       assert.equal(await restoreDelegateChildRecovery(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), false, "retry keeps the Brain copy and Pi protections");
+      await main.commit(async (tx) => { (await tx.doc(DelegateChildReturnAnswerDoc, main.id)).answer = null; }, BACKGROUND_CONTEXT);
+      assert.equal(await restoreDelegateChildRecovery(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), true, "a missing answer marker is restored");
+      assert.deepEqual(await harness.snapshot(DelegateChildReturnAnswerDoc, main.id, BACKGROUND_CONTEXT), { answer: { receipt: disposition, submissionId: returnId } });
+      await main.commit(async (tx) => { Object.assign(await tx.doc(DelegateMainBarrierDoc, main.id), { sourceId: null, admittedId: null, submissionId: null }); }, BACKGROUND_CONTEXT);
+      assert.equal(await restoreDelegateChildRecovery(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), true, "a missing barrier is restored");
+      assert.deepEqual(await harness.snapshot(DelegateMainBarrierDoc, main.id, BACKGROUND_CONTEXT), barrierBeforeOrphan);
+      await main.commit(async (tx) => {
+        (await tx.doc(DelegateChildReturnAnswerDoc, main.id)).answer = null;
+        (await tx.doc(DelegateChildArchiveMarkerDoc, main.id)).receipt.handoffId = "other";
+      }, BACKGROUND_CONTEXT);
+      await assert.rejects(restoreDelegateChildRecovery(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /recovery evidence conflicts/, "a nonempty conflicting witness cannot repair an answer");
+      assert.deepEqual(await harness.snapshot(DelegateChildReturnAnswerDoc, main.id, BACKGROUND_CONTEXT), { answer: null });
+      await main.commit(async (tx) => { (await tx.doc(DelegateChildArchiveMarkerDoc, main.id)).receipt = structuredClone(disposition); }, BACKGROUND_CONTEXT);
+      assert.equal(await restoreDelegateChildRecovery(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), true);
       assert.deepEqual(await store.readDelegateChildRecovery("gen-next"), { checkpoint, handoff, replay: replayBeforeOrphan });
       await otherBrain.run("DELETE FROM archive_item WHERE id = ?", pendingDuringRecovery.id);
       assert.deepEqual(await store.readDelegateChildRecovery("gen-next"), { checkpoint, handoff, replay: replayBeforeOrphan }, "recovery data remains readable even when archive is missing");

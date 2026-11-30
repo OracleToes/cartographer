@@ -486,9 +486,10 @@ export async function restoreAcknowledgedChildReturn(
 
 /**
  * Restore lost Pi return evidence from the independently retained Brain copy.
- * The matching Pi answer, child marker and barrier must still exist; empty or
- * identical targets and backups are the only accepted states. Brain archive
- * availability and derived context are irrelevant to this recovery-only step.
+ * At most one of the Pi answer, child marker and barrier may be empty; the
+ * other two must match exactly. All other targets and backups must be empty or
+ * identical. Brain archive availability and derived context are irrelevant to
+ * this recovery-only step.
  * The host must supply the actual generation and seal destination writers.
  * No acknowledgement, replay admission or source cleanup is authorized.
  */
@@ -510,18 +511,26 @@ export async function restoreDelegateChildRecovery(
     const active = returned(recovery.handoff.active, id);
     const checkpointBackup = answer.checkpointBackup !== undefined;
     const handoffBackup = answer.handoffBackup !== undefined;
-    if (Object.keys(answer).length !== 1 + Number(checkpointBackup) + Number(handoffBackup) ||
+    const missingAnswer = clearedChildReturnAnswer(answer);
+    const missingChild = clearedChildArchiveMarker(child);
+    const expectedBarrier = { sourceId: null, admittedId: delegationReturnId(active), submissionId };
+    const missingBarrier = isDeepStrictEqual(barrier, { sourceId: null, admittedId: null, submissionId: null });
+    if (Number(missingAnswer) + Number(missingChild) + Number(missingBarrier) > 1 ||
+        Object.keys(answer).length !== 1 + Number(checkpointBackup) + Number(handoffBackup) ||
         (checkpointBackup && !isDeepStrictEqual(answer.checkpointBackup, recovery.checkpoint)) ||
         (handoffBackup && !isDeepStrictEqual(answer.handoffBackup, recovery.handoff)) ||
-        !isDeepStrictEqual(answer.answer, { receipt, submissionId }) ||
-        !isDeepStrictEqual(child, { receipt }) ||
-        !isDeepStrictEqual(barrier, { sourceId: null, admittedId: delegationReturnId(active), submissionId }) ||
+        !(missingAnswer || isDeepStrictEqual(answer.answer, { receipt, submissionId })) ||
+        !(missingChild || isDeepStrictEqual(child, { receipt })) ||
+        !(missingBarrier || isDeepStrictEqual(barrier, expectedBarrier)) ||
         Object.keys(record).length !== 1 || !(record.active === null || isDeepStrictEqual(record, recovery.handoff)) ||
         !(clearedInputCheckpoint(saved) || isDeepStrictEqual(saved, recovery.checkpoint)) ||
         !(clearedInputReplay(replay) || isDeepStrictEqual(replay, recovery.replay))) throw error();
-    const changed = !isDeepStrictEqual(record, recovery.handoff) || !isDeepStrictEqual(saved, recovery.checkpoint) ||
-      !isDeepStrictEqual(replay, recovery.replay) || checkpointBackup || handoffBackup;
+    const changed = missingAnswer || missingChild || missingBarrier || !isDeepStrictEqual(record, recovery.handoff) ||
+      !isDeepStrictEqual(saved, recovery.checkpoint) || !isDeepStrictEqual(replay, recovery.replay) || checkpointBackup || handoffBackup;
     const copy = JSON.parse(JSON.stringify(recovery)) as DelegateChildRecovery;
+    if (missingAnswer) answer.answer = { receipt: structuredClone(receipt), submissionId };
+    if (missingChild) child.receipt = structuredClone(receipt);
+    if (missingBarrier) Object.assign(barrier, expectedBarrier);
     record.active = copy.handoff.active;
     saved.handoffId = copy.checkpoint.handoffId;
     saved.inputs = copy.checkpoint.inputs;

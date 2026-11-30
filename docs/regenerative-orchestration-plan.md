@@ -212,9 +212,10 @@ same disposition row. It rechecks the recorded answer, archive and Pi contexts;
 retry rechecks Pi and compares the existing copy. Receipt inspection returns only
 the copy's digest, never its person content. Another dormant helper restores the
 handoff, checkpoint and replay receipt in one Pi commit from that checked Brain
-copy under the Brain lock. It requires the matching answer, child marker and
-barrier, and accepts only empty or identical targets and backups; a conflict
-blocks all writes. It works without archive content or unchanged context, keeps
+copy under the Brain lock. It can restore at most one exactly empty answer, child
+marker or barrier when the other two match; two missing markers or any conflict
+block all writes. Other targets and backups must be empty or identical. It works
+without archive content or unchanged context, keeps
 all protections and the Brain copy, and is retryable if Pi commits before a Brain
 failure. The host must seal destination writers and provide the actual generation;
 this recovery does not validate replay for forward progress or authorize cleanup.
