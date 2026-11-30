@@ -745,9 +745,12 @@ sweep and recovery are implemented, any source with an additional Pi conversatio
 refuses ordinary collapse, even without a delegation record; committed recovery
 also refuses to delete such a source from an older sweep. A live-session preflight
 refuses before interrupting it, and collapse checks again after closing it. The
-source and any journal remain available for recovery. The final guard requires
-stopped source writers and does not repair a source already deleted by an older
-version. A dormant
+source and any journal remain available for recovery. The person requires source
+protection against older Carto versions and unrelated writers, not only updated
+cooperating CLI processes. Keep this guard until that protection is established;
+if it cannot be established, preserve the source and report the block. The lease
+and digests alone do not establish it. The final guard requires stopped source
+writers and does not repair a source already deleted by an older version. A dormant
 capture helper can obtain each non-forked conversation's active entries and
 edited contributions from Pi's own context view, checking conversation bounds
 before and after the reads. It retains conversation and entry identities and

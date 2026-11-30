@@ -577,6 +577,11 @@ The person asked that answers be recorded and committed as the discussion
 continues, rather than left only in conversation. These decisions refine earlier
 proposal text; unresolved details are not implicitly decided by them.
 
+- **Source writers during return.** The person chose to protect against older and
+  unrelated writers, not merely cooperating updated Carto processes. Keep the
+  multi-conversation source-deletion guard until a mechanism establishes that
+  protection; if it cannot, preserve the source and report the block. The `.brain`
+  lease, snapshot digests and SQLite coordination do not alone establish it.
 - **Parser direction.** The person chose the published Python reference parser
   as the preferred direction if the remaining safety and feasibility checks pass.
   Orchestration would require Python 3.11+ and fail closed when the parser is
