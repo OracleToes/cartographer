@@ -495,6 +495,11 @@ refuses to remove a destination with observed SQLite schema objects, nonzero
 application or user version, or SQLite sidecars. This preserves apparent work
 and the journal rather than assuming the destination is disposable; it is not a
 writer fence and cannot establish that an apparently empty destination is unused.
+Committed recovery also preserves the journal and remaining files if a missing
+source has SQLite sidecars, or if a source rollback journal exists. Startup
+recognizes orphaned WAL, SHM and rollback-journal names even without a store or
+projection and refuses unresolved SQLite paths, including dangling symlinks. This is an
+additional ambiguity check, not proof of a complete source or a writer fence.
 Startup reconciliation also holds
 the Brain write transaction while checking and reconciling generation files;
 it refuses discovered evidence-named sources, even if only a projection remains,

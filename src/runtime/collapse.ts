@@ -20,7 +20,7 @@
  * that did not commit keeps its original store; one that committed keeps its
  * destination. Unjournaled stores whose history is ambiguous are preserved.
  */
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -69,7 +69,7 @@ function candidateGenerationIds(root: string): Set<string> {
   const directory = contextDirectory(root);
   const ids = new Set<string>();
   for (const name of readdirSync(directory)) {
-    const match = /^(gen-[\w-]+)\.(sqlite|projection\.md|projection\.json)$/.exec(name);
+    const match = /^(gen-[\w-]+)\.(sqlite(?:-wal|-shm|-journal)?|projection\.md|projection\.json)$/.exec(name);
     if (match !== null && match[1] !== undefined) ids.add(match[1]);
   }
   return ids;
@@ -102,6 +102,19 @@ export function discoverGenerations(root: string): GenerationFiles[] {
 export function removeGenerationFiles(root: string, generation: GenerationFiles): void {
   unlinkIfExists(generation.store);
   removeSnapshot({ directory: contextDirectory(root), markdown: generation.markdown, sidecar: generation.sidecar });
+}
+
+// Include dangling symlinks: an ambiguous directory entry is not absence.
+function pathEntryExists(path: string): boolean {
+  try { lstatSync(path); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function hasSqliteSidecar(path: string): boolean {
+  return ["-wal", "-shm", "-journal"].some((suffix) => pathEntryExists(`${path}${suffix}`));
 }
 
 function unlinkIfExists(path: string): void {
@@ -270,6 +283,15 @@ export async function recoverCollapse(root: string, brain: BrainStore, finishing
       if (transfer !== undefined && (transfer.source !== journal.source || transfer.destination !== journal.destination)) {
         throw new Error("Delegation transfer does not match the collapse journal; all generation files were preserved.");
       }
+      if (!pathEntryExists(discard.store) && hasSqliteSidecar(discard.store)) {
+        throw new Error("The committed collapse source is missing but SQLite sidecars remain; all remaining generation files were preserved.");
+      }
+      if (pathEntryExists(`${discard.store}-journal`)) {
+        throw new Error("The committed collapse source has a SQLite rollback journal; all generation files were preserved.");
+      }
+      if (pathEntryExists(discard.store) && !existsSync(discard.store)) {
+        throw new Error("The committed collapse source is an unresolved path; all remaining generation files were preserved.");
+      }
       if (existsSync(discard.store)) {
         const stored = await readStoredDelegation(discard.store, transfer?.inputCheckpoint !== undefined);
         const expected = transfer === undefined ? undefined : {
@@ -307,8 +329,11 @@ export async function recoverCollapse(root: string, brain: BrainStore, finishing
       // have been used by someone else; an uncommitted journal is not proof
       // that their work is disposable. This is an additional refusal, not a
       // writer fence: callers still have to stop filesystem and SQLite writers.
-      if ([`${discard.store}-wal`, `${discard.store}-shm`, `${discard.store}-journal`].some(existsSync)) {
+      if (hasSqliteSidecar(discard.store)) {
         throw new Error("An uncommitted collapse destination has SQLite sidecars; all generation files were preserved.");
+      }
+      if (pathEntryExists(discard.store) && !existsSync(discard.store)) {
+        throw new Error("The uncommitted collapse destination is an unresolved path; all generation files were preserved.");
       }
       if (existsSync(discard.store)) {
         const database = await openNodeSqliteDatabase(discard.store, { mode: "read-only" });
@@ -355,6 +380,11 @@ export async function reconcileGenerations(root: string, brain: BrainStore): Pro
     const protectedSources = new Set(evidence.map((item) => item.source));
     if (generations.some((generation) => protectedSources.has(generation.generation))) {
       throw new Error("A generation has pending delegate submission evidence; all generation files were preserved for recovery.");
+    }
+    for (const generation of generations) {
+      if (!generation.hasStore && (pathEntryExists(generation.store) || hasSqliteSidecar(generation.store))) {
+        throw new Error("A generation store is missing or unresolved while SQLite files remain; all generation files were preserved for recovery.");
+      }
     }
     const stores = generations.filter((generation) => generation.hasStore);
     // Legacy unjournaled crash remainders are ambiguous: a newer store may have

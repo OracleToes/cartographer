@@ -2,7 +2,7 @@
 import "./agent-reminder.mjs";
 import "./fast-suite.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -692,6 +692,57 @@ test("uncommitted recovery preserves a destination with observed database conten
       if (store) await store.close();
       rmSync(root, { recursive: true, force: true });
     }
+  }
+});
+
+test("recovery and startup preserve orphaned SQLite sidecars instead of guessing", async () => {
+  const root = tempRoot();
+  const sourceId = "gen-20261116T020000Z-orphan-source";
+  const destination = "gen-20261116T030000Z-orphan-destination";
+  let store;
+  try {
+    const source = await realGeneration(root, sourceId, 1_700_000_100, []);
+    const dest = generationPaths(root, destination);
+    await realGeneration(root, destination, 1_700_000_200, []);
+    store = await openBrain(":memory:");
+    await store.beginCollapse(sourceId, destination);
+    await store.applyCollapse({ source: sourceId, generation: destination,
+      expected: { brain: await store.read(), archive: await store.readArchive() }, writes: [], incoming: [], now: at(2) });
+    const journal = await store.readCollapseJournal();
+    writeFileSync(`${source.store}-journal`, "unresolved rollback journal");
+    await assert.rejects(recoverCollapse(root, store), /source has a SQLite rollback journal/);
+    assert.equal(readFileSync(`${source.store}-journal`, "utf8"), "unresolved rollback journal");
+    assert.ok(existsSync(source.store));
+    rmSync(`${source.store}-journal`);
+    rmSync(source.store);
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      const orphan = `${source.store}${suffix}`;
+      writeFileSync(orphan, `remaining ${suffix} evidence`);
+      for (let retry = 0; retry < 2; retry++) {
+        await assert.rejects(recoverCollapse(root, store), /source is missing but SQLite sidecars remain/);
+        assert.deepEqual(await store.readCollapseJournal(), journal);
+        assert.equal(readFileSync(orphan, "utf8"), `remaining ${suffix} evidence`);
+        assert.ok(existsSync(source.markdown) && existsSync(source.sidecar) && existsSync(dest.store));
+      }
+      rmSync(orphan);
+    }
+    // Without a database or sidecars, retain the existing completed-cleanup
+    // recovery behavior; this does not prove what was already deleted.
+    await recoverCollapse(root, store);
+    assert.equal(await store.readCollapseJournal(), undefined);
+    assert.equal(existsSync(source.markdown), false);
+
+    // Even a sidecar with no projection must be discovered at startup.
+    const lone = generationPaths(root, "gen-orphan-only");
+    const link = `${lone.store}-wal`;
+    symlinkSync(join(root, "missing-target"), link);
+    await assert.rejects(reconcileGenerations(root, store), /missing or unresolved while SQLite files remain/);
+    assert.equal(readFileSync(dest.markdown, "utf8").length > 0, true);
+    assert.equal(existsSync(link), false); // Dangling symlinks are still preserved directory entries.
+    assert.equal(lstatSync(link).isSymbolicLink(), true);
+  } finally {
+    if (store) await store.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

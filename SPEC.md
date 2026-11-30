@@ -313,8 +313,13 @@ When missing or ambiguous files prevent a safe decision, recovery preserves the
 stores and reports the problem instead of guessing which one to delete. Before
 removing an uncommitted destination, recovery also refuses one with observed
 SQLite schema objects, nonzero application or user version, or SQLite sidecars;
-it preserves the journal and both generations. These checks do not fence
-writers or prove that an apparently empty destination is unused.
+it preserves the journal and both generations. A committed recovery also
+preserves the journal and remaining generation files when the source database
+is missing but SQLite sidecars remain, or when a source rollback journal is
+present. Startup discovers orphaned SQLite sidecars even without projections
+and refuses to remove or bypass them. A dangling SQLite path is not treated as absent.
+These checks do not fence writers, prove an apparently empty destination is unused,
+or recover content already removed.
 
 **The agent collapses when it is appropriate**, and what makes it appropriate is
 that it has finished a piece of work and put what it needs into its Brain. A
