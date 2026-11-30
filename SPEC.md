@@ -1120,9 +1120,11 @@ a Pi commit rechecks these facts, and conflicting evidence blocks. It retains th
 checkpoint, replay and child markers and Brain disposition; it does not
 acknowledge the answer or authorize cleanup. The host must seal Pi admissions
 and context writers through the answer and check and prevent request-hook changes. Older dispositions lacking the handoff digest stay preserved and cannot
-install this marker. A pending marker, even without its checkpoint, blocks
-ordinary session opening, transfer placement, ordinary staging, ordinary return
-admission and collapse. Both named generations are
+install this marker. A pending child marker or answer-evidence document, even
+without its companion checkpoint or marker, blocks ordinary session opening,
+transfer placement, ordinary staging, ordinary return admission and collapse.
+Mixed-checkpoint retries also reject an answer marker that conflicts with its
+archive disposition or admitted, completed submission. Both named generations are
 protected from collapse and startup file reconciliation while the disposition
 is pending, including legacy journals. The pending disposition has no automatic
 resolution yet and can be inspected with `--inspect-delegate-child-archive`.

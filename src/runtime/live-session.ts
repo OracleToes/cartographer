@@ -65,7 +65,7 @@ import {
 import { projectionBytesDigest, snapshotPaths, writeSnapshot } from "./projection-files.js";
 import { DelegateHeadReceiptDoc, recordDelegateHeadDigest, recordDelegateHeadReceipt } from "./delegate-sweep-head.js";
 import { DelegateInputCheckpointDoc } from "./delegate-inputs.js";
-import { clearedChildArchiveMarker, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc } from "./delegate-input-replay.js";
+import { clearedChildArchiveMarker, clearedChildReturnAnswer, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateChildReturnAnswerDoc, DelegateInputReplayDoc } from "./delegate-input-replay.js";
 import {
   appendCollapseLog,
   brainCountsOf,
@@ -296,7 +296,8 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     const pendingInputs = await harness.snapshot(DelegateInputCheckpointDoc, conversation.id, BACKGROUND_CONTEXT);
     const pendingReplay = await harness.snapshot(DelegateInputReplayDoc, conversation.id, BACKGROUND_CONTEXT);
     const pendingChildArchive = await harness.snapshot(DelegateChildArchiveMarkerDoc, conversation.id, BACKGROUND_CONTEXT);
-    if (!clearedInputCheckpoint(pendingInputs) || !clearedInputReplay(pendingReplay) || !clearedChildArchiveMarker(pendingChildArchive)) {
+    const pendingChildAnswer = await harness.snapshot(DelegateChildReturnAnswerDoc, conversation.id, BACKGROUND_CONTEXT);
+    if (!clearedInputCheckpoint(pendingInputs) || !clearedInputReplay(pendingReplay) || !clearedChildArchiveMarker(pendingChildArchive) || !clearedChildReturnAnswer(pendingChildAnswer)) {
       throw new Error("A delegate input checkpoint is awaiting replay; the session and inputs were preserved.");
     }
     // `harness.root` skips `configure` when reopening an existing generation

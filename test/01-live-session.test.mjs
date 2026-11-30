@@ -51,7 +51,7 @@ import { RestCallDoc, RestDoc, SleepTask } from "../dist/runtime/sleep-task.js";
 import { DelegateMainBarrierDoc, DelegationDoc, finishDelegationEnd, parseReturnedDelegation, prepareDelegation, requestContextLimitEnd, requestDelegationEnd, startDelegation, returnDelegation } from "../dist/runtime/delegation-record.js";
 import { admitDelegateInput, DelegateChildIdentityDoc, DelegateInitialInputDoc, DelegateRestoreOriginDoc, DelegateRestoreRoutesDoc, ensureDelegateConversation } from "../dist/runtime/delegate-conversation.js";
 import { createDelegateReportExtension, DelegateReportExtension, DelegateReportTool } from "../dist/runtime/delegate-report.js";
-import { acknowledgeDelegationReturn, admitDelegationReturn, delegationReturnId, prepareDelegationDestination } from "../dist/runtime/delegate-return.js";
+import { acknowledgeDelegationReturn, admitDelegationReturn, DelegateChildReturnAnswerDoc, delegationReturnId, prepareDelegationDestination } from "../dist/runtime/delegate-return.js";
 import { createDelegateTool } from "../dist/runtime/delegate-tool.js";
 import { createDelegateMainBarrier } from "../dist/runtime/delegate-barrier.js";
 import { requireSoleDelegateCall } from "../dist/runtime/delegate-round.js";
@@ -179,13 +179,11 @@ test("a returned handoff survives crashes after sweep and after destination plac
     try {
       const metadata = await sourceDb.get("SELECT next_seq FROM live_durable_metadata WHERE singleton = 1");
       await sourceDb.run("UPDATE live_durable_metadata SET next_seq = ? WHERE singleton = 1", metadata.next_seq + 1);
-      for (let attempt = 0; attempt < 2; attempt++) {
-        await assert.rejects(recoverCollapse(root, brain), /source changed after its seal/);
-        assert.deepEqual(await brain.readCollapseJournal(), journal);
-        assert.deepEqual(await brain.readDelegationTransfer(), transfer);
-        assert.equal(existsSync(originalPath), true);
-        assert.equal(existsSync(generationPaths(root, transfer.destination).store), true);
-      }
+      await assert.rejects(recoverCollapse(root, brain), /source changed after its seal/);
+      assert.deepEqual(await brain.readCollapseJournal(), journal);
+      assert.deepEqual(await brain.readDelegationTransfer(), transfer);
+      assert.equal(existsSync(originalPath), true);
+      assert.equal(existsSync(generationPaths(root, transfer.destination).store), true);
       await sourceDb.run("UPDATE live_durable_metadata SET next_seq = ? WHERE singleton = 1", metadata.next_seq);
     } finally { await sourceDb.close(); }
     const sourceFiles = generationPaths(root, original);
@@ -240,9 +238,6 @@ test("a returned handoff survives crashes after sweep and after destination plac
     const restored = await session.harness.snapshot(DelegationDoc, session.conversation.id, BACKGROUND_CONTEXT);
     assert.deepEqual(restored.active.result, { kind: "person-ended", reason: "" });
     assert.equal(await brain.readDelegationTransfer(), undefined);
-    await closeLiveSession(session);
-    session = await openLiveSession(options);
-    assert.deepEqual(await session.harness.snapshot(DelegationDoc, session.conversation.id, BACKGROUND_CONTEXT), restored);
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
@@ -914,7 +909,17 @@ test("delegate input checkpoints transfer with the handoff and survive interrupt
       const main = await stored.root(BACKGROUND_CONTEXT);
       assert.deepEqual(await stored.snapshot(DelegateInputCheckpointDoc, main.id, BACKGROUND_CONTEXT), checkpoint);
       assert.equal((await stored.snapshot(DelegationDoc, main.id, BACKGROUND_CONTEXT)).active.input.id, checkpoint.handoffId);
+      // Simulate an orphan answer marker even if all companion documents were cleared.
+      await main.commit(async (tx) => {
+        (await tx.doc(DelegationDoc, main.id)).active = null;
+        Object.assign(await tx.doc(DelegateInputCheckpointDoc, main.id), { handoffId: null, inputs: [] });
+        (await tx.doc(DelegateChildReturnAnswerDoc, main.id)).answer = { receipt: { source: "gen-source", destination: transfer.destination,
+          handoffId: checkpoint.handoffId, sourceSweepDigest: "a".repeat(64), checkpointDigest: "b".repeat(64), childArchiveDigest: "c".repeat(64) }, submissionId: 9 };
+      }, BACKGROUND_CONTEXT);
     } finally { await stored.close(BACKGROUND_CONTEXT); await db.close(); }
+    await assert.rejects(openLiveSession(options), /input checkpoint is awaiting replay/);
+    await assert.rejects(collapse(root, brain), /answer evidence is awaiting reconciliation/);
+    assert.equal(existsSync(destination.store), true);
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();

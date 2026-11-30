@@ -19,6 +19,20 @@ export const DelegateChildArchiveMarkerDoc = defineDoc<{ receipt: DelegateChildA
   initial: () => ({ receipt: null }), checkpointWhen: () => true,
 });
 
+/** A checked answer is recovery evidence, not permission to clear anything. */
+export const DelegateChildReturnAnswerDoc = defineDoc<{
+  answer: { receipt: DelegateChildArchiveReceipt; submissionId: number } | null;
+}>({
+  kind: "carto.delegate-child-return-answer", version: 1, scope: "conversation", history: "latest", fork: "initial",
+  initial: () => ({ answer: null }), checkpointWhen: () => true,
+});
+
+export function clearedChildReturnAnswer(value: unknown): boolean {
+  if (value === undefined) return true;
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === 1 && (value as { answer?: unknown }).answer === null;
+}
+
 /**
  * Record, but do not consume, a child checkpoint's Brain disposition. This is
  * not authorization by itself to stage, acknowledge, or delete inputs: archive
@@ -44,12 +58,13 @@ export async function markDelegateChildArchive(
       const live = await tx.doc(LiveDoc, main.id);
       const inbox = await tx.doc(InboxDoc, main.id);
       const marker = await tx.doc(DelegateChildArchiveMarkerDoc, main.id);
+      const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
       const active = parseReturnedDelegation(JSON.stringify(handoff)).active;
       if (!isDeepStrictEqual(saved, checkpoint) || active?.phase !== "returned" || active.input.id !== id ||
           receipt.handoffId !== id || receipt.handoffDigest !== returnedDelegationDigest(JSON.stringify(handoff)) ||
           checkpoint.inputs.some((input) => input.conversationId !== main.id && input.conversationId !== active.conversationId) ||
           Object.keys(barrier).length !== 3 || barrier.sourceId !== null || barrier.admittedId !== null || barrier.submissionId !== null ||
-          !clearedInputReplay(replay) || live.run !== undefined || inbox.items.length !== 0) {
+          !clearedInputReplay(replay) || !clearedChildReturnAnswer(answer) || live.run !== undefined || inbox.items.length !== 0) {
         throw new Error("Destination child archive marker conflicts with the checkpoint or handoff; recovery data was preserved.");
       }
       if (Object.keys(marker).length !== 1 || (marker.receipt !== null && !isDeepStrictEqual(marker.receipt, receipt))) {
@@ -103,6 +118,17 @@ async function validateReceipt(tx: Tx, mainId: ConversationId, id: string, child
         checkpoint.inputs.some((input) => input.conversationId !== mainId && input.conversationId !== active.conversationId)) {
       throw new Error("Child archive marker conflicts with the checkpoint or handoff; all data was preserved.");
     }
+    const answer = await tx.doc(DelegateChildReturnAnswerDoc, mainId);
+    if (!clearedChildReturnAnswer(answer)) {
+      const barrier = await tx.doc(DelegateMainBarrierDoc, mainId);
+      const submission = barrier.submissionId === null ? undefined : await tx.submission(barrier.submissionId as SubmissionId);
+      if (Object.keys(answer).length !== 1 || Object.keys(barrier).length !== 3 || barrier.sourceId !== null ||
+          barrier.admittedId === null || !Number.isSafeInteger(barrier.submissionId) || (barrier.submissionId ?? 0) < 1 ||
+          !isDeepStrictEqual(answer.answer, { receipt: child.disposition, submissionId: barrier.submissionId }) ||
+          submission?.type !== "input" || submission.conversationId !== mainId || submission.status !== "done") {
+        throw new Error("Delegate answer evidence conflicts; all data was preserved.");
+      }
+    }
   }
   const inputs = child === undefined ? checkpoint.inputs : checkpoint.inputs.filter((input) => input.conversationId === mainId);
   const receipt = await tx.doc(DelegateInputReplayDoc, mainId);
@@ -141,6 +167,9 @@ async function requireStagedInputs(tx: Tx, mainId: ConversationId, id: string, c
   }
   if (!clearedChildArchiveMarker(await tx.doc(DelegateChildArchiveMarkerDoc, mainId))) {
     throw new Error("Child archive marker awaits reconciliation; the checkpoint was preserved.");
+  }
+  if (!clearedChildReturnAnswer(await tx.doc(DelegateChildReturnAnswerDoc, mainId))) {
+    throw new Error("Delegate answer evidence awaits reconciliation; all data was preserved.");
   }
   const checkpoint = await tx.doc(DelegateInputCheckpointDoc, mainId);
   const receipt = await tx.doc(DelegateInputReplayDoc, mainId);
@@ -293,6 +322,9 @@ async function stageNextInput(tx: Tx, main: Conversation, id: string, child?: Ve
     }
     if (child === undefined && !clearedChildArchiveMarker(await tx.doc(DelegateChildArchiveMarkerDoc, main.id))) {
       throw new Error("Child archive marker awaits reconciliation; the checkpoint was preserved.");
+    }
+    if (child === undefined && !clearedChildReturnAnswer(await tx.doc(DelegateChildReturnAnswerDoc, main.id))) {
+      throw new Error("Delegate answer evidence awaits reconciliation; all data was preserved.");
     }
     const receipt = await tx.doc(DelegateInputReplayDoc, main.id);
     const digest = digestOf(checkpoint);

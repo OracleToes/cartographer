@@ -202,7 +202,10 @@ Pi's derived context and rechecks bounds and submission identities on the commit
 line; ordinary acknowledgement uses the same check. Omission or modification
 blocks. The marker is not a proof of model receipt or a cleanup permit; the complete handoff and checkpoint, Pi
 markers and Brain disposition remain. Changed evidence and pending restores
-block retries. Ordinary staging and admission still block while a marker is pending, as do
+block retries. An orphaned or malformed answer marker independently blocks
+ordinary opening, transfer, staging, admission and collapse, even if its child
+marker and checkpoint were cleared; mixed retries reject a mismatched answer
+marker. Ordinary staging and admission still block while a marker is pending, as do
 ordinary opening, transfer placement and collapse. The host must seal
 Pi admissions and avoid work that calls Brain while the lock is held. The
 receipt protects both generations from collapse and startup file reconciliation,

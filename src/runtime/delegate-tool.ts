@@ -10,7 +10,7 @@ import { DelegateReportExtension, DelegateReportTool } from "./delegate-report.j
 import { DelegateMainBarrierDoc, DelegationDoc, prepareDelegation, returnDelegation, type DelegateRole } from "./delegation-record.js";
 import { requireSoleDelegateCall } from "./delegate-round.js";
 import { DelegateInputCheckpointDoc } from "./delegate-inputs.js";
-import { clearedChildArchiveMarker, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc } from "./delegate-input-replay.js";
+import { clearedChildArchiveMarker, clearedChildReturnAnswer, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateChildReturnAnswerDoc, DelegateInputReplayDoc } from "./delegate-input-replay.js";
 import { hasDelegateLimitMarker } from "./delegate-limit.js";
 
 type Profile = { extensions: readonly Extension[]; tools: readonly ToolRegistration[] };
@@ -48,7 +48,8 @@ export function createDelegateTool(options: { cwd: string; profiles?: Partial<Re
           const checkpoint = await tx.doc(DelegateInputCheckpointDoc, api.conversationId);
           const replay = await tx.doc(DelegateInputReplayDoc, api.conversationId);
           const childArchive = await tx.doc(DelegateChildArchiveMarkerDoc, api.conversationId);
-          if (!clearedInputCheckpoint(checkpoint) || !clearedInputReplay(replay) || !clearedChildArchiveMarker(childArchive)) {
+          const answer = await tx.doc(DelegateChildReturnAnswerDoc, api.conversationId);
+          if (!clearedInputCheckpoint(checkpoint) || !clearedInputReplay(replay) || !clearedChildArchiveMarker(childArchive) || !clearedChildReturnAnswer(answer)) {
             throw new Error("Delegate inputs are still awaiting reconciliation; they were preserved.");
           }
           prepareDelegation(record, input);

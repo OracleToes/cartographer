@@ -6,22 +6,16 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type EntryId, type Harness, type SubmissionId, type Tx } from "@earendil-works/pi-durable";
+import { InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, type Conversation, type ConversationId, type EntryId, type Harness, type SubmissionId, type Tx } from "@earendil-works/pi-durable";
 import type { BrainStore, DelegateChildArchiveReceipt } from "./brain-store.js";
 import type { ArchivedItem } from "../domain/archive.js";
 import { DelegateMainBarrierDoc, DelegationDoc, parseReturnedDelegation, type Delegation } from "./delegation-record.js";
 import { DelegateInputCheckpointDoc, parseInputCheckpoint, validateInputTransfer } from "./delegate-inputs.js";
-import { captureStagedDelegateContext, clearedChildArchiveMarker, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc, markDelegateChildArchive, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput, stageNextMainInputWithChildArchive, withStagedMainInputsAndChildArchive } from "./delegate-input-replay.js";
+import { captureStagedDelegateContext, clearedChildArchiveMarker, clearedChildReturnAnswer, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateChildReturnAnswerDoc, DelegateInputReplayDoc, markDelegateChildArchive, requireStagedDelegateContext, requireStagedDelegateInputs, stageNextDelegateInput, stageNextMainInputWithChildArchive, withStagedMainInputsAndChildArchive } from "./delegate-input-replay.js";
+
+export { DelegateChildReturnAnswerDoc } from "./delegate-input-replay.js";
 
 type Returned = Extract<Delegation, { phase: "returned" }>;
-
-/** A checked answer is evidence for later reconciliation, not permission to clear anything. */
-export const DelegateChildReturnAnswerDoc = defineDoc<{
-  answer: { receipt: DelegateChildArchiveReceipt; submissionId: number } | null;
-}>({
-  kind: "carto.delegate-child-return-answer", version: 1, scope: "conversation", history: "latest", fork: "initial",
-  initial: () => ({ answer: null }), checkpointWhen: () => true,
-});
 
 /**
  * Place a committed Brain transfer in its destination before acknowledging it.
@@ -43,7 +37,9 @@ export async function placeDelegationTransfer(
   const existingInputs = await harness.snapshot(DelegateInputCheckpointDoc, main.id, context);
   const existingReplay = await harness.snapshot(DelegateInputReplayDoc, main.id, context);
   const existingMarker = await harness.snapshot(DelegateChildArchiveMarkerDoc, main.id, context);
+  const existingAnswer = await harness.snapshot(DelegateChildReturnAnswerDoc, main.id, context);
   if (!clearedChildArchiveMarker(existingMarker)) throw new Error("Destination child archive marker conflicts with the transfer; both were preserved.");
+  if (!clearedChildReturnAnswer(existingAnswer)) throw new Error("Destination delegate answer evidence conflicts with the transfer; both were preserved.");
   if (!clearedInputReplay(existingReplay)) throw new Error("Destination delegate input staging conflicts with the transfer; both were preserved.");
   if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(expected)) {
     throw new Error("Destination delegation record conflicts with the transfer; both were preserved.");
@@ -54,7 +50,9 @@ export async function placeDelegationTransfer(
   await main.commit(async (tx) => {
     const replay = await tx.doc(DelegateInputReplayDoc, main.id);
     const marker = await tx.doc(DelegateChildArchiveMarkerDoc, main.id);
+    const answer = await tx.doc(DelegateChildReturnAnswerDoc, main.id);
     if (!clearedChildArchiveMarker(marker)) throw new Error("Destination child archive marker conflicts with the transfer; both were preserved.");
+    if (!clearedChildReturnAnswer(answer)) throw new Error("Destination delegate answer evidence conflicts with the transfer; both were preserved.");
     if (!clearedInputReplay(replay)) throw new Error("Destination delegate input staging conflicts with the transfer; both were preserved.");
     const target = await tx.doc(DelegationDoc, main.id);
     if (existing !== undefined ? JSON.stringify(target) !== JSON.stringify(expected) : target.active !== null) {
@@ -199,6 +197,9 @@ export async function prepareDelegationDestination(
     const replay = await tx.doc(DelegateInputReplayDoc, main.id);
     if (!clearedChildArchiveMarker(await tx.doc(DelegateChildArchiveMarkerDoc, main.id))) {
       throw new Error("Child archive marker awaits reconciliation; the checkpoint was preserved.");
+    }
+    if (!clearedChildReturnAnswer(await tx.doc(DelegateChildReturnAnswerDoc, main.id))) {
+      throw new Error("Delegate answer evidence awaits reconciliation; all data was preserved.");
     }
     if (barrier.admittedId !== null) await requireStagedDelegateInputs(tx, main.id, id);
     else if (clearedInputCheckpoint(checkpoint) && !clearedInputReplay(replay)) {

@@ -39,7 +39,7 @@ import { assertFileScope, isImageFile, lexicalProjectPath, readProjectSettings, 
 import { contextDirectory, projectionBytesDigest, removeSnapshot, snapshotBytes, snapshotPaths, writeSnapshot } from "./projection-files.js";
 import { parseReturnedDelegation, type DelegationTransfer, type StoredCheckpoint } from "./delegation-record.js";
 import { validateInputTransfer } from "./delegate-inputs.js";
-import { clearedChildArchiveMarker, clearedInputCheckpoint, clearedInputReplay } from "./delegate-input-replay.js";
+import { clearedChildArchiveMarker, clearedChildReturnAnswer, clearedInputCheckpoint, clearedInputReplay } from "./delegate-input-replay.js";
 import { captureDelegateSourceSeal } from "./delegate-source-seal.js";
 import type { ReturnSweepView } from "./delegate-sweep-view.js";
 
@@ -155,8 +155,12 @@ export async function readStoredDelegation(storePath: string, transferInputs = f
       let checkpoint = await readDoc("carto.delegate-input-checkpoint", "delegate input checkpoint");
       const replay = await readDoc("carto.delegate-input-replay", "delegate input staging");
       const childMarker = await readDoc("carto.delegate-child-archive-marker", "delegate child archive marker");
+      const childAnswer = await readDoc("carto.delegate-child-return-answer", "delegate child answer evidence");
       if (childMarker !== undefined && !clearedChildArchiveMarker(JSON.parse(childMarker.content))) {
         throw new Error("A child archive marker is awaiting reconciliation; the generation store was preserved.");
+      }
+      if (childAnswer !== undefined && !clearedChildReturnAnswer(JSON.parse(childAnswer.content))) {
+        throw new Error("Delegate answer evidence is awaiting reconciliation; the generation store was preserved.");
       }
       if (replay !== undefined && !clearedInputReplay(JSON.parse(replay.content))) {
         throw new Error("Delegate input staging is awaiting reconciliation; the generation store was preserved.");

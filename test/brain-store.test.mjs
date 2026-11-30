@@ -20,7 +20,7 @@ import { DelegateChildArchiveMarkerDoc, DelegateInputReplayDoc, clearedInputRepl
 import { delegateSweepDigest } from "../dist/runtime/delegate-source-seal.js";
 import { projectionBytesDigest, snapshotBytes, writeSnapshot } from "../dist/runtime/projection-files.js";
 import { generationPaths, readStoredDelegation, recoverCollapse } from "../dist/runtime/collapse.js";
-import { acknowledgeDelegationReturn, admitDelegationReturn, admitDelegationReturnWithChildArchive, DelegateChildReturnAnswerDoc, prepareDelegationDestinationWithChildArchive, recordDelegationAnswerWithChildArchive } from "../dist/runtime/delegate-return.js";
+import { acknowledgeDelegationReturn, admitDelegationReturn, admitDelegationReturnWithChildArchive, DelegateChildReturnAnswerDoc, placeDelegationTransfer, prepareDelegationDestinationWithChildArchive, recordDelegationAnswerWithChildArchive } from "../dist/runtime/delegate-return.js";
 import { createDelegateMainBarrier } from "../dist/runtime/delegate-barrier.js";
 import { projectContext } from "../dist/domain/projection.js";
 import { applyWrite } from "../dist/domain/brain.js";
@@ -624,7 +624,29 @@ test("a bound sweep atomically archives child inputs and their Chat without send
       assert.equal(await recordDelegationAnswerWithChildArchive(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), false);
       await main.commit(async (tx) => { (await tx.doc(DelegateChildReturnAnswerDoc, main.id)).answer.submissionId = 999; }, BACKGROUND_CONTEXT);
       await assert.rejects(recordDelegationAnswerWithChildArchive(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /answer evidence conflicts/);
+      await assert.rejects(admitDelegationReturnWithChildArchive(store, main, "gen-next", checkpoint.handoffId, BACKGROUND_CONTEXT), /answer evidence conflicts/);
       await main.commit(async (tx) => { (await tx.doc(DelegateChildReturnAnswerDoc, main.id)).answer.submissionId = returnId; }, BACKGROUND_CONTEXT);
+      const replayBeforeOrphan = await harness.snapshot(DelegateInputReplayDoc, main.id, BACKGROUND_CONTEXT);
+      const barrierBeforeOrphan = await harness.snapshot(DelegateMainBarrierDoc, main.id, BACKGROUND_CONTEXT);
+      await main.commit(async (tx) => {
+        (await tx.doc(DelegationDoc, main.id)).active = null;
+        Object.assign(await tx.doc(DelegateInputCheckpointDoc, main.id), { handoffId: null, inputs: [] });
+        Object.assign(await tx.doc(DelegateInputReplayDoc, main.id), { handoffId: null, digest: null, submissions: [] });
+        (await tx.doc(DelegateChildArchiveMarkerDoc, main.id)).receipt = null;
+        Object.assign(await tx.doc(DelegateMainBarrierDoc, main.id), { sourceId: null, admittedId: null, submissionId: null });
+      }, BACKGROUND_CONTEXT);
+      await assert.rejects(readStoredDelegation(piPath, true), /answer evidence is awaiting reconciliation/);
+      await assert.rejects(admitDelegationReturn(main, checkpoint.handoffId, BACKGROUND_CONTEXT), /answer evidence awaits reconciliation/);
+      await assert.rejects(acknowledgeDelegationReturn(main, checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /answer evidence awaits reconciliation/);
+      const replayTransfer = { ...store, readDelegationTransfer: async () => transfer };
+      await assert.rejects(placeDelegationTransfer(replayTransfer, harness, main, "gen-next", BACKGROUND_CONTEXT), /answer evidence conflicts with the transfer/);
+      await main.commit(async (tx) => {
+        (await tx.doc(DelegationDoc, main.id)).active = structuredClone(handoff.active);
+        Object.assign(await tx.doc(DelegateInputCheckpointDoc, main.id), structuredClone(checkpoint));
+        Object.assign(await tx.doc(DelegateInputReplayDoc, main.id), structuredClone(replayBeforeOrphan));
+        (await tx.doc(DelegateChildArchiveMarkerDoc, main.id)).receipt = structuredClone(disposition);
+        Object.assign(await tx.doc(DelegateMainBarrierDoc, main.id), structuredClone(barrierBeforeOrphan));
+      }, BACKGROUND_CONTEXT);
       await otherBrain.run("DELETE FROM archive_item WHERE id = ?", input.id);
       await assert.rejects(admitDelegationReturnWithChildArchive(store, main, "gen-next", checkpoint.handoffId, BACKGROUND_CONTEXT), /missing or ambiguous/);
       await assert.rejects(recordDelegationAnswerWithChildArchive(store, main, "gen-next", checkpoint.handoffId, returnId, BACKGROUND_CONTEXT), /missing or ambiguous/);
