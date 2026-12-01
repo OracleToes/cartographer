@@ -645,7 +645,7 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     assert.match(help, /userName/);
   });
 
-  test("a real terminal opens the workspace and two Ctrl-C presses close it cleanly", async (t) => {
+  test("a real terminal scrolls the workspace tree and closes cleanly", async (t) => {
     if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
     const home = tempDir(), root = projectRoot();
     // Python's standard-library PTY gives the actual CLI a controlling terminal.
@@ -660,8 +660,8 @@ output = bytearray()
 deadline = time.monotonic() + 4
 reaped = False
 
-def read_until(needle):
-    while needle not in output:
+def read_until(needle, since=0):
+    while needle not in output[since:]:
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
             raise RuntimeError('timed out waiting for ' + repr(needle))
@@ -676,6 +676,15 @@ def read_until(needle):
 try:
     read_until(b'message')
     assert b'\x1b[?1049h' in output, 'workspace did not enter the alternate screen'
+    os.write(fd, b'\x0f')
+    read_until(b'one key, then a letter')
+    start = len(output)
+    os.write(fd, b't')
+    read_until(b'entry-00.txt', start)
+    read_until('┃'.encode(), start)
+    start = len(output)
+    os.write(fd, b'G')
+    read_until(b'entry-39.txt', start)
     os.write(fd, b'\x03')
     read_until(b'press ^c again to leave')
     os.write(fd, b'\x03')
@@ -700,6 +709,9 @@ finally:
     os.close(fd)
 `;
     try {
+      for (let index = 0; index < 40; index += 1) {
+        writeFileSync(join(root, `entry-${String(index).padStart(2, "0")}.txt`), "x");
+      }
       await new Promise((resolve, reject) => {
         execFile("python3", ["-c", driver, process.execPath, root], {
           cwd: process.cwd(), env: { ...cliEnv(home), TERM: "xterm-256color" }, encoding: "utf8",
