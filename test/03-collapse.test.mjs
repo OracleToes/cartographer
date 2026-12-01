@@ -331,11 +331,11 @@ test("restore is a mark: the item waits in the archive, and the next collapse re
   }
 });
 
-test("a mark the person placed is theirs to withdraw; the agent may not", async () => {
+test("the person can withdraw either mark; the agent cannot withdraw the person's", async () => {
   const root = tempRoot();
   try {
     fakeGeneration(root, "gen-20261116T020000Z-live00d", 1_700_000_100);
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    let store = await openBrain(join(root, ".brain", "brain.sqlite"));
     await store.apply({ kind: "ledger.upsert", entry: { id: "l1", kind: "note", text: "the person's call", status: "open", answer: null, createdAt: at(1), updatedAt: at(1) } }, at(1));
     await store.apply({ kind: "mark.set", target: "ledger", id: "l1", action: "archive", author: "user" }, at(2));
     // The same rule on the Brain's own marks: only the person withdraws theirs.
@@ -348,6 +348,9 @@ test("a mark the person placed is theirs to withdraw; the agent may not", async 
     assert.equal((await store.read()).ledger[0].mark, undefined, "the person withdrew their own");
 
     await store.apply({ kind: "mark.set", target: "ledger", id: "l1", action: "archive", author: "agent" }, at(5));
+    await store.apply({ kind: "mark.clear", target: "ledger", id: "l1", author: "user" }, at(6));
+    assert.equal((await store.read()).ledger[0].mark, undefined, "the person can also withdraw the agent's Brain mark");
+    await store.apply({ kind: "mark.set", target: "ledger", id: "l1", action: "archive", author: "agent" }, at(7));
     await collapse(root, store);
     const item = (await store.readArchive()).items[0];
     await store.applyArchive({ kind: "mark", id: item.id, action: "delete", author: "user" });
@@ -355,7 +358,22 @@ test("a mark the person placed is theirs to withdraw; the agent may not", async 
     assert.equal(refused.refused, true, "the agent cannot withdraw the person's archive mark either");
     assert.deepEqual((await store.readArchive()).items[0].mark, { action: "delete", author: "user" });
     await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "user" });
-    assert.equal((await store.readArchive()).items[0].mark, undefined, "the person can withdraw their own archive mark");
+    assert.deepEqual((await store.readArchive()).items[0], item, "the person can withdraw their own archive mark without changing the item");
+
+    await store.applyArchive({ kind: "mark", id: item.id, action: "restore", author: "agent" });
+    const withdrawn = await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "user" });
+    assert.equal(withdrawn.refused, false, "the person can also withdraw the agent's mark");
+    assert.deepEqual((await store.readArchive()).items[0], item, "the item remains in the archive unchanged");
+    await store.close();
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    assert.deepEqual((await store.readArchive()).items[0], item, "the person's withdrawal survives reopening");
+
+    await store.applyArchive({ kind: "mark", id: item.id, action: "delete", author: "agent" });
+    const own = await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "agent" });
+    assert.equal(own.refused, false, "the agent can withdraw its own mark");
+    await store.close();
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    assert.deepEqual((await store.readArchive()).items[0], item, "the withdrawal survives reopening");
     await store.close();
   } finally {
     rmSync(root, { recursive: true, force: true });

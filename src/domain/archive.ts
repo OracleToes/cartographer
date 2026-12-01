@@ -195,9 +195,8 @@ export function setArchiveMark(
 ): { archive: Archive; refused: boolean } {
   const item = archive.items.find((candidate) => candidate.id === id);
   if (item === undefined) return { archive, refused: false };
-  if (mark === null && item.mark !== undefined && item.mark.author !== by) {
-    // The person may withdraw a mark the agent placed; the agent may not
-    // withdraw the person's. That is the one asymmetry §3.2 and §4.1 both fix.
+  if (mark === null && by === "agent" && item.mark?.author === "user") {
+    // The person may withdraw either mark; the agent may not withdraw theirs.
     return { archive, refused: true };
   }
   const items = archive.items.map((candidate) => {

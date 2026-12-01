@@ -878,7 +878,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const result = await brain.applyArchive({ kind: "mark", id, action: "restore", author: "user" });
       pushStatus(
         result.refused
-          ? "that item is marked by the agent, and that mark is the agent's to withdraw"
+          ? "the archive refused the restore mark"
           : "marked for restore: it comes back at the next collapse",
       );
       await refreshArchive();
@@ -935,7 +935,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   archiveView.onWithdrawMark = (id) => {
     queueArchiveAction(async () => {
       const result = await brain.applyArchive({ kind: "mark", id, action: null, author: "user" });
-      pushStatus(result.refused ? "that mark is the agent's, and it stays until the agent withdraws it" : "mark withdrawn");
+      pushStatus(result.refused ? "the archive refused to withdraw the mark" : "mark withdrawn");
       await refreshArchive();
       tui.requestRender();
     });
@@ -946,7 +946,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const result = await brain.applyArchive({ kind: "mark", id, action: "delete", author: "user" });
       pushStatus(
         result.refused
-          ? "that item is marked by the agent, and that mark is the agent's to withdraw"
+          ? "the archive refused the delete mark"
           : "marked for delete: it goes at the next collapse, and `d` again applies it now",
       );
       await refreshArchive();
@@ -1271,17 +1271,13 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   contextView.onDelete = (partId, itemId, now) => queueContextAction(() => markRecord(partId, itemId, "delete", now));
   contextView.onArchive = (partId, itemId, now) => queueContextAction(() => markRecord(partId, itemId, "archive", now));
 
-  /**
-   * Withdraw a mark on a Brain record, or leave the record alone if the mark is
-   * the agent's. The person withdraws their own marks; the Brain refuses the
-   * rest, and this is where that refusal is put into words (§4.1).
-   */
+  /** The person may withdraw either author's mark on a Brain record (§4.1). */
   const withdrawRecordMark = async (target: "chat" | "ledger" | "atlas", id: string) => {
     try {
       await brain.apply({ kind: "mark.clear", target, id, author: "user" }, Date.now());
       pushStatus("mark withdrawn");
-    } catch {
-      pushStatus("that mark is the agent's, and it stays until the agent withdraws it");
+    } catch (error) {
+      pushStatus(`could not withdraw mark: ${errorText(error)}`);
     }
     await rebuildTranscript();
     await syncContextView(await brain.read());
