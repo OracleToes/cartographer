@@ -143,8 +143,7 @@ test("marker messages are dropped from payloads; everything else survives", () =
     { role: "assistant", content: [{ type: "text", text: "reasoning" }] },
   ];
   const stripped = stripStateBlocks(messages);
-  assert.equal(stripped.length, 2);
-  assert.deepEqual(stripped.map((m) => m.role), ["user", "assistant"]);
+  assert.deepEqual(stripped, [messages[0], messages[3]], "ordinary conversation survives unchanged");
 });
 
 test("splitContextMessages attributes system, tool work and transcript additively", () => {
@@ -239,7 +238,7 @@ test("live drift guidance stays visible and does not guess from shell commands o
 
     const brain = {
       ...emptyBrain(),
-      atlas: [{ id: "a1", kind: "project", title: "Dice", body: "Soft die", links: [], attachments: [], createdAt: 1, updatedAt: 1 }],
+      atlas: [{ id: "a1", title: "Dice", text: "Soft die", links: [], attachments: [], createdAt: 1, updatedAt: 1 }],
       chat: Array.from({ length: 8 }, (_, idx) => ({
         id: `c${idx}`,
         author: idx % 2 === 0 ? "user" : "agent",

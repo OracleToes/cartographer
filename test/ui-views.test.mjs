@@ -98,19 +98,6 @@ test("run activity includes autonomous work and stop stays dispatchable before i
   assert.equal(activity.running, false);
 });
 
-test("padLine pads accurately with and without ANSI escape sequences", () => {
-  const plain = "hello";
-  assert.equal(padLine(plain, 10), "hello     ");
-
-  const colored = tokens.accent("hello");
-  const paddedColored = padLine(colored, 10);
-  assert.equal(visibleWidth(paddedColored), 10);
-  assert.ok(paddedColored.includes("hello"));
-
-  const truncated = padLine("hello world this is long", 5);
-  assert.equal(visibleWidth(truncated), 5);
-});
-
 test("a line already the width is left whole — no ellipsis, no eaten characters", () => {
   // The defect this guards: `>=` sent an exactly-wide line through
   // `truncateToWidth`, which reserves room for its ellipsis, so three
@@ -823,16 +810,20 @@ test("TranscriptView displays tool name in card header when known", () => {
 });
 
 test("Atlas and Ledger have no pin: p does nothing there, since only the archive pins a Brain entry", () => {
-  const ledger = new LedgerView();
   const brain = emptyBrain();
   brain.ledger.push({ id: "l-a", kind: "note", text: "no pin here", status: "open", answer: null, createdAt: 1, updatedAt: 1 });
-  brain.handles.entries.push({ kind: "ledger", id: "l-a", handle: "L1", timestamp: 1 });
+  brain.atlas.push({ id: "a-a", title: "no pin here", text: "note", links: [], attachments: [], createdAt: 1, updatedAt: 1 });
+  brain.handles.entries.push({ kind: "ledger", id: "l-a", handle: "L1", timestamp: 1 }, { kind: "atlas", id: "a-a", handle: "A1", timestamp: 1 });
+  const ledger = new LedgerView();
+  const atlas = new AtlasView();
   ledger.setData(brain);
-  assert.equal(ledger.pinSelected, undefined, "no pin act on the ledger");
-  const before = plain(ledger.render(100).join("\n"));
-  ledger.handleInput("p");
-  assert.equal(plain(ledger.render(100).join("\n")), before, "and the key changes nothing");
-  assert.doesNotMatch(plain(ledger.render(100).join("\n")), /p pin/, "the header does not offer it");
+  atlas.setData(brain, []);
+  for (const view of [ledger, atlas]) {
+    const before = plain(view.render(100).join("\n"));
+    view.handleInput("p");
+    assert.equal(plain(view.render(100).join("\n")), before, "p does not change the book");
+    assert.doesNotMatch(before, /p pin/, "the header does not offer a pin");
+  }
 });
 
 test("a click never pins; block selection acts with the same keys on Chat blocks and cards", () => {
@@ -934,6 +925,7 @@ test("the context bar spans the bottom, reports the server's window, and greys w
   state.session.state.serverLost = true;
   bar.invalidate();
   assert.match(plain(bar.render(60)[0]), /8,000 \/ 32,768/);
+  assert.ok(bar.render(60)[1].includes(tokens.faint("█")), "the lost server's fill is greyed too");
 });
 
 test("the context bar draws live prefill progress even when the window is unknown, with uncached % and ETA", () => {
@@ -961,7 +953,7 @@ test("the context bar draws live prefill progress even when the window is unknow
   assert.equal(styled.split(barTokens.pending("▓")).length - 1, barWidth - Math.round(barWidth * 0.6));
 });
 
-test("the context bar colors occupancy and prefill by status, not content type", () => {
+test("context occupancy has one color regardless of content type", () => {
   const session = { contextWindow: 10_000, lastReportedInput: 8_000, toolWorkAtLastReport: 1_000 };
   const state = { session: { state: session }, parts: { system: 2_000, transcript: 3_000, toolWork: 1_000 } };
   const bar = new TokenBarView(state);
@@ -970,20 +962,6 @@ test("the context bar colors occupancy and prefill by status, not content type",
   assert.ok(!idle.includes(tokens.tool("█")) && !idle.includes(tokens.person("█")), "content types do not color the fill");
   state.parts = { system: 4_000, transcript: 1_000, toolWork: 1_000 };
   assert.equal(bar.render(120)[1], idle, "reclassifying context does not change the fill");
-
-  Object.assign(session, { prefillActive: true, prefillTotal: 6_000, prefilledTokens: 2_000, prefillCached: 1_000 });
-  const reading = bar.render(120)[1];
-  const width = 120;
-  const count = (style, glyph) => reading.split(style(glyph)).length - 1;
-  assert.equal(count(barTokens.prefilled, "▓"), Math.round(width * 0.2) - Math.round(width * 0.1), "only the uncached processed tail changes color");
-  assert.equal(count(barTokens.pending, "▓"), Math.round(width * 0.6) - Math.round(width * 0.2));
-  assert.equal(count(barTokens.fill, "█"), Math.round(width * 0.1) + Math.round(width * 0.8) - Math.round(width * 0.6), "the cache and prior fill beyond the prompt keep their color");
-  assert.equal(visibleWidth(reading), 120);
-
-  session.prefillActive = false;
-  assert.ok(bar.render(120)[1].includes(barTokens.fill("█")), "fill returns when prefill ends");
-  session.serverLost = true;
-  assert.ok(bar.render(120)[1].includes(tokens.faint("█")), "lost server figures are faint");
 });
 
 test("prefill changes only the uncached tail without resizing or moving the rest of the bar", () => {
@@ -1069,8 +1047,12 @@ test("the context bar highlights only live prefill ETA and the current phase's s
   assert.match(plain(narrow[1]), /^[█░▓]{20}$/, "narrow track still uses the whole row");
 
   const currentId = telemetry.start();
+  telemetry.event(currentId, { prompt_progress: { total: 3000, processed: 200, time_ms: 1000 } });
+  telemetry.event(lostId, { prompt_progress: { total: 9000, processed: 8000, time_ms: 1000 }, choices: [{ delta: { content: "old" } }] });
   telemetry.end(lostId, true);
   assert.equal(session.requestActive, true, "an obsolete request cannot end the current one");
+  assert.equal(session.prefillTotal, 3000, "late progress from the old request cannot replace the current progress");
+  assert.equal(session.prefillActive, true, "late generation from the old request cannot end current prefill");
   telemetry.end(currentId, false);
   assert.equal(session.requestActive, false);
 });
@@ -1591,7 +1573,6 @@ test("the body is the order the model reads, even when the ids are sweep keys", 
   assert.ok(at("start with the tree") < at('"depth": 3'), "thinking precedes the call it produced");
   assert.ok(at('"depth": 3') < at("Anchored at src"), "the call precedes its result");
   assert.ok(at("Anchored at src") < at("dice roller"), "and the person's message is last, where it arrived");
-  assert.ok(at("start with the tree") < at("dice roller"), "tool work never jumps above an earlier message");
 });
 
 test("a pinned file is in the head, under the tree's handle, with the person who pinned it", () => {
@@ -2114,20 +2095,6 @@ test("every transcript and context entry header sits on a slightly different bac
   } finally {
     setCapabilityOverrides({ trueColor: undefined });
   }
-});
-
-test("the system message is the instructions first and the frozen projection second (§5.1)", async () => {
-  const { createCartoExtension, cartoInstructions } = await import("../dist/runtime/carto-extension.js");
-  const extension = createCartoExtension({
-    root: "/nonexistent-root",
-    brain: { read: async () => emptyBrain() },
-    session: { person: "OracleToes", pending: [], tree: { anchor: "", depth: 1 }, collapseRequested: null, readOnly: false, generation: "g" },
-    markdownPath: "/nonexistent-root/projection.md",
-  });
-  const keys = extension.sections.map((entry) => entry.key);
-  assert.deepEqual(keys, ["carto-instructions", "carto-context"], "pi puts an agent's own instructions last, so they are a section here");
-  const first = await extension.sections[0].render({}, {});
-  assert.equal(first, cartoInstructions("OracleToes"));
 });
 
 test("the frame paints every cell: fills are solid, resets re-arm the surface, and the chrome is exact to its width", async () => {

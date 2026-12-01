@@ -133,17 +133,19 @@ test("signed or restore-pending archived work cannot be edited", async () => {
   } finally { await store.close(); cleanup(); }
 });
 
-test("delete is single-step and stays deleted across reopening", async () => {
+test("compaction preserves live records and deletion across reopening", async () => {
   const { path, cleanup } = tempBrain();
   try {
     const store = await openBrain(path);
     await store.apply({ kind: "chat.record", record: chat("c1", "ephemeral", at(1)) }, at(1));
+    await store.apply({ kind: "chat.record", record: chat("c2", "remembered", at(1)) }, at(1));
     await store.apply({ kind: "delete", target: "chat", id: "c1" }, at(2));
     await store.compact();
     await store.close();
 
     const again = await openBrain(path);
-    assert.equal((await again.read()).chat.length, 0);
+    const records = (await again.read()).chat;
+    assert.deepEqual(records.map((record) => record.text), ["remembered"], "only the undeleted record survives");
     await again.close();
   } finally {
     cleanup();
@@ -192,21 +194,6 @@ test("a corrupt Brain document throws; it never reads as empty", async () => {
     await store.close();
     writeFileSync(path, "not a sqlite database");
     await assert.rejects(openBrain(path));
-  } finally {
-    cleanup();
-  }
-});
-
-test("compact runs secure-delete and VACUUM and loses nothing", async () => {
-  const { path, cleanup } = tempBrain();
-  try {
-    const store = await openBrain(path);
-    await store.apply({ kind: "chat.record", record: chat("c1", "remembered", at(1)) }, at(1));
-    await store.compact();
-    const brain = await store.read();
-    assert.equal(brain.chat.length, 1);
-    assert.equal(brain.chat[0].text, "remembered");
-    await store.close();
   } finally {
     cleanup();
   }

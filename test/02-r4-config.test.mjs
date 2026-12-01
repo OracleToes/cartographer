@@ -231,6 +231,8 @@ test("capacity advertisement is read from context_length, then context_window, t
   assert.deepEqual(advertisedCapacityOf({ ...base, context_length: 131_072 }), { capacity: 131_072, source: "context_length" });
   assert.deepEqual(advertisedCapacityOf({ ...base, context_window: 98_304 }), { capacity: 98_304, source: "context_window" });
   assert.deepEqual(advertisedCapacityOf({ ...base, meta: { n_ctx: 65_536 } }), { capacity: 65_536, source: "meta.n_ctx" });
+  assert.deepEqual(advertisedCapacityOf({ ...base, context_length: 131_072, context_window: 98_304, meta: { n_ctx: 65_536 } }), { capacity: 131_072, source: "context_length" });
+  assert.deepEqual(advertisedCapacityOf({ ...base, context_length: -1, context_window: 98_304, meta: { n_ctx: 65_536 } }), { capacity: 98_304, source: "context_window" });
   assert.equal(advertisedCapacityOf(base), undefined);
   assert.equal(advertisedCapacityOf("junk"), undefined);
 });

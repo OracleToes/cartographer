@@ -122,11 +122,12 @@ test("a symlinked directory renders as a leaf and is never followed", () => {
     const brain = emptyBrain();
     const block = projectTreeBlock(root, root, 3, brain);
     const linkLine = block.lines.find((line) => line.includes("linked-dir"));
-    assert.ok(!linkLine.endsWith("/"));
-    assert.ok(!block.lines.some((line) => line.includes("records.ts") && line.startsWith("  linked-dir")));
+    assert.match(linkLine, /^  linked-dir  .*  F\d+$/, "the symlink is rendered as a file, not a directory");
+    assert.equal(block.lines.filter((line) => line.includes("records.ts")).length, 1, "the target is shown only under its real directory");
     const scanned = scanTree(root, root);
     const symlink = scanned.children.find((child) => child.name === "linked-dir");
     assert.equal(symlink.directory, false);
+    assert.equal(symlink.children, undefined, "the symlink target is not walked");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -170,6 +171,7 @@ test("`.brain` and `.git` are never listed and never in the aggregated sizes", (
     assert.equal(scanned.children?.some((child) => child.name === ".git"), false);
     const srcNode = scanned.children?.find((child) => child.name === "src");
     assert.equal(srcNode?.size, 2048);
+    assert.equal(scanned.size, 4096 + lstatSync(join(root, "linked-dir")).size, "hidden storage contributes no bytes to the root");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -613,7 +613,10 @@ test("the head stays byte-identical across Brain writes and a projection read fa
     const markdown = generationPaths(root, session.generation).markdown;
     const projection = readFileSync(markdown, "utf8");
     const system = captured[0].find((message) => message.role === "system" && message.sections?.["carto-context"] !== undefined);
-    assert.equal(system?.sections["carto-context"], projection, "the model receives the same frozen bytes the UI reads");
+    assert.match(system?.sections["carto-instructions"], /OracleToes/);
+    const sections = Object.keys(system.sections);
+    assert.ok(sections.indexOf("carto-instructions") < sections.indexOf("carto-context"), "the model receives the instructions before the frozen projection");
+    assert.equal(system.sections["carto-context"], projection, "the model receives the same frozen bytes the UI reads");
 
     // The projection file goes away: the next read must keep the shown bytes,
     // not re-project the Brain (which the agent has since written to).

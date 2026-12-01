@@ -52,42 +52,22 @@ test("a gitignored directory is skipped entirely — no line, no bytes in the ag
   });
 });
 
-test("an anchored pattern matches only at the .gitignore's own level", () => {
+test("anchored and basename patterns respect depth and later negations", () => {
   withProject((root) => {
     write(root, "dist/a.bin", 100);
     write(root, "src/dist/b.bin", 200);
-    writeFileSync(join(root, ".gitignore"), "/dist/\n");
-  }, (root) => {
-    const rendered = lines(root, root);
-    // Lines carry the tree's handle after the size (§5.4), so these match the
-    // size and indentation and not the handle, which is the tree's numbering.
-    assert.ok(!rendered.some((line) => line === "  dist/  100B" || line.startsWith("  dist/  100B  D")), "the root dist is gone");
-    assert.ok(rendered.some((line) => line.startsWith("    dist/  200B")), "src/dist survives: /dist anchored at the root only");
-  });
-});
-
-test("a basename pattern matches at any depth", () => {
-  withProject((root) => {
-    write(root, "a.log", 10);
-    write(root, "src/deep/b.log", 20);
-    write(root, "src/keep.ts", 512);
-    writeFileSync(join(root, ".gitignore"), "*.log\n");
-  }, (root) => {
-    const rendered = lines(root, root);
-    assert.ok(!rendered.some((line) => line.includes(".log")), "every .log matches at any depth");
-    assert.ok(rendered.some((line) => line.includes("keep.ts")));
-  });
-});
-
-test("negation re-includes a file covered by an earlier rule; last rule wins", () => {
-  withProject((root) => {
     write(root, "drop.log", 10);
+    write(root, "src/deep/b.log", 20);
     write(root, "keep.log", 10);
-    writeFileSync(join(root, ".gitignore"), "*.log\n!keep.log\n");
+    write(root, "src/keep.ts", 512);
+    writeFileSync(join(root, ".gitignore"), "/dist/\n*.log\n!keep.log\n");
   }, (root) => {
     const rendered = lines(root, root);
-    assert.ok(!rendered.some((line) => line.includes("drop.log")));
-    assert.ok(rendered.some((line) => line.includes("keep.log")), "the negated file survives");
+    assert.ok(!rendered.some((line) => /^  dist\//.test(line)), "the anchored root directory is pruned");
+    assert.ok(rendered.some((line) => /^    dist\//.test(line)), "src/dist survives an anchor at the root");
+    assert.ok(!rendered.some((line) => /drop\.log|b\.log/.test(line)), "basename patterns apply at every depth");
+    assert.ok(rendered.some((line) => line.includes("keep.log")), "the later negation re-includes the file");
+    assert.ok(rendered.some((line) => line.includes("keep.ts")));
   });
 });
 
@@ -96,11 +76,16 @@ test("a nested .gitignore governs only its own subtree", () => {
     write(root, "gen/top.bin", 100);
     write(root, "src/gen/nested.bin", 200);
     write(root, "src/keep.ts", 512);
-    writeFileSync(join(root, "src", ".gitignore"), "gen/\n");
+    write(root, "drop.bak", 10);
+    write(root, "src/keep.bak", 10);
+    writeFileSync(join(root, ".gitignore"), "*.bak\n");
+    writeFileSync(join(root, "src", ".gitignore"), "gen/\n!keep.bak\n");
   }, (root) => {
     const rendered = lines(root, root);
     assert.ok(rendered.some((line) => line.trim().startsWith("gen/  100B")), "the root gen is outside the src/.gitignore");
     assert.ok(!rendered.some((line) => line.includes("nested.bin")), "src/gen is pruned by src/.gitignore");
+    assert.ok(!rendered.some((line) => line.includes("drop.bak")));
+    assert.ok(rendered.some((line) => line.includes("keep.bak")), "a nested negation overrides the root rule");
   });
 });
 
@@ -156,22 +141,13 @@ test("a leading double-star matches at any depth, root included", () => {
 test("a .gitignore above the anchor still governs the anchor's contents", () => {
   withProject((root) => {
     write(root, "src/generated/api.bin", 400);
-    write(root, "src/keep.ts", 512);
-    writeFileSync(join(root, ".gitignore"), "src/generated/\n");
-  }, (root) => {
-    const rendered = lines(root, join(root, "src"));
-    assert.ok(!rendered.some((line) => line.includes("generated")), "src/generated pruned even when the anchor is src");
-    assert.ok(rendered.some((line) => line.includes("keep.ts")));
-  });
-});
-
-test("a directory ignored above the anchor is pruned even though it is never listed", () => {
-  withProject((root) => {
     write(root, "src/node_modules/pkg/bin.bin", 8192);
     write(root, "src/keep.ts", 512);
-    writeFileSync(join(root, ".gitignore"), "node_modules/\n");
+    writeFileSync(join(root, ".gitignore"), "src/generated/\nnode_modules/\n");
   }, (root) => {
-    const tree = scanTree(root, join(root, "src"));
-    assert.equal(tree.size, 512, "the basename rule prunes node_modules at any depth");
+    const rendered = lines(root, join(root, "src"));
+    assert.ok(!rendered.some((line) => /generated|node_modules/.test(line)), "root rules still prune under the anchor");
+    assert.ok(rendered.some((line) => line.includes("keep.ts")));
+    assert.equal(scanTree(root, join(root, "src")).size, 512, "neither ignored subtree contributes to the aggregate");
   });
 });

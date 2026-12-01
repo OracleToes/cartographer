@@ -331,29 +331,6 @@ test("restore is a mark: the item waits in the archive, and the next collapse re
   }
 });
 
-test("a marked item does not run out of grace while the mark stands", async () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-live00c", 1_700_000_100);
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    await store.apply({ kind: "ledger.upsert", entry: { id: "l1", kind: "note", text: "holds its place", status: "open", answer: null, createdAt: at(1), updatedAt: at(1) } }, at(1));
-    await store.apply({ kind: "mark.set", target: "ledger", id: "l1", action: "archive", author: "agent" }, at(2));
-    await collapse(root, store);
-    const item = (await store.readArchive()).items[0];
-    await store.applyArchive({ kind: "mark", id: item.id, action: "delete", author: "user" });
-    await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "user" });
-    assert.equal((await store.readArchive()).items[0].mark, undefined, "the person withdrew their own mark");
-
-    await store.applyArchive({ kind: "mark", id: item.id, action: "restore", author: "agent" });
-    const second = await collapse(root, store);
-    assert.deepEqual(second.dropped, [], "a mark holds the item through its grace");
-    assert.equal((await store.readArchive()).items.length, 0, "and the collapse applies it");
-    await store.close();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("a mark the person placed is theirs to withdraw; the agent may not", async () => {
   const root = tempRoot();
   try {
@@ -377,6 +354,8 @@ test("a mark the person placed is theirs to withdraw; the agent may not", async 
     const refused = await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "agent" });
     assert.equal(refused.refused, true, "the agent cannot withdraw the person's archive mark either");
     assert.deepEqual((await store.readArchive()).items[0].mark, { action: "delete", author: "user" });
+    await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "user" });
+    assert.equal((await store.readArchive()).items[0].mark, undefined, "the person can withdraw their own archive mark");
     await store.close();
   } finally {
     rmSync(root, { recursive: true, force: true });
