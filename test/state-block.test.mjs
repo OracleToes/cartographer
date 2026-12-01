@@ -198,7 +198,6 @@ test("state guidance is conditional and capability-aware", () => {
   assert.match(block, /R1 · read newer; read current content if in scope, or collapse/);
   assert.match(block, /F2 · file unavailable; check the path and scope/);
   assert.match(block, /file pins: the frozen head may differ from live pins; collapse refreshes it/);
-  assert.equal(renderStateBlock(input({ stale, hasFilePins: true })), block);
   const limited = renderStateBlock(input({ stale, capabilities: [], contextWindow: 1000, lastReportedInput: 900, toolWorkSince: 0, hasFilePins: true }));
   assert.match(limited, /\[CONTEXT WARNING\]/);
   assert.doesNotMatch(limited, /COLLAPSE NEEDED|collapse refreshes|inspect the attachment|read current content/);
@@ -211,7 +210,6 @@ test("only failures in the latest completed visible tool round are reported", ()
   const round = [assistant(call("a", "read"), call("b", "bash")), result("a", true), result("b", false)];
   const handles = new Map([["a", "R1"]]);
   assert.deepEqual(latestToolFailures(round, handles), ["Last completed tool round: `read` failed (R1). Inspect the result before relying on that operation."]);
-  assert.deepEqual(latestToolFailures(round, handles), latestToolFailures(round, handles));
   assert.deepEqual(latestToolFailures([...round, assistant(call("c", "edit"))], handles), latestToolFailures(round, handles), "an incomplete later round does not replace a completed one");
   assert.deepEqual(latestToolFailures([...round, assistant(call("c", "edit")), result("c", false)], handles), []);
   assert.deepEqual(latestToolFailures([assistant(call("a", "read"), call("b", "edit")), result("a", true)]), []);

@@ -66,8 +66,8 @@ test("the login name is read from the OS first, then the environment it falls ba
 test("userName is validated like every other config field", () => {
   assert.equal(parseConfig({ version: 1, model: "llama-swap/x", userName: "OracleToes" }).userName, "OracleToes");
   assert.equal(parseConfig({ version: 1, model: "llama-swap/x", userName: "  OracleToes  " }).userName, "OracleToes");
-  assert.throws(() => parseConfig({ version: 1, model: "llama-swap/x", userName: 42 }), ConfigError);
-  assert.throws(() => parseConfig({ version: 1, model: "llama-swap/x", userName: 42 }), /userName must be a string/);
+  assert.throws(() => parseConfig({ version: 1, model: "llama-swap/x", userName: 42 }),
+    (error) => error instanceof ConfigError && /userName must be a string/.test(error.message));
   assert.throws(() => parseConfig({ version: 1, model: "llama-swap/x", userName: "  " }), /must not be empty/);
   assert.equal(parseConfig({ version: 1, model: "llama-swap/x" }).userName, undefined, "unset is the launching account");
 });

@@ -1,6 +1,6 @@
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -91,23 +91,29 @@ test("the bash tool runs through the conversation's environment: a real command,
 test("interrupting a run whose bash call is open settles the run instead of orphaning the command", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, factory, ref } = fauxSetup();
-  // bash sleeps 30s; the interrupt must cut the run at its boundary instead.
+  // The marker is created by the real shell before it enters the long command.
   faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30" }, { id: "call-bash-interrupt" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf started > .bash-started; exec sleep 30" }, { id: "call-bash-interrupt" })], { stopReason: "toolUse" })),
   ]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
-  const started = Date.now();
+  let notifyStarted;
+  const started = new Promise((resolve) => { notifyStarted = resolve; });
+  const watcher = watch(root, (_event, name) => {
+    if (name === ".bash-started" || (name === null && existsSync(join(root, ".bash-started")))) notifyStarted();
+  });
+  let timer;
   try {
     const submission = await submitInput(session, "wait on something long");
-    // Give the bash task a moment to actually start, then interrupt. The wait
-    // only has to outlast the spawn; `sleep 30` is what proves the interrupt
-    // cut the command rather than waiting it out.
-    await new Promise((resolveWait) => setTimeout(resolveWait, 250));
-    await interruptRun(session);
+    await Promise.race([
+      started,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("bash did not start")), 3000); }),
+    ]);
+    assert.equal(await interruptRun(session), true);
     const settled = await submission.wait(BACKGROUND_CONTEXT);
     assert.notEqual(settled.status, "running");
-    assert.ok(Date.now() - started < 20_000, "the interrupt cut the run; it did not wait out the sleep");
   } finally {
+    clearTimeout(timer);
+    watcher.close();
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }

@@ -240,34 +240,24 @@ test("bounded scans mark omitted entries and propagate partial sizes without mis
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("view and block share a bounded scan while annotations are projected freshly", () => {
-  const root = makeProject();
-  try {
-    const brain = emptyBrain();
-    const view = projectTreeView(root, root, 2, brain);
-    const again = projectTreeView(root, root, 2, brain);
-    const block = projectTreeBlock(root, root, 2, brain);
-    assert.equal(view.entry, again.entry);
-    assert.deepEqual([...view.handles], [...block.handles]);
-    const changed = applyWrite(brain, { kind: "atlas.upsert", node: atlasNode("fresh", [fileAttachment("src/cli.ts")]) }, Date.now());
-    const annotated = projectTreeBlock(root, root, 2, changed);
-    assert.ok(annotated.lines.some((line) => line.includes("cli.ts") && line.includes("A1")));
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-
-test("shared scans refresh on the next access after their short reuse window", () => {
+test("view and block share the scan briefly, refresh it, and project Brain annotations freshly", () => {
   const root = makeProject();
   const realNow = Date.now;
   try {
     let now = realNow();
     Date.now = () => now;
-    const first = projectTreeView(root, root, 2, emptyBrain());
+    const brain = emptyBrain();
+    const view = projectTreeView(root, root, 2, brain);
     writeFileSync(join(root, "new.txt"), "new");
-    assert.equal(projectTreeView(root, root, 2, emptyBrain()).entry, first.entry);
+    const block = projectTreeBlock(root, root, 2, brain);
+    assert.deepEqual([...view.handles], [...block.handles]);
+    assert.ok(!block.lines.some((line) => line.includes("new.txt")), "the block shares the view's recent scan");
+    const changed = applyWrite(brain, { kind: "atlas.upsert", node: atlasNode("fresh", [fileAttachment("src/cli.ts")]) }, now);
+    const annotated = projectTreeBlock(root, root, 2, changed);
+    assert.ok(annotated.lines.some((line) => line.includes("cli.ts") && line.includes("A1")));
     now += 1001;
-    const refreshed = projectTreeBlock(root, root, 2, emptyBrain());
-    assert.ok(refreshed.lines.some((line) => line.includes("new.txt")));
+    const refreshed = projectTreeBlock(root, root, 2, brain);
+    assert.ok(refreshed.lines.some((line) => line.includes("new.txt")), "the next access refreshes the scan");
   } finally { Date.now = realNow; rmSync(root, { recursive: true, force: true }); }
 });
 

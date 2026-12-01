@@ -422,7 +422,7 @@ test("indexModels indexes all llama-swap /v1/models entries, resolves lookups, a
   });
   assert.equal(second.errors.length, 1);
   assert.equal(second.errors[0].provider, "llama-swap");
-  assert.equal(second.models.length, 3);
+  assert.deepEqual(second.models, first.models, "a failed refresh retains the previous catalog, including capacities");
 });
 
 test("headless /model lists indexed models and switches models at the next boundary", async () => {

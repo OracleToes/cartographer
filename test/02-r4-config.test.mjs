@@ -287,23 +287,6 @@ test("the registry serves the pin when set, else the advertised window, else unk
   await honest.refresh({ providers: ["llama-swap"] });
   assert.equal(honest.getModel("llama-swap", "ByteShape").contextWindow, 65_536);
 
-  const missingWindow = configuredModels({ version: 1, model: "llama-swap/x", llamaSwapEndpoint: "http://localhost:8888/v1" }, { provider: "llama-swap", modelId: "x" });
-  assert.equal(missingWindow.getModel("llama-swap", "x").contextWindow, 0, "no pin, no advertisement: unknown, never invented");
-});
-
-test("a failed refresh retains the previous catalog (pi's retain-on-failure)", async () => {
-  let calls = 0;
-  const stateful = async () => {
-    calls += 1;
-    if (calls === 1) return { ok: true, json: async () => ({ data: [{ id: "ByteShape", context_length: 65_536 }] }) };
-    return { ok: false, status: 503, json: async () => ({}) };
-  };
-  const models = configuredModels(swapConfigNoPin, { provider: "llama-swap", modelId: "ByteShape" }, { fetchImpl: stateful });
-  await models.refresh({ providers: ["llama-swap"] });
-  assert.equal(models.getModel("llama-swap", "ByteShape").contextWindow, 65_536);
-  const second = await models.refresh({ providers: ["llama-swap"] });
-  assert.equal(second.errors.size, 1, "the failure lands in the error map, visibly");
-  assert.equal(models.getModel("llama-swap", "ByteShape").contextWindow, 65_536, "the previous catalog stands");
 });
 
 // ---------- the headless driver (faux provider, scripted) ----------

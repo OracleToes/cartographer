@@ -101,7 +101,6 @@ test("run activity includes autonomous work and stop stays dispatchable before i
 test("padLine pads accurately with and without ANSI escape sequences", () => {
   const plain = "hello";
   assert.equal(padLine(plain, 10), "hello     ");
-  assert.equal(visibleWidth(padLine(plain, 10)), 10);
 
   const colored = tokens.accent("hello");
   const paddedColored = padLine(colored, 10);
@@ -119,7 +118,6 @@ test("a line already the width is left whole — no ellipsis, no eaten character
   const exact = "x".repeat(40);
   assert.equal(padLine(exact, 40), exact);
   assert.equal(padLine(tokens.accent(exact), 40), tokens.accent(exact));
-  assert.ok(!padLine(tokens.accent(exact), 40).includes("…"));
 });
 
 test("Sidebar renders the transcript, the context, the tree, and both books with counts", () => {

@@ -15,29 +15,15 @@ import { refreshFreshness } from "../dist/runtime/collapse.js";
 const at = (n) => 1_700_000_000_000 + n * 1_000;
 
 test("attachment drift: a file newer than the entry was written is stale; an older one is fresh; a missing one is stale", () => {
-  const directory = mkdtempSync(join(tmpdir(), "carto-freshness-"));
-  try {
-    const file = join(directory, "cited.md");
-    writeFileSync(file, "content");
-    let brain = emptyBrain();
-    brain = applyWrite(brain, {
-      kind: "atlas.upsert",
-      node: { id: "a1", title: "t", text: "c", links: [], attachments: [{ kind: "file", path: file }], createdAt: at(1), updatedAt: at(1) },
-    }, at(1));
+  const file = "cited.md";
+  const brain = applyWrite(emptyBrain(), {
+    kind: "atlas.upsert",
+    node: { id: "a1", title: "t", text: "c", links: [], attachments: [{ kind: "file", path: file }], createdAt: at(1), updatedAt: at(1) },
+  }, at(1));
 
-    // Fresh: file written before the node was written.
-    utimesSync(file, new Date(at(1) - 10_000), new Date(at(1) - 10_000));
-    assert.deepEqual(staleAtlasNodeIds(brain, (p) => (p === file ? at(1) - 10_000 : null)), []);
-
-    // Stale: file newer than the node.
-    utimesSync(file, new Date(at(1) + 10_000), new Date(at(1) + 10_000));
-    assert.deepEqual(staleAtlasNodeIds(brain, (p) => (p === file ? at(1) + 10_000 : null)), ["a1"]);
-
-    // Stale: file missing — mtime null.
-    assert.deepEqual(staleAtlasNodeIds(brain, () => null), ["a1"]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  assert.deepEqual(staleAtlasNodeIds(brain, (p) => (p === file ? at(1) - 10_000 : null)), []);
+  assert.deepEqual(staleAtlasNodeIds(brain, (p) => (p === file ? at(1) + 10_000 : null)), ["a1"]);
+  assert.deepEqual(staleAtlasNodeIds(brain, () => null), ["a1"]);
 });
 
 test("non-file attachments carry no signal and are never checked", () => {
@@ -64,7 +50,7 @@ test("a refresh at rebuild marks drifted nodes stale and clears fresh ones; hand
     writeFileSync(cited, "content");
     utimesSync(cited, new Date(at(1) - 10_000), new Date(at(1) - 10_000));
     const store = await openBrain(join(directory, "brain.sqlite"));
-    const finalized = await store.apply(
+    await store.apply(
       {
         kind: "atlas.upsert",
         node: { id: "a1", title: "t", text: "c", links: [], attachments: [{ kind: "file", path: cited }], createdAt: at(1), updatedAt: at(1) },
@@ -81,13 +67,11 @@ test("a refresh at rebuild marks drifted nodes stale and clears fresh ones; hand
     assert.equal(refreshed.atlas[0].stale, true);
     assert.equal(refreshed.handles.entries.find((entry) => entry.id === "a1")?.handle, handleBefore);
 
-    // An update re-asserts the entry and clears the stale marker.
-    await store.apply({ kind: "atlas.stale", id: "a1", stale: true }, at(3));
-    const updated = await store.apply(
-      { kind: "atlas.upsert", node: { id: "a1", title: "t", text: "c", links: [], attachments: [{ kind: "file", path: cited }], createdAt: at(1), updatedAt: at(4) } },
-      at(4),
-    );
-    assert.equal(updated.atlas[0].stale, undefined);
+    // The next refresh clears the persisted mark when the attachment is fresh again.
+    utimesSync(cited, new Date(at(1) - 10_000), new Date(at(1) - 10_000));
+    const fresh = await refreshFreshness(directory, await store.read(), store.apply.bind(store), at(3));
+    assert.equal(fresh.atlas[0].stale, undefined);
+    assert.equal(fresh.handles.entries.find((entry) => entry.id === "a1")?.handle, handleBefore);
     await store.close();
   } finally {
     rmSync(directory, { recursive: true, force: true });

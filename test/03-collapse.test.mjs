@@ -218,28 +218,6 @@ test("a record marked for delete is deleted for real at the collapse and leaves 
   }
 });
 
-test("an unpinned item swept at a collapse is dropped at the next collapse", async () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-live005", 1_700_000_100);
-    const store = await openBrain(":memory:");
-    await store.apply({ kind: "chat.record", record: { id: "c1", author: "user", text: "swept once", createdAt: at(1), updatedAt: at(1) } }, at(1));
-    await store.apply({ kind: "mark.set", target: "chat", id: "c1", action: "archive", author: "user" }, at(2));
-
-    const first = await collapse(root, store);
-    assert.deepEqual(first.archived, ["c1"]);
-    assert.deepEqual(first.dropped, [], "nothing is dropped by the collapse that swept it");
-
-    assert.equal((await store.readArchive()).items.length, 1, "it remains available during the following period");
-    const second = await collapse(root, store);
-    assert.equal(second.dropped.length, 1, "the next collapse drops the old item");
-    assert.equal((await store.readArchive()).items.length, 0);
-    await store.close();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("items archived between collapses expire at the next collapse, while new sweep items wait", async () => {
   const root = tempRoot();
   try {
@@ -259,6 +237,7 @@ test("items archived between collapses expire at the next collapse, while new sw
       assert.deepEqual(remaining.map((item) => item.record?.value.id), ["new-sweep"], "the current collapse's sweep is not dropped immediately");
       const next = await collapse(root, store);
       assert.deepEqual(next.dropped, ["record:chat:new-sweep"]);
+      assert.equal((await store.readArchive()).items.length, 0, "the expired item is actually removed");
     } finally {
       await store.close();
     }
