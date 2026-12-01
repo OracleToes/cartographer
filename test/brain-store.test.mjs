@@ -110,7 +110,7 @@ test("archived tool calls edit JSON arguments while preserving restore identity"
   } finally { await store.close(); cleanup(); }
 });
 
-test("signed or restore-pending archived work cannot be edited", async () => {
+test("signed, malformed, or restore-pending archived work cannot be edited", async () => {
   const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai/providers/faux");
   const { editArchivedEphemeral } = await import("../dist/domain/archive-editor.js");
   const { path, cleanup } = tempBrain();
@@ -130,6 +130,15 @@ test("signed or restore-pending archived work cannot be edited", async () => {
     }
     assert.deepEqual(await store.readArchive(), before, "refused edits do not alter signed payloads");
     assert.throws(() => editArchivedEphemeral({ ...before.items[0], restorePending: true }, "changed"), /cannot be edited/);
+
+    // A result paired with the wrong call cannot safely be edited for restore.
+    const call = fauxAssistantMessage([fauxToolCall("read", { path: "old" }, { id: "call-a" })], { stopReason: "toolUse" });
+    const result = { role: "toolResult", toolCallId: "call-b", toolName: "read", content: [{ type: "text", text: "original result" }], isError: false, timestamp: at(1) };
+    await store.archiveEphemeral({ id: "bad-pair", layer: "ephemeral", ephemeral: { kind: "readResult", text: "original result", model: [call, result] } }, "g", at(1));
+    const withMalformed = await store.readArchive();
+    const malformed = withMalformed.items.find((item) => item.id === "bad-pair");
+    await assert.rejects(store.editArchivedEphemeral(malformed, "replacement"), /pairing/);
+    assert.deepEqual(await store.readArchive(), withMalformed, "an invalid call/result pair remains intact for recovery");
   } finally { await store.close(); cleanup(); }
 });
 

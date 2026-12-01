@@ -6,7 +6,7 @@
  */
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
@@ -206,7 +206,7 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       assert.equal(next.state.rebuiltAutomatically, true);
       // Agent collapse writes its required agent Chat message, not a duplicate System notice,
       // and appends a diagnostic collapse-log entry with last <carto-state> and body trace.
-      const { readCollapseLog, formatCollapseHistory } = await import("../dist/runtime/collapse-log.js");
+      const { appendCollapseLog, collapseLogPath, collectCollapseBodyEntries, readCollapseLog, formatCollapseHistory } = await import("../dist/runtime/collapse-log.js");
       const history = readCollapseLog(env.root);
       assert.equal(history.length, 1);
       assert.equal(history[0].trigger, "agent");
@@ -219,6 +219,19 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       assert.match(formatted, /trigger: agent/);
       assert.match(formatted, /last <carto-state> before collapse/);
       assert.match(formatted, /please reset the context, zebra/, "the trace survives formatting for the session dump");
+
+      // A damaged diagnostic line must not hide valid history or block later logging.
+      appendFileSync(collapseLogPath(env.root), "not json\n");
+      assert.equal(readCollapseLog(env.root).length, 1);
+      for (let i = 0; i < 21; i++) appendCollapseLog(env.root, { ...history[0], fromGeneration: `gen-extra-${i}` });
+      const bounded = readCollapseLog(env.root);
+      assert.equal(bounded.length, 20, "history keeps only the most recent collapses");
+      assert.equal(bounded[0].fromGeneration, "gen-extra-1");
+      assert.equal(bounded.at(-1).fromGeneration, "gen-extra-20");
+      const body = collectCollapseBodyEntries([{ id: 1, kind: "result", model: [{ role: "toolResult", content: [{ type: "text", text: `START${"x".repeat(4000)}END` }] }] }]);
+      assert.match(body[0].body, /^START/);
+      assert.match(body[0].body, /chars omitted/);
+      assert.match(body[0].body, /END$/);
     } finally {
       await closeLiveSession(next ?? session).catch(() => undefined);
       await env.cleanup();

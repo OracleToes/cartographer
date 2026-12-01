@@ -37,18 +37,24 @@ test("prompt path completion uses the project root and keeps the editor controls
     writeFileSync(join(root, "src", "alpha.ts"), "");
     writeFileSync(join(root, "src", "alpine.ts"), "");
     writeFileSync(join(root, "src", "one file.ts"), "");
-    const editor = new Editor({ terminal: { rows: 30 }, requestRender() {} }, { borderColor: (s) => s, selectList: selectTheme });
+    let rendered;
+    const editor = new Editor({ terminal: { rows: 30 }, requestRender() { rendered?.(); } }, { borderColor: (s) => s, selectList: selectTheme });
     enablePromptPathCompletion(editor, root);
-    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    // Explicit Tab asks pi-tui to render when the asynchronous lookup finishes.
+    // Waiting for that signal avoids assuming filesystem work completes in one event-loop tick.
+    const complete = async () => {
+      const done = new Promise((resolve) => { rendered = resolve; });
+      editor.handleInput("\t");
+      await done;
+      rendered = undefined;
+    };
 
     editor.setText("read ./sr");
-    editor.handleInput("\t");
-    await settle();
+    await complete();
     assert.equal(editor.getText(), "read ./src/");
 
     editor.setText("read ./src/al");
-    editor.handleInput("\t");
-    await settle();
+    await complete();
     assert.equal(editor.isShowingAutocomplete(), true);
     assert.match(editor.render(80).join("\n"), /alpha\.ts/);
     editor.handleInput("\x1b[B");
@@ -57,20 +63,17 @@ test("prompt path completion uses the project root and keeps the editor controls
     assert.equal(editor.isShowingAutocomplete(), false);
 
     editor.setText("read ./src/on");
-    editor.handleInput("\t");
-    await settle();
+    await complete();
     assert.equal(editor.getText(), 'read "./src/one file.ts"');
 
     editor.setText("read ./src/al");
-    editor.handleInput("\t");
-    await settle();
+    await complete();
     editor.handleInput("\x1b");
     assert.equal(editor.isShowingAutocomplete(), false);
     assert.equal(editor.getText(), "read ./src/al");
 
     editor.setText("/wipe");
-    editor.handleInput("\t");
-    await settle();
+    await complete();
     assert.equal(editor.getText(), "/wipe");
     assert.equal(editor.isShowingAutocomplete(), false);
   } finally {
@@ -318,6 +321,7 @@ test("person identity binds both views without reassigning ambiguous legacy line
   assert.deepEqual([...personChatBindings([entry(1), entry(2)], [records[1]], new Set())], [], "ambiguous legacy lines are not reassigned");
   assert.deepEqual([...personChatBindings([entry(1), entry(2)], records, new Set())], [], "equal counts cannot prove which duplicate is which");
   assert.deepEqual([...personChatBindings([entry(1)], [records[0]], new Set())], [[1, "one"]]);
+  assert.deepEqual([...personChatBindings([entry(1)], [records[0]], new Set(["one"]))], [], "legacy body text cannot claim a record already in the frozen head");
   assert.equal(promptItemsOf(entries, "g")[0].item.text, "repeated", "text parts remain visible and get a person handle");
 
   const brain = { ...emptyBrain(), chat: records };
@@ -2309,7 +2313,7 @@ test("Atlas and Ledger expose split-pane ScrollViews with no fixed line cap", as
   }
 });
 
-test("Palette delegates selection, paging, and mouse clicks to pi-tui SelectList", async () => {
+test("Palette runs the selected command by mouse or filtered keyboard input", async () => {
   const { Palette } = await import("../dist/ui/palette.js");
   const ran = [];
   let closed = 0;
