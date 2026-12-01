@@ -1449,70 +1449,64 @@ test("the context cursor wraps between entries and survives refreshes and deleti
   });
   const view = new ContextView();
   view.setData(data());
-  const onHeading = () => {
-    const row = view.rows[view.cursor];
-    return row === undefined || !("node" in row);
+  const selected = () => {
+    const rows = view.render(100).map(plain).filter((line) => line.startsWith("▌"));
+    assert.equal(rows.length, 1, "exactly one entry has a visible cursor");
+    return rows[0];
   };
 
-  // Walking either way must never land on a section heading: the heading is
-  // drawn without a cursor, so landing on one made the cursor disappear.
-  for (let press = 0; press < 12; press += 1) {
-    view.handleInput("j");
-    assert.equal(onHeading(), false, `j ${press + 1} landed on an entry`);
-  }
-  for (let press = 0; press < 12; press += 1) {
-    view.handleInput("k");
-    assert.equal(onHeading(), false, `k ${press + 1} landed on an entry`);
+  // Section headings have no cursor: crossing one must not make it disappear.
+  for (const key of ["j", "k"]) {
+    for (let press = 0; press < 12; press += 1) {
+      view.handleInput(key);
+      selected();
+    }
   }
 
   // The edges wrap, skipping the section headings in both directions.
   view.handleInput("g");
-  const first = view.cursor;
+  const first = selected();
   view.handleInput("G");
-  const last = view.cursor;
+  const last = selected();
   view.handleInput("j");
-  assert.equal(view.cursor, first, "j at the last entry wraps to the first");
+  assert.equal(selected(), first, "j at the last entry wraps to the first");
   view.handleInput("k");
-  assert.equal(view.cursor, last, "k at the first entry wraps to the last");
+  assert.equal(selected(), last, "k at the first entry wraps to the last");
 
   // The app re-renders this view on a timer while a run is going. That refresh
   // used to reset the cursor to the top; it must hold the entry instead.
   view.handleInput("g");
   view.handleInput("j");
   view.handleInput("j");
-  const before = view.rows[view.cursor];
+  const before = selected();
+  assert.match(before, /tree/);
   view.setData(data());
-  const after = view.rows[view.cursor];
-  assert.ok(before !== undefined && "node" in before && after !== undefined && "node" in after);
-  assert.equal(after.node.id, before.node.id, "the cursor held its entry across the refresh");
-  assert.equal(view.cursor, view.rows.findIndex((row) => "node" in row && row.node.id === after.node.id));
+  assert.equal(selected(), before, "the cursor held its entry across the refresh");
 
   const changed = data();
   changed.toolWorkItems.unshift({ id: "g1:6:t0", entry: 6, order: 0, kind: "reasoning", text: "new earlier item" });
   view.setData(changed);
-  const shifted = view.rows[view.cursor];
-  assert.ok(shifted !== undefined && "node" in shifted);
-  assert.equal(shifted.node.id, before.node.id, "a new earlier row does not move the selection to a different item");
+  assert.match(selected(), /tree/, "a new earlier row does not move the selection to a different item");
   let target;
   view.onDelete = (part, id, now) => { target = { part, id, now }; };
   view.handleInput("!");
   view.handleInput("d");
-  assert.deepEqual(target, { part: "tool-work", id: before.node.target.id, now: true });
+  assert.deepEqual(target, { part: "tool-work", id: "g1:7:c1", now: true });
 
   // Remove the last body entry as an apply-now action would; the state block
   // still follows it, but the cursor should move up to the preceding entry.
   view.handleInput("G");
   view.handleInput("k");
-  assert.equal(view.rows[view.cursor].node.id, "msg-u1");
+  assert.match(selected(), /hello/);
   view.handleInput("k");
-  const preceding = view.rows[view.cursor].node.id;
+  assert.match(selected(), /result one/);
   view.handleInput("j");
   const removed = data();
   removed.transcriptMessages = [];
   view.onDelete = () => view.setData(removed);
   view.handleInput("!");
   view.handleInput("d");
-  assert.equal(view.rows[view.cursor].node.id, preceding, "deleting the last body entry selects its predecessor");
+  assert.match(selected(), /result one/, "deleting the last body entry selects its predecessor");
 });
 
 test("a moving cursor is scrolled into view rather than off the pane", () => {
@@ -2216,7 +2210,7 @@ test("HelpPanel clamps its scroll offset to the last row instead of scrolling in
   assert.ok(lines.some((line) => line.includes("second")), "clamped at the final row");
 });
 
-test("Atlas, Ledger, and Tree filter bars use pi-tui Input and fuzzyFilter", async () => {
+test("Atlas, Ledger, and Tree filter their entries and escape clears the filter", async () => {
   const { TreeView } = await import("../dist/ui/tree-view.js");
   const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -2245,12 +2239,14 @@ test("Atlas, Ledger, and Tree filter bars use pi-tui Input and fuzzyFilter", asy
   assert.equal(atlas.isFiltering(), true);
   for (const ch of "ssg") atlas.handleInput(ch);
   assert.equal(atlas.selectedId(), "a1");
+  assert.doesNotMatch(atlas.listPane.render(80).map(plain).join("\n"), /ColorTokens/);
   atlas.handleInput("\r");
   assert.equal(atlas.isFiltering(), false);
   assert.equal(atlas.selectedId(), "a1", "Enter commits the filter");
   atlas.handleInput("/");
   atlas.handleInput("\x1b");
   assert.equal(atlas.isFiltering(), false);
+  assert.match(atlas.listPane.render(80).map(plain).join("\n"), /ColorTokens/, "Escape clears the filter");
 
   // Ledger: fuzzy match "aif" matches AdoptInputFilter.
   const ledger = new LedgerView();
@@ -2258,8 +2254,10 @@ test("Atlas, Ledger, and Tree filter bars use pi-tui Input and fuzzyFilter", asy
   ledger.handleInput("/");
   for (const ch of "aif") ledger.handleInput(ch);
   assert.equal(ledger.selectedId(), "l1");
+  assert.doesNotMatch(ledger.listPane.render(80).map(plain).join("\n"), /UnrelatedNote/);
   ledger.handleInput("\x1b");
   assert.equal(ledger.isFiltering(), false);
+  assert.match(ledger.listPane.render(80).map(plain).join("\n"), /UnrelatedNote/, "Escape clears the filter");
 
   // Tree: fuzzy match "ctx" matches context-bar.ts.
   const root = mkdtempSync(join(tmpdir(), "carto-tree-filter-"));
