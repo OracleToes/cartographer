@@ -44,8 +44,6 @@ const REPL_CMD = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
   "});",
 )}`;
 
-// Each case owns its own project and job table; overlap independent processes.
-test.describe("jobs", { concurrency: 3 }, () => {
 test("jobs runtime: start, send, delta read, tailLines, and stop", async () => {
   const root = tempDir();
   const table = createJobTable({ root });
@@ -242,6 +240,7 @@ test("JobsView, Sidebar, and JumpOverlay wire the jobs book cleanly", async () =
   try {
     await startJob(table, { command: REPL_CMD, label: "dev harness", waitMs: 2000 });
     await sendJob(table, { handle: "J1", input: "hi", source: "user", waitMs: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 120));
 
     const view = new JobsView();
     const events = [];
@@ -306,5 +305,4 @@ test("JobsView, Sidebar, and JumpOverlay wire the jobs book cleanly", async () =
     await stopAllJobs(table);
     rmSync(root, { recursive: true, force: true });
   }
-});
 });

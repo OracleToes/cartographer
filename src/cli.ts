@@ -9,7 +9,7 @@
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 
-import { acquireProjectLease, brainDatabasePath, existingBrainDatabasePath, resolveProjectRoot, wipeProjectBrain, WIPE_REQUESTED } from "./runtime/paths.js";
+import { brainDatabasePath, resolveProjectRoot, wipeProjectBrain, WIPE_REQUESTED } from "./runtime/paths.js";
 import { ConfigError, loadGlobalConfig, parseModelRef, updateConfigModel, type ModelRef } from "./runtime/config.js";
 import { personName } from "./domain/person.js";
 import { COLLAPSE_WARNING_PERCENT } from "./domain/state-block.js";
@@ -19,9 +19,6 @@ const STATUS = "carto opens the workspace TUI on a terminal; --headless runs the
 function usage(): string {
   return [
     "Usage: carto [--help] [--model <provider/modelId>] [--endpoint <url>] [--context-window <n>] [--collapse-warning <n>] [--user <name>] [--root <dir>] [--headless]",
-    "       carto --inspect-delegate-evidence [--root <dir>]",
-    "       carto --inspect-delegate-child-archive [--root <dir>]",
-
     "",
     "Configuration lives in ~/.carto/config.json (override the directory with CARTO_HOME).",
     "The endpoint in that file is where your llama.cpp server serves, through llama-swap;",
@@ -44,9 +41,6 @@ function usage(): string {
     "  config: treePageSize         Tree entries per state-block page (1–2000; default 100).",
     "  config: visionModels         Array of exact llama-swap model IDs that support images.",
     "  --root <dir>                Project root holding .brain/. Default: the current directory.",
-    "  --inspect-delegate-evidence Print pending recovery evidence as JSON without starting a session.",
-    "  --inspect-delegate-child-archive  Print pending child archive dispositions as JSON.",
-    "                              Output may contain private details; inspection does not resolve it.",
     "  --headless                  Run the line driver instead of the workspace.",
     "  -h, --help                  Show this help.",
     "",
@@ -80,8 +74,6 @@ const parsed = parseArgs({
     "collapse-warning": { type: "string" },
     user: { type: "string" },
     root: { type: "string" },
-    "inspect-delegate-evidence": { type: "boolean" },
-    "inspect-delegate-child-archive": { type: "boolean" },
     headless: { type: "boolean" },
   },
   allowPositionals: false,
@@ -95,20 +87,6 @@ if (values.help) {
 }
 
 try {
-  if (values["inspect-delegate-evidence"] === true || values["inspect-delegate-child-archive"] === true) {
-    const option = values["inspect-delegate-evidence"] === true ? "inspect-delegate-evidence" : "inspect-delegate-child-archive";
-    if (Object.keys(values).some((key) => key !== option && key !== "root")) {
-      throw new ConfigError(`--${option} accepts only --root.`);
-    }
-    const { inspectDelegateSubmissionEvidence, inspectDelegateChildArchiveReceipts } = await import("./runtime/brain-store.js");
-    const path = existingBrainDatabasePath(resolveProjectRoot(values.root));
-    const evidence = option === "inspect-delegate-evidence" ? await inspectDelegateSubmissionEvidence(path) : await inspectDelegateChildArchiveReceipts(path);
-    process.stderr.write("carto: evidence can contain private details; this inspection does not resolve it or permit source deletion. The listed rows may be incomplete and original payloads may be missing.\n");
-    // JSON escaping keeps control characters in stored details from becoming
-    // terminal commands, including the C1 control range not escaped by JSON.
-    const json = JSON.stringify(evidence, null, 2).replace(/[\u007f-\u009f\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
-    process.stdout.write(`${json}\n`);
-  } else {
   let contextWindow: number | undefined;
   if (values["context-window"] !== undefined) {
     const parsedNumber = Number(values["context-window"]);
@@ -144,10 +122,7 @@ try {
   // providers, or terminal UI. Load those only once a session is requested.
   const { openBrain } = await import("./runtime/brain-store.js");
   const root = resolveProjectRoot(values.root);
-  const projectLease = await acquireProjectLease(root);
-  try {
   let brain = await openBrain(brainDatabasePath(root));
-  try {
   if (created) {
     process.stderr.write(`carto: wrote ${configPath} (model ${config.model})\n`);
   }
@@ -166,7 +141,7 @@ try {
   const resetProjectBrain = async () => {
     await brain.close();
     let error: string | undefined;
-    try { await wipeProjectBrain(root, projectLease); }
+    try { await wipeProjectBrain(root); }
     catch (err) { error = err instanceof Error ? err.message : String(err); }
     brain = await openBrain(brainDatabasePath(root));
     return { brain, ...(error === undefined ? {} : { error }) };
@@ -195,10 +170,8 @@ try {
         : `wipe failed: ${result.error} — reopened remaining project state`;
     }
   }
+  await brain.close();
   process.exitCode = code;
-  } finally { await brain.close(); }
-  } finally { await projectLease.close(); }
-  }
 } catch (error) {
   if (error instanceof ConfigError) {
     process.stderr.write(`carto: ${error.message}\n`);

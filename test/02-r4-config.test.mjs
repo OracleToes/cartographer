@@ -6,16 +6,14 @@
  */
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import test, { describe } from "node:test";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
@@ -23,7 +21,7 @@ import { openBrain } from "../dist/runtime/brain-store.js";
 import { loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
 import { advertisedCapacityOf, catalogModel, configuredModels, modelsForConfig, UNKNOWN_MAX_TOKENS } from "../dist/runtime/llama-swap-model.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
-import { acquireProjectLease, brainDatabasePath, existingBrainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
+import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
 import { openLiveSession, closeLiveSession, submitInput } from "../dist/runtime/live-session.js";
 import { createServer } from "node:http";
 
@@ -666,43 +664,6 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     assert.match(help, /userName/);
   });
 
-  test("pending delegate evidence can be inspected without opening or recovering a session", async () => {
-    const home = tempDir(), root = projectRoot();
-    const brainPath = brainDatabasePath(root);
-    const brain = await openBrain(brainPath);
-    const evidence = {
-      source: "gen-source", handoffId: "delegate:1", sourceSweepDigest: "a".repeat(64),
-      submissions: [{ id: 7, conversationId: 1, type: "write", status: "unanswered", reason: "aborted", detail: "private\u001b[31m\u009b2J" }],
-    };
-    try {
-      await brain.beginCollapse("gen-source", "gen-destination");
-      const receipt = { source: "gen-child", destination: "gen-child-next", handoffId: "delegate:child", sourceSweepDigest: "a".repeat(64), checkpointDigest: "b".repeat(64), childArchiveDigest: "c".repeat(64) };
-      const db = await openNodeSqliteDatabase(brainPath);
-      try {
-        await db.run("INSERT INTO delegate_submission_evidence (source, document) VALUES (?, ?)", evidence.source, JSON.stringify(evidence));
-        await db.run("INSERT INTO delegate_child_archive_receipt (source, destination, document) VALUES (?, ?, ?)", receipt.source, receipt.destination, JSON.stringify(receipt));
-      } finally { await db.close(); }
-      const args = ["--inspect-delegate-evidence", "--root", root];
-      const [output, childOutput] = await Promise.all([
-        runCli(args, { home }),
-        runCli(["--inspect-delegate-child-archive", "--root", root], { home }),
-        assert.rejects(runCli([...args, "--model", "llama-swap/x"], { home }), (error) => /accepts only --root/.test(error.stderr)),
-      ]);
-      assert.deepEqual(JSON.parse(output), [evidence]);
-      assert.deepEqual(JSON.parse(childOutput), [receipt]);
-      assert.equal(output.includes("\u001b"), false);
-      assert.equal(output.includes("\u009b"), false);
-      assert.deepEqual(await brain.readDelegateSubmissionEvidence(), [evidence]);
-      assert.equal((await brain.readCollapseJournal()).source, "gen-source");
-      assert.equal(existsSync(join(home, "config.json")), false);
-      const db2 = await openNodeSqliteDatabase(brainPath);
-      try { await db2.run("UPDATE delegate_submission_evidence SET document = ?", "{}"); }
-      finally { await db2.close(); }
-      await assert.rejects(runCli(args, { home }), (error) => /Invalid delegate submission evidence/.test(error.stderr));
-      assert.equal((await brain.readCollapseJournal()).source, "gen-source");
-    } finally { await brain.close(); rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
-  });
-
   test("no config and no --model: exit 1 and the one-liner that creates it", async () => {
     const home = tempDir();
     try {
@@ -740,54 +701,6 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     }
   });
 
-  test("CLI ownership excludes cooperating opens and wipes, survives wipe, and releases on crash", async () => {
-    const root = projectRoot(), home = tempDir();
-    const lockPath = join(root, ".brain", ".carto-lease.sqlite");
-    let lease, child;
-    try {
-      lease = await acquireProjectLease(root);
-      const inode = statSync(lockPath).ino;
-      const data = join(root, ".brain", "private-data");
-      writeFileSync(data, "keep until wipe");
-      await assert.rejects(acquireProjectLease(root), /Another Carto process owns/);
-      await assert.rejects(wipeProjectBrain(root), /Another Carto process owns/);
-      await assert.rejects(runCli(["--model", "llama-swap/ByteShape", "--root", root, "--headless"], { home }),
-        (error) => /Another Carto process owns/.test(error.stderr));
-      assert.equal(readFileSync(data, "utf8"), "keep until wipe");
-      await assert.rejects(wipeProjectBrain(root, { root, assertHeld() {}, async close() {} }), /ownership does not match/);
-      await wipeProjectBrain(root, lease);
-      assert.equal(existsSync(data), false);
-      assert.equal(statSync(lockPath).ino, inode);
-      assert.match(readFileSync(join(root, ".brain", ".gitignore"), "utf8"), /\n\*\n$/);
-      await assert.rejects(acquireProjectLease(root), /Another Carto process owns/);
-      await lease.close();
-      lease = undefined;
-      const script = 'import { acquireProjectLease } from "./dist/runtime/paths.js"; await acquireProjectLease(process.argv[1]); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);';
-      child = spawn(process.execPath, ["--input-type=module", "-e", script, root], { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] });
-      await new Promise((resolve, reject) => {
-        child.stdout.once("data", resolve);
-        child.once("error", reject);
-        child.once("exit", (code) => reject(new Error(`lock owner exited early: ${code}`)));
-      });
-      await assert.rejects(acquireProjectLease(root), /Another Carto process owns/);
-      const exited = once(child, "exit");
-      child.kill("SIGKILL");
-      await exited;
-      child = undefined;
-      lease = await acquireProjectLease(root);
-      assert.equal(statSync(lockPath).ino, inode);
-      await lease.close();
-      lease = undefined;
-      rmSync(lockPath);
-      symlinkSync(join(root, "src", "elsewhere"), lockPath);
-      await assert.rejects(acquireProjectLease(root), /real directory and regular file/);
-    } finally {
-      if (child !== undefined) { const exited = once(child, "exit"); child.kill("SIGKILL"); await exited; }
-      await lease?.close();
-      rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true });
-    }
-  });
-
   test("wipe requires confirmation, closes storage, removes all project state, and leaves files and global config", async () => {
     const home = tempDir(), root = projectRoot();
     const brainDir = join(root, ".brain");
@@ -800,11 +713,11 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     await brain.close();
     const args = ["--model", "llama-swap/ByteShape", "--endpoint", "http://127.0.0.1:9/v1", "--root", root, "--headless"];
     try {
-      // Exercise cancellation and confirmation in one real CLI process; the
-      // mode between them proves the existing settings survived cancellation.
-      const done = await runCli(args, { home, input: "/wipe confirm\n/wipe\n/help\n/wipe confirm\n/mode\n/wipe\n/wipe confirm\n/mode\n/mode read-only\n/quit\n" });
-      assert.match(done, /wipe cancelled/);
-      assert.match(done, /mode: read-only · file scope: relaxed/);
+      const cancelled = await runCli(args, { home, input: "/wipe confirm\n/wipe\n/help\n/wipe confirm\n/quit\n" });
+      assert.match(cancelled, /wipe cancelled/);
+      assert.ok(existsSync(join(brainDir, "brain.sqlite")));
+      assert.ok(existsSync(join(brainDir, "settings.json")));
+      const done = await runCli(args, { home, input: "/wipe\n/wipe confirm\n/mode\n/mode read-only\n/quit\n" });
       assert.match(done, /wiped .*\.brain; fresh session ready/);
       assert.match(done, /mode: edit · file scope: strict/);
       assert.match(done, /mode: read-only · file scope: strict/);
@@ -825,8 +738,6 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     try {
       writeFileSync(join(elsewhere, "keep"), "safe");
       symlinkSync(elsewhere, join(root, ".brain"));
-      writeFileSync(join(elsewhere, "brain.sqlite"), "not a database");
-      assert.throws(() => existingBrainDatabasePath(root), /real directory and file/);
       await assert.rejects(wipeProjectBrain(root), /real directory/);
       assert.equal(readFileSync(join(elsewhere, "keep"), "utf8"), "safe");
     } finally { rmSync(root, { recursive: true, force: true }); rmSync(elsewhere, { recursive: true, force: true }); }

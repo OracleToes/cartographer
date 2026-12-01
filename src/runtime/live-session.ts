@@ -15,24 +15,20 @@ import { personChatBindings, userText } from "../domain/chat-identity.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import {
   createRegistry,
   Harness,
   InboxDoc,
   LiveDoc,
-  ROOT_CONVERSATION_ID,
   type Conversation,
   type EntryId,
   type HarnessOptions,
   type ModelRef,
   type Cursor,
   type TaskId,
-  type Tx,
   type UserInput,
 } from "@earendil-works/pi-durable";
 import type { Message, Models } from "@earendil-works/pi-ai";
@@ -53,8 +49,6 @@ import {
   newGenerationId,
   pinnedFileTexts,
   reconcileGenerations,
-  readStoredDelegation,
-  requireSingleConversationCollapse,
   removedPartKeys,
   editedPartValues,
   stablePartKeys,
@@ -62,10 +56,7 @@ import {
   type CollapseOptions,
   type CollapseReport,
 } from "./collapse.js";
-import { projectionBytesDigest, snapshotPaths, writeSnapshot } from "./projection-files.js";
-import { DelegateHeadReceiptDoc, recordDelegateHeadDigest, recordDelegateHeadReceipt } from "./delegate-sweep-head.js";
-import { DelegateInputCheckpointDoc } from "./delegate-inputs.js";
-import { clearedChildArchiveMarker, clearedChildReturnAnswer, clearedInputCheckpoint, clearedInputReplay, DelegateChildArchiveMarkerDoc, DelegateChildReturnAnswerDoc, DelegateInputReplayDoc } from "./delegate-input-replay.js";
+import { snapshotPaths, writeSnapshot } from "./projection-files.js";
 import {
   appendCollapseLog,
   brainCountsOf,
@@ -73,10 +64,7 @@ import {
   type CollapseTrigger,
 } from "./collapse-log.js";
 import { createStreamFreeze, type StreamFreeze } from "./stream-freeze.js";
-import { createInferenceAdmission } from "./inference-admission.js";
 import { RestDoc } from "./sleep-task.js";
-import { placeDelegationTransfer, prepareDelegationDestination } from "./delegate-return.js";
-import { ensureDelegateRestoreDestination, requireDelegateRestoreDestination } from "./delegate-conversation.js";
 import { createModelTelemetry } from "./model-telemetry.js";
 import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, splitContextMessages } from "../domain/state-block.js";
 import { estimateContextTokens } from "../domain/estimate.js";
@@ -165,9 +153,6 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   const now = () => options.now?.() ?? Date.now();
   ensureBrainDirectory(root);
   const projectSettings = readProjectSettings(root);
-  if (projectSettings.executionMode === "orchestration") {
-    throw new Error("Orchestration mode is not yet available: safe delegate return and specification parsing are unfinished; this project cannot open in orchestration mode.");
-  }
 
   // Generation: reuse the live one (crash recovery reopens identical bytes),
   // or build a new one from the Brain — which is authoritative.
@@ -177,7 +162,6 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     throw new Error("A pending context edit's generation is missing; all remaining data was preserved.");
   }
   let generation: string;
-  let createdSnapshot: { projection: ReturnType<typeof projectContext>; createdAt: number } | undefined;
   if (reconciled.live !== null) {
     generation = reconciled.live.generation;
   } else {
@@ -186,7 +170,6 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     const brain = await options.brain.read();
     const projection = projectContext(brain, pinnedFileTexts(root, brain), options.person ?? personName());
     writeSnapshot(root, generation, projection, stamp.getTime());
-    createdSnapshot = { projection, createdAt: stamp.getTime() };
   }
   const paths = generationPaths(root, generation);
   const frozenText = await readFile(paths.markdown, "utf8");
@@ -238,7 +221,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   // One gate per session, around every model call the session makes (§9).
   // Opened before the harness, so the first request it makes is already gated.
   const freeze = createStreamFreeze();
-  const gatedModels = createInferenceAdmission(freeze.gate(options.models, createModelTelemetry(state), () => state.activeModel));
+  const gatedModels = freeze.gate(options.models, createModelTelemetry(state), () => state.activeModel);
   const jobs = options.jobs ?? createJobTable({ root, now });
 
   let harness: Harness | undefined;
@@ -275,31 +258,6 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
       cwd: root,
     };
     const conversation = await harness.root(BACKGROUND_CONTEXT, { agent });
-    if (createdSnapshot !== undefined) {
-      const { projection, createdAt } = createdSnapshot;
-      await harness.commit((tx) => recordDelegateHeadReceipt(tx, root, generation, projection, createdAt), BACKGROUND_CONTEXT);
-    } else {
-      // A collapse commits its creator's digest in the Brain with the sweep.
-      // Install it only if the destination still has those exact bytes and no
-      // Pi receipt. Rewritten/legacy heads stay usable in direct mode, but are
-      // not silently re-attested for a prospective return sweep.
-      const head = await options.brain.readCollapseHead();
-      const receipt = await harness.snapshot(DelegateHeadReceiptDoc, conversation.id, BACKGROUND_CONTEXT);
-      if (head?.generation === generation && (receipt === undefined || isDeepStrictEqual(receipt, { generation: null, digest: null }))) {
-        const actual = projectionBytesDigest(await readFile(paths.markdown), await readFile(paths.sidecar));
-        if (actual === head.digest) await harness.commit((tx) => recordDelegateHeadDigest(tx, root, generation, head.digest), BACKGROUND_CONTEXT);
-      }
-    }
-    // A committed transfer remains in the Brain until Pi has durably accepted
-    // the same handoff and checkpoint; retry compares instead of duplicating.
-    await placeDelegationTransfer(options.brain, harness, conversation, generation, BACKGROUND_CONTEXT);
-    const pendingInputs = await harness.snapshot(DelegateInputCheckpointDoc, conversation.id, BACKGROUND_CONTEXT);
-    const pendingReplay = await harness.snapshot(DelegateInputReplayDoc, conversation.id, BACKGROUND_CONTEXT);
-    const pendingChildArchive = await harness.snapshot(DelegateChildArchiveMarkerDoc, conversation.id, BACKGROUND_CONTEXT);
-    const pendingChildAnswer = await harness.snapshot(DelegateChildReturnAnswerDoc, conversation.id, BACKGROUND_CONTEXT);
-    if (!clearedInputCheckpoint(pendingInputs) || !clearedInputReplay(pendingReplay) || !clearedChildArchiveMarker(pendingChildArchive) || !clearedChildReturnAnswer(pendingChildAnswer)) {
-      throw new Error("A delegate input checkpoint is awaiting replay; the session and inputs were preserved.");
-    }
     // `harness.root` skips `configure` when reopening an existing generation
     // store, leaving the persisted `pi.agent` stuck on the previous model.
     // Reconcile the persisted model with the configured one immediately so a
@@ -377,7 +335,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     if (live?.run === undefined) {
       for (const item of (await options.brain.readArchive()).items) {
         if (item.restorePending === true && item.mark?.action === "restore" && await restoreEphemeral(session, item)) {
-          await options.brain.applyArchive({ kind: "restore-complete", id: item.id, expected: item });
+          await options.brain.applyArchive({ kind: "restore-complete", id: item.id });
         }
       }
     }
@@ -909,8 +867,7 @@ export interface PauseOutcome {
  * the agent did not ask for.
  */
 /** Persist first so a failed write never silently changes the active mode. */
-export function setProjectModes(session: LiveSession, update: Partial<Pick<ProjectSettings, "readOnly" | "pathScope">>): ProjectSettings {
-  if ("executionMode" in update) throw new Error("Orchestration mode is not yet available.");
+export function setProjectModes(session: LiveSession, update: Partial<ProjectSettings>): ProjectSettings {
   const settings = writeProjectSettings(session.root, update);
   session.state.readOnly = settings.readOnly;
   session.state.pathScope = settings.pathScope;
@@ -1039,35 +996,12 @@ export async function interruptRun(session: LiveSession): Promise<boolean> {
  *
  * New archive rows retain the original Pi messages. A result is accompanied by
  * its call because Pi drops orphan results; a fresh call id avoids collisions.
- * Legacy rows without enough metadata are refused rather than lost. Pi's
- * request-ID deduplication does not compare write contents, so retries check
- * the actual entries and Pi-derived contributions before reporting success.
- * The caller must keep context writers sealed through archive acknowledgement;
- * these checks detect changes but do not lock Pi or the Brain.
+ * Legacy rows without enough metadata are refused rather than lost.
  */
-export async function restoreEphemeral(session: Pick<LiveSession, "conversation">, item: ArchivedItem): Promise<boolean> {
-  const ephemeral = item.ephemeral;
-  if (ephemeral === undefined) return false;
-  // Legacy rows have no source. New return-sweep rows must prove they came
-  // from the main conversation; child contexts have no restore destination
-  // yet. A malformed source cannot be treated as a legacy main item.
-  const source: unknown = ephemeral.source;
-  if (source !== undefined) {
-    if (source === null || typeof source !== "object" || Array.isArray(source)) return false;
-    const value = source as { version?: unknown; generation?: unknown; conversationId?: unknown; entryId?: unknown; entryKind?: unknown };
-    if (value.version !== 1 || typeof value.generation !== "string" || !value.generation ||
-        value.conversationId !== ROOT_CONVERSATION_ID || typeof value.entryId !== "number" || !Number.isSafeInteger(value.entryId) || value.entryId < 1 ||
-        typeof value.entryKind !== "string" || !value.entryKind || !item.id.startsWith(`${value.generation}:${value.entryId}:`)) return false;
-  }
-  return restoreEphemeralToConversation(session.conversation, item);
-}
-
-/** Shared Pi placement and retry verification; the caller validates routing. */
-async function restoreEphemeralToConversation(conversation: Conversation, item: ArchivedItem, verify?: (tx: Tx) => Promise<void>): Promise<boolean> {
+export async function restoreEphemeral(session: LiveSession, item: ArchivedItem): Promise<boolean> {
   const ephemeral = item.ephemeral;
   if (ephemeral === undefined) return false;
   let model: Message[];
-  let originalCallId: string | undefined;
   if (Array.isArray(ephemeral.model) && ephemeral.model.length > 0) {
     const saved = structuredClone(ephemeral.model) as Message[];
     if (ephemeral.kind === "personMessage") {
@@ -1086,8 +1020,6 @@ async function restoreEphemeralToConversation(conversation: Conversation, item: 
       if (!assistant.api || !assistant.provider || !assistant.model || !assistant.usage || typeof assistant.timestamp !== "number") return false;
       const part = assistant.content[0];
       if (part?.type === "toolCall") {
-        if (typeof part.id !== "string" || !part.id) return false;
-        originalCallId = part.id;
         const id = `call_carto_${createHash("sha256").update(item.id).digest("hex").slice(0, 24)}`;
         part.id = id;
         const result = saved[1];
@@ -1100,160 +1032,27 @@ async function restoreEphemeralToConversation(conversation: Conversation, item: 
   } else {
     return false;
   }
-  // Conversation-aware archive items carry origin and entry metadata that
-  // must survive acknowledgement. Keep every non-model archive field in Pi;
-  // the model is placed separately, with any remapped tool-call ID recorded.
-  // Legacy rows keep their existing restore data and retry behavior.
-  let entryData: import("@earendil-works/chord/json").JsonValue = { archiveId: item.id };
-  if (ephemeral.source !== undefined) {
-    const { model: _model, ...metadata } = ephemeral;
-    if (!isJsonValue(metadata)) return false;
-    entryData = { archiveId: item.id, archive: copyJson(metadata), ...(originalCallId === undefined ? {} : { originalCallId }) };
-  }
-  const legacyUser = !Array.isArray(ephemeral.model) || ephemeral.model.length === 0;
-  const matchesMessage = (actual: unknown, expected: Message): boolean => {
-    // Legacy text-only archive rows did not retain their original timestamp.
-    // A retry may reconstruct a different timestamp, but no other extra data.
-    if (legacyUser && expected.role === "user") {
-      if (actual === null || typeof actual !== "object" || Array.isArray(actual)) return false;
-      const value = actual as Record<string, unknown>;
-      return Object.keys(value).every((key) => ["role", "content", "timestamp"].includes(key)) &&
-        value.role === "user" && typeof value.timestamp === "number" && isDeepStrictEqual(value.content, expected.content);
-    }
-    return isDeepStrictEqual(actual, expected);
-  };
-  const requestId = (index: number) => `carto.restore:${item.id}${model.length === 1 ? "" : `:${index}`}`;
   try {
     // Separate entries retain normal Context/sweep identity for the paired
     // call and result. Deterministic request ids make a partial retry safe.
     for (const [index, message] of model.entries()) {
-      const submission = await conversation.submit(
+      const submission = await session.conversation.submit(
         {
           type: "write",
-          requestId: requestId(index),
-          entry: { kind: "carto.restored", data: entryData, model: [message] },
+          requestId: `carto.restore:${item.id}${model.length === 1 ? "" : `:${index}`}`,
+          entry: { kind: "carto.restored", data: { archiveId: item.id }, model: [message] },
         },
         BACKGROUND_CONTEXT,
       );
       if ((await submission.wait(BACKGROUND_CONTEXT)).status !== "done") return false;
     }
-    const inspect = async (tx: Tx) => {
-      if (verify !== undefined) await verify(tx);
-      const entries: EntryId[] = [];
-      for (const [index, message] of model.entries()) {
-        const submission = await tx.submissionByRequest(conversation.id, requestId(index));
-        if (submission?.type !== "write" || submission.conversationId !== conversation.id || submission.status !== "done") {
-          throw new Error("Restored submission conflicts with its archive item.");
-        }
-        const entry = await tx.entry(submission.entry);
-        if (entry?.conversationId !== conversation.id || entry.kind !== "carto.restored" ||
-            !isDeepStrictEqual(entry.data, entryData) || entry.model?.length !== 1 || !matchesMessage(entry.model[0], message)) {
-          throw new Error("Restored entry conflicts with its archive item.");
-        }
-        entries.push(entry.id);
-      }
-      return { entries, tail: await tx.latestEntryId(conversation.id), head: (await tx.latestHeadMarker(conversation.id))?.id };
-    };
-    const before = await conversation.commit(inspect, BACKGROUND_CONTEXT);
-    const view = await conversation.context(BACKGROUND_CONTEXT, before.tail === undefined ? undefined : { at: before.tail });
-    if (view.head?.id !== before.head || view.entries.length !== view.contributions.length) return false;
-    for (const [index, entryId] of before.entries.entries()) {
-      const positions = view.entries.flatMap((entry, position) => entry.id === entryId ? [position] : []);
-      const messages = positions.length === 1 ? view.contributions[positions[0]!] : undefined;
-      if (messages?.length !== 1 || !matchesMessage(messages[0], model[index]!)) return false;
-    }
-    const after = await conversation.commit(inspect, BACKGROUND_CONTEXT);
-    return isDeepStrictEqual(before, after);
+    return true;
   } catch {
     // A conversation that will not take the write — it is closing, or busy in a
     // way that refuses one — leaves the item in the archive rather than losing
     // it, and the person is told by the caller.
     return false;
   }
-}
-
-/**
- * Dormant child-archive restoration. Each proven source conversation gets a
- * durable, ownerless passive destination; no child material enters main and
- * no delegate is resumed. The archive remains until Pi placement and the exact
- * pending archive snapshot are acknowledged. A retry reuses Pi's request IDs.
- * The host must seal main and child admissions, context and Brain/archive
- * writers across the entire operation; idle checks do not provide that lock.
- */
-export async function restoreDelegateEphemeral(session: Pick<LiveSession, "brain" | "harness" | "conversation">, item: ArchivedItem): Promise<boolean> {
-  const source: unknown = item.ephemeral?.source;
-  if (item.layer !== "ephemeral" || item.record !== undefined || item.restorePending !== true || item.mark?.action !== "restore" ||
-      !Array.isArray(item.ephemeral?.model) || item.ephemeral.model.length === 0 ||
-      source === null || typeof source !== "object" || Array.isArray(source)) return false;
-  const value = source as { version?: unknown; generation?: unknown; conversationId?: unknown; entryId?: unknown; entryKind?: unknown;
-    submissionId?: unknown; placement?: unknown; whenBusy?: unknown; status?: unknown; contentVerified?: unknown };
-  if (typeof value.generation !== "string" || !/^gen-[\w-]+$/.test(value.generation) ||
-      typeof value.conversationId !== "number" || !Number.isSafeInteger(value.conversationId) || value.conversationId <= ROOT_CONVERSATION_ID ||
-      typeof value.entryKind !== "string" || !value.entryKind) return false;
-  if (value.version === 1) {
-    if (typeof value.entryId !== "number" || !Number.isSafeInteger(value.entryId) || value.entryId < 1 ||
-        !item.id.startsWith(`${value.generation}:${value.entryId}:`)) return false;
-  } else if (value.version === 2) {
-    if (Object.keys(value).some((key) => !["version", "generation", "conversationId", "submissionId", "entryId", "entryKind", "entryData", "placement", "whenBusy", "status", "contentVerified"].includes(key)) ||
-        typeof value.submissionId !== "number" || !Number.isSafeInteger(value.submissionId) || value.submissionId < 1 ||
-        (value.placement !== "placed" && value.placement !== "queued") || (value.whenBusy !== "steer" && value.whenBusy !== "followUp") ||
-        typeof value.status !== "string" || typeof value.contentVerified !== "boolean" ||
-        (value.placement === "queued" ? value.entryId !== null || !["queued", "unanswered"].includes(value.status) || value.contentVerified !== (value.status === "queued") :
-          typeof value.entryId !== "number" || !Number.isSafeInteger(value.entryId) || value.entryId < 1 ||
-          !["placed", "done", "unanswered"].includes(value.status) || !value.contentVerified) ||
-        item.ephemeral.kind !== "personMessage" || item.id !== `${value.generation}:submission:${value.submissionId}:x0`) return false;
-  } else return false;
-  const origin = { generation: value.generation, conversationId: value.conversationId };
-  try {
-    const matches = (await session.brain.readArchive()).items.filter((candidate) => candidate.id === item.id);
-    if (matches.length !== 1 || !isDeepStrictEqual(matches[0], item)) return false;
-    const destination = await session.harness.commit((tx) => ensureDelegateRestoreDestination(tx, origin), BACKGROUND_CONTEXT);
-    const conversation = await session.harness.conversation(destination, BACKGROUND_CONTEXT);
-    if (conversation === undefined || !await restoreEphemeralToConversation(conversation, item, (tx) => requireDelegateRestoreDestination(tx, origin, destination))) return false;
-    const result = await session.brain.applyArchive({ kind: "restore-complete", id: item.id, expected: item });
-    return !result.refused && result.item !== undefined;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Restore committed archive items before staging a delegation return. Callers
- * must seal all destination and archive writers; the per-item checks and
- * cross-store acknowledgements detect conflicts but are not locks. An invalid
- * or unsupported item blocks the return and remains in the archive.
- */
-export async function restorePendingDelegationEphemera(
-  session: Pick<LiveSession, "brain" | "harness" | "conversation">, items: readonly ArchivedItem[],
-): Promise<void> {
-  const ids = new Set<string>();
-  for (const item of items) {
-    if (item.layer !== "ephemeral" || item.record !== undefined || item.ephemeral === undefined ||
-        item.restorePending !== true || item.mark?.action !== "restore" || ids.has(item.id)) {
-      throw new Error("Invalid pending archive restore; the delegation return was preserved.");
-    }
-    ids.add(item.id);
-    const matches = (await session.brain.readArchive()).items.filter((candidate) => candidate.id === item.id);
-    if (matches.length !== 1 || !isDeepStrictEqual(matches[0], item)) throw new Error("A pending archive restore changed; the delegation return was preserved.");
-    const source: unknown = item.ephemeral.source;
-    const main = source === undefined || (source !== null && typeof source === "object" && !Array.isArray(source) &&
-      (source as { conversationId?: unknown }).conversationId === ROOT_CONVERSATION_ID);
-    if (main) {
-      if (!await restoreEphemeral(session, item)) throw new Error("A main archive restore could not be placed; the delegation return was preserved.");
-      const result = await session.brain.applyArchive({ kind: "restore-complete", id: item.id, expected: item });
-      if (result.refused || result.item === undefined) throw new Error("A main archive restore changed before acknowledgement; the delegation return was preserved.");
-    } else if (!await restoreDelegateEphemeral(session, item)) {
-      throw new Error("A child archive restore could not be placed; the delegation return was preserved.");
-    }
-  }
-}
-
-/** Compose the dormant destination path; this does not install barriers or seal writers. */
-export async function prepareDelegateSessionDestination(
-  session: Pick<LiveSession, "brain" | "harness" | "conversation" | "generation">, id: string,
-) {
-  return prepareDelegationDestination(session.brain, session.harness, session.conversation, session.generation, id, BACKGROUND_CONTEXT,
-    (items) => restorePendingDelegationEphemera(session, items));
 }
 
 export async function sessionTranscript(session: LiveSession) {
@@ -1371,12 +1170,6 @@ export async function collapseLiveSession(
   ceremony: CollapseOptions = {},
   follow: CollapseFollow = {},
 ): Promise<CollapseOutcome> {
-  // Refuse an unfinished handoff or unaccounted conversation before stopping
-  // the live session. These preflight checks are not locks: collapse checks
-  // them again after the session has stopped.
-  const sourceStore = generationPaths(session.root, session.generation).store;
-  await readStoredDelegation(sourceStore);
-  await requireSingleConversationCollapse(sourceStore);
   await recoverContextEdit(session);
   const automatic = follow.automatic === true;
   const trigger: CollapseTrigger = !automatic

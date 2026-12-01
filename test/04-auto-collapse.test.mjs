@@ -452,9 +452,9 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       await env.cleanup();
     }
   });
+});
 
-  // These headless cases also own independent projects and can overlap with
-  // the other automatic-collapse cases instead of forming a serial tail.
+describe("automatic collapse in the headless driver", { concurrency: 4 }, () => {
   const captureStream = () => {
     let text = "";
     const stream = new Writable({ write(chunk, _encoding, callback) { text += chunk.toString(); callback(); } });

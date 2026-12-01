@@ -32,7 +32,6 @@ import {
 import { configuredModels } from "../dist/runtime/llama-swap-model.js";
 import { ephemeralItemId, generationPaths, pinnedFileTexts, readGenerationEphemera } from "../dist/runtime/collapse.js";
 import { createTools } from "../dist/runtime/tools.js";
-import { readProjectSettings, writeProjectSettings } from "../dist/runtime/workspace.js";
 import { STATE_BLOCK_MARKER } from "../dist/domain/state-block.js";
 
 const fixture = async ({ inMemoryBrain = false } = {}) => {
@@ -455,8 +454,6 @@ test("project modes persist independently through reopening and collapse", async
   try {
     assert.equal(session.state.readOnly, false);
     assert.equal(session.state.pathScope, "strict");
-    assert.throws(() => setProjectModes(session, { executionMode: "orchestration" }), /not yet available/);
-    assert.equal(readProjectSettings(a.root).executionMode, "direct");
     setProjectModes(session, { readOnly: true });
     setProjectModes(session, { pathScope: "relaxed" });
     other = await openLiveSession({ ...options, root: b.root, brain: b.brain });
@@ -472,37 +469,13 @@ test("project modes persist independently through reopening and collapse", async
     assert.equal(session.state.pathScope, "relaxed");
     setProjectModes(session, { readOnly: false });
     assert.equal(session.state.pathScope, "relaxed");
-    assert.deepEqual(JSON.parse(readFileSync(join(a.root, ".brain", "settings.json"), "utf8")), { version: 1, readOnly: false, pathScope: "relaxed", executionMode: "direct" });
+    assert.deepEqual(JSON.parse(readFileSync(join(a.root, ".brain", "settings.json"), "utf8")), { version: 1, readOnly: false, pathScope: "relaxed" });
     writeFileSync(join(a.root, ".brain", "settings.json"), "invalid");
     assert.throws(() => setProjectModes(session, { readOnly: true }), /Invalid project settings/);
     assert.equal(session.state.readOnly, false);
   } finally {
     await closeLiveSession(session);
     if (other) await closeLiveSession(other);
-    await a.cleanup(); await b.cleanup();
-  }
-});
-
-test("execution mode preference is per project and cannot silently start unfinished orchestration", async () => {
-  const a = await fixture({ inMemoryBrain: true });
-  const b = await fixture({ inMemoryBrain: true });
-  const { models, ref } = fauxSetup();
-  const path = join(a.root, ".brain", "settings.json");
-  try {
-    assert.equal(readProjectSettings(a.root).executionMode, "direct");
-    writeFileSync(path, JSON.stringify({ version: 1, readOnly: true, pathScope: "relaxed" }));
-    assert.equal(readProjectSettings(a.root).executionMode, "direct", "legacy settings remain direct");
-    writeProjectSettings(a.root, { executionMode: "orchestration" });
-    writeProjectSettings(a.root, { readOnly: false });
-    assert.deepEqual(readProjectSettings(a.root), { readOnly: false, pathScope: "relaxed", executionMode: "orchestration" });
-    assert.equal(readProjectSettings(b.root).executionMode, "direct");
-    await assert.rejects(openLiveSession({ root: a.root, brain: a.brain, models, model: ref }), /Orchestration mode is not yet available: safe delegate return and specification parsing are unfinished/);
-    assert.equal(readProjectSettings(a.root).executionMode, "orchestration", "refusing startup does not erase the choice");
-    assert.throws(() => writeProjectSettings(a.root, { executionMode: "other" }), /executionMode/);
-    assert.equal(readProjectSettings(a.root).executionMode, "orchestration");
-    writeFileSync(path, JSON.stringify({ version: 1, executionMode: "other" }));
-    assert.throws(() => readProjectSettings(a.root), /Invalid project settings/);
-  } finally {
     await a.cleanup(); await b.cleanup();
   }
 });
@@ -614,7 +587,7 @@ test("unknown handles are explicit errors, never guesses", async () => {
 });
 
 test("ephemeral restore puts the actual text in model context, is idempotent, and rejects unsupported kinds", async () => {
-  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
   const session = await openLiveSession({ root, brain, models, model: ref, now: () => 1_700_000_000_000 });
   try {
@@ -625,20 +598,6 @@ test("ephemeral restore puts the actual text in model context, is idempotent, an
     const indices = view.entries.map((entry, index) => entry.kind === "carto.restored" ? index : -1).filter((index) => index >= 0);
     assert.equal(indices.length, 1);
     assert.equal(view.contributions[indices[0]][0].content, "actual restored content");
-    const collision = { ...item, id: "collision" };
-    const unrelated = await session.conversation.submit({ type: "write", requestId: "carto.restore:collision",
-      entry: { kind: "carto.restored", data: { archiveId: "collision" }, model: [{ role: "user", content: "different content", timestamp: 1 }] } }, BACKGROUND_CONTEXT);
-    assert.equal((await unrelated.wait(BACKGROUND_CONTEXT)).status, "done");
-    assert.equal(await restoreEphemeral(session, collision), false, "Pi deduplication cannot make an unrelated write count as a restore");
-    const source = { version: 1, generation: session.generation, conversationId: 1, entryId: 998, entryKind: "carto.user", entryData: { chatRecordId: "original" } };
-    const sourced = { id: `${session.generation}:998:x0`, layer: "ephemeral", ephemeral: { kind: "personMessage", text: "same", model: [{ role: "user", content: "same", timestamp: 1 }], source } };
-    await (await session.conversation.submit({ type: "write", requestId: `carto.restore:${sourced.id}`,
-      entry: { kind: "carto.restored", data: { archiveId: sourced.id }, model: sourced.ephemeral.model } }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
-    assert.equal(await restoreEphemeral(session, sourced), false, "a prior write without source metadata cannot acknowledge the archive");
-    const omit = await session.conversation.submit({ type: "write", entry: { kind: "test.omit-restored",
-      edits: [{ target: view.entries[indices[0]].id, action: "omit" }] } }, BACKGROUND_CONTEXT);
-    assert.equal((await omit.wait(BACKGROUND_CONTEXT)).status, "done");
-    assert.equal(await restoreEphemeral(session, item), false, "an omitted contribution cannot acknowledge the archive copy");
     assert.equal(await restoreEphemeral(session, { ...item, id: "unsupported", ephemeral: { kind: "toolResult", text: "must not disappear" } }), false);
   } finally {
     await closeLiveSession(session);
@@ -647,8 +606,7 @@ test("ephemeral restore puts the actual text in model context, is idempotent, an
 });
 
 test("a committed ephemeral restore survives a crash and is retried on reopen", async () => {
-  // The Pi generation is reopened on disk; this case does not reopen Brain.
-  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
   const options = { root, brain, models, model: ref };
   let session = await openLiveSession(options);
@@ -673,7 +631,7 @@ test("a committed ephemeral restore survives a crash and is retried on reopen", 
 });
 
 test("work restores retain their actual Pi messages and tool result pairing", async () => {
-  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
   const session = await openLiveSession({ root, brain, models, model: ref });
   try {
@@ -706,18 +664,6 @@ test("work restores retain their actual Pi messages and tool result pairing", as
     assert.notEqual(call.id, "original-call");
     assert.equal(restored[2].model[0].toolCallId, call.id);
     assert.equal(restored[2].model[0].content[0].text, "edited result");
-    const sourced = structuredClone(edited.find((item) => item.id === result.id));
-    sourced.id = `${session.generation}:999:r`;
-    sourced.ephemeral.source = { version: 1, generation: session.generation, conversationId: 1, entryId: 999, entryKind: "test.result.restore", entryData: { keep: "original metadata" } };
-    assert.equal(await restoreEphemeral(session, sourced), true);
-    assert.equal(await restoreEphemeral(session, sourced), true, "retry validates the preserved metadata");
-    const sourcedEntries = (await session.conversation.context(BACKGROUND_CONTEXT)).entries.filter((entry) => entry.data?.archiveId === sourced.id);
-    assert.equal(sourcedEntries.length, 2);
-    for (const entry of sourcedEntries) {
-      assert.deepEqual(entry.data.archive.source, sourced.ephemeral.source);
-      assert.deepEqual(entry.data.archive.data, sourced.ephemeral.data);
-      assert.equal(entry.data.originalCallId, "original-call");
-    }
   } finally {
     await closeLiveSession(session);
     await cleanup();
@@ -825,7 +771,7 @@ test("drift rides the collapse: the frozen projection carries the marks", async 
 });
 
 test("a person-triggered collapse with no run in flight: interrupt is a no-op and the rebuild happens", async () => {
-  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const { root, brain, cleanup } = await fixture();
   const { faux, models, ref } = fauxSetup();
   const options = () => ({ root, brain, models, model: ref, now: () => 1_700_000_000_000 });
   void faux;

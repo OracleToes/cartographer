@@ -2,7 +2,7 @@
 import "./agent-reminder.mjs";
 import "./fast-suite.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -31,7 +31,6 @@ function fakeGeneration(root, generation, mtimeSeconds) {
   const paths = generationPaths(root, generation);
   const database = new DatabaseSync(paths.store);
   database.exec("CREATE TABLE live_entries (id INTEGER, head INTEGER, record TEXT)");
-  database.exec("CREATE TABLE live_conversations (id INTEGER PRIMARY KEY); INSERT INTO live_conversations VALUES (1)");
   database.close();
   const brain = emptyBrain();
   writeSnapshot(root, generation, projectContext(brain), at(1));
@@ -40,9 +39,7 @@ function fakeGeneration(root, generation, mtimeSeconds) {
   return paths;
 }
 
-// Each case uses a separate temporary project and database. Cases that do not
-// reopen the Brain use SQLite in memory; generation stores remain on disk,
-// and the crash/reopen cases exercise the durable Brain separately.
+// Each case uses a separate temporary project and database.
 test.describe("collapse and recovery", { concurrency: 3 }, () => {
 test("discovery orders newest first and pairs store with snapshot", () => {
   const root = tempRoot();
@@ -66,7 +63,7 @@ test("an unjournaled store missing its snapshot is preserved for recovery", asyn
     writeFileSync(paths.store, "bytes"); // store, but no snapshot: crashed mid-creation
     utimesSync(paths.store, new Date(1_700_000_200_000), new Date(1_700_000_200_000));
 
-    const brain = await openBrain(":memory:");
+    const brain = await openBrain(join(root, ".brain", "brain.sqlite"));
     await assert.rejects(reconcileGenerations(root, brain), /missing its snapshot/);
     await brain.close();
     assert.equal(readFileSync(paths.store, "utf8"), "bytes");
@@ -82,7 +79,7 @@ test("multiple unjournaled stores are preserved rather than guessed away", async
     fakeGeneration(root, "gen-20261116T010000Z-aaaa01", 1_700_000_000);
     fakeGeneration(root, "gen-20261116T020000Z-bbbb02", 1_700_000_100);
     fakeGeneration(root, "gen-20261116T030000Z-cccc03", 1_700_000_200);
-    const brain = await openBrain(":memory:");
+    const brain = await openBrain(join(root, ".brain", "brain.sqlite"));
     await assert.rejects(reconcileGenerations(root, brain), /Multiple unjournaled/);
     await brain.close();
     for (const generation of ["gen-20261116T010000Z-aaaa01", "gen-20261116T020000Z-bbbb02", "gen-20261116T030000Z-cccc03"]) {
@@ -93,70 +90,11 @@ test("multiple unjournaled stores are preserved rather than guessed away", async
   }
 });
 
-test("reconciliation preserves generations named by pending delegate evidence", async () => {
-  const root = tempRoot();
-  const protectedId = "gen-protected";
-  const evidence = {
-    source: protectedId, handoffId: "delegate:1", sourceSweepDigest: "a".repeat(64),
-    submissions: [{ id: 1, conversationId: 1, type: "write", status: "unanswered", reason: "aborted" }],
-  };
-  let brain;
-  try {
-    // Model both an orphaned projection and a different incomplete generation.
-    const protectedPaths = generationPaths(root, protectedId);
-    writeSnapshot(root, protectedId, projectContext(emptyBrain()), at(1));
-    const orphan = generationPaths(root, "gen-orphan");
-    writeSnapshot(root, "gen-orphan", projectContext(emptyBrain()), at(1));
-    const brainPath = join(root, ".brain", "brain.sqlite");
-    brain = await openBrain(brainPath);
-    const database = await openNodeSqliteDatabase(brainPath);
-    try { await database.run("INSERT INTO delegate_submission_evidence (source, document) VALUES (?, ?)", protectedId, JSON.stringify(evidence)); }
-    finally { await database.close(); }
-    await assert.rejects(reconcileGenerations(root, brain), /pending delegate submission evidence/);
-    for (const path of [protectedPaths.markdown, protectedPaths.sidecar, orphan.markdown, orphan.sidecar]) assert.equal(existsSync(path), true);
-
-    // A complete protected generation must not be reopened as the live one.
-    fakeGeneration(root, protectedId, 1_700_000_100);
-    await assert.rejects(reconcileGenerations(root, brain), /pending delegate submission evidence/);
-    assert.equal(existsSync(protectedPaths.store), true);
-    for (const path of [protectedPaths.store, protectedPaths.markdown, protectedPaths.sidecar]) rmSync(path);
-
-    // Evidence for absent files does not prevent unrelated reconciliation.
-    fakeGeneration(root, "gen-unrelated", 1_700_000_200);
-    const result = await reconcileGenerations(root, brain);
-    assert.equal(result.live.generation, "gen-unrelated");
-    assert.deepEqual(result.removed, ["gen-orphan"]);
-    assert.deepEqual(await brain.readDelegateSubmissionEvidence(), [evidence]);
-    const receipt = { source: "gen-child-source", destination: "gen-child-destination", handoffId: "delegate:child", sourceSweepDigest: "a".repeat(64), checkpointDigest: "b".repeat(64), childArchiveDigest: "c".repeat(64) };
-    const receiptDb = await openNodeSqliteDatabase(brainPath);
-    try {
-      await receiptDb.run("INSERT INTO delegate_child_archive_receipt (source, destination, document) VALUES (?, ?, ?)", receipt.source, receipt.destination, JSON.stringify(receipt));
-      for (const generation of [receipt.source, receipt.destination]) {
-        writeSnapshot(root, generation, projectContext(emptyBrain()), at(1));
-        await assert.rejects(reconcileGenerations(root, brain), /pending child archive disposition/);
-        const files = generationPaths(root, generation);
-        assert.equal(existsSync(files.markdown), true);
-        rmSync(files.markdown); rmSync(files.sidecar);
-      }
-      await receiptDb.run("UPDATE delegate_child_archive_receipt SET document = ?", "{}");
-      await assert.rejects(reconcileGenerations(root, brain), /Invalid child archive disposition/);
-      assert.equal(existsSync(generationPaths(root, "gen-unrelated").store), true);
-      await receiptDb.run("DELETE FROM delegate_child_archive_receipt");
-    } finally { await receiptDb.close(); }
-    await brain.beginCollapse("gen-unrelated", "gen-new");
-    await assert.rejects(brain.reconcileGenerationFiles(() => { throw new Error("must not reconcile"); }), /collapse is in progress/);
-    await brain.recoverCollapseJournal(async () => {});
-  } finally {
-    await brain?.close();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("collapse creates the new generation, sweeps the old store into the archive, and deletes it whole", async () => {
   const root = tempRoot();
   try {
     const live = fakeGeneration(root, "gen-20261116T020000Z-live001", 1_700_000_100);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     await store.apply({ kind: "chat.record", record: { id: "c1", author: "user", text: "before collapse", createdAt: at(1), updatedAt: at(1) } }, at(1));
 
     const report = await collapse(root, store);
@@ -186,7 +124,7 @@ test("collapse preserves an unreadable live store instead of sweeping it as empt
     const live = fakeGeneration(root, "gen-20261116T020000Z-corrupt", 1_700_000_100);
     const bytes = "not a sqlite database: recover me";
     writeFileSync(live.store, bytes);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     try {
       await assert.rejects(collapse(root, store));
       assert.equal(readFileSync(live.store, "utf8"), bytes);
@@ -416,7 +354,7 @@ test("a marked item does not run out of grace while the mark stands", async () =
   const root = tempRoot();
   try {
     fakeGeneration(root, "gen-20261116T020000Z-live00c", 1_700_000_100);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     await store.apply({ kind: "ledger.upsert", entry: { id: "l1", kind: "note", text: "holds its place", status: "open", answer: null, createdAt: at(1), updatedAt: at(1) } }, at(1));
     await store.apply({ kind: "mark.set", target: "ledger", id: "l1", action: "archive", author: "agent" }, at(2));
     await collapse(root, store);
@@ -439,7 +377,7 @@ test("a mark the person placed is theirs to withdraw; the agent may not", async 
   const root = tempRoot();
   try {
     fakeGeneration(root, "gen-20261116T020000Z-live00d", 1_700_000_100);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     await store.apply({ kind: "ledger.upsert", entry: { id: "l1", kind: "note", text: "the person's call", status: "open", answer: null, createdAt: at(1), updatedAt: at(1) } }, at(1));
     await store.apply({ kind: "mark.set", target: "ledger", id: "l1", action: "archive", author: "user" }, at(2));
     // The same rule on the Brain's own marks: only the person withdraws theirs.
@@ -474,7 +412,6 @@ async function realGeneration(root, generation, mtimeSeconds, rows, brain = empt
   await database.exec(
     "CREATE TABLE live_entries (id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL, head INTEGER, commit_seq INTEGER NOT NULL, record TEXT NOT NULL)",
   );
-  await database.exec("CREATE TABLE live_conversations (id INTEGER PRIMARY KEY); INSERT INTO live_conversations VALUES (1)");
   for (const [index, record] of rows.entries()) {
     await database.run(
       "INSERT INTO live_entries (id, conversation_id, commit_seq, record) VALUES (?, 1, ?, ?)",
@@ -533,40 +470,6 @@ test("an interrupted collapse recovers on the correct side of the durable commit
   }
 });
 
-test("committed collapse recovery preserves a source with a delegation document", async () => {
-  const root = tempRoot();
-  const generation = "gen-20261116T020000Z-delegation";
-  let store;
-  try {
-    const source = await realGeneration(root, generation, 1_700_000_100, []);
-    store = await openBrain(":memory:");
-    const interrupted = { ...store, applyCollapse: async (change) => {
-      await store.applyCollapse(change);
-      // Simulate a handoff appearing after the pre-sweep check and a crash
-      // before source cleanup; recovery must not guess it was archived.
-      const db = await openNodeSqliteDatabase(source.store);
-      try {
-        await db.exec("CREATE TABLE live_documents (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, scope_kind TEXT, owner_id INTEGER, family INTEGER, key_value TEXT, retired_at INTEGER)");
-        await db.exec("CREATE TABLE live_document_revisions (document_id INTEGER, seq INTEGER, kind TEXT, version INTEGER, content TEXT)");
-        await db.run("INSERT INTO live_documents VALUES (?, ?, ?, ?, ?, ?, ?)", 1, JSON.stringify("carto.delegation"), "conversation", 1, 0, JSON.stringify(""), null);
-        const content = JSON.stringify({ active: { phase: "returned", input: { id: "late", role: "capture", instruction: "Inspect", doneWhen: "Report" }, conversationId: null, result: { kind: "person-ended", reason: "" } } });
-        await db.run("INSERT INTO live_document_revisions VALUES (?, ?, ?, ?, ?)", 1, 1, "base", 1, content);
-      } finally { await db.close(); }
-      throw new Error("simulated crash");
-    } };
-    await assert.rejects(collapse(root, interrupted), /simulated crash/);
-    const journal = await store.readCollapseJournal();
-    assert.equal(journal.committed, true);
-    await assert.rejects(recoverCollapse(root, store), /delegation record/i);
-    assert.equal(existsSync(source.store), true);
-    assert.equal(existsSync(generationPaths(root, journal.destination).store), true);
-    assert.deepEqual(await store.readCollapseJournal(), journal);
-  } finally {
-    if (store) await store.close();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("collapse refuses a snapshot made stale by concurrent Brain or archive changes", async () => {
   for (const changed of ["brain", "archive"]) {
     const root = tempRoot();
@@ -575,7 +478,7 @@ test("collapse refuses a snapshot made stale by concurrent Brain or archive chan
       const source = await realGeneration(root, sourceId, 1_700_000_100, [
         { kind: "pi.user", model: [{ role: "user", content: "keep this live" }] },
       ]);
-      const store = await openBrain(":memory:");
+      const store = await openBrain(join(root, ".brain", "brain.sqlite"));
       try {
         const racing = { ...store, applyCollapse: async (change) => {
           if (changed === "brain") {
@@ -607,7 +510,7 @@ test("a failed Brain transaction cannot mark an uncommitted sweep as committed",
     const source = "gen-20261116T020000Z-source05";
     const destination = "gen-20261116T030000Z-dest0005";
     await realGeneration(root, source, 1_700_000_100, []);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     try {
       await store.beginCollapse(source, destination);
       const bad = { kind: "plainText", text: "cannot be serialized" };
@@ -633,7 +536,7 @@ test("recovery discards an incomplete destination when the sweep has not committ
     const source = await realGeneration(root, sourceId, 1_700_000_100, [
       { kind: "pi.user", model: [{ role: "user", content: "still here" }] },
     ]);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     try {
       await store.beginCollapse(sourceId, destination);
       writeFileSync(generationPaths(root, destination).markdown, "partial destination");
@@ -650,102 +553,6 @@ test("recovery discards an incomplete destination when the sweep has not committ
   }
 });
 
-test("uncommitted recovery preserves a destination with observed database content or sidecars", async () => {
-  for (const kind of ["database", "sidecar"]) {
-    const root = tempRoot();
-    const sourceId = "gen-20261116T020000Z-recovery-source";
-    const destination = "gen-20261116T030000Z-recovery-destination";
-    let store;
-    try {
-      const source = await realGeneration(root, sourceId, 1_700_000_100, []);
-      const dest = generationPaths(root, destination);
-      if (kind === "database") {
-        await realGeneration(root, destination, 1_700_000_200, [
-          { kind: "pi.user", model: [{ role: "user", content: "destination work must survive" }] },
-        ]);
-      } else {
-        writeFileSync(dest.markdown, "partial destination");
-        writeFileSync(`${dest.store}-wal`, "unresolved sidecar");
-      }
-      store = await openBrain(":memory:");
-      await store.beginCollapse(sourceId, destination);
-      const journal = await store.readCollapseJournal();
-      for (let retry = 0; retry < 2; retry++) {
-        // All fixture connections are closed. Remove only their incidental WAL
-        // metadata so this case exercises the schema check on every retry.
-        if (kind === "database") {
-          rmSync(`${dest.store}-wal`, { force: true });
-          rmSync(`${dest.store}-shm`, { force: true });
-        }
-        await assert.rejects(recoverCollapse(root, store), kind === "database" ? /destination contains database content/ : /destination has SQLite sidecars/);
-        assert.deepEqual(await store.readCollapseJournal(), journal);
-        assert.equal(existsSync(source.store), true);
-        assert.equal(existsSync(dest.markdown), true);
-        if (kind === "database") {
-          assert.equal(existsSync(dest.store), true);
-          assert.ok((await readGenerationEphemera(dest.store, destination)).some((item) => item.ephemeral?.text === "destination work must survive"));
-        } else {
-          assert.equal(readFileSync(`${dest.store}-wal`, "utf8"), "unresolved sidecar");
-        }
-      }
-    } finally {
-      if (store) await store.close();
-      rmSync(root, { recursive: true, force: true });
-    }
-  }
-});
-
-test("recovery and startup preserve orphaned SQLite sidecars instead of guessing", async () => {
-  const root = tempRoot();
-  const sourceId = "gen-20261116T020000Z-orphan-source";
-  const destination = "gen-20261116T030000Z-orphan-destination";
-  let store;
-  try {
-    const source = await realGeneration(root, sourceId, 1_700_000_100, []);
-    const dest = generationPaths(root, destination);
-    await realGeneration(root, destination, 1_700_000_200, []);
-    store = await openBrain(":memory:");
-    await store.beginCollapse(sourceId, destination);
-    await store.applyCollapse({ source: sourceId, generation: destination,
-      expected: { brain: await store.read(), archive: await store.readArchive() }, writes: [], incoming: [], now: at(2) });
-    const journal = await store.readCollapseJournal();
-    writeFileSync(`${source.store}-journal`, "unresolved rollback journal");
-    await assert.rejects(recoverCollapse(root, store), /source has a SQLite rollback journal/);
-    assert.equal(readFileSync(`${source.store}-journal`, "utf8"), "unresolved rollback journal");
-    assert.ok(existsSync(source.store));
-    rmSync(`${source.store}-journal`);
-    rmSync(source.store);
-    for (const suffix of ["-wal", "-shm", "-journal"]) {
-      const orphan = `${source.store}${suffix}`;
-      writeFileSync(orphan, `remaining ${suffix} evidence`);
-      for (let retry = 0; retry < 2; retry++) {
-        await assert.rejects(recoverCollapse(root, store), /source is missing but SQLite sidecars remain/);
-        assert.deepEqual(await store.readCollapseJournal(), journal);
-        assert.equal(readFileSync(orphan, "utf8"), `remaining ${suffix} evidence`);
-        assert.ok(existsSync(source.markdown) && existsSync(source.sidecar) && existsSync(dest.store));
-      }
-      rmSync(orphan);
-    }
-    // Without a database or sidecars, retain the existing completed-cleanup
-    // recovery behavior; this does not prove what was already deleted.
-    await recoverCollapse(root, store);
-    assert.equal(await store.readCollapseJournal(), undefined);
-    assert.equal(existsSync(source.markdown), false);
-
-    // Even a sidecar with no projection must be discovered at startup.
-    const lone = generationPaths(root, "gen-orphan-only");
-    const link = `${lone.store}-wal`;
-    symlinkSync(join(root, "missing-target"), link);
-    await assert.rejects(reconcileGenerations(root, store), /missing or unresolved while SQLite files remain/);
-    assert.equal(readFileSync(dest.markdown, "utf8").length > 0, true);
-    assert.equal(existsSync(link), false); // Dangling symlinks are still preserved directory entries.
-    assert.equal(lstatSync(link).isSymbolicLink(), true);
-  } finally {
-    if (store) await store.close();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("reconciliation cannot mistake a still-running collapse for a crash", async () => {
   const root = tempRoot();
   try {
@@ -753,7 +560,7 @@ test("reconciliation cannot mistake a still-running collapse for a crash", async
     const source = await realGeneration(root, sourceId, 1_700_000_100, [
       { kind: "pi.user", model: [{ role: "user", content: "concurrent recovery" }] },
     ]);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     try {
       let reached;
       let release;
@@ -813,7 +620,7 @@ test("recovery preserves the source if a committed destination is missing", asyn
     const source = await realGeneration(root, "gen-20261116T020000Z-source02", 1_700_000_100, [
       { kind: "pi.user", model: [{ role: "user", content: "do not delete" }] },
     ]);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     try {
       const interrupted = { ...store, applyCollapse: async (change) => {
         await store.applyCollapse(change);
@@ -853,7 +660,7 @@ test("a collapse sweeps the store's ephemera into the archive, item by item, and
       },
       { kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: "call-1", content: [{ type: "text", text: "export class Die {}" }] }] },
     ]);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
 
     const reported = await readGenerationEphemera(live.store, "gen-20261116T020000Z-live008");
     assert.ok(reported.length >= 2, "the sweep reads the entries the store holds");
@@ -960,7 +767,7 @@ test("deferred ephemeral deletion bypasses archive and removes a pin", async () 
       { kind: "pi.user", model: [{ role: "user", content: "delete me" }] },
       { kind: "pi.user", model: [{ role: "user", content: "archive me" }] },
     ]);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     try {
       const items = await readGenerationEphemera(generationPaths(root, generation).store, generation);
       const target = items.find((item) => item.ephemeral?.text === "delete me");
@@ -989,7 +796,7 @@ test("Chat is swept like any Brain record: a recorded message is not archived as
       { kind: "pi.user", model: [{ role: "user", content: "carried on" }] },
       { kind: "pi.user", model: [{ role: "user", content: "never recorded" }] },
     ]);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     try {
       for (const [id, text, n] of [["c1", "said and recorded", 1], ["c2", "carried on", 2]]) {
         await store.apply({ kind: "chat.record", record: { id, author: "user", text, createdAt: at(n), updatedAt: at(n) } }, at(n));
@@ -1020,7 +827,7 @@ test("a carried Chat identity excludes only that record from the frozen head", a
   const root = tempRoot();
   try {
     await realGeneration(root, "gen-20261116T020000Z-live0c2", 1_700_000_100, []);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     try {
       for (const [id, n] of [["first", 1], ["second", 2]]) {
         await store.apply({ kind: "chat.record", record: { id, author: "user", text: "same", createdAt: at(n), updatedAt: at(n) } }, at(n));
@@ -1042,7 +849,7 @@ test("restoring an ephemeral returns it to the archive's absence and the live co
     await realGeneration(root, "gen-20261116T020000Z-live00a", 1_700_000_100, [
       { kind: "pi.user", model: [{ role: "user", content: "a line worth recovering" }] },
     ]);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     await collapse(root, store);
     const item = (await store.readArchive()).items.find((candidate) => candidate.ephemeral?.text === "a line worth recovering");
     assert.ok(item !== undefined, "the sweep put it in the archive");
@@ -1050,7 +857,7 @@ test("restoring an ephemeral returns it to the archive's absence and the live co
     const restored = await store.applyArchive({ kind: "restore", id: item.id });
     assert.equal(restored.item?.ephemeral?.kind, "personMessage", "it comes back as the kind it was");
     assert.equal((await store.readArchive()).items.length, 1, "the source stays until the live context acknowledges it");
-    await store.applyArchive({ kind: "restore-complete", id: item.id, expected: restored.item });
+    await store.applyArchive({ kind: "restore-complete", id: item.id });
     assert.equal((await store.readArchive()).items.length, 0, "the acknowledgement removes the source");
     // It went back to the live context, which the store is not: the Brain holds
     // no pin for it, because restoring does not also pin (§3.3).
@@ -1068,7 +875,7 @@ test("applying one archive action leaves other pending marks untouched", async (
       { kind: "pi.user", model: [{ role: "user", content: "first" }] },
       { kind: "pi.user", model: [{ role: "user", content: "second" }] },
     ]);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     try {
       await collapse(root, store);
       const items = (await store.readArchive()).items;
@@ -1094,7 +901,7 @@ test("a collapse keeps an ephemeral restore in the archive until acknowledgement
     await realGeneration(root, "gen-20261116T020000Z-live011", 1_700_000_100, [
       { kind: "pi.user", model: [{ role: "user", content: "recover after crash" }] },
     ]);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     try {
       await collapse(root, store);
       const item = (await store.readArchive()).items.find((candidate) => candidate.ephemeral?.text === "recover after crash");
@@ -1102,18 +909,8 @@ test("a collapse keeps an ephemeral restore in the archive until acknowledgement
       await store.applyArchive({ kind: "mark", id: item.id, action: "restore", author: "user" });
       const report = await collapse(root, store);
       assert.equal(report.restored.some((candidate) => candidate.id === item.id), true);
-      const pending = (await store.readArchive()).items.find((candidate) => candidate.id === item.id);
-      assert.equal(pending.restorePending, true);
-      await store.applyArchive({ kind: "pin", id: item.id, pinned: "user" });
-      const conflict = await store.applyArchive({ kind: "restore-complete", id: item.id, expected: pending });
-      assert.equal(conflict.refused, true, "a changed archive item is never removed by an old acknowledgement");
-      const changed = (await store.readArchive()).items.find((candidate) => candidate.id === item.id);
-      assert.equal(changed.pinned, "user");
-      assert.equal(changed.restorePending, true);
-      await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "user" });
-      assert.equal((await store.applyArchive({ kind: "restore-complete", id: item.id, expected: changed })).refused, true, "a withdrawn mark also blocks the stale acknowledgement");
-      const current = (await store.readArchive()).items.find((candidate) => candidate.id === item.id);
-      await store.applyArchive({ kind: "restore-complete", id: item.id, expected: current });
+      assert.equal((await store.readArchive()).items.some((candidate) => candidate.id === item.id), true);
+      await store.applyArchive({ kind: "restore-complete", id: item.id });
       assert.equal((await store.readArchive()).items.some((candidate) => candidate.id === item.id), false);
     } finally {
       await store.close();
@@ -1127,7 +924,7 @@ test("the live generation's frozen prefill stays byte-stable, and the old one go
   const root = tempRoot();
   try {
     fakeGeneration(root, "gen-20261116T020000Z-live002", 1_700_000_100);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     const report = await collapse(root, store);
     const snapshot = join(root, ".brain", "context", `${report.generation}.projection.md`);
     const first = readFileSync(snapshot, "utf8");
@@ -1150,7 +947,7 @@ test("a pinned file is read again at the collapse, so the head holds the file an
   try {
     fakeGeneration(root, "gen-20261116T020000Z-live011", 1_700_000_100);
     writeFileSync(join(root, "notes.md"), "first draft\n");
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     await store.apply({ kind: "file.pin", path: "notes.md", pinned: "user" }, at(1));
 
     // The file moves on after the pin: the collapse must carry the new text,
@@ -1182,7 +979,7 @@ test("pins follow project symlinks outside the project and refresh at collapse, 
     fakeGeneration(alias, "gen-20261116T020000Z-link01", 1_700_000_100);
     writeFileSync(join(root, ".brain", "secret.md"), "brain secret\n");
     symlinkSync(join(root, ".brain", "secret.md"), join(root, "brain.md"));
-    store = await openBrain(":memory:");
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
     const state = { pending: [], tree: { anchor: alias, depth: 1 }, collapseRequested: null, generation: "gen-link", person: "OracleToes", readOnly: false };
     const pin = createTools({ root: alias, brain: store, session: state }).find((tool) => tool.name === "pin");
     const { projectTreeBlock } = await import("../dist/runtime/project-tree.js");
@@ -1231,7 +1028,7 @@ test("a pinned file that is gone is carried as stale, not dropped in silence", a
   try {
     fakeGeneration(root, "gen-20261116T020000Z-live012", 1_700_000_100);
     writeFileSync(join(root, "gone.md"), "here for now\n");
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     await store.apply({ kind: "file.pin", path: "gone.md", pinned: "user" }, at(1));
     rmSync(join(root, "gone.md"));
 
@@ -1252,7 +1049,7 @@ test("a pinned read result is refreshed at the collapse, and says so when the fi
   try {
     writeFileSync(join(root, "src.txt"), "the first thing\n");
     const live = fakeGeneration(root, "gen-20261116T020000Z-live013", 1_700_000_100);
-    const store = await openBrain(":memory:");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
     // A pinned result of a `read`, carrying the path it read (§5.5).
     await store.apply(
       {

@@ -53,34 +53,6 @@ export interface ArchiveMark {
   author: Author;
 }
 
-/** Identity of a Pi contribution captured for a future delegate return sweep. */
-export interface EphemeralEntrySource {
-  version: 1;
-  generation: string;
-  conversationId: number;
-  entryId: number;
-  entryKind: string;
-  entryData?: unknown;
-  /** The assistant's original stop reason before its parts were made independently restorable. */
-  originalStopReason?: string;
-}
-
-/** A checkpointed child input, which may never have had a Pi entry. */
-export interface EphemeralInputSource {
-  version: 2;
-  generation: string;
-  conversationId: number;
-  submissionId: number;
-  entryId: number | null;
-  entryKind: string;
-  entryData?: unknown;
-  placement: "placed" | "queued";
-  whenBusy: "steer" | "followUp";
-  status: "queued" | "placed" | "done" | "unanswered";
-  contentVerified: boolean;
-}
-export type EphemeralSource = EphemeralEntrySource | EphemeralInputSource;
-
 /** One thing in the archive. */
 export interface ArchivedItem {
   /** Storage-level identity. The agent never sees it (§5.4). */
@@ -90,7 +62,7 @@ export interface ArchivedItem {
   /** Set for a record; absent for an ephemeral item. */
   record?: { kind: ArchivedKind; value: ArchivedRecord };
   /** Set for an ephemeral item; absent for a record. */
-  ephemeral?: { kind: EphemeralKind; text: string; data?: unknown; model?: unknown; source?: EphemeralSource };
+  ephemeral?: { kind: EphemeralKind; text: string; data?: unknown; model?: unknown };
   /** The generation whose collapse swept this item in, for the person to read. */
   sweptAtGeneration: string;
   /**

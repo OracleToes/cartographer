@@ -5,17 +5,10 @@
  * the generation; deleted whole when the generation ends. A crash
  * reopens the identical bytes.
  */
-import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import type { Projection } from "../domain/projection.js";
-
-/** Fingerprint exact frozen projection bytes; this detects changes, not provenance. */
-export function projectionBytesDigest(markdown: Buffer, sidecar: Buffer): string {
-  return createHash("sha256").update("carto-return-head-v1\0").update(String(markdown.length)).update("\0").update(markdown)
-    .update(String(sidecar.length)).update("\0").update(sidecar).digest("hex");
-}
 
 export interface SnapshotPaths {
   directory: string;
@@ -38,8 +31,11 @@ export function snapshotPaths(root: string, generation: string): SnapshotPaths {
   };
 }
 
-/** The exact bytes of the normal frozen projection, including its hidden sidecar fields. */
-export function snapshotBytes(generation: string, projection: Projection, createdAt: number): { markdown: Buffer; sidecar: Buffer } {
+/** Atomic: temp file, then rename. Either both files exist or neither does, for a reader that checks both. */
+export function writeSnapshot(root: string, generation: string, projection: Projection, createdAt: number): SnapshotPaths {
+  const paths = snapshotPaths(root, generation);
+  const tempMarkdown = `${paths.markdown}.tmp-${process.pid}`;
+  const tempSidecar = `${paths.sidecar}.tmp-${process.pid}`;
   const sidecar = {
     generation,
     createdAt,
@@ -50,17 +46,8 @@ export function snapshotBytes(generation: string, projection: Projection, create
     chat: projection.chatIds,
     ephemeralItems: projection.ephemeralItems ?? [],
   };
-  return { markdown: Buffer.from(projection.text, "utf8"), sidecar: Buffer.from(`${JSON.stringify(sidecar, null, 2)}\n`, "utf8") };
-}
-
-/** Write each snapshot file via a temporary file and rename. */
-export function writeSnapshot(root: string, generation: string, projection: Projection, createdAt: number): SnapshotPaths {
-  const paths = snapshotPaths(root, generation);
-  const tempMarkdown = `${paths.markdown}.tmp-${process.pid}`;
-  const tempSidecar = `${paths.sidecar}.tmp-${process.pid}`;
-  const bytes = snapshotBytes(generation, projection, createdAt);
-  writeFileSync(tempMarkdown, bytes.markdown, { mode: 0o644 });
-  writeFileSync(tempSidecar, bytes.sidecar, { mode: 0o644 });
+  writeFileSync(tempMarkdown, projection.text, { mode: 0o644 });
+  writeFileSync(tempSidecar, `${JSON.stringify(sidecar, null, 2)}\n`, { mode: 0o644 });
   renameSync(tempMarkdown, paths.markdown);
   renameSync(tempSidecar, paths.sidecar);
   return paths;

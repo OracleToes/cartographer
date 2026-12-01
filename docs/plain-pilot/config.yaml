@@ -1,4 +1,0 @@
-# Parser pilot only. This script name enables scenario-binding checks; the
-# parser is not asked to execute it. It is not a Carto test command.
-conformance-tests-script: pilot-not-executed
-tests-folder: tests
