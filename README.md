@@ -1,0 +1,69 @@
+# Carto
+
+Carto is a terminal-based AI agent for one person working on one project. You give it a task in plain language; it can explore files, run commands, make changes, and keep notes about the work. Its workspace lets you see and manage what the model is working with instead of letting a conversation grow indefinitely.
+
+Carto needs a separately running model server. It does not download or run a model for you. This build supports the keyless `llama-swap` provider and a compatible llama.cpp `llama-server` endpoint; other providers are not wired in.
+
+## Install
+
+You need Git, Node.js **22.19.0 or later**, npm, and a running model server with a model available. For llama-swap setup, see [llama-swap](https://github.com/mostlygeek/llama-swap).
+
+```sh
+git clone https://github.com/OracleToes/cartographer.git
+cd cartographer
+./install.sh
+export PATH="$HOME/.carto/bin:$PATH"
+hash -r
+```
+
+The installer builds Carto and installs it into `~/.carto`. Add the `export PATH=...` line to your shell's startup file to keep the command available in new terminals. To update, pull changes in the checkout and run `./install.sh` again. The installer replaces its installed program files but keeps `config.json`.
+
+## Start a project
+
+Start your model server, then open a terminal in the project you want Carto to work on:
+
+```sh
+cd /path/to/your/project
+carto --model llama-swap/YourModel --endpoint http://localhost:8888/v1
+```
+
+Replace `YourModel` with the exact model ID served by your server and the URL with its OpenAI-compatible `/v1` address. On first use, Carto saves these settings to `~/.carto/config.json`; after that, run `carto` from a project directory. Use `--root /path/to/project` to select a project without changing directories.
+
+Once the config exists, command-line overrides apply only to that run. Edit `~/.carto/config.json` to change the saved endpoint or other settings; the model picker saves model changes. Set `CARTO_HOME` to use a different configuration and installation directory. Run `carto --help` for all options. Carto normally uses the context size reported by the server; `--context-window N` overrides it, so only set it to a size your server actually supports.
+
+## Use the workspace
+
+Type a request and press **Enter**. For example: “Explain how this project is organized,” or “Fix the failing test and tell me what changed.” Carto can continue working through multiple steps and reports to you through Chat. Its internal reasoning and tool activity are separate from its replies.
+
+| Key | Action |
+| --- | --- |
+| **F1** | Show available shortcuts; the footer shows actions for the current view. |
+| **Ctrl+P** | Open the searchable command palette. |
+| **Ctrl+O**, then a letter | Jump to Transcript, Jobs, Atlas, Ledger, Tree, or Context. |
+| **Ctrl+G** | Open the prompt or selected item in `$VISUAL`, then `$EDITOR` (default `vi`). |
+| **Ctrl+X** | Stop the current run. **Ctrl+V** pauses or resumes its stream. |
+| **Ctrl+T** | Switch between the workspace and Archive. |
+| **Ctrl+L** | Choose a model. |
+| **Ctrl+C** | Clear the prompt; press twice with an empty prompt to exit. |
+
+The **Tree** shows project files; **Jobs** shows running processes; **Context** shows what the model reads. In the relevant views, `p` pins an eligible item, `a` marks a record for archive, `d` marks it for deletion, and `u` withdraws a mark. The footer and F1 explain the keys available at your current selection.
+
+For a line-based interface, run `carto --headless` (also selected automatically when stdin is not a terminal). Use `/help` there for commands such as `/model`, `/mode`, `/collapse`, and `/quit`.
+
+## How it works
+
+Think of the **Brain** as Carto's persistent project notebook. It contains **Atlas** notes and linked tasks, **Ledger** goals and progress, and **Chat** messages. Both you and the agent can work with these records. They survive restarts.
+
+The model also has a temporary **context**: the information it can see while working, including tool results and other activity. A **collapse** starts a fresh context from the Brain and pinned material, rather than carrying every old detail forward. Carto can request or perform a collapse when needed; you can also do it yourself. Pinned files are read again when the context is rebuilt.
+
+Unpinned temporary material is swept into the **Archive**, which only you can inspect. Unpinned archive items are permanently removed at the next collapse; pin an item to keep it, or restore it to bring it back. Deleting is separate from archiving and is permanent.
+
+## Your files and safety
+
+Project memory, the archive, and session data live in the project's `.brain/` directory. Carto creates an ignore rule there for Git, but already-tracked files or forced additions can still be committed. This data can contain sensitive conversation and file content; back it up and protect it accordingly. Model requests go to the server you configured.
+
+Carto starts in **edit** mode and can run shell commands without an approval prompt. You can switch to read-only and adjust file scope from the command palette (or `/mode` in headless mode). **Neither setting is a sandbox:** the shell can still modify files and access paths outside the project. Use Carto only with a model and environment you trust, and use version control or backups for your project.
+
+To start a project session over, use `/wipe` or the workspace palette and confirm. This permanently removes that project's entire `.brain/`, including its Brain, archive, sessions, and settings; it does not delete project files or global configuration. Close other Carto instances on that project first.
+
+For the detailed design and behavior, see [SPEC.md](SPEC.md). Carto is licensed under [GPL-3.0](LICENSE).
