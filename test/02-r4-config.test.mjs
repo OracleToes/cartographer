@@ -629,9 +629,7 @@ const projectRoot = () => {
   return root;
 };
 
-// The four CLI tests each boot a child process, and each owns its own
-// CARTO_HOME, so they share no state: run them at once rather than paying four
-// process spawns one after another, which the suite's budget cannot afford.
+// Every CLI case owns its own CARTO_HOME and project, so they can run concurrently.
 describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
   test("--help exits 0 and names the config file and the workspace TUI", async () => {
     // The line driver is no longer "the interface"; help must say plainly what
@@ -645,6 +643,78 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     assert.match(help, /collapseWarningPercent/);
     assert.match(help, /--user <name>/);
     assert.match(help, /userName/);
+  });
+
+  test("a real terminal opens the workspace and two Ctrl-C presses close it cleanly", async (t) => {
+    if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
+    const home = tempDir(), root = projectRoot();
+    // Python's standard-library PTY gives the actual CLI a controlling terminal.
+    // Wait for rendered output before each key rather than racing startup with sleeps.
+    const driver = String.raw`
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], 'bin/carto.mjs', '--model', 'llama-swap/ByteShape', '--endpoint', 'http://127.0.0.1:9/v1', '--root', sys.argv[2]])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
+output = bytearray()
+deadline = time.monotonic() + 4
+reaped = False
+
+def read_until(needle):
+    while needle not in output:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise RuntimeError('timed out waiting for ' + repr(needle))
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError as error:
+            raise RuntimeError('terminal closed before ' + repr(needle)) from error
+        if not chunk:
+            raise RuntimeError('terminal closed before ' + repr(needle))
+        output.extend(chunk)
+
+try:
+    read_until(b'message')
+    assert b'\x1b[?1049h' in output, 'workspace did not enter the alternate screen'
+    os.write(fd, b'\x03')
+    read_until(b'press ^c again to leave')
+    os.write(fd, b'\x03')
+    read_until(b'\x1b[?1049l')
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            reaped = True
+            assert os.waitstatus_to_exitcode(status) == 0, 'workspace did not exit cleanly'
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError('workspace did not exit after restoring the terminal')
+        select.select([], [], [], 0.01)
+except BaseException:
+    sys.stderr.write('PTY output tail: ' + repr(bytes(output[-5000:])) + '\n')
+    raise
+finally:
+    if not reaped:
+        try: os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+        os.waitpid(pid, 0)
+    os.close(fd)
+`;
+    try {
+      await new Promise((resolve, reject) => {
+        execFile("python3", ["-c", driver, process.execPath, root], {
+          cwd: process.cwd(), env: { ...cliEnv(home), TERM: "xterm-256color" }, encoding: "utf8",
+        }, (error, _stdout, stderr) => {
+          if (error) { error.stderr = stderr; reject(error); }
+          else resolve();
+        });
+      });
+    } catch (error) {
+      if (error.code === "ENOENT") return t.skip("python3 is needed for the POSIX PTY test");
+      throw error;
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("no config and no --model: exit 1 and the one-liner that creates it", async () => {
