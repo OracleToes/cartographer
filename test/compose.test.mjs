@@ -35,10 +35,11 @@ test("the editor is $VISUAL first, then $EDITOR, then vi — and a blank one is 
 test("the editor's file comes back as the prompt; a failure says why and keeps the old text", async () => {
   // A real program, so the spawn, the temporary file, and the read-back are all
   // exercised rather than mocked. It rewrites the file it is handed.
-  const [writes, untouched, failing, missing, none] = await Promise.all([
+  const [writes, untouched, failing, writtenDespiteFailure, missing, none] = await Promise.all([
     composeInEditor("half a thought", { env: { EDITOR: `sh -c 'printf "the whole thought" > "$1"' sh` } }),
     composeInEditor("as it was", { env: { EDITOR: "true" } }),
     composeInEditor("keep me", { env: { EDITOR: "sh -c 'exit 3'" } }),
+    composeInEditor("keep me", { env: { EDITOR: `sh -c 'printf saved > "$1"; exit 3' sh` } }),
     composeInEditor("keep me", { env: { EDITOR: "carto-no-such-editor-xyz" } }),
     composeInEditor("keep me", { env: { EDITOR: "" } }),
   ]);
@@ -55,6 +56,8 @@ test("the editor's file comes back as the prompt; a failure says why and keeps t
   // pretending to be an edit.
   assert.equal(failing.ok, false);
   assert.match(failing.ok ? "" : failing.error, /exited 3/);
+  assert.equal(writtenDespiteFailure.ok, true, "a nonzero exit must not discard saved text");
+  assert.equal(writtenDespiteFailure.ok && writtenDespiteFailure.text, "saved");
 
   // A command that does not exist is a failure, not a crash.
   assert.equal(missing.ok, false);

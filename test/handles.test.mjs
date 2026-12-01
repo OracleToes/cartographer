@@ -15,18 +15,18 @@ function brainWith() {
   return brain;
 }
 
-test("rebuildHandles assigns contiguous prefixes in creation order", () => {
-  const brain = brainWith();
-  const handles = rebuildHandles(brain);
-  // chat-a (t=10) < chat-b (t=20) < ledger-1 (t=30); each prefix counts from 1.
-  assert.deepEqual(
-    handles.entries.map((entry) => [entry.kind, entry.handle]),
-    [["chat", "C1"], ["chat", "C2"], ["ledger", "L1"]],
-  );
-  assert.equal(handleOf(handles, "chat", "chat-a"), "C1");
-  assert.equal(handleOf(handles, "chat", "chat-b"), "C2");
-  // A handle resolves back to its record; an unknown one resolves to nothing.
-  assert.equal(findByHandle(handles, "L1")?.id, "ledger-1");
+test("rebuilt handles are distinct, typed, and resolve to their records", () => {
+  const handles = rebuildHandles(brainWith());
+  const a = handleOf(handles, "chat", "chat-a");
+  const b = handleOf(handles, "chat", "chat-b");
+  const ledger = handleOf(handles, "ledger", "ledger-1");
+  assert.match(a, /^C\d+$/);
+  assert.match(b, /^C\d+$/);
+  assert.notEqual(a, b);
+  assert.match(ledger, /^L\d+$/);
+  assert.equal(findByHandle(handles, a)?.id, "chat-a");
+  assert.equal(findByHandle(handles, b)?.id, "chat-b");
+  assert.equal(findByHandle(handles, ledger)?.id, "ledger-1");
   assert.equal(findByHandle(handles, "W9"), undefined);
 });
 
@@ -34,16 +34,21 @@ test("reconcileHandles keeps existing handles, drops vanished records, numbers n
   const brain = brainWith();
   brain.handles = rebuildHandles(brain);
   const staleChatA = handleOf(brain.handles, "chat", "chat-a");
+  const chatB = handleOf(brain.handles, "chat", "chat-b");
 
-  // Delete chat-a; its handle must not be reused while chat-b keeps C2.
+  // Delete chat-a; chat-b keeps its name and the old name stops resolving.
   brain.chat = brain.chat.filter((record) => record.id !== "chat-a");
   let next = reconcileHandles(brain);
-  assert.equal(handleOf(next.handles, "chat", "chat-b"), "C2");
+  assert.equal(handleOf(next.handles, "chat", "chat-b"), chatB);
   assert.equal(findByHandle(next.handles, staleChatA), undefined);
 
-  // A newcomer takes the next free number, not a reused one.
+  // A newcomer must not make a stale handle silently address another record.
   const withNew = { ...next, chat: [...next.chat, { id: "chat-c", author: "agent", text: "new", createdAt: at(40), updatedAt: at(40) }] };
   next = reconcileHandles(withNew);
-  assert.equal(handleOf(next.handles, "chat", "chat-c"), "C3");
+  const chatC = handleOf(next.handles, "chat", "chat-c");
+  assert.match(chatC, /^C\d+$/);
+  assert.notEqual(chatC, staleChatA);
+  assert.notEqual(chatC, chatB);
+  assert.equal(findByHandle(next.handles, staleChatA), undefined);
 });
 

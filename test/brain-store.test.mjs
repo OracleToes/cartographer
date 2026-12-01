@@ -53,6 +53,9 @@ test("structured book edits validate JSON and reject concurrent changes", async 
     await assert.rejects(store.editBookRecord(ledger, "{", at(2)), SyntaxError);
     await assert.rejects(store.editBookRecord(ledger, JSON.stringify({ ...entry, status: "broken" }), at(2)), /Invalid ledger/);
     await assert.rejects(store.editBookRecord(ledger, JSON.stringify({ ...entry, id: "other" }), at(2)), /id and createdAt/);
+    await assert.rejects(store.editBookRecord(ledger, JSON.stringify({ ...entry, createdAt: at(2) }), at(2)), /id and createdAt/);
+    await assert.rejects(store.editBookRecord(ledger, JSON.stringify({ ...entry, mark: { action: "delete", author: "user" } }), at(2)), /mark controls/);
+    assert.deepEqual((await store.read()).ledger[0], ledger.value, "rejected edits leave the record intact");
     await store.editBookRecord(ledger, JSON.stringify({ ...entry, status: "answered", answer: { text: "yes" } }), at(3));
     assert.equal((await store.read()).ledger[0].answer.text, "yes");
     await store.applyRecordAction({ kind: "ledger", id: "l1", action: "archive", generation: "g", now: at(4) });
@@ -104,6 +107,29 @@ test("archived tool calls edit JSON arguments while preserving restore identity"
     assert.equal(updated.ephemeral.text, 'read {"path":"new"}');
     assert.equal(updated.ephemeral.model[0].content[0].id, "call-a");
     assert.equal(updated.ephemeral.model[0].content[0].arguments.path, "new");
+  } finally { await store.close(); cleanup(); }
+});
+
+test("signed or restore-pending archived work cannot be edited", async () => {
+  const { fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai/providers/faux");
+  const { editArchivedEphemeral } = await import("../dist/domain/archive-editor.js");
+  const { path, cleanup } = tempBrain();
+  const store = await openBrain(path);
+  try {
+    const cases = [
+      { id: "signed-thought", kind: "reasoning", part: { type: "thinking", thinking: "private", thinkingSignature: "signature" } },
+      { id: "redacted-thought", kind: "reasoning", part: { type: "thinking", thinking: "private", redacted: true } },
+      { id: "signed-call", kind: "toolCall", part: { ...fauxToolCall("read", { path: "old" }, { id: "call-a" }), thoughtSignature: "signature" } },
+    ];
+    for (const { id, kind, part } of cases) {
+      await store.archiveEphemeral({ id, layer: "ephemeral", ephemeral: { kind, text: "original", model: [fauxAssistantMessage([part])] } }, "g", at(1));
+    }
+    const before = await store.readArchive();
+    for (const item of before.items) {
+      await assert.rejects(store.editArchivedEphemeral(item, '{}'), /signed|redacted/i);
+    }
+    assert.deepEqual(await store.readArchive(), before, "refused edits do not alter signed payloads");
+    assert.throws(() => editArchivedEphemeral({ ...before.items[0], restorePending: true }, "changed"), /cannot be edited/);
   } finally { await store.close(); cleanup(); }
 });
 
