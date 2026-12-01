@@ -2,7 +2,8 @@ import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { composeInEditor, ctrlC, editSourceFile, CTRL_C_ARM_WINDOW_MS, editorCommand } from "../dist/ui/compose.js";
+import { TuiAltScreen } from "@earendil-works/pi-tui";
+import { composeInEditor, ctrlC, editSourceFile, resumeAfterEditor, CTRL_C_ARM_WINDOW_MS, editorCommand } from "../dist/ui/compose.js";
 
 test("the editor is $VISUAL first, then $EDITOR, then vi — and a blank one is no editor at all", () => {
   assert.deepEqual(editorCommand({}), { command: "vi", args: [] }, "the conventional fallback");
@@ -64,6 +65,38 @@ test("the editor's file comes back as the prompt; a failure says why and keeps t
 
   assert.equal(none.ok, false);
   assert.match(none.ok ? "" : none.error, /no editor set/);
+});
+
+test("returning from the editor redraws even when a frame was stranded while stopped", async () => {
+  let output = "";
+  const terminal = {
+    columns: 40, rows: 8, kittyProtocolActive: false,
+    start() {}, stop() {}, async drainInput() {},
+    write(data) { output += data; },
+    moveBy() {}, hideCursor() {}, showCursor() {}, clearLine() {},
+    clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {},
+  };
+  const tui = new TuiAltScreen(terminal, false, undefined, { mouse: false });
+  tui.setLayoutRoot({ invalidate() {}, render() { return ["the workspace is back"]; } });
+  try {
+    tui.start();
+    tui.renderNow(true);
+    for (const timing of ["before stop", "while stopped"]) {
+      if (timing === "before stop") tui.requestRender();
+      tui.stop({ preserveScreen: true });
+      if (timing === "while stopped") tui.requestRender();
+      // Let pi's scheduled callback observe the stopped TUI and return. The
+      // pending request remains, exactly as it can during a long editor session.
+      await new Promise((resolve) => setImmediate(resolve));
+      output = "";
+      resumeAfterEditor(tui);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.match(output, /the workspace is back/, `${timing}: the terminal receives a fresh frame`);
+      assert.ok(tui.getScreenLines().some((line) => line.includes("the workspace is back")));
+    }
+  } finally {
+    tui.stop({ preserveScreen: true });
+  }
 });
 
 test("source editing writes the actual file and reports errors", async () => {

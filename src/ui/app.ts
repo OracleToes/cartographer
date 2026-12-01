@@ -97,7 +97,7 @@ import { Registry, copySelectionCommand, copySlashCommand, stopCommand, type Com
 import { RunActivity } from "./run-activity.js";
 import { TokenBarView, type ContextBarState } from "./context-bar.js";
 import { copyWithFallback, createSelectionCopier, describeFallback } from "./clipboard.js";
-import { composeInEditor, ctrlC, editSourceFile, CTRL_C_ARM_WINDOW_MS, type EditorOutcome } from "./compose.js";
+import { composeInEditor, ctrlC, editSourceFile, resumeAfterEditor, CTRL_C_ARM_WINDOW_MS, type EditorOutcome } from "./compose.js";
 import { flattenEntry } from "./dump.js";
 import { HelpPanel, keyText, type HelpExtra } from "./help-panel.js";
 import { JumpOverlay, JUMP_TARGETS } from "./jump.js";
@@ -2309,7 +2309,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     } catch (error) {
       outcome = { ok: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
-      if (stopped) tui.start();
+      if (stopped && !shutdownRequested) resumeAfterEditor(tui);
       tui.setFocus(editor);
       void rebuildTranscript().catch(() => undefined);
       tui.requestRender();
@@ -2412,7 +2412,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     } catch (error) {
       outcome = { ok: false, error: errorText(error) };
     } finally {
-      if (stopped) tui.start();
+      if (stopped && !shutdownRequested) resumeAfterEditor(tui);
       focusCurrent();
       tui.requestRender();
     }
@@ -2471,7 +2471,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     } catch (error) {
       outcome = { ok: false, error: errorText(error) };
     } finally {
-      if (stopped) tui.start();
+      if (stopped && !shutdownRequested) resumeAfterEditor(tui);
       focusCurrent();
       tui.requestRender();
     }
@@ -2523,7 +2523,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       let stopped = false;
       try { tui.stop(); stopped = true; outcome = await composeInEditor(before); }
       catch (error) { outcome = { ok: false, error: errorText(error) }; }
-      finally { if (stopped) tui.start(); focusCurrent(); tui.requestRender(); }
+      finally { if (stopped && !shutdownRequested) resumeAfterEditor(tui); focusCurrent(); tui.requestRender(); }
       if (!outcome.ok) { pushStatus(`editor failed: ${outcome.error}`); return; }
       if (outcome.text === before) return;
       try {
@@ -2557,7 +2557,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     } catch (error) {
       outcome = { ok: false, error: errorText(error) };
     } finally {
-      if (stopped) tui.start();
+      if (stopped && !shutdownRequested) resumeAfterEditor(tui);
       focusCurrent();
       tui.requestRender();
     }
@@ -2615,7 +2615,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         } catch (error) {
           pushStatus(`Editor failed: ${errorText(error)}`);
         } finally {
-          if (stopped) tui.start();
+          if (stopped && !shutdownRequested) resumeAfterEditor(tui);
           focusCurrent();
           await refreshBrainViews().catch(() => undefined);
           tui.requestRender();
@@ -2646,7 +2646,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const result = await editSourceFile(path);
       pushStatus(result.ok ? `Scratch copy saved at ${path}; the original is unchanged.` : `Scratch at ${path}: ${result.error}`);
     } finally {
-      if (stopped) tui.start();
+      if (stopped && !shutdownRequested) resumeAfterEditor(tui);
       focusCurrent();
       tui.requestRender();
     }

@@ -651,7 +651,7 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
-  test("a real terminal scrolls the workspace tree and closes cleanly", async (t) => {
+  test("a real terminal returns from the editor, scrolls the tree, and closes cleanly", async (t) => {
     if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
     const home = tempDir(), root = projectRoot();
     // Python's standard-library PTY gives the actual CLI a controlling terminal.
@@ -682,6 +682,13 @@ def read_until(needle, since=0):
 try:
     read_until(b'message')
     assert b'\x1b[?1049h' in output, 'workspace did not enter the alternate screen'
+    os.write(fd, b'\x07')
+    read_until(b'EDITOR_READY')
+    start = len(output)
+    os.write(fd, b'\n')
+    read_until(b'\x1b[?1049h', start)
+    read_until(b'editor draft', start)
+    os.write(fd, b'\x03')  # Clear the returned draft without quitting.
     os.write(fd, b'\x0f')
     read_until(b'one key, then a letter')
     start = len(output)
@@ -718,9 +725,13 @@ finally:
       for (let index = 0; index < 40; index += 1) {
         writeFileSync(join(root, `entry-${String(index).padStart(2, "0")}.txt`), "x");
       }
+      const editor = join(home, "editor.sh");
+      writeFileSync(editor, 'printf "EDITOR_READY\\n"; IFS= read -r _; printf "editor draft" > "$1"\n');
+      const env = { ...cliEnv(home), TERM: "xterm-256color", EDITOR: `sh ${editor}` };
+      delete env.VISUAL;
       await new Promise((resolve, reject) => {
         execFile("python3", ["-c", driver, process.execPath, root], {
-          cwd: process.cwd(), env: { ...cliEnv(home), TERM: "xterm-256color" }, encoding: "utf8",
+          cwd: process.cwd(), env, encoding: "utf8",
         }, (error, _stdout, stderr) => {
           if (error) { error.stderr = stderr; reject(error); }
           else resolve();
