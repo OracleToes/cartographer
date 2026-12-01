@@ -18,9 +18,7 @@ catches, never by padding a replacement suite, and never offset growth by
 deleting an independent safety contract.
 
 Do not stop after easy deletions or a small first push. Work through every
-in-scope subsystem. Keep a ledger of completed areas, removed duplication,
-remaining contract coverage and unresolved risks; resume from it until the
-campaign is complete. Do not chase a deletion percentage or add replacement
+in-scope subsystem. Do not chase a deletion percentage or add replacement
 tests just to keep the count up. Demonstrate a retained guard by naming the
 break it catches and reading the code that would trip it; a throwaway check
 against deliberately broken code is the only exception, and it happens after

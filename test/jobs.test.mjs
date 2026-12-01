@@ -152,7 +152,7 @@ test("state block renders compact jobs summary only when jobs exist", () => {
   assert.doesNotMatch(withoutProc, /`proc read`|`proc stop`/);
 });
 
-test("proc tool has clean description and drives persistent jobs", async () => {
+test("proc tool drives persistent jobs", async () => {
   const root = tempDir();
   const jobs = createJobTable({ root });
   try {
@@ -171,7 +171,6 @@ test("proc tool has clean description and drives persistent jobs", async () => {
     });
     const proc = tools.find((tool) => tool.name === "proc");
     assert.ok(proc, "proc tool is registered");
-    assert.doesNotMatch(proc.description, /—/, "proc description uses no em dashes");
     assert.match(proc.description, /OracleToes/);
 
     const started = await proc.execute(

@@ -76,7 +76,8 @@ test("the instructions name the person, and never the old words", () => {
   const text = cartoInstructions("OracleToes");
   assert.match(text, /kept for OracleToes\./);
   assert.match(text, /U is OracleToes's messages/);
-  assert.match(text, /OracleToes hears you through/);
+  assert.match(text, /plain text[^.\n]*(?:thinking|reasoning)[^.\n]*OracleToes[^.\n]*(?:does not|doesn't|cannot|can't) read/i);
+  assert.match(text, /OracleToes[^.\n]*\b(?:hears|reads|receives)\b[^.\n]*`chat`/i);
   assert.doesNotMatch(text, OLD_WORDS);
 });
 

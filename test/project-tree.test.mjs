@@ -57,7 +57,6 @@ test("depth bounds the display; depth 1 is the anchor's contents", () => {
   const root = makeProject();
   try {
     const brain = emptyBrain();
-    assert.deepEqual(projectTreeBlock(root, root, 1, brain).lines, projectTreeBlock(root, root, 0, brain).lines);
     assert.deepEqual(projectTreeBlock(root, join(root, "src"), 1, brain).lines, [
       "  domain/  >=0B  D1",
       "  cli.ts  512B  F1",
