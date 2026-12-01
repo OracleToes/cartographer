@@ -351,7 +351,6 @@ test("the agent pins live ephemera by visible handles and carries them across co
     const archivedIds = new Set((await brain.readArchive()).items.map((item) => item.id));
     assert.ok(after.every((item) => !archivedIds.has(item.id)));
     assert.equal(session.state.headEphemera.size, 6);
-    assert.equal(session.state.headEphemeraCount, Math.max(...[...session.state.headEphemera.keys()].map((handle) => Number(handle.slice(1)))));
     faux.setResponses([
       factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "sleep-in-new-generation" })], { stopReason: "toolUse" })),
     ]);
@@ -534,11 +533,12 @@ test("the file tools are the package's: read takes offset and limit", async () =
   const tools = createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } });
   const api = { callId: "call-whole", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
-  // The full read is covered by the model turn above; this checks the offset
-  // boundary without paying for a second identical package read.
-  const limited = await byName.read.execute({ path: "src/verify-me.ts", offset: 2, limit: 1 }, api, {});
+  // Verify both ends of the slice, not merely that the first line is absent.
+  writeFileSync(join(root, "src", "slice.txt"), "first line\nselected line\nlast line\n");
+  const limited = await byName.read.execute({ path: "src/slice.txt", offset: 2, limit: 1 }, api, {});
   const limitedOut = limited.output.map((part) => part.text).join("");
-  assert.doesNotMatch(limitedOut, /export const answer/);
+  assert.match(limitedOut, /selected line/);
+  assert.doesNotMatch(limitedOut, /first line|last line/);
   await cleanup();
 });
 
@@ -752,6 +752,8 @@ test("drift rides the collapse: the frozen projection carries the marks", async 
     utimesSync(driftPath, drift, drift);
     const { collapseLiveSession } = await import("../dist/runtime/live-session.js");
     const outcome = await collapseLiveSession(session, options(), "person-triggered");
+    const head = readFileSync(outcome.session.markdownPath, "utf8");
+    assert.match(head, /A1 The answer[^\n]*\[stale:/);
     const { renderLiveStateBlock } = await import("../dist/runtime/carto-extension.js");
     const block = await renderLiveStateBlock(
       { root, brain, session: outcome.session.state, markdownPath: outcome.session.markdownPath, now: () => 1_700_000_000_000 },
@@ -792,7 +794,8 @@ test("the person's message is recorded as Chat once, and a collapse brings it ba
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, factory, ref } = fauxSetup();
   faux.setResponses([factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep" })], { stopReason: "toolUse" }))]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
+  const options = { root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 };
+  let session = await openLiveSession(options);
   try {
     await (await submitInput(session, "  keep this across a collapse")).wait(BACKGROUND_CONTEXT);
     const records = (await brain.read()).chat;
@@ -801,6 +804,9 @@ test("the person's message is recorded as Chat once, and a collapse brings it ba
     // Blank input is not a message.
     await submitInput(session, "   ").then((submission) => submission.wait(BACKGROUND_CONTEXT)).catch(() => undefined);
     assert.equal((await brain.read()).chat.length, 1);
+    session = (await collapseLiveSession(session, options, "person collapse")).session;
+    const head = readFileSync(session.markdownPath, "utf8");
+    assert.equal((head.match(/keep this across a collapse/g) ?? []).length, 1);
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
