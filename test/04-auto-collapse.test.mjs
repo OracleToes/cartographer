@@ -469,9 +469,9 @@ describe("automatic collapse", { concurrency: 4 }, () => {
 });
 
 describe("automatic collapse in the headless driver", { concurrency: 4 }, () => {
-  const captureStream = () => {
+  const captureStream = (onWrite = () => {}) => {
     let text = "";
-    const stream = new Writable({ write(chunk, _encoding, callback) { text += chunk.toString(); callback(); } });
+    const stream = new Writable({ write(chunk, _encoding, callback) { text += chunk.toString(); onWrite(text); callback(); } });
     return { stream, text: () => text };
   };
   const lines = (list) => { const stream = new PassThrough(); stream.end(`${list.join("\n")}\n`); return stream; };
@@ -532,33 +532,37 @@ describe("automatic collapse in the headless driver", { concurrency: 4 }, () => 
   test("a timed wake that asks to collapse is carried out with no line from the person", async () => {
     const env = await fixture();
     let clock = 1_700_000_000_000;
-    const timers = [];
+    let armed;
+    const alarm = new Promise((resolve) => { armed = resolve; });
     const setTimer = (callback, delayMs) => {
-      const timer = { due: clock + delayMs, callback };
-      timers.push(timer);
-      return () => { const at = timers.indexOf(timer); if (at >= 0) timers.splice(at, 1); };
+      const timer = { due: clock + delayMs, callback, cancelled: false };
+      if (delayMs === 10_000) armed(timer);
+      return () => { timer.cancelled = true; };
     };
     const { faux, models, captured, factory, ref } = fauxFor();
+    let notifyContinued;
+    const continued = new Promise((resolve) => { notifyContinued = resolve; });
+    const finalSleep = sleepCall(factory);
     faux.setResponses([
       factory(() => fauxAssistantMessage([fauxToolCall("sleep", { seconds: 10 }, { id: "rest" })], { stopReason: "toolUse" })),
       collapseCall(factory),
       chat(factory, "woke, collapsed, and went on"),
-      sleepCall(factory),
+      (context) => { notifyContinued(); return finalSleep(context); },
     ]);
     const input = new PassThrough();
-    const out = captureStream();
+    let heard;
+    const answer = new Promise((resolve) => { heard = resolve; });
+    const out = captureStream((text) => { if (text.includes("carto: woke, collapsed, and went on")) heard(); });
     const done = runHeadless({ ...options({ ...env, models, ref }, { now: () => clock, setTimer }), input, output: out.stream });
+    const prematureExit = done.then(() => { throw new Error("headless exited before the timed wake finished"); });
     try {
       input.write("rest a while\n");
-      const deadline = Date.now() + 5000;
-      while (!/carto: woke, collapsed, and went on/.test(out.text()) && Date.now() < deadline) {
-        clock += 11_000;
-        for (const due of timers.filter((timer) => timer.due <= clock)) {
-          timers.splice(timers.indexOf(due), 1);
-          due.callback();
-        }
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
+      const timer = await Promise.race([alarm, prematureExit]);
+      assert.equal(timer.cancelled, false);
+      clock = timer.due;
+      timer.callback();
+      await Promise.race([answer, prematureExit]);
+      await Promise.race([continued, prematureExit]);
       assert.match(out.text(), /carto: woke, collapsed, and went on/);
       assert.match(out.text(), /context collapsed and rebuilt from the Brain/);
       assert.equal(captured.length, 4);

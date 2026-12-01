@@ -1158,10 +1158,11 @@ test("jump is one keystroke: a listed letter lands, anything else lands nowhere"
   const overlay = new JumpOverlay();
   overlay.onJump = (key) => landed.push(key);
 
-  assert.equal(new Set(JUMP_TARGETS.map((target) => target.key)).size, JUMP_TARGETS.length, "no two views share a letter");
-  for (const target of JUMP_TARGETS) {
-    overlay.handleInput(target.key);
-    assert.equal(landed.at(-1), target.key, `${target.key} lands on ${target.view}`);
+  const destinations = [["c", "chat"], ["j", "jobs"], ["a", "atlas"], ["l", "ledger"], ["t", "tree"], ["x", "context"]];
+  assert.deepEqual(JUMP_TARGETS.map(({ key, view }) => [key, view]), destinations, "the shortcuts keep their destinations");
+  for (const [key, view] of destinations) {
+    overlay.handleInput(key);
+    assert.equal(landed.at(-1), key, `${key} lands on ${view}`);
   }
 
   // Anything not on the list is not a destination, and closing is not jumping.
@@ -1258,6 +1259,8 @@ test("an archive mark is drawn with its action and its author, so it is not invi
     { id: "long-id", layer: "ephemeral", ephemeral: { kind: "readResult", text: "one" }, sweptAtGeneration: "g", sweptAtCollapse: 1, sweptAt: 20, pinned: "user", mark: { action: "delete", author: "user" } },
     { id: "2", layer: "ephemeral", ephemeral: { kind: "plainText", text: "two" }, sweptAtGeneration: "g", sweptAtCollapse: 1, sweptAt: 10, mark: { action: "restore", author: "agent" } },
   ] });
+  const wide = plain(view.render(120).join("\n"));
+  assert.match(wide, /readResult.*P long-id you/, "the item's own row identifies its kind and pin author");
   const narrow = plain(view.render(40).join("\n"));
   assert.match(narrow, /→ delete at the next collapse/, "a pin does not hide the delete mark");
   assert.match(narrow, /→ restore at the next collapse/, "the other marked item is visible too");
@@ -1335,13 +1338,6 @@ test("archive mouse selection and delete confirmation are cancelled by other act
   view.handleInput("!");
   assert.equal(view.deleteSelected(), "marked", "! does not bypass delete confirmation");
   assert.deepEqual(applied, []);
-});
-
-test("the archive keeps a restored item's type and the author of its pin", () => {
-  const frame = plain(previewArchive(110));
-  assert.ok(frame.includes("you"), "a pin says who placed it");
-  assert.ok(frame.includes("restore"), "restoring is on the layer, in the footer");
-  assert.ok(frame.includes("ledger") && frame.includes("atlas") && frame.includes("toolResult"), "records keep their kind and swept items keep theirs");
 });
 
 test("marked Chat entries in the transcript show their pending action", () => {
@@ -1660,12 +1656,13 @@ test("the tree view shows the harness's own facts: handles, attached notes, pins
   assert.match(shown, /(?:>=)?\d+(\.\d+)?[BKMG]?\s+src/, "directories carry a deep size");
 });
 
-test("the tree pins the file under the cursor with p, and a directory or a filter never does", async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+test("the tree pins the file under the cursor with p, and a directory or a filter never does", async (t) => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { TreeView } = await import("../dist/ui/tree-view.js");
   const root = mkdtempSync(join(tmpdir(), "carto-tree-pin-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "src"));
   writeFileSync(join(root, "src", "a.ts"), "export {};\n");
   const view = new TreeView();

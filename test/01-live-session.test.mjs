@@ -296,50 +296,31 @@ test("a timed rest is durable: it sleeps in the store, survives a reopen, and th
   // nothing and the wait cannot be mistaken for a real timer (§10).
   let clock = 1_700_000_000_000;
   const clockNow = () => clock;
-  const timers = [];
+  let notifyTimer;
+  const nextTimer = () => new Promise((resolve) => { notifyTimer = resolve; });
   const setTimer = (callback, delayMs) => {
-    const timer = { due: clockNow() + delayMs, callback };
-    timers.push(timer);
-    return () => {
-      const at = timers.indexOf(timer);
-      if (at >= 0) timers.splice(at, 1);
-    };
+    const timer = { due: clockNow() + delayMs, callback, cancelled: false };
+    if (delayMs === 10_000) notifyTimer?.(timer);
+    return () => { timer.cancelled = true; };
   };
-  const fireDue = async () => {
-    for (;;) {
-      const due = timers.filter((timer) => timer.due <= clock).sort((left, right) => left.due - right.due)[0];
-      if (due === undefined) return;
-      timers.splice(timers.indexOf(due), 1);
-      due.callback();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-  };
+  let timerArmed = nextTimer();
+  let notifyContinuation;
+  const continued = new Promise((resolve) => { notifyContinuation = resolve; });
 
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", { seconds: 10 }, { id: "call-rest" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "call-after-rest" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-done" })], { stopReason: "toolUse" })),
+    factory(() => { notifyContinuation(); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-done" })], { stopReason: "toolUse" }); }),
   ]);
   let session = await openLiveSession({ root, brain, models, model: ref, now: clockNow, setTimer });
   try {
     const submission = await submitInput(session, "rest for a while");
     await submission.wait(BACKGROUND_CONTEXT);
 
-    // §10: the wait is durable, so it is a sleeping task in the store, and the
-    // run never reached the model again while it rested.
-    // The after-run hook asks for the rest once the run's inputs have settled, so
-    // this waits for it rather than reading a half-finished run end.
-    const asleep = async () => {
-      const deadline = Date.now() + 1000;
-      for (;;) {
-        const tasks = (await session.harness.inspect(BACKGROUND_CONTEXT)).tasks;
-        const rest = tasks.filter((task) => task.state.kind === "sleeping" && task.record.kind === "carto.sleep");
-        if (rest.length > 0 || Date.now() > deadline) return rest;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-    };
-    const sleeping = await asleep();
+    // The scheduler arms the timer only after the sleep is committed.
+    const firstTimer = await timerArmed;
+    const sleeping = (await session.harness.inspect(BACKGROUND_CONTEXT)).tasks.filter((task) => task.state.kind === "sleeping" && task.record.kind === "carto.sleep");
     assert.equal(sleeping.length, 1, "the rest is a sleep in the store");
     assert.equal(captured.length, 1, "and the agent did not act again while it rested");
     const due = sleeping[0].state.until;
@@ -347,17 +328,22 @@ test("a timed rest is durable: it sleeps in the store, survives a reopen, and th
 
     // The host goes away and comes back mid-rest.
     await closeLiveSession(session);
+    assert.equal(firstTimer.cancelled, true);
+    timerArmed = nextTimer();
     session = await openLiveSession({ root, brain, models, model: ref, now: clockNow, setTimer });
-    assert.equal((await asleep()).length, 1, "the rest survives the reopen");
+    const reopenedTimer = await timerArmed;
+    const reopened = (await session.harness.inspect(BACKGROUND_CONTEXT)).tasks.filter((task) => task.state.kind === "sleeping" && task.record.kind === "carto.sleep");
+    assert.equal(reopened.length, 1, "the rest survives the reopen");
+    assert.equal(reopened[0].record.id, sleeping[0].record.id);
+    assert.equal(reopenedTimer.due, due);
 
-    // The clock passes the rest and the host's timer fires: the rest ends, and
-    // nothing is left pending.
-    clock = due + 1;
-    session.harness.resume();
-    await fireDue();
-    await session.conversation.waitForIdle(BACKGROUND_CONTEXT);
-    const deadline = Date.now() + 2000;
-    while (captured.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    // Fire the actual scheduler timer, then wait for the wake receipt and the
+    // model's tree continuation rather than sleeping or polling for them.
+    clock = due;
+    reopenedTimer.callback();
+    await session.harness.waitForTask(sleeping[0].record.id, BACKGROUND_CONTEXT);
+    await continued;
+    await waitForRunEnd(session);
     assert.equal(captured.length, 3, "the rest ended and the tree call also continued by itself");
     assert.match(blockOf(captured[1]).content, /<carto-state>/, "starting from the state block, as any turn does");
     assert.match(blockOf(captured[2]).content, /T1 tree: src \(depth 1\)/, "the wake's tree call refreshed the next block");
@@ -373,9 +359,12 @@ test("a message ends a rest early, and the rest does not then start a second tur
   const { root, brain, cleanup } = await fixture();
   let clock = 1_700_000_000_000;
   const timers = [];
+  let notifyRest;
+  const restArmed = new Promise((resolve) => { notifyRest = resolve; });
   const setTimer = (callback, delayMs) => {
     const timer = { due: clock + delayMs, callback };
     timers.push(timer);
+    if (delayMs === 600_000) notifyRest();
     return () => {
       const at = timers.indexOf(timer);
       if (at >= 0) timers.splice(at, 1);
@@ -389,7 +378,7 @@ test("a message ends a rest early, and the rest does not then start a second tur
   let session = await openLiveSession({ root, brain, models, model: ref, now: () => clock, setTimer });
   try {
     await (await submitInput(session, "rest for ten minutes")).wait(BACKGROUND_CONTEXT);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await restArmed;
     assert.equal(captured.length, 1);
 
     // The rest holds nothing: the conversation is free while the agent sleeps,
@@ -403,19 +392,20 @@ test("a message ends a rest early, and the rest does not then start a second tur
     const reply = await submitInput(session, "never mind, do this instead");
     assert.equal((await reply.wait(BACKGROUND_CONTEXT)).status, "done", "the message got its turn at once");
     assert.equal(captured.length, 2, "and the agent answered it");
-    await session.harness.waitForTask(rest.record.id, BACKGROUND_CONTEXT);
+    const receipt = await session.harness.waitForTask(rest.record.id, BACKGROUND_CONTEXT);
+    assert.equal(receipt.state.outcome.status, "aborted");
     assert.ok(!(await session.harness.inspect(BACKGROUND_CONTEXT)).tasks.some((task) => task.record.kind === "carto.sleep"), "the rest is no longer pending");
 
-    // Cancellation remains effective across restart, even when the old due
-    // time comes and passes.
+    // The terminal receipt survives restart; advancing past the old due time
+    // cannot revive a completed task. No elapsed-time guess is needed.
     await closeLiveSession(session);
-    session = await openLiveSession({ root, brain, models, model: ref, now: () => clock, setTimer });
     clock += 601_000;
-    session.harness.resume();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    for (const timer of timers.filter((candidate) => candidate.due <= clock)) timer.callback();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(captured.length, 2, "and the rest ended quietly, with no second start");
+    session = await openLiveSession({ root, brain, models, model: ref, now: () => clock, setTimer });
+    const reopened = await session.harness.getTask(rest.record.id, BACKGROUND_CONTEXT);
+    assert.equal(reopened.state.status, "terminal");
+    assert.equal(reopened.state.outcome.status, "aborted");
+    await waitForRunEnd(session);
+    assert.equal(captured.length, 2, "the rest ended quietly, with no second start");
   } finally {
     await closeLiveSession(session);
     await cleanup();

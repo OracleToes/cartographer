@@ -399,10 +399,11 @@ test("/collapse runs the ceremony on the spot and reports it; /quit ends before 
   const { models, ref } = fauxFor();
   const out = captureStream();
   try {
-    const code = await runHeadless({ root, brain, models, model: ref, input: inputFrom(["/collapse", "/quit"]), output: out.stream, now: FIXED_NOW });
+    const code = await runHeadless({ root, brain, models, model: ref, input: inputFrom(["/collapse", "/quit", "must not be admitted"]), output: out.stream, now: FIXED_NOW });
     assert.equal(code, 0);
     assert.match(out.text(), /context collapsed and rebuilt from the Brain/);
     assert.match(out.text(), /swept gen-/);
+    assert.ok(!(await brain.read()).chat.some((record) => record.text === "must not be admitted"), "lines after quit never reach the session");
   } finally {
     await cleanup();
   }
@@ -614,7 +615,7 @@ const cliEnv = (home) => ({ ...process.env, CARTO_HOME: home });
 const runCli = (args, { home, input } = {}) => new Promise((resolve, reject) => {
   const child = execFile(process.execPath, ["bin/carto.mjs", ...args], {
     cwd: join(process.cwd()),
-    env: cliEnv(home ?? tempDir()),
+    env: cliEnv(home),
     encoding: "utf8",
   }, (error, stdout, stderr) => {
     if (error) {
@@ -636,15 +637,18 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
   test("--help exits 0 and names the config file and the workspace TUI", async () => {
     // The line driver is no longer "the interface"; help must say plainly what
     // boots by default and how to force the driver.
-    const help = await runCli(["--help"]);
-    assert.match(help, /~\/\.carto\/config\.json/);
-    assert.match(help, /workspace TUI/);
-    assert.match(help, /--headless/);
-    assert.match(help, /--model llama-swap\/ByteShape/);
-    assert.match(help, /--collapse-warning <n>/);
-    assert.match(help, /collapseWarningPercent/);
-    assert.match(help, /--user <name>/);
-    assert.match(help, /userName/);
+    const home = tempDir();
+    try {
+      const help = await runCli(["--help"], { home });
+      assert.match(help, /~\/\.carto\/config\.json/);
+      assert.match(help, /workspace TUI/);
+      assert.match(help, /--headless/);
+      assert.match(help, /--model llama-swap\/ByteShape/);
+      assert.match(help, /--collapse-warning <n>/);
+      assert.match(help, /collapseWarningPercent/);
+      assert.match(help, /--user <name>/);
+      assert.match(help, /userName/);
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
   test("a real terminal scrolls the workspace tree and closes cleanly", async (t) => {
