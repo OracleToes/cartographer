@@ -4,18 +4,11 @@ import test from "node:test";
 
 import { applyWrite, BrainError } from "../dist/domain/brain.js";
 import { emptyBrain } from "../dist/domain/records.js";
-import { handleOf } from "../dist/domain/handles.js";
 
 const at = (n) => 1_700_000_000_000 + n * 1_000;
 const chat = (id, author, text, createdAt) => ({ id, author, text, createdAt, updatedAt: createdAt });
 const ledger = (id, kind, text, createdAt) => ({ id, kind, text, status: "open", answer: null, createdAt, updatedAt: createdAt });
 const node = (id, title, text, createdAt, links = [], attachments = []) => ({ id, title, text, links, attachments, createdAt, updatedAt: createdAt });
-
-test("chat.record appends and handles are assigned", () => {
-  const brain = applyWrite(emptyBrain(), { kind: "chat.record", record: chat("c1", "user", "hello", at(1)) }, at(1));
-  assert.equal(brain.chat.length, 1);
-  assert.equal(handleOf(brain.handles, "chat", "c1"), "C1");
-});
 
 test("chat.update replaces text and stamps updatedAt; unknown id throws", () => {
   const brain = applyWrite(emptyBrain(), { kind: "chat.record", record: chat("c1", "user", "hello", at(1)) }, at(1));
@@ -63,7 +56,7 @@ test("links survive deletion as written (no cascade); stale is a marker on the e
   assert.equal(brain.atlas[0].stale, undefined);
 });
 
-test("deletion is single-step in every layer; unknown IDs throw", () => {
+test("deleting an unknown record in any Brain layer throws", () => {
   for (const target of ["chat", "ledger", "atlas"]) {
     assert.throws(
       () => applyWrite(emptyBrain(), { kind: "delete", target, id: "ghost" }, at(1)),

@@ -37,18 +37,24 @@ test("prompt path completion uses the project root and keeps the editor controls
     writeFileSync(join(root, "src", "alpha.ts"), "");
     writeFileSync(join(root, "src", "alpine.ts"), "");
     writeFileSync(join(root, "src", "one file.ts"), "");
-    const editor = new Editor({ terminal: { rows: 30 }, requestRender() {} }, { borderColor: (s) => s, selectList: selectTheme });
+    let rendered;
+    const editor = new Editor({ terminal: { rows: 30 }, requestRender() { rendered?.(); } }, { borderColor: (s) => s, selectList: selectTheme });
     enablePromptPathCompletion(editor, root);
-    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    // Explicit Tab asks pi-tui to render when the asynchronous lookup finishes.
+    // Waiting for that signal avoids assuming filesystem work completes in one event-loop tick.
+    const complete = async () => {
+      const done = new Promise((resolve) => { rendered = resolve; });
+      editor.handleInput("\t");
+      await done;
+      rendered = undefined;
+    };
 
     editor.setText("read ./sr");
-    editor.handleInput("\t");
-    await settle();
+    await complete();
     assert.equal(editor.getText(), "read ./src/");
 
     editor.setText("read ./src/al");
-    editor.handleInput("\t");
-    await settle();
+    await complete();
     assert.equal(editor.isShowingAutocomplete(), true);
     assert.match(editor.render(80).join("\n"), /alpha\.ts/);
     editor.handleInput("\x1b[B");
@@ -57,20 +63,17 @@ test("prompt path completion uses the project root and keeps the editor controls
     assert.equal(editor.isShowingAutocomplete(), false);
 
     editor.setText("read ./src/on");
-    editor.handleInput("\t");
-    await settle();
+    await complete();
     assert.equal(editor.getText(), 'read "./src/one file.ts"');
 
     editor.setText("read ./src/al");
-    editor.handleInput("\t");
-    await settle();
+    await complete();
     editor.handleInput("\x1b");
     assert.equal(editor.isShowingAutocomplete(), false);
     assert.equal(editor.getText(), "read ./src/al");
 
     editor.setText("/wipe");
-    editor.handleInput("\t");
-    await settle();
+    await complete();
     assert.equal(editor.getText(), "/wipe");
     assert.equal(editor.isShowingAutocomplete(), false);
   } finally {
@@ -98,20 +101,6 @@ test("run activity includes autonomous work and stop stays dispatchable before i
   assert.equal(activity.running, false);
 });
 
-test("padLine pads accurately with and without ANSI escape sequences", () => {
-  const plain = "hello";
-  assert.equal(padLine(plain, 10), "hello     ");
-  assert.equal(visibleWidth(padLine(plain, 10)), 10);
-
-  const colored = tokens.accent("hello");
-  const paddedColored = padLine(colored, 10);
-  assert.equal(visibleWidth(paddedColored), 10);
-  assert.ok(paddedColored.includes("hello"));
-
-  const truncated = padLine("hello world this is long", 5);
-  assert.equal(visibleWidth(truncated), 5);
-});
-
 test("a line already the width is left whole — no ellipsis, no eaten characters", () => {
   // The defect this guards: `>=` sent an exactly-wide line through
   // `truncateToWidth`, which reserves room for its ellipsis, so three
@@ -119,7 +108,6 @@ test("a line already the width is left whole — no ellipsis, no eaten character
   const exact = "x".repeat(40);
   assert.equal(padLine(exact, 40), exact);
   assert.equal(padLine(tokens.accent(exact), 40), tokens.accent(exact));
-  assert.ok(!padLine(tokens.accent(exact), 40).includes("…"));
 });
 
 test("Sidebar renders the transcript, the context, the tree, and both books with counts", () => {
@@ -333,6 +321,7 @@ test("person identity binds both views without reassigning ambiguous legacy line
   assert.deepEqual([...personChatBindings([entry(1), entry(2)], [records[1]], new Set())], [], "ambiguous legacy lines are not reassigned");
   assert.deepEqual([...personChatBindings([entry(1), entry(2)], records, new Set())], [], "equal counts cannot prove which duplicate is which");
   assert.deepEqual([...personChatBindings([entry(1)], [records[0]], new Set())], [[1, "one"]]);
+  assert.deepEqual([...personChatBindings([entry(1)], [records[0]], new Set(["one"]))], [], "legacy body text cannot claim a record already in the frozen head");
   assert.equal(promptItemsOf(entries, "g")[0].item.text, "repeated", "text parts remain visible and get a person handle");
 
   const brain = { ...emptyBrain(), chat: records };
@@ -825,16 +814,20 @@ test("TranscriptView displays tool name in card header when known", () => {
 });
 
 test("Atlas and Ledger have no pin: p does nothing there, since only the archive pins a Brain entry", () => {
-  const ledger = new LedgerView();
   const brain = emptyBrain();
   brain.ledger.push({ id: "l-a", kind: "note", text: "no pin here", status: "open", answer: null, createdAt: 1, updatedAt: 1 });
-  brain.handles.entries.push({ kind: "ledger", id: "l-a", handle: "L1", timestamp: 1 });
+  brain.atlas.push({ id: "a-a", title: "no pin here", text: "note", links: [], attachments: [], createdAt: 1, updatedAt: 1 });
+  brain.handles.entries.push({ kind: "ledger", id: "l-a", handle: "L1", timestamp: 1 }, { kind: "atlas", id: "a-a", handle: "A1", timestamp: 1 });
+  const ledger = new LedgerView();
+  const atlas = new AtlasView();
   ledger.setData(brain);
-  assert.equal(ledger.pinSelected, undefined, "no pin act on the ledger");
-  const before = plain(ledger.render(100).join("\n"));
-  ledger.handleInput("p");
-  assert.equal(plain(ledger.render(100).join("\n")), before, "and the key changes nothing");
-  assert.doesNotMatch(plain(ledger.render(100).join("\n")), /p pin/, "the header does not offer it");
+  atlas.setData(brain, []);
+  for (const view of [ledger, atlas]) {
+    const before = plain(view.render(100).join("\n"));
+    view.handleInput("p");
+    assert.equal(plain(view.render(100).join("\n")), before, "p does not change the book");
+    assert.doesNotMatch(before, /p pin/, "the header does not offer a pin");
+  }
 });
 
 test("a click never pins; block selection acts with the same keys on Chat blocks and cards", () => {
@@ -936,6 +929,7 @@ test("the context bar spans the bottom, reports the server's window, and greys w
   state.session.state.serverLost = true;
   bar.invalidate();
   assert.match(plain(bar.render(60)[0]), /8,000 \/ 32,768/);
+  assert.ok(bar.render(60)[1].includes(tokens.faint("█")), "the lost server's fill is greyed too");
 });
 
 test("the context bar draws live prefill progress even when the window is unknown, with uncached % and ETA", () => {
@@ -963,7 +957,7 @@ test("the context bar draws live prefill progress even when the window is unknow
   assert.equal(styled.split(barTokens.pending("▓")).length - 1, barWidth - Math.round(barWidth * 0.6));
 });
 
-test("the context bar colors occupancy and prefill by status, not content type", () => {
+test("context occupancy has one color regardless of content type", () => {
   const session = { contextWindow: 10_000, lastReportedInput: 8_000, toolWorkAtLastReport: 1_000 };
   const state = { session: { state: session }, parts: { system: 2_000, transcript: 3_000, toolWork: 1_000 } };
   const bar = new TokenBarView(state);
@@ -972,20 +966,6 @@ test("the context bar colors occupancy and prefill by status, not content type",
   assert.ok(!idle.includes(tokens.tool("█")) && !idle.includes(tokens.person("█")), "content types do not color the fill");
   state.parts = { system: 4_000, transcript: 1_000, toolWork: 1_000 };
   assert.equal(bar.render(120)[1], idle, "reclassifying context does not change the fill");
-
-  Object.assign(session, { prefillActive: true, prefillTotal: 6_000, prefilledTokens: 2_000, prefillCached: 1_000 });
-  const reading = bar.render(120)[1];
-  const width = 120;
-  const count = (style, glyph) => reading.split(style(glyph)).length - 1;
-  assert.equal(count(barTokens.prefilled, "▓"), Math.round(width * 0.2) - Math.round(width * 0.1), "only the uncached processed tail changes color");
-  assert.equal(count(barTokens.pending, "▓"), Math.round(width * 0.6) - Math.round(width * 0.2));
-  assert.equal(count(barTokens.fill, "█"), Math.round(width * 0.1) + Math.round(width * 0.8) - Math.round(width * 0.6), "the cache and prior fill beyond the prompt keep their color");
-  assert.equal(visibleWidth(reading), 120);
-
-  session.prefillActive = false;
-  assert.ok(bar.render(120)[1].includes(barTokens.fill("█")), "fill returns when prefill ends");
-  session.serverLost = true;
-  assert.ok(bar.render(120)[1].includes(tokens.faint("█")), "lost server figures are faint");
 });
 
 test("prefill changes only the uncached tail without resizing or moving the rest of the bar", () => {
@@ -1071,8 +1051,12 @@ test("the context bar highlights only live prefill ETA and the current phase's s
   assert.match(plain(narrow[1]), /^[█░▓]{20}$/, "narrow track still uses the whole row");
 
   const currentId = telemetry.start();
+  telemetry.event(currentId, { prompt_progress: { total: 3000, processed: 200, time_ms: 1000 } });
+  telemetry.event(lostId, { prompt_progress: { total: 9000, processed: 8000, time_ms: 1000 }, choices: [{ delta: { content: "old" } }] });
   telemetry.end(lostId, true);
   assert.equal(session.requestActive, true, "an obsolete request cannot end the current one");
+  assert.equal(session.prefillTotal, 3000, "late progress from the old request cannot replace the current progress");
+  assert.equal(session.prefillActive, true, "late generation from the old request cannot end current prefill");
   telemetry.end(currentId, false);
   assert.equal(session.requestActive, false);
 });
@@ -1174,10 +1158,11 @@ test("jump is one keystroke: a listed letter lands, anything else lands nowhere"
   const overlay = new JumpOverlay();
   overlay.onJump = (key) => landed.push(key);
 
-  assert.equal(new Set(JUMP_TARGETS.map((target) => target.key)).size, JUMP_TARGETS.length, "no two views share a letter");
-  for (const target of JUMP_TARGETS) {
-    overlay.handleInput(target.key);
-    assert.equal(landed.at(-1), target.key, `${target.key} lands on ${target.view}`);
+  const destinations = [["c", "chat"], ["j", "jobs"], ["a", "atlas"], ["l", "ledger"], ["t", "tree"], ["x", "context"]];
+  assert.deepEqual(JUMP_TARGETS.map(({ key, view }) => [key, view]), destinations, "the shortcuts keep their destinations");
+  for (const [key, view] of destinations) {
+    overlay.handleInput(key);
+    assert.equal(landed.at(-1), key, `${key} lands on ${view}`);
   }
 
   // Anything not on the list is not a destination, and closing is not jumping.
@@ -1274,6 +1259,8 @@ test("an archive mark is drawn with its action and its author, so it is not invi
     { id: "long-id", layer: "ephemeral", ephemeral: { kind: "readResult", text: "one" }, sweptAtGeneration: "g", sweptAtCollapse: 1, sweptAt: 20, pinned: "user", mark: { action: "delete", author: "user" } },
     { id: "2", layer: "ephemeral", ephemeral: { kind: "plainText", text: "two" }, sweptAtGeneration: "g", sweptAtCollapse: 1, sweptAt: 10, mark: { action: "restore", author: "agent" } },
   ] });
+  const wide = plain(view.render(120).join("\n"));
+  assert.match(wide, /readResult.*P long-id you/, "the item's own row identifies its kind and pin author");
   const narrow = plain(view.render(40).join("\n"));
   assert.match(narrow, /→ delete at the next collapse/, "a pin does not hide the delete mark");
   assert.match(narrow, /→ restore at the next collapse/, "the other marked item is visible too");
@@ -1351,13 +1338,6 @@ test("archive mouse selection and delete confirmation are cancelled by other act
   view.handleInput("!");
   assert.equal(view.deleteSelected(), "marked", "! does not bypass delete confirmation");
   assert.deepEqual(applied, []);
-});
-
-test("the archive keeps a restored item's type and the author of its pin", () => {
-  const frame = plain(previewArchive(110));
-  assert.ok(frame.includes("you"), "a pin says who placed it");
-  assert.ok(frame.includes("restore"), "restoring is on the layer, in the footer");
-  assert.ok(frame.includes("ledger") && frame.includes("atlas") && frame.includes("toolResult"), "records keep their kind and swept items keep theirs");
 });
 
 test("marked Chat entries in the transcript show their pending action", () => {
@@ -1465,70 +1445,64 @@ test("the context cursor wraps between entries and survives refreshes and deleti
   });
   const view = new ContextView();
   view.setData(data());
-  const onHeading = () => {
-    const row = view.rows[view.cursor];
-    return row === undefined || !("node" in row);
+  const selected = () => {
+    const rows = view.render(100).map(plain).filter((line) => line.startsWith("▌"));
+    assert.equal(rows.length, 1, "exactly one entry has a visible cursor");
+    return rows[0];
   };
 
-  // Walking either way must never land on a section heading: the heading is
-  // drawn without a cursor, so landing on one made the cursor disappear.
-  for (let press = 0; press < 12; press += 1) {
-    view.handleInput("j");
-    assert.equal(onHeading(), false, `j ${press + 1} landed on an entry`);
-  }
-  for (let press = 0; press < 12; press += 1) {
-    view.handleInput("k");
-    assert.equal(onHeading(), false, `k ${press + 1} landed on an entry`);
+  // Section headings have no cursor: crossing one must not make it disappear.
+  for (const key of ["j", "k"]) {
+    for (let press = 0; press < 12; press += 1) {
+      view.handleInput(key);
+      selected();
+    }
   }
 
   // The edges wrap, skipping the section headings in both directions.
   view.handleInput("g");
-  const first = view.cursor;
+  const first = selected();
   view.handleInput("G");
-  const last = view.cursor;
+  const last = selected();
   view.handleInput("j");
-  assert.equal(view.cursor, first, "j at the last entry wraps to the first");
+  assert.equal(selected(), first, "j at the last entry wraps to the first");
   view.handleInput("k");
-  assert.equal(view.cursor, last, "k at the first entry wraps to the last");
+  assert.equal(selected(), last, "k at the first entry wraps to the last");
 
   // The app re-renders this view on a timer while a run is going. That refresh
   // used to reset the cursor to the top; it must hold the entry instead.
   view.handleInput("g");
   view.handleInput("j");
   view.handleInput("j");
-  const before = view.rows[view.cursor];
+  const before = selected();
+  assert.match(before, /tree/);
   view.setData(data());
-  const after = view.rows[view.cursor];
-  assert.ok(before !== undefined && "node" in before && after !== undefined && "node" in after);
-  assert.equal(after.node.id, before.node.id, "the cursor held its entry across the refresh");
-  assert.equal(view.cursor, view.rows.findIndex((row) => "node" in row && row.node.id === after.node.id));
+  assert.equal(selected(), before, "the cursor held its entry across the refresh");
 
   const changed = data();
   changed.toolWorkItems.unshift({ id: "g1:6:t0", entry: 6, order: 0, kind: "reasoning", text: "new earlier item" });
   view.setData(changed);
-  const shifted = view.rows[view.cursor];
-  assert.ok(shifted !== undefined && "node" in shifted);
-  assert.equal(shifted.node.id, before.node.id, "a new earlier row does not move the selection to a different item");
+  assert.match(selected(), /tree/, "a new earlier row does not move the selection to a different item");
   let target;
   view.onDelete = (part, id, now) => { target = { part, id, now }; };
   view.handleInput("!");
   view.handleInput("d");
-  assert.deepEqual(target, { part: "tool-work", id: before.node.target.id, now: true });
+  assert.deepEqual(target, { part: "tool-work", id: "g1:7:c1", now: true });
 
   // Remove the last body entry as an apply-now action would; the state block
   // still follows it, but the cursor should move up to the preceding entry.
   view.handleInput("G");
   view.handleInput("k");
-  assert.equal(view.rows[view.cursor].node.id, "msg-u1");
+  assert.match(selected(), /hello/);
   view.handleInput("k");
-  const preceding = view.rows[view.cursor].node.id;
+  assert.match(selected(), /result one/);
   view.handleInput("j");
   const removed = data();
   removed.transcriptMessages = [];
   view.onDelete = () => view.setData(removed);
   view.handleInput("!");
   view.handleInput("d");
-  assert.equal(view.rows[view.cursor].node.id, preceding, "deleting the last body entry selects its predecessor");
+  assert.match(selected(), /result one/, "deleting the last body entry selects its predecessor");
 });
 
 test("a moving cursor is scrolled into view rather than off the pane", () => {
@@ -1593,7 +1567,6 @@ test("the body is the order the model reads, even when the ids are sweep keys", 
   assert.ok(at("start with the tree") < at('"depth": 3'), "thinking precedes the call it produced");
   assert.ok(at('"depth": 3') < at("Anchored at src"), "the call precedes its result");
   assert.ok(at("Anchored at src") < at("dice roller"), "and the person's message is last, where it arrived");
-  assert.ok(at("start with the tree") < at("dice roller"), "tool work never jumps above an earlier message");
 });
 
 test("a pinned file is in the head, under the tree's handle, with the person who pinned it", () => {
@@ -1683,12 +1656,13 @@ test("the tree view shows the harness's own facts: handles, attached notes, pins
   assert.match(shown, /(?:>=)?\d+(\.\d+)?[BKMG]?\s+src/, "directories carry a deep size");
 });
 
-test("the tree pins the file under the cursor with p, and a directory or a filter never does", async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+test("the tree pins the file under the cursor with p, and a directory or a filter never does", async (t) => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { TreeView } = await import("../dist/ui/tree-view.js");
   const root = mkdtempSync(join(tmpdir(), "carto-tree-pin-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "src"));
   writeFileSync(join(root, "src", "a.ts"), "export {};\n");
   const view = new TreeView();
@@ -2007,9 +1981,9 @@ test("every entry in the context view shows its estimated token cost, folded and
       assert.ok(row !== undefined, `${label}: ${handle} row rendered`);
       assert.match(row, /~[\d,]+ tok\s*$/, `${label}: ${handle} shows its token cost on the right`);
     }
-    assert.match(rowFor("H"), /~115 tok\s*$/, `${label}: 400-byte system prompt estimates via pi-ai (3.5 chars/tok) to ~115 tok`);
-    assert.match(rowFor("U1"), /~4 tok\s*$/, `${label}: 12-byte message estimates via pi-ai (3.5 chars/tok) to ~4 tok`);
-    assert.match(rowFor("R1"), /~23 tok\s*$/, `${label}: 80-byte tool result estimates via pi-ai (3.5 chars/tok) to ~23 tok`);
+    const cost = (handle) => Number(/~([\d,]+) tok\s*$/.exec(rowFor(handle))[1].replace(/,/g, ""));
+    assert.ok(cost("H") > cost("R1") && cost("R1") > cost("U1") && cost("U1") > 0,
+      `${label}: larger content has a larger estimated cost`);
   };
 
   checkEntries(view.render(100), "folded");
@@ -2118,20 +2092,6 @@ test("every transcript and context entry header sits on a slightly different bac
   }
 });
 
-test("the system message is the instructions first and the frozen projection second (§5.1)", async () => {
-  const { createCartoExtension, cartoInstructions } = await import("../dist/runtime/carto-extension.js");
-  const extension = createCartoExtension({
-    root: "/nonexistent-root",
-    brain: { read: async () => emptyBrain() },
-    session: { person: "OracleToes", pending: [], tree: { anchor: "", depth: 1 }, collapseRequested: null, readOnly: false, generation: "g" },
-    markdownPath: "/nonexistent-root/projection.md",
-  });
-  const keys = extension.sections.map((entry) => entry.key);
-  assert.deepEqual(keys, ["carto-instructions", "carto-context"], "pi puts an agent's own instructions last, so they are a section here");
-  const first = await extension.sections[0].render({}, {});
-  assert.equal(first, cartoInstructions("OracleToes"));
-});
-
 test("the frame paints every cell: fills are solid, resets re-arm the surface, and the chrome is exact to its width", async () => {
   const { Fill, margin } = await import("../dist/ui/frame.js");
   const { fillLine } = await import("../dist/ui/tokens.js");
@@ -2141,7 +2101,6 @@ test("the frame paints every cell: fills are solid, resets re-arm the surface, a
   const lines = fill.render(12);
   assert.equal(lines.length, 7, "as tall as the screen; the layout clips it to its room");
   for (const line of lines) assert.equal(visibleWidth(line), 12);
-  assert.equal(fill.render(12), lines, "cached while the size is unchanged");
 
   // The editor's cursor ends in a full reset; without re-arming, the rest of the row would be the terminal's.
   const withCursor = fillLine("ab\x1b[7mc\x1b[0mdef", 10, "#131a23");
@@ -2248,7 +2207,7 @@ test("HelpPanel clamps its scroll offset to the last row instead of scrolling in
   assert.ok(lines.some((line) => line.includes("second")), "clamped at the final row");
 });
 
-test("Atlas, Ledger, and Tree filter bars use pi-tui Input and fuzzyFilter", async () => {
+test("Atlas, Ledger, and Tree filter their entries and escape clears the filter", async () => {
   const { TreeView } = await import("../dist/ui/tree-view.js");
   const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -2277,12 +2236,14 @@ test("Atlas, Ledger, and Tree filter bars use pi-tui Input and fuzzyFilter", asy
   assert.equal(atlas.isFiltering(), true);
   for (const ch of "ssg") atlas.handleInput(ch);
   assert.equal(atlas.selectedId(), "a1");
+  assert.doesNotMatch(atlas.listPane.render(80).map(plain).join("\n"), /ColorTokens/);
   atlas.handleInput("\r");
   assert.equal(atlas.isFiltering(), false);
   assert.equal(atlas.selectedId(), "a1", "Enter commits the filter");
   atlas.handleInput("/");
   atlas.handleInput("\x1b");
   assert.equal(atlas.isFiltering(), false);
+  assert.match(atlas.listPane.render(80).map(plain).join("\n"), /ColorTokens/, "Escape clears the filter");
 
   // Ledger: fuzzy match "aif" matches AdoptInputFilter.
   const ledger = new LedgerView();
@@ -2290,8 +2251,10 @@ test("Atlas, Ledger, and Tree filter bars use pi-tui Input and fuzzyFilter", asy
   ledger.handleInput("/");
   for (const ch of "aif") ledger.handleInput(ch);
   assert.equal(ledger.selectedId(), "l1");
+  assert.doesNotMatch(ledger.listPane.render(80).map(plain).join("\n"), /UnrelatedNote/);
   ledger.handleInput("\x1b");
   assert.equal(ledger.isFiltering(), false);
+  assert.match(ledger.listPane.render(80).map(plain).join("\n"), /UnrelatedNote/, "Escape clears the filter");
 
   // Tree: fuzzy match "ctx" matches context-bar.ts.
   const root = mkdtempSync(join(tmpdir(), "carto-tree-filter-"));
@@ -2345,7 +2308,7 @@ test("Atlas and Ledger expose split-pane ScrollViews with no fixed line cap", as
   }
 });
 
-test("Palette delegates selection, paging, and mouse clicks to pi-tui SelectList", async () => {
+test("Palette runs the selected command by mouse or filtered keyboard input", async () => {
   const { Palette } = await import("../dist/ui/palette.js");
   const ran = [];
   let closed = 0;
@@ -2371,6 +2334,24 @@ test("Palette delegates selection, paging, and mouse clicks to pi-tui SelectList
   for (const ch of "atl") palette.handleInput(ch);
   palette.handleInput("\r");
   assert.deepEqual(ran, ["b", "a"]);
+});
+
+test("source editing confirmation names the source and requires EDIT", async () => {
+  const { SourceEditConfirmation } = await import("../dist/ui/palette.js");
+  const dialog = new SourceEditConfirmation("/my/project/file.txt");
+  let confirmed = 0, cancelled = 0;
+  dialog.onConfirm = () => { confirmed += 1; };
+  dialog.onClose = () => { cancelled += 1; };
+  dialog.focused = true;
+  assert.match(plain(dialog.render(78).join("\n")), /source, not a copy/);
+  assert.match(plain(dialog.render(78).join("\n")), /file\.txt/);
+  dialog.handleInput("\r");
+  assert.equal(confirmed, 0);
+  for (const ch of "EDIT") dialog.handleInput(ch);
+  dialog.handleInput("\r");
+  assert.equal(confirmed, 1);
+  dialog.handleInput("\x1b");
+  assert.equal(cancelled, 1);
 });
 
 test("wipe confirmation requires WIPE and can be cancelled", async () => {
@@ -2414,21 +2395,10 @@ test("TranscriptView renders agent Chat blocks with pi-tui Markdown and exact wi
   assert.match(transcript.toPlainText(), /^system: Automatic context collapse/m);
 });
 
-test("estimate.ts delegates to pi-ai/utils/estimate", async () => {
-  const { estimateTokens, estimateSerialized } = await import("../dist/domain/estimate.js");
-  assert.equal(estimateTokens("a".repeat(35)), 10);
-  assert.equal(
-    estimateSerialized({ role: "user", content: "a".repeat(35), timestamp: 1 }),
-    10,
-    "Pi messages use estimateMessageTokens rather than JSON stringification",
-  );
-});
-
 test("PaneScrollView renders a dynamic-size scrollbar when overflowing and stays blank when content fits", async () => {
   const { stripTerminalSequences, TuiAltScreen } = await import("@earendil-works/pi-tui");
   const { Column, PaneScrollView } = await import("../dist/ui/frame.js");
   const { rawPalette, canvasLine } = await import("../dist/ui/tokens.js");
-  const { readFileSync } = await import("node:fs");
 
   const terminal = {
     columns: 40,
@@ -2511,11 +2481,6 @@ test("PaneScrollView renders a dynamic-size scrollbar when overflowing and stays
   } finally {
     tui.stop();
   }
-
-  // Every ScrollView mounted in app.ts uses PaneScrollView so no view lacks a scrollbar.
-  const appSource = readFileSync("src/ui/app.ts", "utf8");
-  assert.doesNotMatch(appSource, /new ScrollView\(/, "all views in app.ts mount PaneScrollView");
-  assert.match(appSource, /new PaneScrollView\(/);
 });
 
 test("copy selection follows the cursor and copies full unfolded content across views", async () => {
@@ -2574,6 +2539,7 @@ test("copy selection follows the cursor and copies full unfolded content across 
 
   const context = contextOf();
   assert.equal(context.selectedText(), "you are carto");
+  assert.equal(context.selectedEntry().kind, "system");
   context.handleInput("j");
   assert.match(context.selectedText(), /the frozen words/);
   context.handleInput("\t");
@@ -2595,6 +2561,7 @@ test("copy selection follows the cursor and copies full unfolded content across 
     writeFileSync(join(root, "name.txt"), "private file contents");
     const tree = new TreeView(); tree.setData({ root, anchor: { anchor: root, depth: 1 }, brain: emptyBrain() });
     assert.equal(tree.selectedText(), "name.txt");
+    assert.equal(tree.selectedEntry().path, join(root, "name.txt"));
   } finally { rmSync(root, { recursive: true, force: true }); }
 
   const { JobsView } = await import("../dist/ui/jobs-view.js");

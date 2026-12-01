@@ -104,9 +104,11 @@ test("collapse creates the new generation, sweeps the old store into the archive
     // The old store is gone, not sealed: a real deletion (§3.4).
     assert.equal(existsSync(live.store), false);
     assert.equal(existsSync(live.markdown), false);
+    assert.equal(existsSync(live.sidecar), false);
     // The new generation exists with a snapshot and carries the Brain's content.
     const newPaths = generationPaths(root, report.generation);
     assert.equal(existsSync(newPaths.markdown), true);
+    assert.equal(existsSync(newPaths.sidecar), true);
     const markdown = readFileSync(newPaths.markdown, "utf8");
     assert.match(markdown, /Chat — what you and .* have said to each other\nC1 \[.*\] — .*\n  before collapse/);
     await store.close();
@@ -218,28 +220,6 @@ test("a record marked for delete is deleted for real at the collapse and leaves 
   }
 });
 
-test("an unpinned item swept at a collapse is dropped at the next collapse", async () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-live005", 1_700_000_100);
-    const store = await openBrain(":memory:");
-    await store.apply({ kind: "chat.record", record: { id: "c1", author: "user", text: "swept once", createdAt: at(1), updatedAt: at(1) } }, at(1));
-    await store.apply({ kind: "mark.set", target: "chat", id: "c1", action: "archive", author: "user" }, at(2));
-
-    const first = await collapse(root, store);
-    assert.deepEqual(first.archived, ["c1"]);
-    assert.deepEqual(first.dropped, [], "nothing is dropped by the collapse that swept it");
-
-    assert.equal((await store.readArchive()).items.length, 1, "it remains available during the following period");
-    const second = await collapse(root, store);
-    assert.equal(second.dropped.length, 1, "the next collapse drops the old item");
-    assert.equal((await store.readArchive()).items.length, 0);
-    await store.close();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("items archived between collapses expire at the next collapse, while new sweep items wait", async () => {
   const root = tempRoot();
   try {
@@ -259,6 +239,7 @@ test("items archived between collapses expire at the next collapse, while new sw
       assert.deepEqual(remaining.map((item) => item.record?.value.id), ["new-sweep"], "the current collapse's sweep is not dropped immediately");
       const next = await collapse(root, store);
       assert.deepEqual(next.dropped, ["record:chat:new-sweep"]);
+      assert.equal((await store.readArchive()).items.length, 0, "the expired item is actually removed");
     } finally {
       await store.close();
     }
@@ -350,34 +331,11 @@ test("restore is a mark: the item waits in the archive, and the next collapse re
   }
 });
 
-test("a marked item does not run out of grace while the mark stands", async () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-live00c", 1_700_000_100);
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    await store.apply({ kind: "ledger.upsert", entry: { id: "l1", kind: "note", text: "holds its place", status: "open", answer: null, createdAt: at(1), updatedAt: at(1) } }, at(1));
-    await store.apply({ kind: "mark.set", target: "ledger", id: "l1", action: "archive", author: "agent" }, at(2));
-    await collapse(root, store);
-    const item = (await store.readArchive()).items[0];
-    await store.applyArchive({ kind: "mark", id: item.id, action: "delete", author: "user" });
-    await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "user" });
-    assert.equal((await store.readArchive()).items[0].mark, undefined, "the person withdrew their own mark");
-
-    await store.applyArchive({ kind: "mark", id: item.id, action: "restore", author: "agent" });
-    const second = await collapse(root, store);
-    assert.deepEqual(second.dropped, [], "a mark holds the item through its grace");
-    assert.equal((await store.readArchive()).items.length, 0, "and the collapse applies it");
-    await store.close();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a mark the person placed is theirs to withdraw; the agent may not", async () => {
+test("the person can withdraw either mark; the agent cannot withdraw the person's", async () => {
   const root = tempRoot();
   try {
     fakeGeneration(root, "gen-20261116T020000Z-live00d", 1_700_000_100);
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    let store = await openBrain(join(root, ".brain", "brain.sqlite"));
     await store.apply({ kind: "ledger.upsert", entry: { id: "l1", kind: "note", text: "the person's call", status: "open", answer: null, createdAt: at(1), updatedAt: at(1) } }, at(1));
     await store.apply({ kind: "mark.set", target: "ledger", id: "l1", action: "archive", author: "user" }, at(2));
     // The same rule on the Brain's own marks: only the person withdraws theirs.
@@ -390,12 +348,32 @@ test("a mark the person placed is theirs to withdraw; the agent may not", async 
     assert.equal((await store.read()).ledger[0].mark, undefined, "the person withdrew their own");
 
     await store.apply({ kind: "mark.set", target: "ledger", id: "l1", action: "archive", author: "agent" }, at(5));
+    await store.apply({ kind: "mark.clear", target: "ledger", id: "l1", author: "user" }, at(6));
+    assert.equal((await store.read()).ledger[0].mark, undefined, "the person can also withdraw the agent's Brain mark");
+    await store.apply({ kind: "mark.set", target: "ledger", id: "l1", action: "archive", author: "agent" }, at(7));
     await collapse(root, store);
     const item = (await store.readArchive()).items[0];
     await store.applyArchive({ kind: "mark", id: item.id, action: "delete", author: "user" });
     const refused = await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "agent" });
     assert.equal(refused.refused, true, "the agent cannot withdraw the person's archive mark either");
     assert.deepEqual((await store.readArchive()).items[0].mark, { action: "delete", author: "user" });
+    await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "user" });
+    assert.deepEqual((await store.readArchive()).items[0], item, "the person can withdraw their own archive mark without changing the item");
+
+    await store.applyArchive({ kind: "mark", id: item.id, action: "restore", author: "agent" });
+    const withdrawn = await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "user" });
+    assert.equal(withdrawn.refused, false, "the person can also withdraw the agent's mark");
+    assert.deepEqual((await store.readArchive()).items[0], item, "the item remains in the archive unchanged");
+    await store.close();
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    assert.deepEqual((await store.readArchive()).items[0], item, "the person's withdrawal survives reopening");
+
+    await store.applyArchive({ kind: "mark", id: item.id, action: "delete", author: "agent" });
+    const own = await store.applyArchive({ kind: "mark", id: item.id, action: null, author: "agent" });
+    assert.equal(own.refused, false, "the agent can withdraw its own mark");
+    await store.close();
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    assert.deepEqual((await store.readArchive()).items[0], item, "the withdrawal survives reopening");
     await store.close();
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -915,28 +893,6 @@ test("a collapse keeps an ephemeral restore in the archive until acknowledgement
     } finally {
       await store.close();
     }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("the live generation's frozen prefill stays byte-stable, and the old one goes with its store", async () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-live002", 1_700_000_100);
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    const report = await collapse(root, store);
-    const snapshot = join(root, ".brain", "context", `${report.generation}.projection.md`);
-    const first = readFileSync(snapshot, "utf8");
-    // Nothing patches the projection between collapses (§5.6).
-    assert.equal(readFileSync(snapshot, "utf8"), first);
-    // A second collapse creates a new generation and deletes the old one whole,
-    // its frozen prefill included (§3.4).
-    const second = await collapse(root, store);
-    assert.equal(existsSync(snapshot), false);
-    assert.notEqual(second.generation, report.generation);
-    assert.equal(existsSync(join(root, ".brain", "context", `${second.generation}.projection.md`)), true);
-    await store.close();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

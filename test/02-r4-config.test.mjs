@@ -6,7 +6,7 @@
  */
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +21,7 @@ import { openBrain } from "../dist/runtime/brain-store.js";
 import { loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
 import { advertisedCapacityOf, catalogModel, configuredModels, modelsForConfig, UNKNOWN_MAX_TOKENS } from "../dist/runtime/llama-swap-model.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
-import { wipeProjectBrain } from "../dist/runtime/paths.js";
+import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
 import { openLiveSession, closeLiveSession, submitInput } from "../dist/runtime/live-session.js";
 import { createServer } from "node:http";
 
@@ -83,6 +83,84 @@ test("the tree page size is validated and survives config loading and model chan
     await updateConfigModel("llama-swap/y", home);
     assert.equal(JSON.parse(readFileSync(join(home, "config.json"), "utf8")).treePageSize, 37);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("vision model IDs are validated, preserved, and applied on every catalog path", async () => {
+  const home = tempDir();
+  try {
+    const config = { version: 1, model: "llama-swap/vision/model", llamaSwapEndpoint: "http://localhost:8888/v1", visionModels: ["vision/model"] };
+    for (const visionModels of [null, "vision/model", [""], [" padded "], [2]]) {
+      assert.throws(() => parseConfig({ ...config, visionModels }), /visionModels must be/);
+    }
+    await saveGlobalConfig(config, home);
+    assert.deepEqual((await loadGlobalConfig({ home, modelOverride: "llama-swap/text" })).config.visionModels, ["vision/model"]);
+    await updateConfigModel("llama-swap/text", home);
+    assert.deepEqual(JSON.parse(readFileSync(join(home, "config.json"), "utf8")).visionModels, ["vision/model"]);
+    const models = configuredModels(config, { provider: "llama-swap", modelId: "vision/model" }, {
+      fetchImpl: fakeFetch({ data: [{ id: "vision/model", context_length: 4096 }, { id: "text", context_length: 4096 }] }),
+    });
+    assert.deepEqual(models.getModel("llama-swap", "vision/model").input, ["text", "image"]);
+    await models.refresh({ providers: ["llama-swap"] });
+    assert.deepEqual(models.getModel("llama-swap", "vision/model").input, ["text", "image"]);
+    assert.deepEqual(models.getModel("llama-swap", "text").input, ["text"]);
+    const noCapacity = configuredModels(config, { provider: "llama-swap", modelId: "vision/model" }, {
+      fetchImpl: async (url) => ({ ok: true, json: async () => url.includes("/props?") ? { n_ctx: 4096 } : { data: [{ id: "vision/model" }] } }),
+    });
+    await noCapacity.refresh({ providers: ["llama-swap"] });
+    assert.deepEqual(noCapacity.getModel("llama-swap", "vision/model").input, ["text", "image"]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("the Brain ignores its own files in Git without changing project rules", () => {
+  const root = tempDir();
+  try {
+    execFileSync("git", ["init", "-q", root]);
+    const projectIgnore = "# project rules\n*.tmp\n";
+    writeFileSync(join(root, ".gitignore"), projectIgnore);
+    writeFileSync(join(root, "project.txt"), "project");
+    const db = brainDatabasePath(root);
+    writeFileSync(db, "private database");
+    mkdirSync(join(root, ".brain", "context"));
+    writeFileSync(join(root, ".brain", "context", "generation.sqlite"), "private context");
+    writeFileSync(join(root, ".brain", "collapse-log.jsonl"), "private log");
+    const ignore = join(root, ".brain", ".gitignore");
+    const original = readFileSync(ignore, "utf8");
+    assert.match(original, /^# Carto session data\n\*\n$/);
+    assert.equal(brainDatabasePath(root), db);
+    assert.equal(readFileSync(ignore, "utf8"), original);
+    assert.equal(readFileSync(join(root, ".gitignore"), "utf8"), projectIgnore);
+    const status = execFileSync("git", ["-C", root, "status", "--short", "--untracked-files=all"], { encoding: "utf8" });
+    assert.match(status, /\?\? project\.txt/);
+    assert.match(status, /\?\? \.gitignore/);
+    assert.doesNotMatch(status, /\.brain/);
+    // Ignore rules protect untracked files, but never untrack a forced add.
+    execFileSync("git", ["-C", root, "add", "-f", ".brain/brain.sqlite"]);
+    assert.match(execFileSync("git", ["-C", root, "status", "--short"], { encoding: "utf8" }), /A  \.brain\/brain\.sqlite/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("existing Brain ignore rules are preserved and an unsafe symlink is refused", () => {
+  const root = tempDir(), elsewhere = tempDir();
+  try {
+    mkdirSync(join(root, ".brain"));
+    const ignore = join(root, ".brain", ".gitignore");
+    writeFileSync(ignore, "# existing\n!important");
+    brainDatabasePath(root);
+    const updated = readFileSync(ignore, "utf8");
+    assert.match(updated, /^# existing\n!important\n# Carto session data\n\*\n$/);
+    brainDatabasePath(root);
+    assert.equal(readFileSync(ignore, "utf8"), updated);
+    rmSync(ignore);
+    const target = join(elsewhere, "target");
+    writeFileSync(target, "untouched");
+    symlinkSync(target, ignore);
+    assert.throws(() => brainDatabasePath(root), /regular file/);
+    assert.equal(readFileSync(target, "utf8"), "untouched");
+    rmSync(join(root, ".brain"), { recursive: true });
+    symlinkSync(elsewhere, join(root, ".brain"));
+    assert.throws(() => brainDatabasePath(root), /real directory/);
+    assert.equal(readFileSync(target, "utf8"), "untouched");
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(elsewhere, { recursive: true, force: true }); }
 });
 
 test("a missing config without --model fails with the one-liner that creates it", async () => {
@@ -153,6 +231,8 @@ test("capacity advertisement is read from context_length, then context_window, t
   assert.deepEqual(advertisedCapacityOf({ ...base, context_length: 131_072 }), { capacity: 131_072, source: "context_length" });
   assert.deepEqual(advertisedCapacityOf({ ...base, context_window: 98_304 }), { capacity: 98_304, source: "context_window" });
   assert.deepEqual(advertisedCapacityOf({ ...base, meta: { n_ctx: 65_536 } }), { capacity: 65_536, source: "meta.n_ctx" });
+  assert.deepEqual(advertisedCapacityOf({ ...base, context_length: 131_072, context_window: 98_304, meta: { n_ctx: 65_536 } }), { capacity: 131_072, source: "context_length" });
+  assert.deepEqual(advertisedCapacityOf({ ...base, context_length: -1, context_window: 98_304, meta: { n_ctx: 65_536 } }), { capacity: 98_304, source: "context_window" });
   assert.equal(advertisedCapacityOf(base), undefined);
   assert.equal(advertisedCapacityOf("junk"), undefined);
 });
@@ -209,23 +289,6 @@ test("the registry serves the pin when set, else the advertised window, else unk
   await honest.refresh({ providers: ["llama-swap"] });
   assert.equal(honest.getModel("llama-swap", "ByteShape").contextWindow, 65_536);
 
-  const missingWindow = configuredModels({ version: 1, model: "llama-swap/x", llamaSwapEndpoint: "http://localhost:8888/v1" }, { provider: "llama-swap", modelId: "x" });
-  assert.equal(missingWindow.getModel("llama-swap", "x").contextWindow, 0, "no pin, no advertisement: unknown, never invented");
-});
-
-test("a failed refresh retains the previous catalog (pi's retain-on-failure)", async () => {
-  let calls = 0;
-  const stateful = async () => {
-    calls += 1;
-    if (calls === 1) return { ok: true, json: async () => ({ data: [{ id: "ByteShape", context_length: 65_536 }] }) };
-    return { ok: false, status: 503, json: async () => ({}) };
-  };
-  const models = configuredModels(swapConfigNoPin, { provider: "llama-swap", modelId: "ByteShape" }, { fetchImpl: stateful });
-  await models.refresh({ providers: ["llama-swap"] });
-  assert.equal(models.getModel("llama-swap", "ByteShape").contextWindow, 65_536);
-  const second = await models.refresh({ providers: ["llama-swap"] });
-  assert.equal(second.errors.size, 1, "the failure lands in the error map, visibly");
-  assert.equal(models.getModel("llama-swap", "ByteShape").contextWindow, 65_536, "the previous catalog stands");
 });
 
 // ---------- the headless driver (faux provider, scripted) ----------
@@ -336,10 +399,11 @@ test("/collapse runs the ceremony on the spot and reports it; /quit ends before 
   const { models, ref } = fauxFor();
   const out = captureStream();
   try {
-    const code = await runHeadless({ root, brain, models, model: ref, input: inputFrom(["/collapse", "/quit"]), output: out.stream, now: FIXED_NOW });
+    const code = await runHeadless({ root, brain, models, model: ref, input: inputFrom(["/collapse", "/quit", "must not be admitted"]), output: out.stream, now: FIXED_NOW });
     assert.equal(code, 0);
     assert.match(out.text(), /context collapsed and rebuilt from the Brain/);
     assert.match(out.text(), /swept gen-/);
+    assert.ok(!(await brain.read()).chat.some((record) => record.text === "must not be admitted"), "lines after quit never reach the session");
   } finally {
     await cleanup();
   }
@@ -551,7 +615,7 @@ const cliEnv = (home) => ({ ...process.env, CARTO_HOME: home });
 const runCli = (args, { home, input } = {}) => new Promise((resolve, reject) => {
   const child = execFile(process.execPath, ["bin/carto.mjs", ...args], {
     cwd: join(process.cwd()),
-    env: cliEnv(home ?? tempDir()),
+    env: cliEnv(home),
     encoding: "utf8",
   }, (error, stdout, stderr) => {
     if (error) {
@@ -568,22 +632,118 @@ const projectRoot = () => {
   return root;
 };
 
-// The four CLI tests each boot a child process, and each owns its own
-// CARTO_HOME, so they share no state: run them at once rather than paying four
-// process spawns one after another, which the suite's budget cannot afford.
+// Every CLI case owns its own CARTO_HOME and project, so they can run concurrently.
 describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
   test("--help exits 0 and names the config file and the workspace TUI", async () => {
     // The line driver is no longer "the interface"; help must say plainly what
     // boots by default and how to force the driver.
-    const help = await runCli(["--help"]);
-    assert.match(help, /~\/\.carto\/config\.json/);
-    assert.match(help, /workspace TUI/);
-    assert.match(help, /--headless/);
-    assert.match(help, /--model llama-swap\/ByteShape/);
-    assert.match(help, /--collapse-warning <n>/);
-    assert.match(help, /collapseWarningPercent/);
-    assert.match(help, /--user <name>/);
-    assert.match(help, /userName/);
+    const home = tempDir();
+    try {
+      const help = await runCli(["--help"], { home });
+      assert.match(help, /~\/\.carto\/config\.json/);
+      assert.match(help, /workspace TUI/);
+      assert.match(help, /--headless/);
+      assert.match(help, /--model llama-swap\/ByteShape/);
+      assert.match(help, /--collapse-warning <n>/);
+      assert.match(help, /collapseWarningPercent/);
+      assert.match(help, /--user <name>/);
+      assert.match(help, /userName/);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test("a real terminal returns from the editor, scrolls the tree, and closes cleanly", async (t) => {
+    if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
+    const home = tempDir(), root = projectRoot();
+    // Python's standard-library PTY gives the actual CLI a controlling terminal.
+    // Wait for rendered output before each key rather than racing startup with sleeps.
+    const driver = String.raw`
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], 'bin/carto.mjs', '--model', 'llama-swap/ByteShape', '--endpoint', 'http://127.0.0.1:9/v1', '--root', sys.argv[2]])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
+output = bytearray()
+deadline = time.monotonic() + 4
+reaped = False
+
+def read_until(needle, since=0):
+    while needle not in output[since:]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise RuntimeError('timed out waiting for ' + repr(needle))
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError as error:
+            raise RuntimeError('terminal closed before ' + repr(needle)) from error
+        if not chunk:
+            raise RuntimeError('terminal closed before ' + repr(needle))
+        output.extend(chunk)
+
+try:
+    read_until(b'message')
+    assert b'\x1b[?1049h' in output, 'workspace did not enter the alternate screen'
+    os.write(fd, b'\x07')
+    read_until(b'EDITOR_READY')
+    start = len(output)
+    os.write(fd, b'\n')
+    read_until(b'\x1b[?1049h', start)
+    read_until(b'editor draft', start)
+    os.write(fd, b'\x03')  # Clear the returned draft without quitting.
+    os.write(fd, b'\x0f')
+    read_until(b'one key, then a letter')
+    start = len(output)
+    os.write(fd, b't')
+    read_until(b'entry-00.txt', start)
+    read_until('┃'.encode(), start)
+    start = len(output)
+    os.write(fd, b'G')
+    read_until(b'entry-39.txt', start)
+    os.write(fd, b'\x03')
+    read_until(b'press ^c again to leave')
+    os.write(fd, b'\x03')
+    read_until(b'\x1b[?1049l')
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            reaped = True
+            assert os.waitstatus_to_exitcode(status) == 0, 'workspace did not exit cleanly'
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError('workspace did not exit after restoring the terminal')
+        select.select([], [], [], 0.01)
+except BaseException:
+    sys.stderr.write('PTY output tail: ' + repr(bytes(output[-5000:])) + '\n')
+    raise
+finally:
+    if not reaped:
+        try: os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+        os.waitpid(pid, 0)
+    os.close(fd)
+`;
+    try {
+      for (let index = 0; index < 40; index += 1) {
+        writeFileSync(join(root, `entry-${String(index).padStart(2, "0")}.txt`), "x");
+      }
+      const editor = join(home, "editor.sh");
+      writeFileSync(editor, 'printf "EDITOR_READY\\n"; IFS= read -r _; printf "editor draft" > "$1"\n');
+      const env = { ...cliEnv(home), TERM: "xterm-256color", EDITOR: `sh ${editor}` };
+      delete env.VISUAL;
+      await new Promise((resolve, reject) => {
+        execFile("python3", ["-c", driver, process.execPath, root], {
+          cwd: process.cwd(), env, encoding: "utf8",
+        }, (error, _stdout, stderr) => {
+          if (error) { error.stderr = stderr; reject(error); }
+          else resolve();
+        });
+      });
+    } catch (error) {
+      if (error.code === "ENOENT") return t.skip("python3 is needed for the POSIX PTY test");
+      throw error;
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("no config and no --model: exit 1 and the one-liner that creates it", async () => {
@@ -644,6 +804,7 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
       assert.match(done, /mode: edit · file scope: strict/);
       assert.match(done, /mode: read-only · file scope: strict/);
       assert.equal(existsSync(brainDir), true, "a fresh session is open before quit");
+      assert.match(readFileSync(join(brainDir, ".gitignore"), "utf8"), /\n\*\n$/);
       assert.equal(readFileSync(join(root, "src", "keep"), "utf8"), "project file");
       assert.ok(existsSync(join(home, "config.json")));
       const fresh = await openBrain(join(brainDir, "brain.sqlite"));

@@ -6,7 +6,7 @@
  */
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
@@ -206,7 +206,7 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       assert.equal(next.state.rebuiltAutomatically, true);
       // Agent collapse writes its required agent Chat message, not a duplicate System notice,
       // and appends a diagnostic collapse-log entry with last <carto-state> and body trace.
-      const { readCollapseLog, formatCollapseHistory } = await import("../dist/runtime/collapse-log.js");
+      const { appendCollapseLog, collapseLogPath, collectCollapseBodyEntries, readCollapseLog, formatCollapseHistory } = await import("../dist/runtime/collapse-log.js");
       const history = readCollapseLog(env.root);
       assert.equal(history.length, 1);
       assert.equal(history[0].trigger, "agent");
@@ -214,10 +214,24 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       assert.equal(history[0].toGeneration, next.generation);
       assert.match(history[0].lastStateBlock ?? "", /<carto-state>/);
       assert.ok(history[0].bodyEntries.some((entry) => entry.body.includes("please reset the context, zebra")));
+      assert.ok(history[0].bodyEntries.every((entry) => entry.role !== "system" && entry.body.trim() !== "<carto-state/>"), "the old head and transient markers do not pollute the body trace");
       const formatted = formatCollapseHistory(history);
-      assert.match(formatted, /collapse #1/);
       assert.match(formatted, /trigger: agent/);
       assert.match(formatted, /last <carto-state> before collapse/);
+      assert.match(formatted, /please reset the context, zebra/, "the trace survives formatting for the session dump");
+
+      // A damaged diagnostic line must not hide valid history or block later logging.
+      appendFileSync(collapseLogPath(env.root), "not json\n");
+      assert.equal(readCollapseLog(env.root).length, 1);
+      for (let i = 0; i < 21; i++) appendCollapseLog(env.root, { ...history[0], fromGeneration: `gen-extra-${i}` });
+      const bounded = readCollapseLog(env.root);
+      assert.equal(bounded.length, 20, "history keeps only the most recent collapses");
+      assert.equal(bounded[0].fromGeneration, "gen-extra-1");
+      assert.equal(bounded.at(-1).fromGeneration, "gen-extra-20");
+      const body = collectCollapseBodyEntries([{ id: 1, kind: "result", model: [{ role: "toolResult", content: [{ type: "text", text: `START${"x".repeat(4000)}END` }] }] }]);
+      assert.match(body[0].body, /^START/);
+      assert.match(body[0].body, /chars omitted/);
+      assert.match(body[0].body, /END$/);
     } finally {
       await closeLiveSession(next ?? session).catch(() => undefined);
       await env.cleanup();
@@ -455,9 +469,9 @@ describe("automatic collapse", { concurrency: 4 }, () => {
 });
 
 describe("automatic collapse in the headless driver", { concurrency: 4 }, () => {
-  const captureStream = () => {
+  const captureStream = (onWrite = () => {}) => {
     let text = "";
-    const stream = new Writable({ write(chunk, _encoding, callback) { text += chunk.toString(); callback(); } });
+    const stream = new Writable({ write(chunk, _encoding, callback) { text += chunk.toString(); onWrite(text); callback(); } });
     return { stream, text: () => text };
   };
   const lines = (list) => { const stream = new PassThrough(); stream.end(`${list.join("\n")}\n`); return stream; };
@@ -518,33 +532,37 @@ describe("automatic collapse in the headless driver", { concurrency: 4 }, () => 
   test("a timed wake that asks to collapse is carried out with no line from the person", async () => {
     const env = await fixture();
     let clock = 1_700_000_000_000;
-    const timers = [];
+    let armed;
+    const alarm = new Promise((resolve) => { armed = resolve; });
     const setTimer = (callback, delayMs) => {
-      const timer = { due: clock + delayMs, callback };
-      timers.push(timer);
-      return () => { const at = timers.indexOf(timer); if (at >= 0) timers.splice(at, 1); };
+      const timer = { due: clock + delayMs, callback, cancelled: false };
+      if (delayMs === 10_000) armed(timer);
+      return () => { timer.cancelled = true; };
     };
     const { faux, models, captured, factory, ref } = fauxFor();
+    let notifyContinued;
+    const continued = new Promise((resolve) => { notifyContinued = resolve; });
+    const finalSleep = sleepCall(factory);
     faux.setResponses([
       factory(() => fauxAssistantMessage([fauxToolCall("sleep", { seconds: 10 }, { id: "rest" })], { stopReason: "toolUse" })),
       collapseCall(factory),
       chat(factory, "woke, collapsed, and went on"),
-      sleepCall(factory),
+      (context) => { notifyContinued(); return finalSleep(context); },
     ]);
     const input = new PassThrough();
-    const out = captureStream();
+    let heard;
+    const answer = new Promise((resolve) => { heard = resolve; });
+    const out = captureStream((text) => { if (text.includes("carto: woke, collapsed, and went on")) heard(); });
     const done = runHeadless({ ...options({ ...env, models, ref }, { now: () => clock, setTimer }), input, output: out.stream });
+    const prematureExit = done.then(() => { throw new Error("headless exited before the timed wake finished"); });
     try {
       input.write("rest a while\n");
-      const deadline = Date.now() + 5000;
-      while (!/carto: woke, collapsed, and went on/.test(out.text()) && Date.now() < deadline) {
-        clock += 11_000;
-        for (const due of timers.filter((timer) => timer.due <= clock)) {
-          timers.splice(timers.indexOf(due), 1);
-          due.callback();
-        }
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
+      const timer = await Promise.race([alarm, prematureExit]);
+      assert.equal(timer.cancelled, false);
+      clock = timer.due;
+      timer.callback();
+      await Promise.race([answer, prematureExit]);
+      await Promise.race([continued, prematureExit]);
       assert.match(out.text(), /carto: woke, collapsed, and went on/);
       assert.match(out.text(), /context collapsed and rebuilt from the Brain/);
       assert.equal(captured.length, 4);

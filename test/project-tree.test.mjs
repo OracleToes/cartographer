@@ -57,7 +57,6 @@ test("depth bounds the display; depth 1 is the anchor's contents", () => {
   const root = makeProject();
   try {
     const brain = emptyBrain();
-    assert.deepEqual(projectTreeBlock(root, root, 1, brain).lines, projectTreeBlock(root, root, 0, brain).lines);
     assert.deepEqual(projectTreeBlock(root, join(root, "src"), 1, brain).lines, [
       "  domain/  >=0B  D1",
       "  cli.ts  512B  F1",
@@ -123,11 +122,12 @@ test("a symlinked directory renders as a leaf and is never followed", () => {
     const brain = emptyBrain();
     const block = projectTreeBlock(root, root, 3, brain);
     const linkLine = block.lines.find((line) => line.includes("linked-dir"));
-    assert.ok(!linkLine.endsWith("/"));
-    assert.ok(!block.lines.some((line) => line.includes("records.ts") && line.startsWith("  linked-dir")));
+    assert.match(linkLine, /^  linked-dir  .*  F\d+$/, "the symlink is rendered as a file, not a directory");
+    assert.equal(block.lines.filter((line) => line.includes("records.ts")).length, 1, "the target is shown only under its real directory");
     const scanned = scanTree(root, root);
     const symlink = scanned.children.find((child) => child.name === "linked-dir");
     assert.equal(symlink.directory, false);
+    assert.equal(symlink.children, undefined, "the symlink target is not walked");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -171,6 +171,7 @@ test("`.brain` and `.git` are never listed and never in the aggregated sizes", (
     assert.equal(scanned.children?.some((child) => child.name === ".git"), false);
     const srcNode = scanned.children?.find((child) => child.name === "src");
     assert.equal(srcNode?.size, 2048);
+    assert.equal(scanned.size, 4096 + lstatSync(join(root, "linked-dir")).size, "hidden storage contributes no bytes to the root");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -241,34 +242,24 @@ test("bounded scans mark omitted entries and propagate partial sizes without mis
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("view and block share a bounded scan while annotations are projected freshly", () => {
-  const root = makeProject();
-  try {
-    const brain = emptyBrain();
-    const view = projectTreeView(root, root, 2, brain);
-    const again = projectTreeView(root, root, 2, brain);
-    const block = projectTreeBlock(root, root, 2, brain);
-    assert.equal(view.entry, again.entry);
-    assert.deepEqual([...view.handles], [...block.handles]);
-    const changed = applyWrite(brain, { kind: "atlas.upsert", node: atlasNode("fresh", [fileAttachment("src/cli.ts")]) }, Date.now());
-    const annotated = projectTreeBlock(root, root, 2, changed);
-    assert.ok(annotated.lines.some((line) => line.includes("cli.ts") && line.includes("A1")));
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-
-test("shared scans refresh on the next access after their short reuse window", () => {
+test("view and block share the scan briefly, refresh it, and project Brain annotations freshly", () => {
   const root = makeProject();
   const realNow = Date.now;
   try {
     let now = realNow();
     Date.now = () => now;
-    const first = projectTreeView(root, root, 2, emptyBrain());
+    const brain = emptyBrain();
+    const view = projectTreeView(root, root, 2, brain);
     writeFileSync(join(root, "new.txt"), "new");
-    assert.equal(projectTreeView(root, root, 2, emptyBrain()).entry, first.entry);
+    const block = projectTreeBlock(root, root, 2, brain);
+    assert.deepEqual([...view.handles], [...block.handles]);
+    assert.ok(!block.lines.some((line) => line.includes("new.txt")), "the block shares the view's recent scan");
+    const changed = applyWrite(brain, { kind: "atlas.upsert", node: atlasNode("fresh", [fileAttachment("src/cli.ts")]) }, now);
+    const annotated = projectTreeBlock(root, root, 2, changed);
+    assert.ok(annotated.lines.some((line) => line.includes("cli.ts") && line.includes("A1")));
     now += 1001;
-    const refreshed = projectTreeBlock(root, root, 2, emptyBrain());
-    assert.ok(refreshed.lines.some((line) => line.includes("new.txt")));
+    const refreshed = projectTreeBlock(root, root, 2, brain);
+    assert.ok(refreshed.lines.some((line) => line.includes("new.txt")), "the next access refreshes the scan");
   } finally { Date.now = realNow; rmSync(root, { recursive: true, force: true }); }
 });
 

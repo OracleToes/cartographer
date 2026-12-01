@@ -23,13 +23,18 @@ import { personChatBindings, userText } from "../domain/chat-identity.js";
  * State is one explicit value; behaviour is functions over it (§8). Pi
  * performs; Carto adds only the composition.
  */
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { snapshotPaths } from "../runtime/projection-files.js";
 import { WIPE_REQUESTED } from "../runtime/paths.js";
 import { assertPinnableFile } from "../runtime/workspace.js";
 import { createHash } from "node:crypto";
 import { Writable } from "node:stream";
-import { basename, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { EditableRecord } from "../domain/record-editor.js";
+import type { ArchivedItem } from "../domain/archive.js";
+import { archivedEphemeralText, editArchivedEphemeral as validateArchivedEphemeralEdit } from "../domain/archive-editor.js";
 
 import {
   Editor,
@@ -45,6 +50,11 @@ import { ConversationTranscript, LiveDoc, type LiveState } from "@earendil-works
 import {
   applyOmitNow,
   applyRecordActionNow,
+  readLiveWorkEdit,
+  editLiveWork,
+  readLiveChatEdit,
+  editLiveChat,
+  chatRecordForLiveWork,
   closeLiveSession,
   collapseLiveSession,
   interruptRun,
@@ -87,12 +97,12 @@ import { Registry, copySelectionCommand, copySlashCommand, stopCommand, type Com
 import { RunActivity } from "./run-activity.js";
 import { TokenBarView, type ContextBarState } from "./context-bar.js";
 import { copyWithFallback, createSelectionCopier, describeFallback } from "./clipboard.js";
-import { composeInEditor, ctrlC, CTRL_C_ARM_WINDOW_MS, type EditorOutcome } from "./compose.js";
+import { composeInEditor, ctrlC, editSourceFile, resumeAfterEditor, CTRL_C_ARM_WINDOW_MS, type EditorOutcome } from "./compose.js";
 import { flattenEntry } from "./dump.js";
 import { HelpPanel, keyText, type HelpExtra } from "./help-panel.js";
 import { JumpOverlay, JUMP_TARGETS } from "./jump.js";
 import { ModelPicker } from "./model-picker.js";
-import { Palette, WipeConfirmation, selectTheme, type PaletteCommand } from "./palette.js";
+import { Palette, SourceEditConfirmation, WipeConfirmation, selectTheme, type PaletteCommand } from "./palette.js";
 import { Sidebar, sidebarWidth, type BookKind, type SidebarCounts } from "./sidebar.js";
 import { TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, isCard, orderTranscript, type CardEntry, type TranscriptEntry } from "./transcript.js";
 import { AtlasView } from "./atlas-view.js";
@@ -632,7 +642,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         // One result is one item: its text parts are one message to the model.
         const texts = content.flatMap((part) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []));
         {
-          const toolText = texts.join("\n");
+          const hasImage = content.some((part) => isRecord(part) && part.type === "image");
+          const toolText = [...texts, ...(hasImage ? ["[image]"] : [])].join("\n");
           // A result names the call it answers, and the call names the tool
           // and what it was pointed at: that is how the sweep, and a pin, know
           // a result is a `read`'s and of what file (§5.5).
@@ -655,9 +666,21 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       }
     }
 
+    // Preview the same live identities without changing request-time session state.
+    const promptItems = promptItemsOf(entries, generation);
+    const promptItemHandles = promptHandles(promptItems, state.session.state.headEphemeraCount ?? 0);
+    const previewItems = new Map<string, import("../domain/records.js").PinnedEphemeral>();
+    for (const item of promptItems) {
+      if (item.item === undefined) continue;
+      const handle = item.kind === "person" ? promptItemHandles.person(item.key) : item.kind === "result" ? promptItemHandles.result(item.key) : promptItemHandles.ephemeral(item.key);
+      if (handle !== undefined) previewItems.set(handle, item.item);
+    }
     const stateBlock = await renderLiveStateBlock(
       { root: options.root, brain, session: state.session.state, jobs, markdownPath: state.session.markdownPath },
       messages,
+      undefined,
+      undefined,
+      previewItems,
     );
 
     // A timer refresh may have begun before a mark was written. Read the Brain
@@ -665,7 +688,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     brainState = await brain.read();
     // Numbered by the same function the transcript uses, over the same entries,
     // so a handle means one thing in both views (§5.4).
-    const handles = promptHandles(promptItemsOf(entries, generation), state.session.state.headEphemeraCount ?? 0);
+    const handles = promptItemHandles;
     // A pin the person placed before the collapse is a promise the item stays,
     // so the row says it is pinned rather than waiting to be pinned again.
     for (const item of toolWorkItems) {
@@ -855,7 +878,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const result = await brain.applyArchive({ kind: "mark", id, action: "restore", author: "user" });
       pushStatus(
         result.refused
-          ? "that item is marked by the agent, and that mark is the agent's to withdraw"
+          ? "the archive refused the restore mark"
           : "marked for restore: it comes back at the next collapse",
       );
       await refreshArchive();
@@ -912,7 +935,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   archiveView.onWithdrawMark = (id) => {
     queueArchiveAction(async () => {
       const result = await brain.applyArchive({ kind: "mark", id, action: null, author: "user" });
-      pushStatus(result.refused ? "that mark is the agent's, and it stays until the agent withdraws it" : "mark withdrawn");
+      pushStatus(result.refused ? "the archive refused to withdraw the mark" : "mark withdrawn");
       await refreshArchive();
       tui.requestRender();
     });
@@ -923,7 +946,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const result = await brain.applyArchive({ kind: "mark", id, action: "delete", author: "user" });
       pushStatus(
         result.refused
-          ? "that item is marked by the agent, and that mark is the agent's to withdraw"
+          ? "the archive refused the delete mark"
           : "marked for delete: it goes at the next collapse, and `d` again applies it now",
       );
       await refreshArchive();
@@ -1008,7 +1031,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       if (held === undefined) {
         assertPinnableFile(options.root, path);
         await brain.apply({ kind: "file.pin", path, pinned: "user" }, Date.now());
-        pushStatus(`pinned ${shown} (you): the head holds it, read again at every collapse`);
+        pushStatus(`pinned ${shown} (you): the head reads it at the next collapse`);
       } else {
         await brain.apply({ kind: "file.pin", path: held.path, pinned: null }, Date.now());
         pushStatus(held.pinned === "user" ? `unpinned ${shown}` : `took the agent's pin off ${shown}`);
@@ -1043,6 +1066,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // live view of it (§5.5).
     const frozen = [...(await frozenItemsOf()).values()].find((item) => item.id === rowId);
     if (frozen !== undefined) {
+      if (frozen.containsImage) { pushStatus("image results cannot be pinned yet"); return; }
       await brain.apply({ kind: "ephemeral.pin", item: { ...frozen, pinned: "user" } }, Date.now());
       pushStatus("pinned an item in the frozen head");
       await refreshSidebar();
@@ -1056,6 +1080,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       pushStatus("that item is no longer in the live context");
       return;
     }
+    if (live.containsImage) { pushStatus("image results cannot be pinned yet"); return; }
     await brain.apply({ kind: "ephemeral.pin", item: { ...live, pinned: "user" } }, Date.now());
     pushStatus("pinned an item in the live context");
     await refreshSidebar();
@@ -1246,17 +1271,13 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   contextView.onDelete = (partId, itemId, now) => queueContextAction(() => markRecord(partId, itemId, "delete", now));
   contextView.onArchive = (partId, itemId, now) => queueContextAction(() => markRecord(partId, itemId, "archive", now));
 
-  /**
-   * Withdraw a mark on a Brain record, or leave the record alone if the mark is
-   * the agent's. The person withdraws their own marks; the Brain refuses the
-   * rest, and this is where that refusal is put into words (§4.1).
-   */
+  /** The person may withdraw either author's mark on a Brain record (§4.1). */
   const withdrawRecordMark = async (target: "chat" | "ledger" | "atlas", id: string) => {
     try {
       await brain.apply({ kind: "mark.clear", target, id, author: "user" }, Date.now());
       pushStatus("mark withdrawn");
-    } catch {
-      pushStatus("that mark is the agent's, and it stays until the agent withdraws it");
+    } catch (error) {
+      pushStatus(`could not withdraw mark: ${errorText(error)}`);
     }
     await rebuildTranscript();
     await syncContextView(await brain.read());
@@ -1555,6 +1576,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
             if (Array.isArray(message.content)) {
               for (const p of message.content) {
                 if (isRecord(p) && typeof p.text === "string") out += p.text;
+                else if (isRecord(p) && p.type === "image") out += `${out ? "\n" : ""}[image]`;
               }
             } else if (typeof message.content === "string") {
               out = message.content;
@@ -2287,7 +2309,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     } catch (error) {
       outcome = { ok: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
-      if (stopped) tui.start();
+      if (stopped && !shutdownRequested) resumeAfterEditor(tui);
       tui.setFocus(editor);
       void rebuildTranscript().catch(() => undefined);
       tui.requestRender();
@@ -2328,6 +2350,305 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       case "ledger": return ledgerView.isFiltering() ? undefined : ledgerView.selectedText();
       case "tree": return treeView.isFiltering() ? undefined : treeView.selectedText();
       case "jobs": return jobsView.isTyping() ? undefined : jobsView.selectedText();
+    }
+  };
+
+  /** Select a durable book record by identity, never by its rendered text. */
+  const selectedBookRecord = async (): Promise<{ record: EditableRecord; archived?: ArchivedItem }> => {
+    let kind: "atlas" | "ledger" | "chat" | undefined;
+    let id: string | undefined;
+    if (state.layer === "archive") {
+      const id = archiveView.isFiltering() ? undefined : archiveView.selectedItem()?.id;
+      const archived = (await brain.readArchive()).items.find((item) => item.id === id);
+      if (archived?.record === undefined) throw new Error("No archived record is selected.");
+      return { record: archived.record as EditableRecord, archived };
+    }
+    if (state.view === "atlas" && !atlasView.isFiltering()) { kind = "atlas"; id = atlasView.selectedId(); }
+    else if (state.view === "ledger" && !ledgerView.isFiltering()) { kind = "ledger"; id = ledgerView.selectedId(); }
+    else if (state.view === "context") {
+      const target = contextView.selectedEntry()?.target;
+      if (target?.part === "atlas" || target?.part === "ledger" || target?.part === "chat") { kind = target.part; id = String(target.id); }
+    } else if (state.view === "chat") {
+      const target = transcript.selectedTarget();
+      if (target?.part === "chat") { kind = "chat"; id = target.id; }
+    }
+    if (kind === undefined || id === undefined) throw new Error("No editable record is selected.");
+    const current = await brain.read();
+    if (kind === "atlas") {
+      const value = current.atlas.find((item) => item.id === id);
+      if (value !== undefined) return { record: { kind, value } };
+    } else if (kind === "ledger") {
+      const value = current.ledger.find((item) => item.id === id);
+      if (value !== undefined) return { record: { kind, value } };
+    } else {
+      const value = current.chat.find((item) => item.id === id);
+      if (value !== undefined) return { record: { kind, value } };
+    }
+    throw new Error("The selected record is no longer in the Brain.");
+  };
+
+  const editSelectedBookRecord = async (selectedRecord?: EditableRecord) => {
+    const selected = selectedRecord === undefined ? await selectedBookRecord() : { record: selectedRecord, archived: undefined };
+    const session = state.session;
+    if (selected.archived?.restorePending === true) {
+      await editScratch(JSON.stringify(selected.record.value, null, 2) + "\n");
+      return;
+    }
+    const inFrozenChat = async () => {
+      const sidecar = JSON.parse(await readFile(snapshotPaths(options.root, session.generation).sidecar, "utf8")) as { chat?: unknown };
+      return Array.isArray(sidecar.chat) && sidecar.chat.includes(selected.record.value.id);
+    };
+    let liveChat: Awaited<ReturnType<typeof readLiveChatEdit>> | undefined;
+    if (selected.archived === undefined && selected.record.kind === "chat" && !(await inFrozenChat().catch(() => false))) {
+      try { liveChat = await readLiveChatEdit(session, selected.record.value); }
+      catch { await editScratch(JSON.stringify(selected.record.value, null, 2) + "\n"); return; }
+    }
+    const before = JSON.stringify(selected.record.value, null, 2) + "\n";
+    let outcome: EditorOutcome;
+    let stopped = false;
+    try {
+      tui.stop(); stopped = true;
+      outcome = await composeInEditor(before);
+    } catch (error) {
+      outcome = { ok: false, error: errorText(error) };
+    } finally {
+      if (stopped && !shutdownRequested) resumeAfterEditor(tui);
+      focusCurrent();
+      tui.requestRender();
+    }
+    if (!outcome.ok) { pushStatus(`editor failed: ${outcome.error}`); tui.requestRender(); return; }
+    if (outcome.text === before) return;
+    try {
+      if (selected.archived !== undefined) {
+        await brain.editArchivedRecord(selected.archived, outcome.text, Date.now());
+        await refreshArchive();
+        pushStatus(`Edited archived ${selected.record.kind}.`);
+      } else {
+        if (selected.record.kind === "chat" && (state.session !== session || state.collapsing)) throw new Error("The Chat context changed while the editor was open.");
+        if (liveChat !== undefined) {
+          await editLiveChat(session, liveChat, outcome.text, Date.now());
+          pushStatus("Edited the Chat record and live context.");
+        } else {
+          if (selected.record.kind === "chat" && !(await inFrozenChat())) throw new Error("The Chat context changed while the editor was open.");
+          await brain.editBookRecord(selected.record, outcome.text, Date.now());
+          pushStatus(`Edited ${selected.record.kind}; the frozen head refreshes at collapse.`);
+        }
+        await refreshBrainViews();
+        await rebuildTranscript();
+      }
+      await refreshSidebar();
+    } catch (error) {
+      // Never discard text when validation fails or another writer wins.
+      try {
+        const dir = await mkdtemp(join(tmpdir(), "carto-edit-recovery-"));
+        const path = join(dir, "record.json");
+        await writeFile(path, outcome.text, { encoding: "utf8", mode: 0o600 });
+        pushStatus(`Edit failed: ${errorText(error)} Draft saved at ${path}`);
+      } catch (saveError) {
+        pushStatus(`Edit failed: ${errorText(error)}; saving the draft failed: ${errorText(saveError)}`);
+      }
+    }
+    tui.requestRender();
+  };
+
+  const editArchivedEphemeral = async () => {
+    const id = archiveView.selectedItem()?.id;
+    const item = (await brain.readArchive()).items.find((candidate) => candidate.id === id);
+    if (item?.ephemeral === undefined) throw new Error("The selected archive item is no longer available.");
+    let before: string;
+    try {
+      before = archivedEphemeralText(item);
+      validateArchivedEphemeralEdit(item, before);
+    } catch {
+      await editScratch(item.ephemeral.text);
+      return;
+    }
+    let outcome: EditorOutcome;
+    let stopped = false;
+    try {
+      tui.stop(); stopped = true;
+      outcome = await composeInEditor(before);
+    } catch (error) {
+      outcome = { ok: false, error: errorText(error) };
+    } finally {
+      if (stopped && !shutdownRequested) resumeAfterEditor(tui);
+      focusCurrent();
+      tui.requestRender();
+    }
+    if (!outcome.ok) { pushStatus(`editor failed: ${outcome.error}`); tui.requestRender(); return; }
+    if (outcome.text === before) return;
+    try {
+      await brain.editArchivedEphemeral(item, outcome.text);
+      await refreshArchive();
+      pushStatus("Edited the archived item and its restore payload.");
+    } catch (error) {
+      try {
+        const dir = await mkdtemp(join(tmpdir(), "carto-edit-recovery-"));
+        const path = join(dir, "archive-draft.txt");
+        await writeFile(path, outcome.text, { encoding: "utf8", mode: 0o600 });
+        pushStatus(`Edit not applied: ${errorText(error)} Draft saved at ${path}`);
+      } catch (saveError) {
+        pushStatus(`Edit not applied: ${errorText(error)}; saving the draft failed: ${errorText(saveError)}`);
+      }
+    }
+    tui.requestRender();
+  };
+
+  const selectedLiveWorkId = (): string | undefined => {
+    if (state.layer !== "context") return undefined;
+    const target = state.view === "chat" ? transcript.selectedTarget() : state.view === "context" ? contextView.selectedEntry()?.target : undefined;
+    return target?.part === "tool-work" || target?.part === "ephemera" || target?.part === "transcript" ? String(target.id) : undefined;
+  };
+
+  const editSelectedLiveWork = async (id: string) => {
+    const session = state.session;
+    const chat = await chatRecordForLiveWork(session, id);
+    if (chat !== undefined) { await editSelectedBookRecord({ kind: "chat", value: chat }); return; }
+    const pin = (await brain.read()).ephemera.find((item) => item.id === id);
+    if (pin?.kind === "readResult" && pin.entity?.path !== undefined) {
+      // A read pin is refreshed from the file at collapse, so editing its
+      // cached quotation would be silently overwritten.
+      editSource(resolve(options.root, pin.entity.path));
+      return;
+    }
+    if (pin !== undefined && !id.startsWith(`${session.generation}:`)) {
+      let before = pin.text;
+      if (pin.kind === "toolCall") {
+        const separator = pin.text.indexOf(" ");
+        if (separator < 1) { await editScratch(pin.text); return; }
+        try { before = JSON.stringify(JSON.parse(pin.text.slice(separator + 1)), null, 2) + "\n"; }
+        catch { await editScratch(pin.text); return; }
+      }
+      let outcome: EditorOutcome;
+      let stopped = false;
+      try { tui.stop(); stopped = true; outcome = await composeInEditor(before); }
+      catch (error) { outcome = { ok: false, error: errorText(error) }; }
+      finally { if (stopped && !shutdownRequested) resumeAfterEditor(tui); focusCurrent(); tui.requestRender(); }
+      if (!outcome.ok) { pushStatus(`editor failed: ${outcome.error}`); return; }
+      if (outcome.text === before) return;
+      try {
+        if (state.session !== session || state.collapsing) throw new Error("The session changed while the editor was open.");
+        await brain.editPinnedEphemeral(pin, outcome.text);
+        await rebuildTranscript();
+        pushStatus("Edited the pin; its new content enters the head at collapse.");
+      } catch (error) {
+        try {
+          const dir = await mkdtemp(join(tmpdir(), "carto-edit-recovery-"));
+          const path = join(dir, pin.kind === "toolCall" ? "pin.json" : "pin.txt");
+          await writeFile(path, outcome.text, { encoding: "utf8", mode: 0o600 });
+          pushStatus(`Edit not applied: ${errorText(error)} Draft saved at ${path}`);
+        } catch (saveError) { pushStatus(`Edit not applied: ${errorText(error)}; saving the draft failed: ${errorText(saveError)}`); }
+      }
+      tui.requestRender();
+      return;
+    }
+    if ([...(await frozenItemsOf()).values()].some((item) => item.id === id)) {
+      await editScratch(selectedText() ?? "");
+      return;
+    }
+    let snapshot: Awaited<ReturnType<typeof readLiveWorkEdit>>;
+    try { snapshot = await readLiveWorkEdit(session, id); }
+    catch { await editScratch(selectedText() ?? ""); return; }
+    let outcome: EditorOutcome;
+    let stopped = false;
+    try {
+      tui.stop(); stopped = true;
+      outcome = await composeInEditor(snapshot.text);
+    } catch (error) {
+      outcome = { ok: false, error: errorText(error) };
+    } finally {
+      if (stopped && !shutdownRequested) resumeAfterEditor(tui);
+      focusCurrent();
+      tui.requestRender();
+    }
+    if (!outcome.ok) { pushStatus(`editor failed: ${outcome.error}`); return; }
+    if (outcome.text === snapshot.text) return;
+    try {
+      if (state.session !== session || state.collapsing) throw new Error("The session changed while the editor was open.");
+      await editLiveWork(session, snapshot, outcome.text);
+      await rebuildTranscript();
+      pushStatus("Edited the live context item.");
+    } catch (error) {
+      try {
+        const dir = await mkdtemp(join(tmpdir(), "carto-edit-recovery-"));
+        const path = join(dir, snapshot.kind === "call" ? "work.json" : "work.txt");
+        await writeFile(path, outcome.text, { encoding: "utf8", mode: 0o600 });
+        pushStatus(`Edit failed: ${errorText(error)} Draft saved at ${path}`);
+      } catch (saveError) {
+        pushStatus(`Edit failed: ${errorText(error)}; saving the draft failed: ${errorText(saveError)}`);
+      }
+    }
+    tui.requestRender();
+  };
+
+  const selectedSourcePath = (): string | undefined => {
+    if (state.layer !== "context") return undefined;
+    if (state.view === "tree" && !treeView.isFiltering()) {
+      const entry = treeView.selectedEntry();
+      return entry === undefined || entry.directory ? undefined : entry.path;
+    }
+    if (state.view === "context") {
+      const node = contextView.selectedEntry();
+      const target = node?.target;
+      if (target?.part === "files") return resolve(options.root, String(target.id));
+      if (node?.kind === "system") return fileURLToPath(new URL("../../src/runtime/carto-extension.ts", import.meta.url));
+      if (target?.part === "tools" && ["create", "chat", "atlas", "ledger", "pin", "mark", "tree", "collapse", "sleep", "proc"].includes(String(target.id))) {
+        return fileURLToPath(new URL("../../src/runtime/tools.ts", import.meta.url));
+      }
+    }
+    return undefined;
+  };
+
+  const editSource = (path: string) => {
+    if (state.overlayOpen) return;
+    state.overlayOpen = true;
+    const dialog = new SourceEditConfirmation(path);
+    dialog.onClose = closeOverlay;
+    dialog.onConfirm = () => {
+      closeOverlay();
+      void (async () => {
+        let stopped = false;
+        try {
+          tui.stop(); stopped = true;
+          const result = await editSourceFile(path);
+          pushStatus(result.ok ? `Editor closed: ${path}` : `Editor: ${result.error}`);
+        } catch (error) {
+          pushStatus(`Editor failed: ${errorText(error)}`);
+        } finally {
+          if (stopped && !shutdownRequested) resumeAfterEditor(tui);
+          focusCurrent();
+          await refreshBrainViews().catch(() => undefined);
+          tui.requestRender();
+        }
+      })();
+    };
+    state.overlayHandle = tui.showOverlay(dialog, { width: 78, anchor: "center" });
+    tui.setFocus(dialog);
+    tui.requestRender();
+  };
+
+  /** Runtime-generated selections have no writable record; keep a scratch file instead. */
+  const selectedScratchText = (): string | undefined => {
+    if (state.layer !== "context") return undefined;
+    if (state.view === "context" && contextView.selectedEntry()?.kind === "state") return contextView.selectedText();
+    if (state.view === "jobs" && !jobsView.isTyping()) return jobsView.selectedText();
+    if (state.view === "tree" && !treeView.isFiltering() && treeView.selectedEntry()?.directory) return treeView.selectedText();
+    return undefined;
+  };
+
+  const editScratch = async (text: string) => {
+    const dir = await mkdtemp(join(tmpdir(), "carto-scratch-"));
+    const path = join(dir, "scratch.txt");
+    await writeFile(path, text, { encoding: "utf8", mode: 0o600 });
+    let stopped = false;
+    try {
+      tui.stop(); stopped = true;
+      const result = await editSourceFile(path);
+      pushStatus(result.ok ? `Scratch copy saved at ${path}; the original is unchanged.` : `Scratch at ${path}: ${result.error}`);
+    } finally {
+      if (stopped && !shutdownRequested) resumeAfterEditor(tui);
+      focusCurrent();
+      tui.requestRender();
     }
   };
 
@@ -2386,7 +2707,69 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       run: () => void composeInPrompt(),
       // Only where there is a message to write, and only with the terminal to
       // itself: an editor opened over an overlay would fight it for the screen.
-      available: () => inChat() && !state.overlayOpen,
+      available: () => inChat() && !transcript.isSelecting() && !state.overlayOpen,
+    },
+    {
+      id: "edit-record",
+      group: "the record",
+      label: "edit selected record",
+      hint: "$VISUAL, else $EDITOR; JSON",
+      key: "ctrl+g",
+      run: () => void editSelectedBookRecord().catch((error: unknown) => { pushStatus(`edit failed: ${errorText(error)}`); tui.requestRender(); }),
+      available: () => !state.overlayOpen && (
+        (state.layer === "archive" && !archiveView.isFiltering() && archiveView.selectedItem()?.record !== undefined) ||
+        (state.layer === "context" && (
+          (state.view === "atlas" && !atlasView.isFiltering() && atlasView.selectedId() !== undefined) ||
+          (state.view === "ledger" && !ledgerView.isFiltering() && ledgerView.selectedId() !== undefined) ||
+          (state.view === "context" && ["atlas", "ledger", "chat"].includes(contextView.selectedEntry()?.target?.part ?? "")) ||
+          (state.view === "chat" && transcript.selectedTarget()?.part === "chat")
+        ))
+      ),
+    },
+    {
+      id: "edit-archived-ephemeral",
+      group: "the record",
+      label: "edit selected archived item",
+      hint: "tool-call arguments use JSON",
+      key: "ctrl+g",
+      run: () => void editArchivedEphemeral().catch((error: unknown) => { pushStatus(`edit failed: ${errorText(error)}`); tui.requestRender(); }),
+      available: () => !state.overlayOpen && state.layer === "archive" && !archiveView.isFiltering() && archiveView.selectedItem()?.ephemeral !== undefined,
+    },
+    {
+      id: "edit-live-work",
+      group: "the record",
+      label: "edit selected live work",
+      hint: "tool-call arguments use JSON",
+      key: "ctrl+g",
+      run: () => { const id = selectedLiveWorkId(); if (id !== undefined) void editSelectedLiveWork(id).catch((error: unknown) => { pushStatus(`edit failed: ${errorText(error)}`); tui.requestRender(); }); },
+      available: () => !state.overlayOpen && selectedLiveWorkId() !== undefined,
+    },
+    {
+      id: "edit-source",
+      group: "the record",
+      label: "edit selected source file",
+      hint: "confirmation required",
+      key: "ctrl+g",
+      run: () => { const path = selectedSourcePath(); if (path !== undefined) editSource(path); },
+      available: () => !state.overlayOpen && selectedSourcePath() !== undefined,
+    },
+    {
+      id: "edit-scratch",
+      group: "the record",
+      label: "open a scratch copy",
+      hint: "does not change runtime state",
+      key: "ctrl+g",
+      run: () => { const text = selectedScratchText(); if (text !== undefined) void editScratch(text).catch((error: unknown) => { pushStatus(`scratch failed: ${errorText(error)}`); tui.requestRender(); }); },
+      available: () => !state.overlayOpen && selectedScratchText() !== undefined,
+    },
+    {
+      id: "edit-unavailable",
+      group: "the record",
+      label: "open selected item as a scratch copy",
+      hint: "does not change the original",
+      key: "ctrl+g",
+      run: () => { const text = selectedText(); if (text !== undefined) void editScratch(text).catch((error: unknown) => { pushStatus(`scratch failed: ${errorText(error)}`); tui.requestRender(); }); },
+      available: () => !state.overlayOpen && selectedText() !== undefined,
     },
     {
       id: "quit",

@@ -52,6 +52,13 @@ The Brain is the persistent record. It survives restarts and collapses, and a
 live context can always be rebuilt from it alone — after a crash as well as at a
 collapse, and a crash during a collapse cannot lose Brain state.
 
+On initialization Carto creates `.brain/.gitignore` with a rule ignoring all
+contents of `.brain`, including the ignore file itself, without changing the
+project's `.gitignore`. Existing rules are preserved and the ignore-all rule is
+appended when needed. A symlink or non-directory `.brain`, or a symlink or
+non-file `.brain/.gitignore`, is refused rather than followed. Git ignore rules
+do not remove files already tracked, and forced adds can bypass them.
+
 It holds three kinds of record: **Atlas**, **Ledger**, and **Chat**.
 
 ### 2.1 Atlas
@@ -450,10 +457,14 @@ dashboard about its Brain and the project, and it reports:
   a percentage.
 - **Space breakdown** — by Brain part (Ledger, Atlas, Chat), separately from
   tool work and from the stable system and tool prompts.
-- **Pending changes** — one line per Brain write since the last collapse, named
-  by handle.
-- **New and stale entries** — Brain records written since the last collapse, and
-  read results whose file changed since the read, named by handle (§5.5).
+- **Session-observed writes** — selected agent tool writes held in memory, named
+  by handle where possible. This is not an exhaustive history: it resets on
+  collapse or reopening, and does not capture every person action or file change.
+- **Stale entries** — live mtime-based indicators for Atlas file attachments,
+  file pins relative to the frozen head, and pinned read results relative to
+  their read time (§5.5). Newer or inaccessible files are signals, not proof of
+  a content change. Guidance distinguishes reading from refreshing the head;
+  file pins in the live Brain need not yet be in the frozen head.
 - **Persistent jobs** — when persistent piped processes exist, one compact
   status line per `J` handle (label, running/exited status, unread line count,
   quiet/active indicator); never scrollback buffers, and omitted when none exist.
@@ -461,14 +472,16 @@ dashboard about its Brain and the project, and it reports:
 - **Pinned entries** — every pinned entry, with its author.
 - **Marks** — every entry carrying a mark, with its action and its author (§4.1).
 - **The mode** — `[READ ONLY MODE]` or `[EDIT MODE]` (§6.1).
-- **Decision flow & state-reactive attention cues** — a compact mode-aware
-  `flow:` checklist at the tail, plus conditional `attention:` cues derived
-  strictly from live facts (such as `bash` used for file edits, pinned files
-  drifting on disk since collapse, an untouched/flat Brain after several tool
-  calls or persistent jobs with unread output). It does not instruct the agent
-  to archive or delete Chat. Omitted when clean.
-
-A long pending list is the signal to collapse.
+- **Vision** — whether image input is enabled for the active model, or unknown
+  when its model is unavailable. This is configuration, not a guarantee that
+  the server/model is actually capable.
+- **Condition-based guidance** — near the relevant facts, suggest inspecting
+  drift or unread job output when appropriate. Report Pi's `isError` results
+  from the latest completed visible tool round, matching call IDs and naming a
+  result handle only when it can be matched reliably. A failure is an
+  observation, not a claim about task failure or whether it is resolved. No
+  count-based Brain scoring, shell-command guessing, or static flow checklist.
+  Conditions remain visible while true; rendering and previews consume nothing.
 
 The block is identified by shape, not by announcement. It uses the same
 delimiters every time, and the system prompt describes that shape once. Nothing
@@ -494,7 +507,9 @@ inventory, so a file the tree does not show has no handle — which is why the t
 is rendered for a whole project and not only for what the agent happens to
 mention.
 
-- Handles are stable within a live generation and are rebuilt at collapse.
+- Brain handles are stable within a live generation and are rebuilt at collapse.
+  Tree file and directory handles refer to the displayed page and request; they
+  can change when the tree anchor, page, or contents change.
 - The agent never sees a database key or a storage-level identifier.
 - A tool parameter that names an item takes a handle. An unknown handle is an
   explicit error.
@@ -607,9 +622,10 @@ delivered as the next turn, and the agent reads the current state and acts.
 - The block is rendered fresh at the tail of every request and is removed after
   use. Because the model never sees prior blocks, it never accumulates and
   every request sees the tail fresh at its attention peak.
-- It guides rather than coerces: its compact `flow:` decision tree and
-  condition-triggered `attention:` cues reflect observed live state so the agent
-  steers itself cleanly without blocking tool calls or imposing rigid phases (§1).
+- It guides rather than coerces: condition-triggered guidance reflects
+  observed live state without blocking tool calls or imposing rigid phases (§1).
+  Available actions are capability-aware; future task roles must supply their
+  own context and warning lifecycle rather than inherit direct Carto's collapse.
 
 ## 6. Project files
 
@@ -637,6 +653,28 @@ Atomic here is an intention (§7). Nothing refuses a large change, and nothing
 counts lines. What keeps changes small is the prompt and the agent's willingness
 to stop. That is deliberate: a mechanism that refused large changes would be the
 prompt not being trusted (§1).
+
+### Image reads
+
+Pi's `read` accepts image files by path or tree handle, using the same scope and
+`.brain` wall as text reads. Image input is enabled per llama-swap model by
+listing its exact model ID (not `llama-swap/` prefix) in `visionModels` in
+`~/.carto/config.json`, for example `"visionModels": ["my-vision-model"]`.
+Models not listed are treated as text-only; this is not proof they lack vision.
+The person is responsible for selecting a vision-capable model and configuring
+its server correctly. Model switches, catalog refreshes, and restarts preserve
+this mapping. The state block reports the current model's enabled/disabled
+status. A text-only model gets a clear error rather than a fake image reading.
+
+Pi handles PNG, JPEG, GIF and WebP up to its default dimension and encoded-byte
+limits; no image processor is configured, so images above those limits are
+refused rather than resized. An image consumes model-dependent context and the
+reported estimate is approximate. Image results live in Pi's current context;
+the Context and transcript views label them without rendering their bytes.
+The sweep archives the original image result and its paired call, subject to
+normal archive grace. Image files and image results cannot be pinned into the
+text-only frozen head. If an existing pinned text file becomes an image, it is
+not decoded as text into a future head.
 
 ### Wiping a project session
 
@@ -913,6 +951,36 @@ result), and an ephemeral card asks before it archives. `escape` or `enter` retu
 to the prompt. A streaming card or a message without a durable identity may be
 selected for copying, but cannot be pinned or marked until it has a target. A
 click folds a card; it never pins or marks.
+
+`ctrl+g` opens the message composer in the external editor while the transcript
+is in message mode. In Atlas and Ledger, and on their Context rows, it edits the
+selected record as JSON. Archived Brain records are edited the same way. The id,
+creation time, pending mark and Chat author stay unchanged; invalid JSON and
+concurrent edits are rejected and the draft is saved in a private temporary file.
+The frozen head is not rewritten; Brain changes appear there on collapse.
+On project files (Tree or a Context file row), and on Carto's system prompt or
+Carto-defined tool descriptions, it confirms before opening their source file.
+Editing Carto source may require a rebuild or reinstall and restart. The state
+block, job output and directory selections open as scratch files; the path is
+reported and the original is unchanged. Archived ephemeral items can be edited:
+text edits update the saved restore payload too, including preserving images;
+tool-call arguments are edited as JSON. Signed model content and items already
+pending restore open as scratch copies, because they cannot safely be changed.
+Landed live tool-work and restored person messages can be edited from Chat or
+Context: text and reasoning as text, tool-call arguments as JSON, and tool results
+without losing images or their call pairing. These edits replace the live
+contribution and update any matching pin, not the frozen head; concurrent changes
+are rejected with the draft saved, and the agent must not be running. A frozen
+pinned work item edits its Brain pin, with the change entering the head at
+collapse. A pinned read result with a file path opens that source after
+confirmation because collapse re-reads it.
+Frozen Chat records edit the Brain as JSON and likewise change on collapse. A
+live Chat record edits its Brain record and its identified live contribution
+together, preserving other parts and any pin; a journal recovers an interrupted
+cross-store edit. A running agent or queued input must settle first. If the live
+contribution cannot be identified safely, it opens a scratch copy instead. Other
+selections with no safe writable source, including streaming and signed live
+content, also open scratch copies.
 
 `y` copies the selected item in Chat, Context, Atlas, Ledger, Tree, Jobs, or the
 archive. Chat selection starts with `escape`; elsewhere the cursor selects a

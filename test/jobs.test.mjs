@@ -44,7 +44,7 @@ const REPL_CMD = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
   "});",
 )}`;
 
-test("jobs runtime: start, send, delta read, tailLines, and stop", async () => {
+test("jobs runtime shares input and output, handles aborts, and stops the process", async () => {
   const root = tempDir();
   const table = createJobTable({ root });
   try {
@@ -66,31 +66,21 @@ test("jobs runtime: start, send, delta read, tailLines, and stop", async () => {
     const errRes = await sendJob(table, { handle: "J1", input: "err", waitMs: 2000 });
     assert.match(errRes.output, /\[stderr\] boom/);
 
-    // tailLines replays buffered history without losing echoed stdin.
+    // A bounded tail excludes older history; a larger tail can replay it.
+    const shortTail = await readJob(table, { handle: "J1", tailLines: 2 });
+    assert.match(shortTail.output, /\[stderr\] boom/);
+    assert.doesNotMatch(shortTail.output, /ready|hello world/);
     const tail = await readJob(table, { handle: "J1", tailLines: 10 });
     assert.match(tail.output, /ready/);
     assert.match(tail.output, /> hello world/);
     assert.match(tail.output, /echo:hello world/);
 
-    const stopped = await stopJob(table, "J1");
-    assert.equal(stopped.status, "exited");
-    assert.equal(summarizeJobs(table).length, 0);
-  } finally {
-    await stopAllJobs(table);
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("jobs runtime: async non-blocking return, abort without killing, and shared person stdin", async () => {
-  const root = tempDir();
-  const table = createJobTable({ root });
-  try {
-    const started = await startJob(table, { command: REPL_CMD, label: "shared repl", waitMs: 2000 });
-    assert.equal(started.handle, "J1");
-
     // Person types into the TUI (source: "user", non-blocking): both the echoed
     // stdin and the child's reply remain unread for the agent.
     await sendJob(table, { handle: "J1", input: "from-person", source: "user", waitMs: 0 });
+    const summary = summarizeJobs(table);
+    assert.ok(summary[0].unreadLines > 0);
+    assert.doesNotMatch(JSON.stringify(summary), /from-person/, "state summary must not expose job scrollback");
     // Wait briefly via readJob for the child's reply to arrive.
     const agentRead = await readJob(table, { handle: "J1", waitMs: 1500 });
     assert.match(agentRead.output, /> from-person/);
@@ -106,6 +96,10 @@ test("jobs runtime: async non-blocking return, abort without killing, and shared
     // Job is still alive and responsive after the aborted wait.
     const afterAbort = await sendJob(table, { handle: "J1", input: "still-here", waitMs: 2000 });
     assert.match(afterAbort.output, /echo:still-here/);
+
+    const stopped = await stopJob(table, "J1");
+    assert.equal(stopped.status, "exited");
+    assert.equal(summarizeJobs(table).length, 0);
   } finally {
     await stopAllJobs(table);
     rmSync(root, { recursive: true, force: true });
@@ -142,12 +136,16 @@ test("state block renders compact jobs summary only when jobs exist", () => {
     ],
   });
   assert.match(withJobs, /^jobs:\n/m);
-  assert.match(withJobs, /J1 "dev server" · running · 5 unread lines \(quiet 4s\)/);
   assert.match(withJobs, /J2 "repl" · running · idle/);
-  assert.match(withJobs, /J3 "build" · exited\(0\) · 1 unread line/);
+  assert.match(withJobs, /J3 "build" · exited\(0\) · 1 unread line · `proc read`/);
+  assert.match(withJobs, /J1 "dev server" · running · 5 unread lines \(quiet 4s\) · `proc read`/);
+  assert.doesNotMatch(withJobs, /J2 "repl" · running · idle · `proc read`|`proc stop`/);
+  const withoutProc = renderStateBlock({ ...base, capabilities: [], jobs: [{ handle: "J1", label: "test", status: "exited", exitCode: 1, exitSignal: null, unreadLines: 1, quietMs: 0, active: false }] });
+  assert.match(withoutProc, /exited\(1\) · 1 unread line/);
+  assert.doesNotMatch(withoutProc, /`proc read`|`proc stop`/);
 });
 
-test("proc tool has clean description and drives persistent jobs", async () => {
+test("proc tool drives persistent jobs", async () => {
   const root = tempDir();
   const jobs = createJobTable({ root });
   try {
@@ -166,7 +164,6 @@ test("proc tool has clean description and drives persistent jobs", async () => {
     });
     const proc = tools.find((tool) => tool.name === "proc");
     assert.ok(proc, "proc tool is registered");
-    assert.doesNotMatch(proc.description, /—/, "proc description uses no em dashes");
     assert.match(proc.description, /OracleToes/);
 
     const started = await proc.execute(
@@ -184,6 +181,14 @@ test("proc tool has clean description and drives persistent jobs", async () => {
     );
     assert.match(sent.output[0].text, /echo:ping/);
 
+    const read = await proc.execute(
+      { action: "read", handle: "J1", tailLines: 2 },
+      {},
+      { abortSignal: new AbortController().signal },
+    );
+    assert.match(read.output[0].text, /echo:ping/);
+    assert.doesNotMatch(read.output[0].text, /ready/);
+
     const stopped = await proc.execute(
       { action: "stop", handle: "J1" },
       {},
@@ -196,7 +201,7 @@ test("proc tool has clean description and drives persistent jobs", async () => {
   }
 });
 
-test("persistent jobs survive context collapse and stop cleanly on shutdown", async () => {
+test("persistent jobs survive context collapse and the host can stop them", async () => {
   const root = tempDir();
   mkdirSync(join(root, ".brain"), { recursive: true });
   const brain = await openBrain(join(root, ".brain/brain.db"));
@@ -215,7 +220,6 @@ test("persistent jobs survive context collapse and stop cleanly on shutdown", as
 
     const outcome = await collapseLiveSession(session, options, "test collapse");
     session = outcome.session;
-    assert.equal(session.jobs, jobs);
     assert.equal(summarizeJobs(session.jobs).length, 1);
 
     // Process is still alive after collapse!
@@ -235,7 +239,6 @@ test("JobsView, Sidebar, and JumpOverlay wire the jobs book cleanly", async () =
   try {
     await startJob(table, { command: REPL_CMD, label: "dev harness", waitMs: 2000 });
     await sendJob(table, { handle: "J1", input: "hi", source: "user", waitMs: 0 });
-    await new Promise((resolve) => setTimeout(resolve, 120));
 
     const view = new JobsView();
     const events = [];

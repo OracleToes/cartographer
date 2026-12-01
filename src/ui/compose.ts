@@ -25,6 +25,17 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { TUI } from "@earendil-works/pi-tui";
+
+/** Restart after the editor, including a redraw even if a render was queued while stopped. */
+export function resumeAfterEditor(tui: Pick<TUI, "start" | "requestRender">): void {
+  tui.start();
+  // pi-tui can retain a pending render flag when stop cancels its timer, or
+  // when a background update requests a frame while the editor owns the tty.
+  // A normal request then coalesces into that stranded request. Force schedules
+  // a fresh frame and clears the renderer's previous-screen cache.
+  tui.requestRender(true);
+}
 
 /** How long a lone Ctrl-C on an empty line stays armed, as bash waits for a second one. */
 export const CTRL_C_ARM_WINDOW_MS = 3_000;
@@ -127,6 +138,22 @@ export async function composeInEditor(
     };
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+}
+
+/** Open an actual source file; the editor writes the source itself. */
+export async function editSourceFile(file: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: true } | { ok: false; error: string }> {
+  const editor = editorCommand(env);
+  if (editor === undefined) return { ok: false, error: "no editor is configured" };
+  try {
+    const status = await new Promise<number>((resolve, reject) => {
+      const child = spawn(editor.command, [...editor.args, file], { stdio: "inherit" });
+      child.once("error", reject);
+      child.once("close", (code) => resolve(code ?? 1));
+    });
+    return status === 0 ? { ok: true } : { ok: false, error: `${editor.command} exited ${status}; the source may have been changed` };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
 }
 

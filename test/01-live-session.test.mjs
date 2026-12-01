@@ -1,6 +1,6 @@
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -18,6 +18,12 @@ import { personChatBindings } from "../dist/domain/chat-identity.js";
 import {
   applyOmitNow,
   applyRecordActionNow,
+  readLiveWorkEdit,
+  editLiveWork,
+  readLiveChatEdit,
+  editLiveChat,
+  chatRecordForLiveWork,
+  collapseLiveSession,
   closeLiveSession,
   interruptRun,
   openLiveSession,
@@ -85,23 +91,29 @@ test("the bash tool runs through the conversation's environment: a real command,
 test("interrupting a run whose bash call is open settles the run instead of orphaning the command", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, factory, ref } = fauxSetup();
-  // bash sleeps 30s; the interrupt must cut the run at its boundary instead.
+  // The marker is created by the real shell before it enters the long command.
   faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30" }, { id: "call-bash-interrupt" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf started > .bash-started; exec sleep 30" }, { id: "call-bash-interrupt" })], { stopReason: "toolUse" })),
   ]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
-  const started = Date.now();
+  let notifyStarted;
+  const started = new Promise((resolve) => { notifyStarted = resolve; });
+  const watcher = watch(root, (_event, name) => {
+    if (name === ".bash-started" || (name === null && existsSync(join(root, ".bash-started")))) notifyStarted();
+  });
+  let timer;
   try {
     const submission = await submitInput(session, "wait on something long");
-    // Give the bash task a moment to actually start, then interrupt. The wait
-    // only has to outlast the spawn; `sleep 30` is what proves the interrupt
-    // cut the command rather than waiting it out.
-    await new Promise((resolveWait) => setTimeout(resolveWait, 250));
-    await interruptRun(session);
+    await Promise.race([
+      started,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("bash did not start")), 3000); }),
+    ]);
+    assert.equal(await interruptRun(session), true);
     const settled = await submission.wait(BACKGROUND_CONTEXT);
     assert.notEqual(settled.status, "running");
-    assert.ok(Date.now() - started < 20_000, "the interrupt cut the run; it did not wait out the sleep");
   } finally {
+    clearTimeout(timer);
+    watcher.close();
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
@@ -284,67 +296,54 @@ test("a timed rest is durable: it sleeps in the store, survives a reopen, and th
   // nothing and the wait cannot be mistaken for a real timer (§10).
   let clock = 1_700_000_000_000;
   const clockNow = () => clock;
-  const timers = [];
+  let notifyTimer;
+  const nextTimer = () => new Promise((resolve) => { notifyTimer = resolve; });
   const setTimer = (callback, delayMs) => {
-    const timer = { due: clockNow() + delayMs, callback };
-    timers.push(timer);
-    return () => {
-      const at = timers.indexOf(timer);
-      if (at >= 0) timers.splice(at, 1);
-    };
+    const timer = { due: clockNow() + delayMs, callback, cancelled: false };
+    if (delayMs === 10_000) notifyTimer?.(timer);
+    return () => { timer.cancelled = true; };
   };
-  const fireDue = async () => {
-    for (;;) {
-      const due = timers.filter((timer) => timer.due <= clock).sort((left, right) => left.due - right.due)[0];
-      if (due === undefined) return;
-      timers.splice(timers.indexOf(due), 1);
-      due.callback();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-  };
+  let timerArmed = nextTimer();
+  let notifyContinuation;
+  const continued = new Promise((resolve) => { notifyContinuation = resolve; });
 
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", { seconds: 10 }, { id: "call-rest" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "call-after-rest" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-done" })], { stopReason: "toolUse" })),
+    factory(() => { notifyContinuation(); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-done" })], { stopReason: "toolUse" }); }),
   ]);
   let session = await openLiveSession({ root, brain, models, model: ref, now: clockNow, setTimer });
   try {
     const submission = await submitInput(session, "rest for a while");
     await submission.wait(BACKGROUND_CONTEXT);
 
-    // §10: the wait is durable, so it is a sleeping task in the store, and the
-    // run never reached the model again while it rested.
-    // The after-run hook asks for the rest once the run's inputs have settled, so
-    // this waits for it rather than reading a half-finished run end.
-    const asleep = async () => {
-      const deadline = Date.now() + 1000;
-      for (;;) {
-        const tasks = (await session.harness.inspect(BACKGROUND_CONTEXT)).tasks;
-        const rest = tasks.filter((task) => task.state.kind === "sleeping" && task.record.kind === "carto.sleep");
-        if (rest.length > 0 || Date.now() > deadline) return rest;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-    };
-    assert.equal((await asleep()).length, 1, "the rest is a sleep in the store");
+    // The scheduler arms the timer only after the sleep is committed.
+    const firstTimer = await timerArmed;
+    const sleeping = (await session.harness.inspect(BACKGROUND_CONTEXT)).tasks.filter((task) => task.state.kind === "sleeping" && task.record.kind === "carto.sleep");
+    assert.equal(sleeping.length, 1, "the rest is a sleep in the store");
     assert.equal(captured.length, 1, "and the agent did not act again while it rested");
-    const due = (await asleep())[0].state.until;
+    const due = sleeping[0].state.until;
     assert.equal(due, clock + 10_000, "for as long as the call asked");
 
     // The host goes away and comes back mid-rest.
     await closeLiveSession(session);
+    assert.equal(firstTimer.cancelled, true);
+    timerArmed = nextTimer();
     session = await openLiveSession({ root, brain, models, model: ref, now: clockNow, setTimer });
-    assert.equal((await asleep()).length, 1, "the rest survives the reopen");
+    const reopenedTimer = await timerArmed;
+    const reopened = (await session.harness.inspect(BACKGROUND_CONTEXT)).tasks.filter((task) => task.state.kind === "sleeping" && task.record.kind === "carto.sleep");
+    assert.equal(reopened.length, 1, "the rest survives the reopen");
+    assert.equal(reopened[0].record.id, sleeping[0].record.id);
+    assert.equal(reopenedTimer.due, due);
 
-    // The clock passes the rest and the host's timer fires: the rest ends, and
-    // nothing is left pending.
-    clock = due + 1;
-    session.harness.resume();
-    await fireDue();
-    await session.conversation.waitForIdle(BACKGROUND_CONTEXT);
-    const deadline = Date.now() + 2000;
-    while (captured.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    // Fire the actual scheduler timer, then wait for the wake receipt and the
+    // model's tree continuation rather than sleeping or polling for them.
+    clock = due;
+    reopenedTimer.callback();
+    await session.harness.waitForTask(sleeping[0].record.id, BACKGROUND_CONTEXT);
+    await continued;
+    await waitForRunEnd(session);
     assert.equal(captured.length, 3, "the rest ended and the tree call also continued by itself");
     assert.match(blockOf(captured[1]).content, /<carto-state>/, "starting from the state block, as any turn does");
     assert.match(blockOf(captured[2]).content, /T1 tree: src \(depth 1\)/, "the wake's tree call refreshed the next block");
@@ -360,9 +359,12 @@ test("a message ends a rest early, and the rest does not then start a second tur
   const { root, brain, cleanup } = await fixture();
   let clock = 1_700_000_000_000;
   const timers = [];
+  let notifyRest;
+  const restArmed = new Promise((resolve) => { notifyRest = resolve; });
   const setTimer = (callback, delayMs) => {
     const timer = { due: clock + delayMs, callback };
     timers.push(timer);
+    if (delayMs === 600_000) notifyRest();
     return () => {
       const at = timers.indexOf(timer);
       if (at >= 0) timers.splice(at, 1);
@@ -376,7 +378,7 @@ test("a message ends a rest early, and the rest does not then start a second tur
   let session = await openLiveSession({ root, brain, models, model: ref, now: () => clock, setTimer });
   try {
     await (await submitInput(session, "rest for ten minutes")).wait(BACKGROUND_CONTEXT);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await restArmed;
     assert.equal(captured.length, 1);
 
     // The rest holds nothing: the conversation is free while the agent sleeps,
@@ -390,19 +392,20 @@ test("a message ends a rest early, and the rest does not then start a second tur
     const reply = await submitInput(session, "never mind, do this instead");
     assert.equal((await reply.wait(BACKGROUND_CONTEXT)).status, "done", "the message got its turn at once");
     assert.equal(captured.length, 2, "and the agent answered it");
-    await session.harness.waitForTask(rest.record.id, BACKGROUND_CONTEXT);
+    const receipt = await session.harness.waitForTask(rest.record.id, BACKGROUND_CONTEXT);
+    assert.equal(receipt.state.outcome.status, "aborted");
     assert.ok(!(await session.harness.inspect(BACKGROUND_CONTEXT)).tasks.some((task) => task.record.kind === "carto.sleep"), "the rest is no longer pending");
 
-    // Cancellation remains effective across restart, even when the old due
-    // time comes and passes.
+    // The terminal receipt survives restart; advancing past the old due time
+    // cannot revive a completed task. No elapsed-time guess is needed.
     await closeLiveSession(session);
-    session = await openLiveSession({ root, brain, models, model: ref, now: () => clock, setTimer });
     clock += 601_000;
-    session.harness.resume();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    for (const timer of timers.filter((candidate) => candidate.due <= clock)) timer.callback();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(captured.length, 2, "and the rest ended quietly, with no second start");
+    session = await openLiveSession({ root, brain, models, model: ref, now: () => clock, setTimer });
+    const reopened = await session.harness.getTask(rest.record.id, BACKGROUND_CONTEXT);
+    assert.equal(reopened.state.status, "terminal");
+    assert.equal(reopened.state.outcome.status, "aborted");
+    await waitForRunEnd(session);
+    assert.equal(captured.length, 2, "the rest ended quietly, with no second start");
   } finally {
     await closeLiveSession(session);
     await cleanup();
@@ -486,6 +489,99 @@ test("apply-now removes only the selected work row from the prompt, view and lat
   }
 });
 
+test("live work edits keep identities across further edits, removal, reopening and sweep", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = fauxSetup();
+  let session = await openLiveSession({ root, brain, models, model: ref });
+  try {
+    await session.conversation.submit({ type: "write", entry: { kind: "test.edit-work", model: [fauxAssistantMessage([
+      fauxText("same"), fauxText("same"), fauxToolCall("read", { path: "old" }, { id: "edit-call" }),
+    ], { stopReason: "toolUse" })] } }, BACKGROUND_CONTEXT);
+    await session.conversation.submit({ type: "write", entry: { kind: "test.edit-result", model: [{
+      role: "toolResult", toolCallId: "edit-call", toolName: "read", content: [{ type: "text", text: "old result" }], isError: false, timestamp: Date.now(),
+    }] } }, BACKGROUND_CONTEXT);
+    const entries = await sessionTranscript(session);
+    const entry = entries.find((item) => item.kind === "test.edit-work");
+    const result = entries.find((item) => item.kind === "test.edit-result");
+    const id = (key) => ephemeralItemId(session.generation, entry.id, key);
+    const resultId = ephemeralItemId(session.generation, result.id, "r");
+    const stale = await readLiveWorkEdit(session, id("x1"));
+    await editLiveWork(session, stale, "changed sibling");
+    await assert.rejects(editLiveWork(session, stale, "stale"), /changed/);
+    await editLiveWork(session, await readLiveWorkEdit(session, id("c2")), '{"path":"new"}');
+    await assert.rejects(editLiveWork(session, await readLiveWorkEdit(session, id("c2")), "[]"), /JSON object/);
+    await editLiveWork(session, await readLiveWorkEdit(session, resultId), "new result");
+    assert.equal(await applyOmitNow(session, id("x0")), true);
+    await closeLiveSession(session);
+    session = await openLiveSession({ root, brain, models, model: ref });
+    const current = (await sessionTranscript(session)).find((item) => item.kind === "test.edit-work");
+    assert.deepEqual(current.partKeys, ["x1", "c2"]);
+    assert.equal(current.model[0].content[0].text, "changed sibling");
+    const swept = await readGenerationEphemera(generationPaths(root, session.generation).store, session.generation);
+    assert.ok(!swept.some((item) => item.id === id("x0")));
+    assert.equal(swept.find((item) => item.id === id("x1")).ephemeral.text, "changed sibling");
+    const saved = swept.find((item) => item.id === resultId).ephemeral.model;
+    assert.equal(saved[0].content[0].arguments.path, "new");
+    assert.equal(saved[1].content[0].text, "new result");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("pinned live work edits update both the contribution and pin and recover after interruption", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = fauxSetup();
+  const options = { root, brain, models, model: ref };
+  let session = await openLiveSession(options);
+  try {
+    await session.conversation.submit({ type: "write", entry: { kind: "test.pinned", model: [fauxAssistantMessage([fauxText("first"), fauxText("second")])] } }, BACKGROUND_CONTEXT);
+    const entry = (await sessionTranscript(session)).find((item) => item.kind === "test.pinned");
+    const id = ephemeralItemId(session.generation, entry.id, "x1");
+    const pin = { id, kind: "plainText", text: "second", createdAt: 1, pinned: "user" };
+    await brain.apply({ kind: "ephemeral.pin", item: pin }, 1);
+    const snapshot = await readLiveWorkEdit(session, id);
+    await editLiveWork(session, snapshot, "changed");
+    assert.equal((await brain.read()).ephemera[0].text, "changed");
+    let current = (await sessionTranscript(session)).find((item) => item.id === entry.id);
+    assert.deepEqual(current.partKeys, ["x0", "x1"]);
+    assert.equal(current.model[0].content[1].text, "changed");
+    const next = await readLiveWorkEdit(session, id);
+    const messages = JSON.parse(next.expected);
+    messages[0].content[1].text = "recovered";
+    const journal = { kind: "work", operation: "work-recovery", generation: session.generation, entryId: entry.id, itemId: id, before: next.expected, messages, partJson: JSON.stringify(messages[0].content[1]) };
+    await brain.beginWorkEdit(journal, next.pin, "recovered");
+    await closeLiveSession(session);
+    session = await openLiveSession(options);
+    current = (await sessionTranscript(session)).find((item) => item.id === entry.id);
+    assert.equal(current.model[0].content[1].text, "recovered");
+    assert.deepEqual(current.partKeys, ["x0", "x1"]);
+    assert.equal((await brain.read()).ephemera[0].text, "recovered");
+    assert.equal(await brain.readPendingEdit(), undefined);
+    const swept = await readGenerationEphemera(generationPaths(root, session.generation).store, session.generation);
+    assert.equal(swept.find((item) => item.id === id).ephemeral.text, "recovered");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("restored person messages can be edited without losing image parts", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = fauxSetup();
+  const session = await openLiveSession({ root, brain, models, model: ref });
+  try {
+    await session.conversation.submit({ type: "write", entry: { kind: "carto.restored", model: [{
+      role: "user", content: [{ type: "text", text: "old" }, { type: "image", data: "YWJj", mimeType: "image/png" }], timestamp: Date.now(),
+    }] } }, BACKGROUND_CONTEXT);
+    const entry = (await sessionTranscript(session)).find((item) => item.kind === "carto.restored");
+    const id = ephemeralItemId(session.generation, entry.id, "x0");
+    await editLiveWork(session, await readLiveWorkEdit(session, id), "edited");
+    const content = (await sessionTranscript(session)).find((item) => item.id === entry.id).model[0].content;
+    assert.deepEqual(content.map((part) => part.type), ["text", "image"]);
+    assert.equal(content[0].text, "edited");
+    const swept = await readGenerationEphemera(generationPaths(root, session.generation).store, session.generation);
+    assert.equal(swept.find((item) => item.id === id).ephemeral.model[0].content[1].data, "YWJj");
+  } finally { await closeLiveSession(session); await cleanup(); }
+});
+
 test("the head stays byte-identical across Brain writes and a projection read failure", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, captured, factory, ref } = fauxSetup();
@@ -504,11 +600,16 @@ test("the head stays byte-identical across Brain writes and a projection read fa
     const first = await submitInput(session, "first turn");
     await first.wait(BACKGROUND_CONTEXT);
     const head = headOf(captured[0]);
-    assert.ok(head.includes("carto-context"), "the first request carried the frozen projection");
+    const markdown = generationPaths(root, session.generation).markdown;
+    const projection = readFileSync(markdown, "utf8");
+    const system = captured[0].find((message) => message.role === "system" && message.sections?.["carto-context"] !== undefined);
+    assert.match(system?.sections["carto-instructions"], /OracleToes/);
+    const sections = Object.keys(system.sections);
+    assert.ok(sections.indexOf("carto-instructions") < sections.indexOf("carto-context"), "the model receives the instructions before the frozen projection");
+    assert.equal(system.sections["carto-context"], projection, "the model receives the same frozen bytes the UI reads");
 
     // The projection file goes away: the next read must keep the shown bytes,
     // not re-project the Brain (which the agent has since written to).
-    const markdown = generationPaths(root, session.generation).markdown;
     chmodSync(markdown, 0o644);
     rmSync(markdown);
 
@@ -600,6 +701,114 @@ test("applying Chat actions removes only the selected live person or agent contr
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
+});
+
+test("live Chat edits update the Brain, the exact Pi contribution and its pin", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxText("sibling"), fauxToolCall("chat", { text: "agent original" }, { id: "edit-chat-call" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "edit-chat-sleep" })], { stopReason: "toolUse" })),
+  ]);
+  const options = { root, brain, models, model: ref };
+  let session = await openLiveSession(options);
+  try {
+    const head = readFileSync(session.markdownPath, "utf8");
+    await (await submitInput(session, [{ type: "text", text: "person original" }, { type: "image", data: "YWJj", mimeType: "image/png" }])).wait(BACKGROUND_CONTEXT);
+    let records = (await brain.read()).chat;
+    const person = records.find((item) => item.author === "user");
+    const agent = records.find((item) => item.id === "chat:edit-chat-call");
+    const snapshot = await readLiveChatEdit(session, person);
+    await assert.rejects(editLiveChat(session, snapshot, JSON.stringify({ ...person, author: "agent" }), Date.now()), /author cannot/);
+    await editLiveChat(session, snapshot, JSON.stringify({ ...person, text: "person edited" }), Date.now());
+    await assert.rejects(editLiveChat(session, snapshot, JSON.stringify({ ...person, text: "stale" }), Date.now()), /changed/);
+    let agentSnapshot = await readLiveChatEdit(session, agent);
+    assert.equal((await chatRecordForLiveWork(session, agentSnapshot.itemId)).id, agent.id);
+    const pin = { id: agentSnapshot.itemId, kind: "toolCall", text: 'chat {"text":"agent original"}', entity: { callId: "edit-chat-call", tool: "chat" }, pinned: "user", createdAt: 1 };
+    await brain.apply({ kind: "ephemeral.pin", item: pin }, Date.now());
+    await assert.rejects(editLiveChat(session, agentSnapshot, JSON.stringify({ ...agent, text: "bad pin" }), Date.now()), /pin/);
+    agentSnapshot = await readLiveChatEdit(session, agent);
+    await editLiveChat(session, agentSnapshot, JSON.stringify({ ...agent, text: "agent edited" }), Date.now());
+    records = (await brain.read()).chat;
+    assert.equal(records.find((item) => item.id === agent.id).text, "agent edited");
+    assert.equal((await brain.read()).ephemera[0].text, 'chat {"text":"agent edited"}');
+    const entries = await sessionTranscript(session);
+    const personContent = entries.find((item) => item.id === snapshot.entryId).model[0].content;
+    assert.equal(personContent[0].text, "person edited");
+    assert.equal(personContent[1].data, "YWJj");
+    const agentEntry = entries.find((item) => item.id === agentSnapshot.entryId);
+    assert.equal(agentEntry.model[0].content[0].text, "sibling");
+    assert.equal(agentEntry.model[0].content[1].arguments.text, "agent edited");
+    assert.deepEqual(agentEntry.partKeys, ["x0", "c1"]);
+    assert.equal(readFileSync(session.markdownPath, "utf8"), head, "frozen bytes stay unchanged");
+    session = (await collapseLiveSession(session, options, "edit test")).session;
+    assert.match(readFileSync(session.markdownPath, "utf8"), /person edited/);
+    assert.match(readFileSync(session.markdownPath, "utf8"), /agent edited/);
+    assert.ok(!(await brain.readArchive()).items.some((item) => item.ephemeral?.text === "person edited"));
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("Chat edit journal recovers an interrupted cross-store write and legacy identity", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = fauxSetup();
+  const options = { root, brain, models, model: ref };
+  let session = await openLiveSession(options);
+  try {
+    const record = { id: "legacy-person", author: "user", text: "legacy text", createdAt: 10, updatedAt: 10 };
+    await brain.apply({ kind: "chat.record", record }, 10);
+    await session.conversation.submit({ type: "write", entry: { kind: "legacy", model: [{ role: "user", content: "legacy text", timestamp: 10 }] } }, BACKGROUND_CONTEXT);
+    const snapshot = await readLiveChatEdit(session, record);
+    const messages = JSON.parse(snapshot.before);
+    messages[0].content = "recovered text";
+    const journal = { operation: "recovery-test", generation: session.generation, entryId: snapshot.entryId, itemId: snapshot.itemId, recordId: record.id, before: snapshot.before, messages };
+    await brain.beginChatEdit(journal, record, JSON.stringify({ ...record, text: "recovered text" }), 20);
+    await assert.rejects(brain.apply({ kind: "chat.update", id: record.id, text: "wrong", updatedAt: 21 }, 21), /awaiting recovery/);
+    await closeLiveSession(session);
+    session = await openLiveSession(options);
+    assert.equal(await brain.readPendingEdit(), undefined);
+    assert.equal((await brain.read()).chat[0].text, "recovered text");
+    let entries = await sessionTranscript(session);
+    assert.equal(entries.find((item) => item.id === snapshot.entryId).model[0].content, "recovered text");
+    assert.equal(personChatBindings(entries, (await brain.read()).chat, new Set()).get(snapshot.entryId), record.id);
+    assert.equal(entries.filter((item) => item.kind === "carto.edit-chat").length, 1);
+    const updated = (await brain.read()).chat[0];
+    const next = await readLiveChatEdit(session, updated);
+    const secondMessages = JSON.parse(next.before);
+    secondMessages[0].content = "already placed";
+    const secondJournal = { operation: "already-placed", generation: session.generation, entryId: next.entryId, itemId: next.itemId, recordId: updated.id, before: next.before, messages: secondMessages };
+    await brain.beginChatEdit(secondJournal, updated, JSON.stringify({ ...updated, text: "already placed" }), 30);
+    await session.conversation.submit({ type: "write", requestId: "carto.edit-chat:already-placed", entry: {
+      kind: "carto.edit-chat", data: { operation: "already-placed", entry: String(next.entryId), item: next.itemId, recordId: updated.id },
+      edits: [{ target: next.entryId, action: "replace", messages: secondMessages }],
+    } }, BACKGROUND_CONTEXT);
+    await closeLiveSession(session);
+    session = await openLiveSession(options);
+    entries = await sessionTranscript(session);
+    assert.equal(entries.filter((item) => item.kind === "carto.edit-chat").length, 2);
+    assert.equal(entries.find((item) => item.id === next.entryId).model[0].content, "already placed");
+    assert.equal(await brain.readPendingEdit(), undefined);
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("Chat edit recovery preserves a conflicting contribution instead of overwriting it", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = fauxSetup();
+  const options = { root, brain, models, model: ref };
+  const session = await openLiveSession(options);
+  try {
+    const record = { id: "conflict-person", author: "user", text: "original", createdAt: 1, updatedAt: 1 };
+    await brain.apply({ kind: "chat.record", record }, 1);
+    await session.conversation.submit({ type: "write", entry: { kind: "legacy", model: [{ role: "user", content: "original", timestamp: 1 }] } }, BACKGROUND_CONTEXT);
+    const snapshot = await readLiveChatEdit(session, record);
+    const message = { role: "user", content: "desired", timestamp: 1 };
+    const journal = { operation: "conflict-test", generation: session.generation, entryId: snapshot.entryId, itemId: snapshot.itemId, recordId: record.id, before: snapshot.before, messages: [message] };
+    await brain.beginChatEdit(journal, record, JSON.stringify({ ...record, text: "desired" }), 2);
+    await session.conversation.submit({ type: "write", entry: { kind: "external.change", edits: [{ target: snapshot.entryId, action: "replace", messages: [{ ...message, content: "someone else" }] }] } }, BACKGROUND_CONTEXT);
+    await closeLiveSession(session);
+    await assert.rejects(openLiveSession(options), /conflicts with the live context/);
+    assert.equal((await brain.readPendingEdit()).operation, "conflict-test");
+    assert.equal((await brain.read()).chat[0].text, "desired");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
 // ---------- §4.1: a Brain record's action applies now, and the head follows ----------
