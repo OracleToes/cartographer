@@ -104,9 +104,11 @@ test("collapse creates the new generation, sweeps the old store into the archive
     // The old store is gone, not sealed: a real deletion (§3.4).
     assert.equal(existsSync(live.store), false);
     assert.equal(existsSync(live.markdown), false);
+    assert.equal(existsSync(live.sidecar), false);
     // The new generation exists with a snapshot and carries the Brain's content.
     const newPaths = generationPaths(root, report.generation);
     assert.equal(existsSync(newPaths.markdown), true);
+    assert.equal(existsSync(newPaths.sidecar), true);
     const markdown = readFileSync(newPaths.markdown, "utf8");
     assert.match(markdown, /Chat — what you and .* have said to each other\nC1 \[.*\] — .*\n  before collapse/);
     await store.close();
@@ -894,28 +896,6 @@ test("a collapse keeps an ephemeral restore in the archive until acknowledgement
     } finally {
       await store.close();
     }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("the live generation's frozen prefill stays byte-stable, and the old one goes with its store", async () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-live002", 1_700_000_100);
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    const report = await collapse(root, store);
-    const snapshot = join(root, ".brain", "context", `${report.generation}.projection.md`);
-    const first = readFileSync(snapshot, "utf8");
-    // Nothing patches the projection between collapses (§5.6).
-    assert.equal(readFileSync(snapshot, "utf8"), first);
-    // A second collapse creates a new generation and deletes the old one whole,
-    // its frozen prefill included (§3.4).
-    const second = await collapse(root, store);
-    assert.equal(existsSync(snapshot), false);
-    assert.notEqual(second.generation, report.generation);
-    assert.equal(existsSync(join(root, ".brain", "context", `${second.generation}.projection.md`)), true);
-    await store.close();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

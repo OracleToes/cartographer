@@ -339,9 +339,10 @@ test("a timed rest is durable: it sleeps in the store, survives a reopen, and th
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
     };
-    assert.equal((await asleep()).length, 1, "the rest is a sleep in the store");
+    const sleeping = await asleep();
+    assert.equal(sleeping.length, 1, "the rest is a sleep in the store");
     assert.equal(captured.length, 1, "and the agent did not act again while it rested");
-    const due = (await asleep())[0].state.until;
+    const due = sleeping[0].state.until;
     assert.equal(due, clock + 10_000, "for as long as the call asked");
 
     // The host goes away and comes back mid-rest.
@@ -609,11 +610,13 @@ test("the head stays byte-identical across Brain writes and a projection read fa
     const first = await submitInput(session, "first turn");
     await first.wait(BACKGROUND_CONTEXT);
     const head = headOf(captured[0]);
-    assert.ok(head.includes("carto-context"), "the first request carried the frozen projection");
+    const markdown = generationPaths(root, session.generation).markdown;
+    const projection = readFileSync(markdown, "utf8");
+    const system = captured[0].find((message) => message.role === "system" && message.sections?.["carto-context"] !== undefined);
+    assert.equal(system?.sections["carto-context"], projection, "the model receives the same frozen bytes the UI reads");
 
     // The projection file goes away: the next read must keep the shown bytes,
     // not re-project the Brain (which the agent has since written to).
-    const markdown = generationPaths(root, session.generation).markdown;
     chmodSync(markdown, 0o644);
     rmSync(markdown);
 

@@ -214,10 +214,11 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       assert.equal(history[0].toGeneration, next.generation);
       assert.match(history[0].lastStateBlock ?? "", /<carto-state>/);
       assert.ok(history[0].bodyEntries.some((entry) => entry.body.includes("please reset the context, zebra")));
+      assert.ok(history[0].bodyEntries.every((entry) => entry.role !== "system" && entry.body.trim() !== "<carto-state/>"), "the old head and transient markers do not pollute the body trace");
       const formatted = formatCollapseHistory(history);
-      assert.match(formatted, /collapse #1/);
       assert.match(formatted, /trigger: agent/);
       assert.match(formatted, /last <carto-state> before collapse/);
+      assert.match(formatted, /please reset the context, zebra/, "the trace survives formatting for the session dump");
     } finally {
       await closeLiveSession(next ?? session).catch(() => undefined);
       await env.cleanup();
