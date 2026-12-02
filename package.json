@@ -18,14 +18,18 @@
     "ui": "node scripts/ui.mjs"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.5.2",
+    "@earendil-works/chord": "^1.7.0",
     "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-durable": "1.5.2",
+    "@earendil-works/pi-durable": "^1.7.0",
     "@earendil-works/pi-schema": "1.5.2",
     "@earendil-works/pi-tui": "1.5.2"
   },
   "devDependencies": {
     "@types/node": "22.15.3",
     "typescript": "7.0.2"
+  },
+  "allowScripts": {
+    "@google/genai@2.21.0": true,
+    "protobufjs@7.6.6": true
   }
 }
