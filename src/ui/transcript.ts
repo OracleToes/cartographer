@@ -68,7 +68,7 @@ type CardBase = {
   /** True while fed from the live partial: defaults its fold open and is replaced when the round lands. */
   live?: boolean;
   /** Live tool status, from the live round's slot; absent when landed. */
-  status?: "pending" | "running" | "done";
+  status?: "pending" | "running" | "sleeping" | "waiting" | "done";
   /** Landed tool calls whose result came back as an error. */
   failed?: boolean;
   /** Stable Context identities for the call/part and its result, if any. */
@@ -633,6 +633,8 @@ export class TranscriptView implements Component, Focusable {
     if (card.failed === true) marks.push(tokens.danger("· failed"));
     else if (card.status === "running") marks.push(tokens.faint("· running"));
     else if (card.status === "pending") marks.push(tokens.faint("· queued"));
+    else if (card.status === "sleeping") marks.push(tokens.faint("· sleeping"));
+    else if (card.status === "waiting") marks.push(tokens.faint("· waiting"));
 
     if (view !== "folded") {
       const tail = marks.length > 0 ? ` ${marks.join(" ")}` : "";

@@ -13,7 +13,7 @@
 import { readFile } from "node:fs/promises";
 import { statSync } from "node:fs";
 
-import { CompactionTask, GenerationTask, defineExtension, defineTool, hook, runEndTask, section, type ToolRegistration } from "@earendil-works/pi-durable";
+import { CompactionTask, GenerationTask, defineExtension, defineTool, hook, hookTask, section, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import type { Message } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
@@ -472,7 +472,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
             options.session.collapseRequested = "context overflow; compaction declined";
             options.session.collapseTrigger = "automatic";
           }
-          return { decline: true };
+          return { kind: "decline" };
         },
       }),
       hook(GenerationTask, {
@@ -551,7 +551,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
             session.collapseTrigger = "automatic";
             return undefined;
           }
-          return { continue: STATE_BLOCK_MARKER };
+          return { kind: "continue", continue: STATE_BLOCK_MARKER };
         },
         afterRun: async (run, api, context) => {
           if (run.reason !== "terminate") return;
@@ -561,7 +561,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
           // A tree-only terminal round asks for the new block. Sleep and
           // collapse deliberately stop, even if the model called tree alongside.
           if (calls.length === 0 || !calls.every((call) => call.name === "tree")) return;
-          return { tasks: [runEndTask(TreeReadTask, {})] };
+          return { tasks: [hookTask(TreeReadTask, {})] };
         },
       }),
     ],

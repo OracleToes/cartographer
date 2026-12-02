@@ -245,7 +245,7 @@ function scopedRead(root: string, session: ToolSession): ToolRegistration {
         const ref = (await api.agent(context)).model;
         const model = ref === undefined ? undefined : api.models.getModel(ref.provider, ref.modelId);
         if (model?.input.includes("image") !== true) {
-          return errorOutput("This is an image, but vision is not enabled for the current model. Configure a vision-capable model before reading it.");
+          return { output: [{ type: "text", text: "This is an image, but vision is not enabled for the current model. Configure a vision-capable model before reading it." }], isError: true };
         }
       }
       return result;

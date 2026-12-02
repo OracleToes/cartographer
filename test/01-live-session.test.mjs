@@ -262,7 +262,7 @@ test("a timed wake commits admission and completion together and does not revive
     taskId: 42,
     conversationId: 1,
     now: () => 123,
-    conversation: async () => ({ submit: async (tx, submission) => {
+    conversation: async () => ({ admit: async (tx, submission) => {
       assert.equal(submission.content, STATE_BLOCK_MARKER);
       tx.messages += 1;
     } }),

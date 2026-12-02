@@ -399,7 +399,7 @@ async function admitInput(session: LiveSession, text: UserInput, whenBusy: "stee
         cursor = page.next;
       } while (cursor !== undefined);
     }
-    const id = await session.conversation.submit(tx, { type: "input", content: text, whenBusy, ...(recordId === undefined ? {} : { entry: { kind: "carto.user", data: { chatRecordId: recordId } } }) });
+    const id = await session.conversation.admit(tx, { type: "input", content: text, whenBusy, ...(recordId === undefined ? {} : { entry: { kind: "carto.user", data: { chatRecordId: recordId } } }) });
     rest.active = null;
     rest.legacyAllowed = false;
     return { id, oldTasks };
@@ -554,7 +554,7 @@ export async function editLiveWork(session: LiveSession, snapshot: LiveWorkEdit,
         if ((await tx.doc(LiveDoc, session.conversation.id)).run !== undefined || (await tx.doc(InboxDoc, session.conversation.id)).items.length !== 0) throw new Error("The agent is running or has queued input; wait before editing live work.");
         if (await tx.latestEntryId(session.conversation.id) !== tail) throw new Error("The context changed while the editor was open.");
         await session.brain.beginWorkEdit(journal, snapshot.pin, text);
-        await session.conversation.submit(tx, contextEditSubmission(journal));
+        await session.conversation.admit(tx, contextEditSubmission(journal));
       }, BACKGROUND_CONTEXT);
       await session.brain.finishPendingEdit(journal.operation);
     } catch (error) {
@@ -648,7 +648,7 @@ export async function recoverContextEdit(session: LiveSession): Promise<void> {
     await session.conversation.commit(async (tx) => {
       if ((await tx.doc(LiveDoc, session.conversation.id)).run !== undefined || (await tx.doc(InboxDoc, session.conversation.id)).items.length !== 0) throw new Error("A pending context edit needs an idle session to recover.");
       if (await tx.latestEntryId(session.conversation.id) !== tail) throw new Error("The context changed during edit recovery.");
-      await session.conversation.submit(tx, contextEditSubmission(journal));
+      await session.conversation.admit(tx, contextEditSubmission(journal));
     }, BACKGROUND_CONTEXT);
   }
   await session.brain.finishPendingEdit(journal.operation);
@@ -702,7 +702,7 @@ export async function editLiveChat(session: LiveSession, snapshot: LiveChatEdit,
         if ((await tx.doc(LiveDoc, session.conversation.id)).run !== undefined || (await tx.doc(InboxDoc, session.conversation.id)).items.length !== 0) throw new Error("The agent is running or has queued input; wait before editing Chat.");
         if (await tx.latestEntryId(session.conversation.id) !== fresh.tail) throw new Error("The context changed while the editor was open.");
         await session.brain.beginChatEdit(journal, snapshot.record, text, now, snapshot.pin);
-        await session.conversation.submit(tx, contextEditSubmission(journal));
+        await session.conversation.admit(tx, contextEditSubmission(journal));
       }, BACKGROUND_CONTEXT);
       await session.brain.finishPendingEdit(journal.operation);
     } catch (error) {

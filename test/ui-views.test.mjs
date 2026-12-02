@@ -825,6 +825,10 @@ test("TranscriptView displays tool name in card header when known", () => {
   const headerLine = rendered[0];
   assert.ok(headerLine.includes("read"), "a tool card is called by its tool's name");
   assert.ok(headerLine.includes("running"));
+  for (const status of ["sleeping", "waiting"]) {
+    transcript.setLive([{ kind: "tool", id: "live-tool-1", name: "read", args: "", live: true, status }]);
+    assert.ok(transcript.render(80)[0].includes(status), `a parked call shows ${status}`);
+  }
 });
 
 test("Atlas and Ledger have no pin: p does nothing there, since only the archive pins a Brain entry", () => {
