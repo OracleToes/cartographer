@@ -402,8 +402,9 @@ export function bashTool(): ToolRegistration {
  * Keep the constant instructions and tools in the leading system turn, so
  * servers can checkpoint that boundary even when the Brain changes. Pi keeps
  * the projection as a durable system section; only the outgoing request moves
- * it to the front of the first user turn. Merge rather than insert another
- * turn, since some chat templates reject consecutive user messages.
+ * it to the front of the first user turn when that turn starts the body.
+ * A marker-only start leaves no durable user turn: in that case anchor the
+ * projection before the body, not in a later user turn after tool calls.
  */
 function separateFrozenHead(messages: readonly Message[]): Message[] {
   let projection: string | undefined;
@@ -414,13 +415,20 @@ function separateFrozenHead(messages: readonly Message[]): Message[] {
     return { ...message, sections };
   });
   if (projection === undefined) throw new Error("The frozen context is missing from the model request.");
-  const index = result.findIndex((message) => message.role === "user");
-  const user = result[index];
-  if (user === undefined || user.role !== "user") throw new Error("The model request has no user turn for the frozen context.");
+  const index = result.findIndex((message) => message.role !== "system");
+  const first = result[index];
+  if (first === undefined) throw new Error("The model request has no body for the frozen context.");
   const prefix = `<carto-frozen-context>\n${projection}\n</carto-frozen-context>\n\n`;
-  result[index] = { ...user, content: typeof user.content === "string"
-    ? prefix + user.content
-    : [{ type: "text", text: prefix }, ...user.content] };
+  if (first.role === "user") {
+    result[index] = { ...first, content: typeof first.content === "string"
+      ? prefix + first.content
+      : [{ type: "text", text: prefix }, ...first.content] };
+  } else {
+    // In an autonomous generation the first actual user turn may appear much
+    // later, after many assistant and tool messages. Inserting here keeps the
+    // projection in the same position even if that user eventually speaks.
+    result.splice(index, 0, { role: "user", content: prefix, timestamp: 0 });
+  }
   return result;
 }
 

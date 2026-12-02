@@ -262,8 +262,11 @@ followed by a fresh projection of the Brain. The longest unchanged projection
 prefix stays in place; other unchanged regions precede changed regions. Changed
 and deleted content cannot remain in the old prefix. A provider can reuse only
 an identical token prefix it still has cached, so even unchanged material after
-the first difference may need to be read again. Cache retention is the server's,
-not a promise Carto can make.
+the first difference may need to be read again. A marker-only start or resume
+keeps the frozen projection before the body even when no persistent user message
+precedes the agent's work. Ordinary tool rounds and later messages must not move
+it or rewrite the already-landed body; the fresh state block remains the tail.
+Cache retention is the server's, not a promise Carto can make.
 
 **Nothing outside a collapse removes text.** A deletion is not carried out in
 place, and no mechanism that hides an entry from the context is a substitute for

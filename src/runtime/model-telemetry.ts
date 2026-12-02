@@ -91,24 +91,27 @@ export function createModelTelemetry(state: ModelTelemetry) {
         const p = progress as Record<string, unknown>;
         const total = nonnegative(p.total);
         if (total !== undefined) {
-          const processed = Math.min(nonnegative(p.processed) ?? 0, total);
-          const cache = Math.min(nonnegative(p.cache) ?? 0, total);
+          const reportedProcessed = nonnegative(p.processed);
+          const reportedCache = nonnegative(p.cache);
           const ms = nonnegative(p.time_ms) ?? 0;
           state.prefillTotal = total;
-          state.prefilledTokens = processed;
-          state.prefillCached = cache;
-          const reportedCache = nonnegative(p.cache);
-          if (reportedCache !== undefined) state.reportedCachedTokens = Math.min(reportedCache, total);
-          // Delta-based instantaneous rate: heartbeat chunks with unchanged
-          // progress or time keep the last valid rate instead of flickering.
-          const computed = Math.max(0, processed - cache);
-          const dComputed = computed - prevComputed;
-          const dTimeMs = ms - prevTimeMs;
-          if (dComputed > 0 && dTimeMs > 0) {
-            state.prefillRate = (dComputed * 1000) / dTimeMs;
-            state.prefillRateStale = false;
-            prevComputed = computed;
-            prevTimeMs = ms;
+          if (reportedProcessed !== undefined) state.prefilledTokens = Math.min(reportedProcessed, total);
+          if (reportedCache !== undefined) {
+            state.prefillCached = Math.min(reportedCache, total);
+            state.reportedCachedTokens = state.prefillCached;
+          }
+          // Without a reported cache count we cannot distinguish cached tokens
+          // from freshly computed tokens, so neither paint nor time that split.
+          if (state.prefilledTokens !== undefined && state.prefillCached !== undefined) {
+            const computed = Math.max(0, state.prefilledTokens - state.prefillCached);
+            const dComputed = computed - prevComputed;
+            const dTimeMs = ms - prevTimeMs;
+            if (dComputed > 0 && dTimeMs > 0) {
+              state.prefillRate = (dComputed * 1000) / dTimeMs;
+              state.prefillRateStale = false;
+              prevComputed = computed;
+              prevTimeMs = ms;
+            }
           }
         }
       }

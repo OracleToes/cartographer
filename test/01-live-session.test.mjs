@@ -27,6 +27,7 @@ import {
   closeLiveSession,
   interruptRun,
   openLiveSession,
+  resumeSession,
   restoreEphemeral,
   sessionTranscript,
   submitInput,
@@ -940,6 +941,68 @@ const waitUntil = async (predicate, label) => {
   }
   assert.fail(`timed out waiting for ${label}`);
 };
+
+test("autonomous resumes keep the frozen head and landed body in place across bash, reopen, and a later person message", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const requests = [];
+  const names = ["bash", "bash", "sleep", "bash", "sleep", "bash", "sleep"];
+  const server = createServer((request, response) => {
+    if (request.method !== "POST") { response.writeHead(404); response.end(); return; }
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      requests.push(JSON.parse(body));
+      const name = names[requests.length - 1] ?? "sleep";
+      const args = name === "bash" ? { command: `printf round${requests.length}` } : {};
+      const call = { tool_calls: [{ index: 0, id: `cache-call-${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] };
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(frame({ role: "assistant", content: "" }));
+      response.write(frame(call));
+      response.end(`${frame({}, "tool_calls")}data: [DONE]\n\n`);
+    });
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const ref = { provider: "llama-swap", modelId: "ByteShape" };
+  const models = configuredModels({ version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: `http://127.0.0.1:${server.address().port}/v1` }, ref);
+  const options = { root, brain, models, model: ref, person: "OracleToes" };
+  let session = await openLiveSession(options);
+  try {
+    const started = await resumeSession(session);
+    await started.submission.wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    assert.equal(requests.length, 3);
+    await closeLiveSession(session);
+    session = await openLiveSession(options);
+    const resumed = await resumeSession(session);
+    await resumed.submission.wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    assert.equal(requests.length, 5);
+    await (await submitInput(session, "a later person message")).wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    assert.equal(requests.length, 7);
+
+    const frozen = requests[0].messages.find((message) => message.role === "user").content.split("<carto-state>")[0];
+    assert.match(frozen, /<carto-frozen-context>/);
+    for (const request of requests) {
+      assert.deepEqual(request.tools, requests[0].tools);
+      assert.equal(request.cache_prompt, true);
+      assert.ok(request.messages.find((message) => message.role === "user").content.startsWith(frozen));
+      assert.equal(request.messages.filter((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("<carto-state>\n")).length, 1, "only the current state block is sent");
+    }
+    // From the second request onward, the complete landed body must remain in
+    // exactly the same wire order and content; only its trailing block moves.
+    for (let index = 1; index < requests.length - 1; index += 1) {
+      const previous = requests[index].messages.slice(0, -1);
+      assert.deepEqual(requests[index + 1].messages.slice(0, previous.length), previous, `body changed after request ${index + 1}`);
+    }
+    assert.match(JSON.stringify(requests[2].messages), /round1/);
+    assert.match(JSON.stringify(requests[6].messages), /a later person message/);
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await new Promise((resolveClose) => { server.closeAllConnections(); server.close(resolveClose); });
+    await cleanup();
+  }
+});
 
 test("collapse keeps the wire system prefix stable and orders unchanged projection regions ahead of changes", async () => {
   const { root, brain, cleanup } = await fixture();

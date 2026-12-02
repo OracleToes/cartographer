@@ -76,7 +76,8 @@ const formatPrefill = (
     return { full: " · prefill ?", compact: " · prefill ?", eta: "" };
   }
   const compact = ` · prefill ${thousands(processed)}/${thousands(total)}`;
-  const cache = Math.min(cached ?? 0, total);
+  if (cached === undefined) return { full: `${compact} · cache ?`, compact, eta: "" };
+  const cache = Math.min(cached, total);
   const uncachedTotal = Math.max(0, total - cache);
   const computed = Math.max(0, processed - cache);
   const pct = uncachedTotal > 0 ? Math.round(clamp01(computed / uncachedTotal) * 100) : 100;
@@ -168,11 +169,11 @@ export class TokenBarView implements Component {
     // One colour for occupied context, regardless of its contents. A live
     // prompt overlays only its uncached tail; the rest stays as it was.
     for (let cell = 0; cell < filled; cell += 1) cells[cell] = (serverLost ? tokens.faint : barTokens.fill)(FULL);
-    if (prefillActive && prefillTotal !== undefined && prefillTotal > 0 && prefilledTokens !== undefined) {
+    if (prefillActive && prefillTotal !== undefined && prefillTotal > 0 && prefilledTokens !== undefined && prefillCached !== undefined) {
       // Without a window, show progress against the prompt's own length.
       const denom = unknown ? prefillTotal : window;
       const scale = (n: number) => Math.min(barWidth, Math.max(0, Math.round(n / denom * barWidth)));
-      const cached = scale(Math.min(prefillCached ?? 0, prefillTotal));
+      const cached = scale(Math.min(prefillCached, prefillTotal));
       const prefilled = Math.max(cached, scale(Math.min(prefilledTokens, prefillTotal)));
       const total = scale(prefillTotal);
       // The reported cached prefix is already occupied, even when the previous

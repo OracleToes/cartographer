@@ -1021,6 +1021,8 @@ test("prefill changes only the uncached tail without resizing or moving the rest
     assert.equal(done.slice(total), idle.slice(total));
     session.prefillTotal = undefined;
     assert.equal(cells(bar.render(width)[1]), idle, "unknown progress does not invent an overlay");
+    Object.assign(session, { prefillTotal: 6_000, prefillCached: undefined, prefilledTokens: 4_000 });
+    assert.equal(cells(bar.render(width)[1]), idle, "an unknown cache count does not paint the body as invalidated");
     Object.assign(session, { prefillTotal: 6_000, prefillCached: 6_000, prefilledTokens: 6_000 });
     const allCached = cells(bar.render(width)[1]);
     assert.equal(allCached, idle, "an entirely cached prompt does not recolor anything");
@@ -1128,21 +1130,23 @@ test("model telemetry tracks delta-based prefill rate across heartbeats, handles
   telemetry.response(id);
   assert.equal(responses, 1);
 
-  // Chunk 1 omits cache: defaults to 0 instead of dropping the chunk.
+  // Omitted cache is unknown, not zero: do not invent the split or a rate.
   telemetry.event(id, { prompt_progress: { total: 2000, processed: 500, time_ms: 1000 } });
   assert.equal(state.prefillTotal, 2000);
   assert.equal(state.prefilledTokens, 500);
-  assert.equal(state.prefillCached, 0);
-  assert.equal(state.reportedCachedTokens, undefined, "a missing cache count is not reported as a measured zero");
-  assert.equal(state.prefillRate, 500);
+  assert.equal(state.prefillCached, undefined);
+  assert.equal(state.reportedCachedTokens, undefined);
+  assert.equal(state.prefillRate, undefined);
 
-  // Heartbeat chunk with unchanged processed keeps the previous valid rate.
-  telemetry.event(id, { prompt_progress: { total: 2000, processed: 500, time_ms: 1500 } });
-  assert.equal(state.prefillRate, 500);
-
-  // Delta rate: +500 tokens over +2500ms (from baseline 500@1000ms to 1000@3500ms) -> 200 tok/s.
-  telemetry.event(id, { prompt_progress: { total: 2000, processed: 1000, time_ms: 3500 } });
+  telemetry.event(id, { prompt_progress: { total: 2000, processed: 500, cache: 200, time_ms: 1500 } });
+  assert.equal(state.prefillCached, 200);
   assert.equal(state.prefillRate, 200);
+  // A later heartbeat can omit the count; keep this request's reported value.
+  telemetry.event(id, { prompt_progress: { total: 2000, processed: 500, time_ms: 2000 } });
+  assert.equal(state.prefillCached, 200);
+  assert.equal(state.prefillRate, 200);
+  telemetry.event(id, { prompt_progress: { total: 2000, processed: 1000, time_ms: 3500 } });
+  assert.equal(state.prefillRate, 250);
   assert.equal(state.prefillActive, true);
 
   // delta.reasoning clears prefillActive (matching pi-prefill).
