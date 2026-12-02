@@ -21,27 +21,41 @@ export function partHash(part: ProjectionPart): string {
   return createHash("sha256").update(part.text).digest("hex");
 }
 
-/** Keep the longest unchanged section prefix, then move other unchanged sections ahead of changed ones. */
-export function orderProjection(projection: Projection, previous: readonly SnapshotPart[]): Projection {
+/** Preserve the longest old byte prefix, including the unchanged start of a changed region. */
+export function orderProjection(projection: Projection, previous: readonly SnapshotPart[], previousText?: string): Projection {
   const byId = new Map(projection.parts.map((part) => [part.id, part]));
-  const used = new Set<ProjectionPartId>();
-  const parts: ProjectionPart[] = [];
-  const add = (part: ProjectionPart | undefined) => {
-    if (part !== undefined && !used.has(part.id)) { parts.push(part); used.add(part.id); }
+  const make = (keepFirstChange: boolean): Projection => {
+    const used = new Set<ProjectionPartId>();
+    const parts: ProjectionPart[] = [];
+    const add = (part: ProjectionPart | undefined) => {
+      if (part !== undefined && !used.has(part.id)) { parts.push(part); used.add(part.id); }
+    };
+    let prefix = true;
+    for (const old of previous) {
+      const part = byId.get(old.id);
+      if (prefix && (part === undefined || partHash(part) !== old.hash)) {
+        prefix = false;
+        if (keepFirstChange) add(part);
+      } else if (prefix) add(part);
+    }
+    for (const old of previous) {
+      const part = byId.get(old.id);
+      if (part !== undefined && partHash(part) === old.hash) add(part);
+    }
+    for (const old of previous) add(byId.get(old.id));
+    for (const part of projection.parts) add(part);
+    return { ...projection, parts, text: parts.length === 0 ? projection.text : parts.map((part) => part.text).join("\n\n") };
   };
-  let prefix = true;
-  for (const old of previous) {
-    const part = byId.get(old.id);
-    if (part === undefined || partHash(part) !== old.hash) prefix = false;
-    if (prefix) add(part);
-  }
-  for (const old of previous) {
-    const part = byId.get(old.id);
-    if (part !== undefined && partHash(part) === old.hash) add(part);
-  }
-  for (const old of previous) add(byId.get(old.id));
-  for (const part of projection.parts) add(part);
-  return { ...projection, parts, text: parts.length === 0 ? projection.text : parts.map((part) => part.text).join("\n\n") };
+  const reordered = make(false);
+  if (previousText === undefined) return reordered;
+  const partial = make(true);
+  const common = (text: string) => {
+    let i = 0;
+    while (i < text.length && i < previousText.length && text[i] === previousText[i]) i += 1;
+    return i;
+  };
+  // In a tie, prefer the order that puts unchanged regions first for next time.
+  return common(partial.text) > common(reordered.text) ? partial : reordered;
 }
 
 export interface SnapshotPaths {

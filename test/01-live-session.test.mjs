@@ -974,8 +974,8 @@ test("collapse keeps the wire system prefix stable and orders unchanged projecti
     await brain.apply({ kind: "ledger.upsert", entry: { ...ledger, text: "new goal", updatedAt: 4 } }, 4);
     session = (await collapseLiveSession(session, options, "test")).session;
     const nextHead = readFileSync(session.markdownPath, "utf8");
-    assert.ok(nextHead.indexOf("keep stable") < nextHead.indexOf("export const answer"));
-    assert.ok(nextHead.indexOf("export const answer") < nextHead.indexOf("new goal"), "unchanged file precedes the changed ledger");
+    assert.ok(nextHead.indexOf("keep stable") < nextHead.indexOf("new goal"));
+    assert.ok(nextHead.indexOf("new goal") < nextHead.indexOf("export const answer"), "the shared beginning of the changed ledger stays before the file");
     assert.doesNotMatch(nextHead, /old goal/);
     await (await submitInput(session, "second question")).wait(BACKGROUND_CONTEXT);
     assert.equal(requests.length, 2);
@@ -993,6 +993,7 @@ test("collapse keeps the wire system prefix stable and orders unchanged projecti
     while (commonLength < userBefore.length && userBefore[commonLength] === userAfter[commonLength]) commonLength += 1;
     const common = userBefore.slice(0, commonLength);
     assert.match(common, /keep stable/, "the identical prefix also includes unchanged Brain content");
+    assert.match(common, /Ledger — what you are working on/, "the unchanged beginning of a changed region is retained too");
     assert.match(userAfter, /new goal/);
     assert.doesNotMatch(userAfter, /old goal/);
   } finally {

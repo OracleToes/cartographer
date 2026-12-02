@@ -718,7 +718,7 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   }
   const projection = orderProjection(projectContext(next, fileTexts, options.person ?? personName(), {
     chat: new Set(next.chat.filter((record) => !handedOn.has(record.id)).map((record) => record.id)),
-  }), snapshotPartOrder(live.sidecar));
+  }), snapshotPartOrder(live.sidecar), readFileSync(live.markdown, "utf8"));
 
   // Reserve the handoff before creating any destination files. Recovery can
   // distinguish a partial destination from a committed sweep even if the
@@ -800,7 +800,8 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
     held = undefined;
   }
   const projection = projectContext(brain, fileTexts, person, held === undefined ? {} : { chat: held });
-  writeSnapshot(root, generation, orderProjection(projection, snapshotPartOrder(snapshotPaths(root, generation).sidecar)), now);
+  const paths = snapshotPaths(root, generation);
+  writeSnapshot(root, generation, orderProjection(projection, snapshotPartOrder(paths.sidecar), readFileSync(paths.markdown, "utf8")), now);
 }
 
 /** A Brain record a collapse is about to act on, and the archive row it becomes when it is archived. */

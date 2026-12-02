@@ -56,6 +56,10 @@ test("projection ordering preserves the unchanged prefix and moves changed regio
   assert.deepEqual(next.parts.map((part) => part.id), ["atlas", "files", "ledger"]);
   assert.ok(next.text.startsWith(old.parts[0].text + "\n\n"));
   assert.doesNotMatch(next.text, /old ledger/);
+  const partial = orderProjection(projectContext(brain, files, "OracleToes"), metadata, old.text);
+  assert.deepEqual(partial.parts.map((part) => part.id), ["atlas", "ledger", "files"]);
+  const shared = old.text.slice(0, old.text.indexOf("old ledger"));
+  assert.ok(partial.text.startsWith(shared), "keep the matching beginning inside a changed region");
   const nextMeta = next.parts.map((part) => ({ id: part.id, hash: partHash(part) }));
   brain = applyWrite(brain, { kind: "delete", target: "ledger", id: "l" }, 5);
   const deleted = orderProjection(projectContext(brain, files, "OracleToes"), nextMeta);
