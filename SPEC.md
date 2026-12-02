@@ -1055,9 +1055,11 @@ It shows three quantities, each in its own colour:
 The bar also shows prefill and decode speeds in tokens per second. During an
 active prompt read, the prefill speed and remaining-time estimate are highlighted;
 during generation, the decode speed is highlighted. Paused, finished, or lost
-requests keep their figures in the quieter ink. When the server has not supplied
-a progress or speed figure, it is unknown, not zero or an invented live
-measurement. On narrow terminals the bar may shorten its labels.
+requests keep their figures in the quieter ink. A new request retains the last
+speeds for the same model and endpoint, marked `*` until each is measured again;
+those earlier speeds are not used to estimate the current prefill ETA. When the
+server has not supplied a progress or speed figure, it is unknown, not zero or
+an invented live measurement. On narrow terminals the bar may shorten its labels.
 
 The two prefill quantities are the point of the bar. Prefill is the slow half of
 a long context, and a bar that shows how far along the read is tells the person

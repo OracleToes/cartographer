@@ -8,6 +8,9 @@ export interface ModelTelemetry {
   prefillCached?: number | undefined;
   prefillRate?: number | undefined;
   decodeRate?: number | undefined;
+  /** The displayed rate came from an earlier request, not this one. */
+  prefillRateStale?: boolean | undefined;
+  decodeRateStale?: boolean | undefined;
   serverLost?: boolean | undefined;
   onTelemetry?: (() => void) | undefined;
   /** Fired once per request when the server responds (model loaded / streaming). */
@@ -46,14 +49,20 @@ export function createModelTelemetry(state: ModelTelemetry) {
   let responded = 0;
   let prevComputed = 0;
   let prevTimeMs = 0;
+  let lastModel: string | undefined;
   const markResponded = (id: number) => {
     if (id !== current || responded === id) return;
     responded = id;
     state.onResponse?.();
   };
   return {
-    start() {
+    start(model?: string) {
       const id = ++current;
+      if (model !== lastModel) {
+        state.prefillRate = undefined;
+        state.decodeRate = undefined;
+        lastModel = model;
+      }
       prevComputed = 0;
       prevTimeMs = 0;
       state.requestActive = true;
@@ -61,8 +70,8 @@ export function createModelTelemetry(state: ModelTelemetry) {
       state.prefillTotal = undefined;
       state.prefilledTokens = undefined;
       state.prefillCached = undefined;
-      state.prefillRate = undefined;
-      state.decodeRate = undefined;
+      state.prefillRateStale = state.prefillRate !== undefined;
+      state.decodeRateStale = state.decodeRate !== undefined;
       state.serverLost = false;
       state.onTelemetry?.();
       return id;
@@ -92,6 +101,7 @@ export function createModelTelemetry(state: ModelTelemetry) {
           const dTimeMs = ms - prevTimeMs;
           if (dComputed > 0 && dTimeMs > 0) {
             state.prefillRate = (dComputed * 1000) / dTimeMs;
+            state.prefillRateStale = false;
             prevComputed = computed;
             prevTimeMs = ms;
           }
@@ -102,8 +112,14 @@ export function createModelTelemetry(state: ModelTelemetry) {
         const t = timings as Record<string, unknown>;
         const prompt = nonnegative(t.prompt_per_second);
         const decode = nonnegative(t.predicted_per_second);
-        if (prompt !== undefined && prompt > 0) state.prefillRate = prompt;
-        if (decode !== undefined && decode > 0) state.decodeRate = decode;
+        if (prompt !== undefined && prompt > 0) {
+          state.prefillRate = prompt;
+          state.prefillRateStale = false;
+        }
+        if (decode !== undefined && decode > 0) {
+          state.decodeRate = decode;
+          state.decodeRateStale = false;
+        }
         if ((nonnegative(t.predicted_n) ?? 0) > 0) state.prefillActive = false;
       }
       if (isGenerationStart(event)) state.prefillActive = false;

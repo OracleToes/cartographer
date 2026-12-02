@@ -40,6 +40,8 @@ export interface ContextBarState {
       prefillCached?: number | undefined;
       prefillRate?: number | undefined;
       decodeRate?: number | undefined;
+      prefillRateStale?: boolean | undefined;
+      decodeRateStale?: boolean | undefined;
       /** True when a server that was reporting has stopped: the figures are the last known ones. */
       serverLost?: boolean | undefined;
     };
@@ -104,7 +106,8 @@ export class TokenBarView implements Component {
 
   render(width: number): string[] {
     const { contextWindow, lastReportedInput, lastReportedOutput, toolWorkAtLastReport,
-      prefillTotal, prefilledTokens, prefillCached, prefillRate, decodeRate } = this.state.session.state;
+      prefillTotal, prefilledTokens, prefillCached, prefillRate, decodeRate,
+      prefillRateStale, decodeRateStale } = this.state.session.state;
     const prefillActive = this.state.session.state.prefillActive === true;
     const requestActive = this.state.session.state.requestActive === true;
     const paused = this.state.session.state.paused === true;
@@ -129,7 +132,7 @@ export class TokenBarView implements Component {
       prefillActive ? "prefill" : "",
       requestActive ? "active" : "", paused ? "paused" : "",
       prefillTotal ?? "?", prefilledTokens ?? "?", prefillCached ?? "?",
-      prefillRate ?? "?", decodeRate ?? "?",
+      prefillRate ?? "?", decodeRate ?? "?", prefillRateStale, decodeRateStale,
       serverLost ? "lost" : "",
     ].join("|");
     if (this.cacheWidth === width && this.cacheKey === key) return this.cacheLines;
@@ -137,20 +140,20 @@ export class TokenBarView implements Component {
     // Status has its own row; it never takes columns from the track.
     const shown = unknown ? `${thousands(used)} · window unknown` : `${thousands(used)} / ${thousands(contextWindow)}`;
     const qualifier = measured && toolWorkSince === 0 ? "" : "~";
-    const rate = (value: number | undefined) => value === undefined ? "—" : value.toFixed(1);
+    const rate = (value: number | undefined, stale?: boolean) => value === undefined ? "—" : `${value.toFixed(1)}${stale ? "*" : ""}`;
     const prefillText = prefillActive
-      ? formatPrefill(prefilledTokens, prefillTotal, prefillCached, prefillRate)
+      ? formatPrefill(prefilledTokens, prefillTotal, prefillCached, prefillRateStale ? undefined : prefillRate)
       : { full: "", compact: "", eta: "" };
-    const rates = ` · P ${rate(prefillRate)} D ${rate(decodeRate)} tok/s`;
+    const rateValues = ` · P ${rate(prefillRate, prefillRateStale)} D ${rate(decodeRate, decodeRateStale)}`;
+    const rates = `${rateValues} tok/s`;
     const base = `${qualifier}${shown}`;
-    // Prefer complete status, then shorter progress on narrow terminals. The
-    // separate track always has the full width, regardless of status length.
+    // Keep both speeds visible where possible, shortening progress and then
+    // dropping the shared unit before dropping the rates altogether.
     const labelWidth = Math.max(0, width);
-    const label = visibleWidth(base + prefillText.full + rates) <= labelWidth ? base + prefillText.full + rates
-      : visibleWidth(base + prefillText.full) <= labelWidth ? base + prefillText.full
-      : visibleWidth(base + prefillText.compact + rates) <= labelWidth ? base + prefillText.compact + rates
-      : visibleWidth(base + prefillText.compact) <= labelWidth ? base + prefillText.compact
-      : base;
+    const candidates = [base + prefillText.full + rates, base + prefillText.compact + rates,
+      base + prefillText.compact + rateValues, base + rates, base + rateValues,
+      base + prefillText.full, base + prefillText.compact, base];
+    const label = candidates.find((candidate) => visibleWidth(candidate) <= labelWidth) ?? base;
     const barWidth = Math.max(0, width);
     const ratio = unknown ? 0 : clamp01(used / window);
     const filled = Math.round(ratio * barWidth);
@@ -178,17 +181,17 @@ export class TokenBarView implements Component {
     // Only the current phase's figures are live. Keep stale figures and a lost
     // server quiet, and don't suggest progress while a stream is held paused.
     const active = requestActive && !paused && !serverLost;
-    const prefillTint = active && prefillActive ? tokens.warn : tint;
-    const decodeTint = active && !prefillActive ? tokens.accent : tint;
-    const hasRates = label.endsWith(rates);
-    const progress = label.slice(base.length, hasRates ? -rates.length : undefined);
+    const prefillTint = active && prefillActive && prefillRate !== undefined && !prefillRateStale ? tokens.warn : tint;
+    const decodeTint = active && !prefillActive && decodeRate !== undefined && !decodeRateStale ? tokens.accent : tint;
+    const suffix = label.endsWith(rates) ? rates : label.endsWith(rateValues) ? rateValues : "";
+    const progress = label.slice(base.length, suffix ? -suffix.length : undefined);
     const eta = prefillText.eta && progress.endsWith(prefillText.eta) ? prefillText.eta : "";
     const right = tint(base)
       + tint(eta ? progress.slice(0, -eta.length) : progress)
       + (eta ? prefillTint(eta) : "")
-      + (hasRates
-        ? tint(" · ") + prefillTint(`P ${rate(prefillRate)}`) + tint(" ")
-          + decodeTint(`D ${rate(decodeRate)}`) + tint(" tok/s")
+      + (suffix
+        ? tint(" · ") + prefillTint(`P ${rate(prefillRate, prefillRateStale)}`) + tint(" ")
+          + decodeTint(`D ${rate(decodeRate, decodeRateStale)}`) + (suffix === rates ? tint(" tok/s") : "")
         : "");
     const gap = Math.max(0, width - visibleWidth(right));
     const status = chromeLine(truncateToWidth(`${" ".repeat(gap)}${right}`, width, ""), width);

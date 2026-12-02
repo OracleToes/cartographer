@@ -196,14 +196,14 @@ export function createStreamFreeze(): StreamFreeze {
       for (const name of ["stream", "streamSimple"] as const) {
         const inner = models[name].bind(models);
         Object.defineProperty(gated, name, {
-          value: (model: { provider?: string }, context: unknown, options: {
+          value: (model: { provider?: string; id?: string; baseUrl?: string }, context: unknown, options: {
             fetch?: typeof fetch;
             onPayload?: (payload: unknown, payloadModel: unknown) => unknown | Promise<unknown>;
             onResponse?: (response: unknown, responseModel: unknown) => void | Promise<void>;
             onProviderStreamEvent?: (event: unknown, model: unknown) => void | Promise<void>;
           } = {}) => {
             const observe = model.provider === "llama-swap" && telemetry !== undefined;
-            const id = observe ? telemetry.start() : undefined;
+            const id = observe ? telemetry.start(JSON.stringify([model.provider, model.id, model.baseUrl])) : undefined;
             const stream = inner(model as never, context as never, {
               ...options,
               fetch: gatedFetch(options.fetch ?? globalThis.fetch),

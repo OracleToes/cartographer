@@ -1061,6 +1061,43 @@ test("the context bar highlights only live prefill ETA and the current phase's s
   assert.equal(session.requestActive, false);
 });
 
+test("the bar keeps previous measurements distinct until this request reports new rates", () => {
+  const session = { contextWindow: 10_000, lastReportedInput: 2000 };
+  const bar = new TokenBarView({ session: { state: session }, parts: { system: 0, transcript: 0, toolWork: 0 } });
+  const telemetry = createModelTelemetry(session);
+  const first = telemetry.start("model-a");
+  telemetry.event(first, { timings: { prompt_per_second: 125, predicted_per_second: 25 } });
+  telemetry.end(first, false);
+
+  const second = telemetry.start("model-a");
+  assert.equal(session.prefillTotal, undefined, "previous prompt progress is not carried over");
+  let line = bar.render(80)[0];
+  assert.match(plain(line), /P 125\.0\* D 25\.0\*/);
+  assert.ok(!line.includes(tokens.warn("P 125.0*")), "a previous rate is not live");
+  assert.match(plain(bar.render(40)[0]), /P 125\.0\* D 25\.0\*/, "compact status retains both rates");
+
+  telemetry.event(second, { prompt_progress: { total: 5000, processed: 500, cache: 0, time_ms: 0 } });
+  assert.doesNotMatch(plain(bar.render(100)[0]), /~\d+s/, "a previous rate is not used for an ETA");
+  telemetry.event(second, { prompt_progress: { total: 5000, processed: 1000, cache: 0, time_ms: 1000 } });
+  line = bar.render(100)[0];
+  assert.ok(line.includes(tokens.warn("P 1000.0")), "the current measurement is highlighted");
+  assert.match(plain(line), /D 25\.0\*/);
+  telemetry.event(second, { choices: [{ delta: { content: "hello" } }] });
+  line = bar.render(100)[0];
+  assert.ok(!line.includes(tokens.accent("D 25.0*")), "the previous decode rate is not live");
+  telemetry.event(second, { choices: [{ delta: {}, finish_reason: "stop" }], timings: { predicted_per_second: 30 } });
+  line = bar.render(100)[0];
+  assert.ok(line.includes(tokens.accent("D 30.0")), "the final timing replaces the previous decode rate");
+  telemetry.end(second, false);
+
+  const third = telemetry.start("model-b");
+  assert.equal(session.prefillRate, undefined, "different models do not inherit rates");
+  assert.equal(session.decodeRate, undefined);
+  telemetry.event(second, { timings: { prompt_per_second: 999, predicted_per_second: 999 } });
+  assert.equal(session.decodeRate, undefined, "a late old event cannot restore a previous model's rate");
+  telemetry.end(third, false);
+});
+
 test("model telemetry tracks delta-based prefill rate across heartbeats, handles missing cache, and detects generation start", () => {
   let responses = 0;
   const state = { onResponse: () => { responses += 1; } };
