@@ -38,6 +38,7 @@ export interface ContextBarState {
       prefilledTokens?: number | undefined;
       prefillTotal?: number | undefined;
       prefillCached?: number | undefined;
+      reportedCachedTokens?: number | undefined;
       prefillRate?: number | undefined;
       decodeRate?: number | undefined;
       prefillRateStale?: boolean | undefined;
@@ -106,7 +107,7 @@ export class TokenBarView implements Component {
 
   render(width: number): string[] {
     const { contextWindow, lastReportedInput, lastReportedOutput, toolWorkAtLastReport,
-      prefillTotal, prefilledTokens, prefillCached, prefillRate, decodeRate,
+      prefillTotal, prefilledTokens, prefillCached, reportedCachedTokens, prefillRate, decodeRate,
       prefillRateStale, decodeRateStale } = this.state.session.state;
     const prefillActive = this.state.session.state.prefillActive === true;
     const requestActive = this.state.session.state.requestActive === true;
@@ -131,7 +132,7 @@ export class TokenBarView implements Component {
       measured ? "measured" : "estimated",
       prefillActive ? "prefill" : "",
       requestActive ? "active" : "", paused ? "paused" : "",
-      prefillTotal ?? "?", prefilledTokens ?? "?", prefillCached ?? "?",
+      prefillTotal ?? "?", prefilledTokens ?? "?", prefillCached ?? "?", reportedCachedTokens ?? "?",
       prefillRate ?? "?", decodeRate ?? "?", prefillRateStale, decodeRateStale,
       serverLost ? "lost" : "",
     ].join("|");
@@ -146,12 +147,16 @@ export class TokenBarView implements Component {
       : { full: "", compact: "", eta: "" };
     const rateValues = ` · P ${rate(prefillRate, prefillRateStale)} D ${rate(decodeRate, decodeRateStale)}`;
     const rates = `${rateValues} tok/s`;
+    const cacheText = reportedCachedTokens === undefined ? "" : ` · cached ${thousands(reportedCachedTokens)}`;
     const base = `${qualifier}${shown}`;
     // Keep both speeds visible where possible, shortening progress and then
     // dropping the shared unit before dropping the rates altogether.
     const labelWidth = Math.max(0, width);
-    const candidates = [base + prefillText.full + rates, base + prefillText.compact + rates,
-      base + prefillText.compact + rateValues, base + rates, base + rateValues,
+    const candidates = [base + prefillText.full + cacheText + rates,
+      base + prefillText.compact + cacheText + rates, base + prefillText.compact + cacheText + rateValues,
+      base + prefillText.full + rates, base + prefillText.compact + rates,
+      base + prefillText.compact + rateValues, base + cacheText + rates, base + cacheText + rateValues,
+      base + rates, base + rateValues, base + prefillText.full + cacheText,
       base + prefillText.full, base + prefillText.compact, base];
     const label = candidates.find((candidate) => visibleWidth(candidate) <= labelWidth) ?? base;
     const barWidth = Math.max(0, width);
@@ -184,11 +189,13 @@ export class TokenBarView implements Component {
     const prefillTint = active && prefillActive && prefillRate !== undefined && !prefillRateStale ? tokens.warn : tint;
     const decodeTint = active && !prefillActive && decodeRate !== undefined && !decodeRateStale ? tokens.accent : tint;
     const suffix = label.endsWith(rates) ? rates : label.endsWith(rateValues) ? rateValues : "";
-    const progress = label.slice(base.length, suffix ? -suffix.length : undefined);
+    const middle = label.slice(base.length, suffix ? -suffix.length : undefined);
+    const cache = cacheText && middle.endsWith(cacheText) ? cacheText : "";
+    const progress = cache ? middle.slice(0, -cache.length) : middle;
     const eta = prefillText.eta && progress.endsWith(prefillText.eta) ? prefillText.eta : "";
     const right = tint(base)
       + tint(eta ? progress.slice(0, -eta.length) : progress)
-      + (eta ? prefillTint(eta) : "")
+      + (eta ? prefillTint(eta) : "") + tint(cache)
       + (suffix
         ? tint(" · ") + prefillTint(`P ${rate(prefillRate, prefillRateStale)}`) + tint(" ")
           + decodeTint(`D ${rate(decodeRate, decodeRateStale)}`) + (suffix === rates ? tint(" tok/s") : "")

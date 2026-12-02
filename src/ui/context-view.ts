@@ -101,7 +101,7 @@ export interface ContextWorkItem {
 export interface ContextViewData {
   brain: CartoBrain;
   systemPrompt: string;
-  /** The frozen projection's exact bytes — the carto-context section the model reads. */
+  /** The exact frozen projection bytes the model reads in the opening user turn. */
   projectionText?: string | undefined;
   /** Frozen head identities, including items unpinned since the freeze. */
   headEphemera?: ReadonlyMap<string, PinnedEphemeral> | undefined;
@@ -219,8 +219,8 @@ export interface FrozenEntry {
 }
 
 /**
- * The frozen projection, as entries. The projection is one section of the
- * system message, so the bytes are what the model reads; splitting it back into
+ * The frozen projection, as entries. The projection is prefixed to the first
+ * user turn on the wire; splitting it back into
  * its entries is a read of those bytes, never a re-render of the Brain. Records
  * are found by their handle; a pinned file by its header line, since every line
  * of a file's text is indented and only its header is not.
@@ -414,6 +414,8 @@ export class ContextView implements Component, Focusable {
       });
     });
 
+    const fixedHeadLength = head.length;
+
     // A row for what the head holds that the Brain no longer does, or holds
     // differently: the head is frozen, so the model still reads it. Nothing here
     // is listed for what the head does NOT hold: this view is the context as it
@@ -516,6 +518,12 @@ export class ContextView implements Component, Focusable {
     // Pinned ephemera come after Chat in the head (§5.1), each under its own
     // handle, because they are what the person kept in front of the agent.
     for (const entry of of("ephemera")) head.push(frozenRecord(entry));
+    // The projection can reorder whole regions to keep stable bytes first.
+    // Show their actual frozen order rather than sorting the view by kind.
+    const frozenOrder = new Map(frozen.map((entry, index) => [entry.lines.join("\n"), index]));
+    const projectionNodes = head.splice(fixedHeadLength);
+    projectionNodes.sort((a, b) => (frozenOrder.get(a.real ?? "") ?? Number.MAX_SAFE_INTEGER) - (frozenOrder.get(b.real ?? "") ?? Number.MAX_SAFE_INTEGER));
+    head.push(...projectionNodes);
 
     // ── body ────────────────────────────────────────────────────────────────
     // The body is never sorted by kind: the person's messages, the reasoning, the
@@ -679,7 +687,7 @@ export class ContextView implements Component, Focusable {
     ];
 
     return [
-      { title: "head", subtitle: "fixed · clustered by type · one order", nodes: head },
+      { title: "head", subtitle: "frozen · grouped for prefix reuse", nodes: head },
       { title: "body", subtitle: "the live context, in the order it occurred", nodes: body },
       { title: "tail", subtitle: "the state block · always current", nodes: tail },
     ];

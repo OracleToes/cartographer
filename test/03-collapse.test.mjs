@@ -14,7 +14,7 @@ import { openBrain } from "../dist/runtime/brain-store.js";
 import { createTools } from "../dist/runtime/tools.js";
 import { assertPinnableFile } from "../dist/runtime/workspace.js";
 import { collapse, discoverGenerations, reconcileGenerations, recoverCollapse, generationPaths, rewriteHeadSnapshot } from "../dist/runtime/collapse.js";
-import { writeSnapshot } from "../dist/runtime/projection-files.js";
+import { orderProjection, partHash, writeSnapshot } from "../dist/runtime/projection-files.js";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { readGenerationEphemera } from "../dist/runtime/collapse.js";
 import { projectContext } from "../dist/domain/projection.js";
@@ -41,6 +41,30 @@ function fakeGeneration(root, generation, mtimeSeconds) {
 
 // Each case uses a separate temporary project and database.
 test.describe("collapse and recovery", { concurrency: 3 }, () => {
+test("projection ordering preserves the unchanged prefix and moves changed regions behind stable ones", () => {
+  let brain = emptyBrain();
+  const atlas = { id: "a", title: "stable", text: "stable atlas", links: [], attachments: [], createdAt: 1, updatedAt: 1 };
+  const ledger = { id: "l", kind: "goal", text: "old ledger", status: "open", answer: null, createdAt: 2, updatedAt: 2 };
+  brain = applyWrite(brain, { kind: "atlas.upsert", node: atlas }, 1);
+  brain = applyWrite(brain, { kind: "ledger.upsert", entry: ledger }, 2);
+  brain = applyWrite(brain, { kind: "file.pin", path: "keep.txt", pinned: "user" }, 3);
+  const files = new Map([["keep.txt", "stable file"]]);
+  const old = projectContext(brain, files, "OracleToes");
+  const metadata = old.parts.map((part) => ({ id: part.id, hash: partHash(part) }));
+  brain = applyWrite(brain, { kind: "ledger.upsert", entry: { ...ledger, text: "new ledger", updatedAt: 4 } }, 4);
+  const next = orderProjection(projectContext(brain, files, "OracleToes"), metadata);
+  assert.deepEqual(next.parts.map((part) => part.id), ["atlas", "files", "ledger"]);
+  assert.ok(next.text.startsWith(old.parts[0].text + "\n\n"));
+  assert.doesNotMatch(next.text, /old ledger/);
+  const nextMeta = next.parts.map((part) => ({ id: part.id, hash: partHash(part) }));
+  brain = applyWrite(brain, { kind: "delete", target: "ledger", id: "l" }, 5);
+  const deleted = orderProjection(projectContext(brain, files, "OracleToes"), nextMeta);
+  assert.deepEqual(deleted.parts.map((part) => part.id), ["atlas", "files"]);
+  assert.ok(next.text.startsWith(deleted.text));
+  assert.doesNotMatch(deleted.text, /new ledger|old ledger/);
+  assert.deepEqual(orderProjection(deleted, []).parts, deleted.parts, "old sidecars without hashes remain readable");
+});
+
 test("discovery orders newest first and pairs store with snapshot", () => {
   const root = tempRoot();
   try {

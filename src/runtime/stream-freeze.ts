@@ -211,7 +211,7 @@ export function createStreamFreeze(): StreamFreeze {
                 onPayload: async (payload: unknown, payloadModel: unknown) => {
                   const next = (await options.onPayload?.(payload, payloadModel)) ?? payload;
                   if (next !== null && typeof next === "object" && !Array.isArray(next) && (next as Record<string, unknown>).stream !== false) {
-                    return { ...(next as Record<string, unknown>), return_progress: true, timings_per_token: true };
+                    return { ...(next as Record<string, unknown>), cache_prompt: true, return_progress: true, timings_per_token: true };
                   }
                   return next;
                 },

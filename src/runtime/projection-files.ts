@@ -7,8 +7,42 @@
  */
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { createHash } from "node:crypto";
 
-import type { Projection } from "../domain/projection.js";
+import type { Projection, ProjectionPart, ProjectionPartId } from "../domain/projection.js";
+
+export interface SnapshotPart {
+  id: ProjectionPartId;
+  hash: string;
+}
+
+/** Compare actual rendered bytes, not record timestamps or assumed stability. */
+export function partHash(part: ProjectionPart): string {
+  return createHash("sha256").update(part.text).digest("hex");
+}
+
+/** Keep the longest unchanged section prefix, then move other unchanged sections ahead of changed ones. */
+export function orderProjection(projection: Projection, previous: readonly SnapshotPart[]): Projection {
+  const byId = new Map(projection.parts.map((part) => [part.id, part]));
+  const used = new Set<ProjectionPartId>();
+  const parts: ProjectionPart[] = [];
+  const add = (part: ProjectionPart | undefined) => {
+    if (part !== undefined && !used.has(part.id)) { parts.push(part); used.add(part.id); }
+  };
+  let prefix = true;
+  for (const old of previous) {
+    const part = byId.get(old.id);
+    if (part === undefined || partHash(part) !== old.hash) prefix = false;
+    if (prefix) add(part);
+  }
+  for (const old of previous) {
+    const part = byId.get(old.id);
+    if (part !== undefined && partHash(part) === old.hash) add(part);
+  }
+  for (const old of previous) add(byId.get(old.id));
+  for (const part of projection.parts) add(part);
+  return { ...projection, parts, text: parts.length === 0 ? projection.text : parts.map((part) => part.text).join("\n\n") };
+}
 
 export interface SnapshotPaths {
   directory: string;
@@ -39,7 +73,7 @@ export function writeSnapshot(root: string, generation: string, projection: Proj
   const sidecar = {
     generation,
     createdAt,
-    parts: projection.parts.map((part) => ({ id: part.id, label: part.label, tokens: part.tokens })),
+    parts: projection.parts.map((part) => ({ id: part.id, label: part.label, tokens: part.tokens, hash: partHash(part) })),
     total: projection.total,
     // Which Chat records the head holds: a rebuild in the middle of a
     // generation keeps to these, so a message said since is not read twice.

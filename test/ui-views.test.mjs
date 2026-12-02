@@ -234,6 +234,20 @@ test("sidebar's ordered prompt strip supports hover, click, grouping, and short 
   assert.ok(plain(lines.join("\n")).includes("transcript"));
 });
 
+test("the context view follows reordered frozen projection regions", () => {
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: "a", title: "map", text: "map text", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
+  brain = applyWrite(brain, { kind: "ledger.upsert", entry: { id: "l", kind: "goal", text: "goal text", status: "open", answer: null, createdAt: 2, updatedAt: 2 } }, 2);
+  brain = applyWrite(brain, { kind: "file.pin", path: "notes", pinned: "user" }, 3);
+  const projection = projectContext(brain, new Map([["notes", "file text"]]), "OracleToes");
+  const byId = new Map(projection.parts.map((part) => [part.id, part.text]));
+  const text = [byId.get("atlas"), byId.get("files"), byId.get("ledger")].join("\n\n");
+  const view = new ContextView();
+  view.setData({ brain, projectionText: text, systemPrompt: "", tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "" });
+  const kinds = view.promptSections()[0].nodes.map((node) => node.kind);
+  assert.deepEqual(kinds, ["system", "atlas", "files", "ledger"]);
+});
+
 test("the transcript follows the frozen head and its actions target the same items as context", () => {
   let brain = emptyBrain();
   const record = (id, author, text, time) => ({ id, author, text, createdAt: time, updatedAt: time });
@@ -1018,13 +1032,14 @@ test("the context bar highlights only live prefill ETA and the current phase's s
   const bar = new TokenBarView({ session: { state: session }, parts: { system: 1000, transcript: 0, toolWork: 0 } });
   const telemetry = createModelTelemetry(session);
   const id = telemetry.start();
-  telemetry.event(id, { prompt_progress: { total: 2000, processed: 1000, time_ms: 10000 } });
+  telemetry.event(id, { prompt_progress: { total: 2000, processed: 1000, cache: 0, time_ms: 10000 } });
   let line = bar.render(100)[0];
   assert.ok(line.includes(tokens.warn("P 100.0")));
   assert.ok(line.includes(tokens.warn(" ~10s")));
   assert.ok(line.includes(tokens.muted("D —")));
   assert.equal(visibleWidth(line), 100);
 
+  assert.match(plain(line), /cached 0/, "the cache count is the server's progress field");
   telemetry.event(id, { choices: [{ delta: { content: "hello" } }], timings: { predicted_per_second: 42 } });
   line = bar.render(100)[0];
   assert.ok(line.includes(tokens.muted("P 100.0")));
@@ -1114,6 +1129,7 @@ test("model telemetry tracks delta-based prefill rate across heartbeats, handles
   assert.equal(state.prefillTotal, 2000);
   assert.equal(state.prefilledTokens, 500);
   assert.equal(state.prefillCached, 0);
+  assert.equal(state.reportedCachedTokens, undefined, "a missing cache count is not reported as a measured zero");
   assert.equal(state.prefillRate, 500);
 
   // Heartbeat chunk with unchanged processed keeps the previous valid rate.

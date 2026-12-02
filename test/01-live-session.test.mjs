@@ -602,11 +602,11 @@ test("the head stays byte-identical across Brain writes and a projection read fa
     const head = headOf(captured[0]);
     const markdown = generationPaths(root, session.generation).markdown;
     const projection = readFileSync(markdown, "utf8");
-    const system = captured[0].find((message) => message.role === "system" && message.sections?.["carto-context"] !== undefined);
+    const system = captured[0].find((message) => message.role === "system" && message.sections?.["carto-instructions"] !== undefined);
     assert.match(system?.sections["carto-instructions"], /OracleToes/);
-    const sections = Object.keys(system.sections);
-    assert.ok(sections.indexOf("carto-instructions") < sections.indexOf("carto-context"), "the model receives the instructions before the frozen projection");
-    assert.equal(system.sections["carto-context"], projection, "the model receives the same frozen bytes the UI reads");
+    assert.equal(system.sections["carto-context"], undefined, "the varying projection is outside the checkpointable system turn");
+    const firstUser = captured[0].find((message) => message.role === "user");
+    assert.ok(firstUser.content.startsWith(`<carto-frozen-context>\n${projection}\n</carto-frozen-context>\n\n`), "the model receives the frozen bytes before the person's turn");
 
     // The projection file goes away: the next read must keep the shown bytes,
     // not re-project the Brain (which the agent has since written to).
@@ -615,7 +615,8 @@ test("the head stays byte-identical across Brain writes and a projection read fa
 
     const second = await submitInput(session, "second turn");
     await second.wait(BACKGROUND_CONTEXT);
-    assert.equal(headOf(captured.at(-1)), head, "the head is byte-identical across Brain writes and a projection read failure");
+    assert.equal(headOf(captured.at(-1)), head, "the system is byte-identical across Brain writes and a projection read failure");
+    assert.ok(captured.at(-1).find((message) => message.role === "user").content.startsWith(`<carto-frozen-context>\n${projection}\n</carto-frozen-context>\n\n`), "the same frozen projection remains on the wire");
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
@@ -939,6 +940,67 @@ const waitUntil = async (predicate, label) => {
   }
   assert.fail(`timed out waiting for ${label}`);
 };
+
+test("collapse keeps the wire system prefix stable and orders unchanged projection regions ahead of changes", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const requests = [];
+  const server = createServer((request, response) => {
+    if (request.method !== "POST") { response.writeHead(404); response.end(); return; }
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      requests.push(JSON.parse(body));
+      const call = { tool_calls: [{ index: 0, id: `sleep-${requests.length}`, type: "function", function: { name: "sleep", arguments: "{}" } }] };
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(frame({ role: "assistant", content: "" }));
+      response.write(frame(call));
+      response.end(`${frame({}, "tool_calls")}data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 10, total_tokens: 1010, prompt_tokens_details: { cached_tokens: 321 } } })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
+  const ref = { provider: "llama-swap", modelId: "ByteShape" };
+  const models = configuredModels({ version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: endpoint }, ref);
+  const atlas = { id: "stable-atlas", title: "Stable map", text: "keep stable", links: [], attachments: [], createdAt: 1, updatedAt: 1 };
+  const ledger = { id: "changing-ledger", kind: "goal", text: "old goal", status: "open", answer: null, createdAt: 2, updatedAt: 2 };
+  await brain.apply({ kind: "atlas.upsert", node: atlas }, 1);
+  await brain.apply({ kind: "ledger.upsert", entry: ledger }, 2);
+  await brain.apply({ kind: "file.pin", path: "src/verify-me.ts", pinned: "user" }, 3);
+  const options = { root, brain, models, model: ref, person: "OracleToes" };
+  let session = await openLiveSession(options);
+  try {
+    await (await submitInput(session, "first question")).wait(BACKGROUND_CONTEXT);
+    assert.equal(session.state.reportedCachedTokens, 321, "the cache count comes from the server's final usage");
+    await brain.apply({ kind: "ledger.upsert", entry: { ...ledger, text: "new goal", updatedAt: 4 } }, 4);
+    session = (await collapseLiveSession(session, options, "test")).session;
+    const nextHead = readFileSync(session.markdownPath, "utf8");
+    assert.ok(nextHead.indexOf("keep stable") < nextHead.indexOf("export const answer"));
+    assert.ok(nextHead.indexOf("export const answer") < nextHead.indexOf("new goal"), "unchanged file precedes the changed ledger");
+    assert.doesNotMatch(nextHead, /old goal/);
+    await (await submitInput(session, "second question")).wait(BACKGROUND_CONTEXT);
+    assert.equal(requests.length, 2);
+    const before = requests[0];
+    const after = requests[1];
+    assert.deepEqual(after.tools, before.tools, "tool declarations stay identical");
+    assert.equal(before.cache_prompt, true, "llama.cpp is explicitly asked to reuse the prompt cache");
+    assert.equal(after.cache_prompt, true);
+    assert.equal(after.messages[0].role, "system");
+    assert.equal(after.messages[0].content, before.messages[0].content, "the complete system turn survives the collapse");
+    assert.doesNotMatch(after.messages[0].content, /Stable map|old goal|new goal/);
+    const userBefore = before.messages.find((message) => message.role === "user").content;
+    const userAfter = after.messages.find((message) => message.role === "user").content;
+    let commonLength = 0;
+    while (commonLength < userBefore.length && userBefore[commonLength] === userAfter[commonLength]) commonLength += 1;
+    const common = userBefore.slice(0, commonLength);
+    assert.match(common, /keep stable/, "the identical prefix also includes unchanged Brain content");
+    assert.match(userAfter, /new goal/);
+    assert.doesNotMatch(userAfter, /old goal/);
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await new Promise((resolveClose) => { server.closeAllConnections(); server.close(resolveClose); });
+    await cleanup();
+  }
+});
 
 test("interrupting a paused stream releases the gate and stops the run", async () => {
   const { root, brain, cleanup } = await fixture();

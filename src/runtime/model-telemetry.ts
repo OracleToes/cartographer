@@ -6,6 +6,8 @@ export interface ModelTelemetry {
   prefillTotal?: number | undefined;
   prefilledTokens?: number | undefined;
   prefillCached?: number | undefined;
+  /** Cached tokens explicitly reported for the current or last request. */
+  reportedCachedTokens?: number | undefined;
   prefillRate?: number | undefined;
   decodeRate?: number | undefined;
   /** The displayed rate came from an earlier request, not this one. */
@@ -70,6 +72,7 @@ export function createModelTelemetry(state: ModelTelemetry) {
       state.prefillTotal = undefined;
       state.prefilledTokens = undefined;
       state.prefillCached = undefined;
+      state.reportedCachedTokens = undefined;
       state.prefillRateStale = state.prefillRate !== undefined;
       state.decodeRateStale = state.decodeRate !== undefined;
       state.serverLost = false;
@@ -94,6 +97,8 @@ export function createModelTelemetry(state: ModelTelemetry) {
           state.prefillTotal = total;
           state.prefilledTokens = processed;
           state.prefillCached = cache;
+          const reportedCache = nonnegative(p.cache);
+          if (reportedCache !== undefined) state.reportedCachedTokens = Math.min(reportedCache, total);
           // Delta-based instantaneous rate: heartbeat chunks with unchanged
           // progress or time keep the last valid rate instead of flickering.
           const computed = Math.max(0, processed - cache);
@@ -107,9 +112,19 @@ export function createModelTelemetry(state: ModelTelemetry) {
           }
         }
       }
+      const usage = event.usage;
+      if (typeof usage === "object" && usage !== null) {
+        const details = (usage as Record<string, unknown>).prompt_tokens_details;
+        if (typeof details === "object" && details !== null) {
+          const cached = nonnegative((details as Record<string, unknown>).cached_tokens);
+          if (cached !== undefined) state.reportedCachedTokens = cached;
+        }
+      }
       const timings = event.timings;
       if (typeof timings === "object" && timings !== null) {
         const t = timings as Record<string, unknown>;
+        const cached = nonnegative(t.cache_n);
+        if (cached !== undefined) state.reportedCachedTokens = cached;
         const prompt = nonnegative(t.prompt_per_second);
         const decode = nonnegative(t.predicted_per_second);
         if (prompt !== undefined && prompt > 0) {
