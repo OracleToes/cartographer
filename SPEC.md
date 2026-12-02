@@ -841,7 +841,11 @@ mode; it does not write a file or command layer beside them.
   the one before. The package applies them all or nothing and refuses a file that
   does not exist. Editing an existing file is the only thing it does. Carto adds
   the handle: it resolves the handle to the path before the package sees it.
-- **`bash`** runs a command through the project's environment. The name is the
+- **`bash`** runs a command through the project's environment. Its maximum runtime
+  is 10 seconds by default, configurable with `bashTimeoutSeconds` in the global
+  config; an individual call may ask for a shorter timeout, never a longer one.
+  Pi stops the process group at the deadline and reports the timeout with any
+  retained output. Use `proc` for work intended to run longer. The name is the
   package's, and it is what an agent that has used a coding tool before already
   knows.
 

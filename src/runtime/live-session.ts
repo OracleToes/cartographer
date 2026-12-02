@@ -100,6 +100,8 @@ export interface LiveSessionOptions {
   collapseWarningPercent?: number;
   /** Maximum entries in each state-block tree page. */
   treePageSize?: number;
+  /** Maximum runtime of a bash call, in seconds. */
+  bashTimeoutSeconds?: number;
   /** Persistent piped jobs owned by the host; preserved across context collapses. */
   jobs?: JobTable;
   now?: () => number;
@@ -234,6 +236,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         session: state,
         jobs,
         markdownPath: paths.markdown,
+        ...(options.bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds: options.bashTimeoutSeconds }),
         now,
       }),
     );

@@ -19,6 +19,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { isContextOverflow, isRecoverableLength } from "@earendil-works/pi-ai/utils/overflow";
 
+import { DEFAULT_BASH_TIMEOUT_SECONDS, parseBashTimeoutSeconds } from "./config.js";
 import { handleOf } from "../domain/handles.js";
 import { latestToolFailures, type StaleKind } from "../domain/state-engine.js";
 import type { CartoBrain } from "../domain/records.js";
@@ -128,6 +129,8 @@ export interface CartoExtensionOptions {
   jobs?: JobTable;
   /** Absolute path of the frozen projection for this generation. */
   markdownPath: string;
+  /** Maximum time for a bash call, in seconds. */
+  bashTimeoutSeconds?: number;
   now?: () => number;
 }
 
@@ -390,11 +393,18 @@ export async function renderLiveStateBlock(
  * package keeps its own bounds and says them (§1); the shell is trusted in both
  * modes and is not a sandbox (§6.1).
  */
-export function bashTool(): ToolRegistration {
+export function bashTool(configuredTimeout?: number): ToolRegistration {
+  const limit = parseBashTimeoutSeconds(configuredTimeout, "bash") ?? DEFAULT_BASH_TIMEOUT_SECONDS;
   const base = createBashTool();
+  const properties = base.parameters.properties as { command: object; timeout: object };
   return defineTool({
     ...base,
-    description: `${base.description ?? "Run a command."} Runs in the project root for shell commands (builds, tests, linters, git). Do not use bash to read, create, or edit project files (use read, edit, or create) or for long-lived interactive processes (use proc). Not sandboxed in read only mode, where what stops a command that writes is you.`,
+    parameters: { ...base.parameters, properties: { ...properties, timeout: { ...properties.timeout, description: `Optional timeout in seconds; at most ${limit}.` } } },
+    description: `${(base.description ?? "Run a command.").replace("Optionally provide a timeout in seconds.", `Stops after at most ${limit} seconds; an optional timeout may be shorter but cannot extend this limit.`)} Runs in the project root for shell commands (builds, tests, linters, git). Do not use bash to read, create, or edit project files (use read, edit, or create) or for long-lived interactive processes (use proc). Not sandboxed in read only mode, where what stops a command that writes is you.`,
+    async execute(args, api, context) {
+      const timeout = args.timeout === undefined ? limit : Number.isFinite(args.timeout) && args.timeout > 0 ? Math.min(args.timeout, limit) : args.timeout;
+      return base.execute({ ...args, timeout }, api, context);
+    },
   });
 }
 
@@ -583,7 +593,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
       // `bash` is pi-durable's own (§7, §12): it runs through the env wired in
       // live-session, an abort kills the command, and its retained tail and
       // spill file are the package's bounds, stated in its description (§1).
-      bashTool(),
+      bashTool(options.bashTimeoutSeconds),
     ],
   });
 }

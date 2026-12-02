@@ -37,6 +37,7 @@ import {
 import { configuredModels } from "../dist/runtime/llama-swap-model.js";
 import { ephemeralItemId, generationPaths, readGenerationEphemera } from "../dist/runtime/collapse.js";
 import { createTools } from "../dist/runtime/tools.js";
+import { bashTool } from "../dist/runtime/carto-extension.js";
 import { STATE_BLOCK_MARKER } from "../dist/domain/state-block.js";
 import { RestCallDoc, RestDoc, SleepTask } from "../dist/runtime/sleep-task.js";
 
@@ -83,6 +84,54 @@ test("the bash tool runs through the conversation's environment: a real command,
     assert.equal(settled.status, "done");
     const flat = flatten(captured.at(-1));
     assert.match(flat, /carto-bash-ok/, "the tool result carries the command's stdout");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("bash applies the configured hard limit even when the model asks for longer", async () => {
+  const timeouts = [];
+  const api = {
+    env: { cwd: "/", exec: async (_command, options) => { timeouts.push(options.timeout); return { ok: true, value: { exitCode: 0 } }; } },
+    output: () => {}, diagnostic: () => {}, retainedOutput: () => ({ text: "", truncated: false }),
+  };
+  await bashTool().execute({ command: "true" }, api, BACKGROUND_CONTEXT);
+  const tool = bashTool(20);
+  await tool.execute({ command: "true" }, api, BACKGROUND_CONTEXT);
+  await tool.execute({ command: "true", timeout: 5 }, api, BACKGROUND_CONTEXT);
+  await tool.execute({ command: "true", timeout: 999 }, api, BACKGROUND_CONTEXT);
+  await assert.rejects(tool.execute({ command: "true", timeout: 0 }, api, BACKGROUND_CONTEXT), /Invalid timeout/);
+  assert.deepEqual(timeouts, [10, 20, 5, 20]);
+  assert.match(tool.description, /at most 20 seconds/);
+  assert.match(tool.parameters.properties.timeout.description, /at most 20/);
+});
+
+test("a timed out bash call returns its output and lets the agent continue", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf partial-output; sleep 30 & child=$!; printf ' childpid=%s' \"$child\"; wait \"$child\"", timeout: 300 }, { id: "timed-bash" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "timed-bash-end" })], { stopReason: "toolUse" })),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, bashTimeoutSeconds: 0.2 });
+  try {
+    assert.equal((await (await submitInput(session, "run a hanging command")).wait(BACKGROUND_CONTEXT)).status, "done");
+    assert.equal(captured.length, 2, "the next model request happens after the deadline");
+    const result = captured[1].find((message) => message.role === "toolResult" && message.toolCallId === "timed-bash");
+    assert.equal(result?.isError, true);
+    const resultText = JSON.stringify(result);
+    assert.match(resultText, /partial-output/);
+    assert.match(resultText, /timed out after 0\.2 seconds/);
+    // Linux may retain the killed child as a zombie until its new parent reaps it.
+    if (process.platform === "linux") {
+      const pid = resultText.match(/childpid=(\d+)/)?.[1];
+      assert.ok(pid, "the shell started a child before the timeout");
+      let stat;
+      try { stat = readFileSync(`/proc/${pid}/stat`, "utf8"); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+      assert.ok(stat === undefined || /\) Z /.test(stat), "the child is no longer running");
+    }
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();

@@ -68,6 +68,21 @@ test("parseConfig rejects a bad version, model, endpoint, context window, and co
   assert.equal(parseConfig({ version: 1, model: "llama-swap/x", collapseWarningPercent: 100 }).collapseWarningPercent, 100);
 });
 
+test("bash timeout is validated and survives loading and model changes", async () => {
+  const home = tempDir();
+  try {
+    const base = { version: 1, model: "llama-swap/x" };
+    assert.equal(parseConfig(base).bashTimeoutSeconds, undefined);
+    for (const value of [0, -1, 0.0001, 2147484, "10", null]) {
+      assert.throws(() => parseConfig({ ...base, bashTimeoutSeconds: value }), /bashTimeoutSeconds must be/);
+    }
+    await saveGlobalConfig({ ...base, bashTimeoutSeconds: 12.5 }, home);
+    assert.equal((await loadGlobalConfig({ home })).config.bashTimeoutSeconds, 12.5);
+    await updateConfigModel("llama-swap/y", home);
+    assert.equal((await loadGlobalConfig({ home })).config.bashTimeoutSeconds, 12.5);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test("the tree page size is validated and survives config loading and model changes", async () => {
   const home = tempDir();
   try {
