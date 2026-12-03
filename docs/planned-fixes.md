@@ -1,5 +1,12 @@
 # Planned fixes: recovery and deletion findings
 
+**Scope update:** the person has since ruled out migration of old `.brain`
+folders and supplied both target architectures. An incompatible old folder is
+removed only after warning and confirmation. References below to database
+migration or to repairing old-format archived/pinned payloads are superseded;
+these recovery and pairing findings still apply to operations and items created
+in the new format. See [`database-plan.md`](database-plan.md).
+
 Status: **investigation register, not an implementation-ready plan or
 permission to implement**. These findings came from the Brain database research
 in [`database-proposal.md`](database-proposal.md). They concern the current

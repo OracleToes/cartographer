@@ -70,7 +70,7 @@ const blockOf = (messages) => messages.find((message) => message.role === "user"
 const flatten = (messages) => JSON.stringify(messages);
 
 // Independent cases own separate projects and harnesses.
-test.describe("live session (continued)", { concurrency: 2 }, () => {
+test.describe("live session (continued)", { concurrency: 3 }, () => {
 test("the bash tool runs through the conversation's environment: a real command, real stdout", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, captured, factory, ref } = fauxSetup();

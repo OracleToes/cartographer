@@ -1,5 +1,15 @@
 # Brain database: proposal and investigation
 
+**Later decisions supersede parts of this historical investigation.** The
+person has since ruled out old-Brain migration: an incompatible old `.brain`
+is deleted only after warning and confirmation, rather than converted. The
+actual targets are EndeavourOS Linux x86_64 and Android 12 aarch64 with Termux;
+`/copy-session` is available only with `--logging`. References below to migration
+requirements, unknown CPU architectures, or preserving old-format pending
+journals and archived payloads are superseded. See the working
+[`database-plan.md`](database-plan.md) for current scope. Recovery and tool-call
+handling still matter for data created in the new format.
+
 Status: **proposal and investigation, not an implementation-ready plan**. The
 person requested this document after the investigation in
 [`transcript.md`](transcript.md). The transcript includes earlier proposals and
