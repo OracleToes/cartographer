@@ -28,12 +28,15 @@ function usage(): string {
     "Options:",
     "  --model <provider/modelId>  Model to use, e.g. llama-swap/ByteShape. Writes the config",
     "                              file when it is missing; applies in memory otherwise.",
-    "                              Only the keyless llama-swap provider is wired in this build.",
+    "                              Providers: llama-swap (keyless, needs --endpoint) and",
+    "                              anthropic (e.g. anthropic/claude-sonnet-5-5; reads the key",
+    "                              from ANTHROPIC_API_KEY, never from the config file).",
     "  --endpoint <url>            The llama-swap OpenAI-compatible base URL,",
     "                              e.g. http://localhost:8888/v1.",
     "  --context-window <n>        Pin the context window (integer ≥ 0), and it always wins — it",
     "                              can raise the server's number. Without it, the advertised",
     "                              capacity is used and is unknown until the model loads.",
+    "                              For anthropic it can only lower the model's window.",
     "  --collapse-warning <n>      Context fill percentage (1–100, default 75) that triggers",
     "                              [COLLAPSE NEEDED] in the state block (config: \"collapseWarningPercent\").",
     "  --user <name>               What the agent calls you. Default: the account that launched",
@@ -47,6 +50,9 @@ function usage(): string {
     "",
     "Quick start (ByteShape, port 8888, 75k window):",
     "  carto --model llama-swap/ByteShape --endpoint http://localhost:8888/v1 --context-window 75000",
+    "",
+    "Quick start (Anthropic, 200k window):",
+    "  ANTHROPIC_API_KEY=... carto --model anthropic/claude-sonnet-5-5 --context-window 200000",
     "",
     "In the workspace, the agent's words reach you through its chat tool and nothing else:",
     "  f1          every key there is, where the cursor is; the footer lists the ones that matter now",
@@ -131,7 +137,8 @@ try {
   const { configuredModels } = await import("./runtime/llama-swap-model.js");
   let activeModel: ModelRef = model;
   const models = configuredModels(config, model, { activeModelId: () => activeModel.modelId });
-  const refreshCapacity = config.llamaSwapEndpoint === undefined ? undefined : true;
+  // Only llama-swap advertises capacity at run time; Anthropic's catalog is fixed.
+  const refreshCapacity = model.provider !== "llama-swap" || config.llamaSwapEndpoint === undefined ? undefined : true;
   const onModelChange = async (next: ModelRef): Promise<void> => {
     activeModel = { ...next };
     await updateConfigModel(`${next.provider}/${next.modelId}`, dirname(configPath));

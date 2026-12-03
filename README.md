@@ -2,7 +2,7 @@
 
 Carto is a terminal-based AI agent for one person working on one project. You give it a task in plain language; it can explore files, run commands, make changes, and keep notes about the work. Its workspace lets you see and manage what the model is working with instead of letting a conversation grow indefinitely.
 
-Carto needs a separately running model server. It does not download or run a model for you. This build supports the keyless `llama-swap` provider and a compatible llama.cpp `llama-server` endpoint; other providers are not wired in.
+Carto needs a model to talk to. It does not download or run a model for you. This build supports two providers: the keyless `llama-swap` provider (or a compatible llama.cpp `llama-server` endpoint) for local models, and `anthropic` for Claude models through the Anthropic API. Other providers are not wired in.
 
 ## Install
 
@@ -30,6 +30,17 @@ carto --model llama-swap/YourModel --endpoint http://localhost:8888/v1
 ```
 
 Replace `YourModel` with the exact model ID served by your server and the URL with its OpenAI-compatible `/v1` address. On first use, Carto saves these settings to `~/.carto/config.json`; after that, run `carto` from a project directory. Use `--root /path/to/project` to select a project without changing directories.
+
+### Using Claude through the Anthropic API
+
+Set your API key in the environment, then choose an `anthropic/` model. No endpoint is needed:
+
+```sh
+export ANTHROPIC_API_KEY=sk-ant-...
+carto --model anthropic/claude-sonnet-5-5 --context-window 200000
+```
+
+Carto never writes the key to `config.json`; it is read from `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`) on every run. Model IDs, windows and limits come from the `@earendil-works/pi-ai` catalog, and **Ctrl+L** lists them. For Anthropic models `--context-window` can only lower the model's window, never raise it. Many Claude models accept 1M tokens, so a pin is the way to have Carto collapse before a context gets that large, and that expensive.
 
 Once the config exists, command-line overrides apply only to that run. Edit `~/.carto/config.json` to change the saved endpoint or other settings; the model picker saves model changes. Set `CARTO_HOME` to use a different configuration and installation directory. Run `carto --help` for all options. Carto normally uses the context size reported by the server; `--context-window N` overrides it, so only set it to a size your server actually supports.
 
@@ -62,7 +73,7 @@ Unpinned temporary material is swept into the **Archive**, which only you can in
 
 ## Your files and safety
 
-Project memory, the archive, and session data live in the project's `.brain/` directory. Carto creates an ignore rule there for Git, but already-tracked files or forced additions can still be committed. This data can contain sensitive conversation and file content; back it up and protect it accordingly. Model requests go to the server you configured.
+Project memory, the archive, and session data live in the project's `.brain/` directory. Carto creates an ignore rule there for Git, but already-tracked files or forced additions can still be committed. This data can contain sensitive conversation and file content; back it up and protect it accordingly. Model requests go to the server you configured, or to the Anthropic API for `anthropic/` models.
 
 Carto starts in **edit** mode and can run shell commands without an approval prompt. Bash calls stop after 10 seconds by default. Set `"bashTimeoutSeconds": 30` in `~/.carto/config.json` to change the maximum; a call can request a shorter timeout but cannot exceed your configured limit. For longer-running processes the agent can use `proc`. You can switch to read-only and adjust file scope from the command palette (or `/mode` in headless mode). **Neither setting is a sandbox:** the shell can still modify files and access paths outside the project. Use Carto only with a model and environment you trust, and use version control or backups for your project.
 

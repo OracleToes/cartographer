@@ -274,9 +274,29 @@ test("a listing entry maps to a Model: the configured pin wins, then the adverti
 
 const swapConfig = { version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: "http://localhost:8888/v1", contextWindow: 75_000 };
 
-test("only llama-swap is wired; anything else fails plainly", () => {
-  assert.throws(() => modelsForConfig(swapConfig, { provider: "openrouter", modelId: "x" }), /llama-swap provider only/);
+test("only llama-swap and anthropic are wired; anything else fails plainly", () => {
+  assert.throws(() => modelsForConfig(swapConfig, { provider: "openrouter", modelId: "x" }), /llama-swap and anthropic providers only/);
+  assert.throws(() => configuredModels(swapConfig, { provider: "openrouter", modelId: "x" }), /llama-swap and anthropic providers only/);
   assert.throws(() => modelsForConfig({ version: 1, model: "llama-swap/x" }, { provider: "llama-swap", modelId: "x" }), /llamaSwapEndpoint/);
+});
+
+// ---------- the anthropic provider ----------
+
+test("anthropic uses pi-ai's catalog and needs no endpoint", () => {
+  const config = { version: 1, model: "anthropic/claude-sonnet-5-5" };
+  const models = configuredModels(config, { provider: "anthropic", modelId: "claude-sonnet-5-5" });
+  const model = models.getModel("anthropic", "claude-sonnet-5-5");
+  assert.equal(model.api, "anthropic-messages");
+  assert.equal(model.contextWindow, 1_000_000);
+  assert.ok(model.input.includes("image"));
+});
+
+test("an anthropic window pin lowers the window and output cap, and never raises it", () => {
+  const ref = { provider: "anthropic", modelId: "claude-sonnet-5-5" };
+  const lowered = configuredModels({ version: 1, model: "anthropic/claude-sonnet-5-5", contextWindow: 100_000 }, ref).getModel("anthropic", "claude-sonnet-5-5");
+  assert.deepEqual([lowered.contextWindow, lowered.maxTokens], [100_000, 100_000]);
+  const raised = configuredModels({ version: 1, model: "anthropic/claude-sonnet-5-5", contextWindow: 5_000_000 }, ref).getModel("anthropic", "claude-sonnet-5-5");
+  assert.equal(raised.contextWindow, 1_000_000);
 });
 
 const swapConfigNoPin = { version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: "http://localhost:8888/v1" };
@@ -852,7 +872,7 @@ finally:
       }
       assert.ok(failed);
       assert.equal(failed.status, 1);
-      assert.match(String(failed.stderr), /llama-swap provider only/);
+      assert.match(String(failed.stderr), /llama-swap and anthropic providers only/);
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(root, { recursive: true, force: true });

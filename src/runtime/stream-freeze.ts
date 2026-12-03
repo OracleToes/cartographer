@@ -187,7 +187,7 @@ export function createStreamFreeze(): StreamFreeze {
       Object.defineProperty(gated, "getModel", {
         value: (provider: string, id: string) => {
           const current = selected?.();
-          if (provider === "llama-swap" && current?.provider === provider) {
+          if (current?.provider === provider) {
             return models.getModel(current.provider, current.modelId);
           }
           return models.getModel(provider, id);

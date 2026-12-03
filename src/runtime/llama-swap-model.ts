@@ -36,6 +36,7 @@ import { createModels, createProvider, type Models, type Provider } from "@earen
 import type { Model } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 
+import { ANTHROPIC_PROVIDER_ID, anthropicProviderForConfig } from "./anthropic-model.js";
 import { ConfigError, type GlobalConfig, type ModelRef } from "./config.js";
 
 export const LLAMA_SWAP_PROVIDER_ID = "llama-swap";
@@ -155,8 +156,8 @@ export function catalogModel(entry: unknown, configured: number | undefined, end
 export function modelsForConfig(config: GlobalConfig, model: ModelRef, deps: LlamaSwapDeps = {}): Provider {
   if (model.provider !== LLAMA_SWAP_PROVIDER_ID) {
     throw new ConfigError(
-      `This build wires the llama-swap provider only; "${model.provider}" is not supported yet. ` +
-        `Use "llama-swap/<modelId>" (see --help).`,
+      `This build wires the llama-swap and anthropic providers only; "${model.provider}" is not supported yet. ` +
+        `Use "llama-swap/<modelId>" or "anthropic/<modelId>" (see --help).`,
     );
   }
   if (config.llamaSwapEndpoint === undefined) {
@@ -259,6 +260,8 @@ export function modelsForConfig(config: GlobalConfig, model: ModelRef, deps: Lla
 /** A pi-ai registry with the configured provider set. */
 export function configuredModels(config: GlobalConfig, model: ModelRef, deps: LlamaSwapDeps = {}): Models {
   const models = createModels();
-  models.setProvider(modelsForConfig(config, model, deps));
+  models.setProvider(
+    model.provider === ANTHROPIC_PROVIDER_ID ? anthropicProviderForConfig(config) : modelsForConfig(config, model, deps),
+  );
   return models;
 }
