@@ -127,6 +127,30 @@ files versus permission errors, and temporary-file ownership. Verify that
 reopening keeps the correct generation and retries failed cleanup. The existing
 incomplete-generation path must not report removal while relevant files remain.
 
+## 5. Automatic-collapse input handoff
+
+**Finding.** `collapseLiveSession` collects unanswered inputs into an in-memory
+array before closing the old generation. `performCollapse` commits the Brain
+handoff and removes that generation before `collapseLiveSession` admits the
+carried inputs to the new live session. The journal does not persist the array,
+and the frozen head omits the carried Chat IDs. A process interruption in this
+window, or between admissions, has no explicit recovery path for the outstanding
+inputs. Person Chat may retain text, but not necessarily the full input, mode,
+ordering or pending-delivery state. This is a source-derived crash window, not a
+reproduced loss; see [`database-plan.md` §5.2](database-plan.md#52-automatic-collapse-can-strand-unanswered-inputs).
+
+**Required outcome.** Preserve complete unanswered inputs in order, including
+non-text content and admission mode, until the destination has durably accepted
+them; retries must not duplicate delivery. Preserve the old source or a proven
+durable handoff until safe, and account for any new content-bearing recovery copy
+in deletion cleanup. Also inspect the separate Chat-before-Pi-admission boundary.
+
+**Planning and acceptance evidence.** Specify the cross-store recovery protocol
+before implementation. Exercise interruption around Brain commit, source removal,
+each admission and acknowledgement, as well as repeated identical messages,
+images and restarts. Today's automatic-collapse tests do not reproduce this crash
+window.
+
 ## Scope and dependencies
 
 - These are separate fixes to investigate and plan, not a backlog of authorized

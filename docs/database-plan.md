@@ -220,7 +220,147 @@ on. Preserve the existing content and fallback behavior when enabled. Normal
 copy, UI, errors, Pi persistence and recovery are not gated. Disabled logging
 must not clear prior logs. Verify the behavior for each execution path.
 
-## 5. Stages and gates
+## 5. Follow-up investigation: concrete paths and decisions still needed
+
+The findings here are from source inspection, not a reproduced crash or a
+runtime/byte-deletion experiment. They narrow the gates above without claiming
+that they are closed.
+
+### 5.1 Identifying and resetting an old folder
+
+- `src/cli.ts` obtains `brainDatabasePath(root)` and calls `openBrain` before
+  either the TUI or the headless driver starts. `brainDatabasePath` calls
+  `ensureBrainDirectory`, which creates `.brain` and writes or appends its
+  `.gitignore`. `openBrain` opens with the writable Chord adapter, sets WAL and
+  creates tables before it decodes a document. Thus neither is suitable as a
+  pre-confirmation, non-destructive format check as currently used.
+- The current old format has `brain_document(id, document)` with a JSON
+  `version: 1`, alongside archive, counter and journal tables. A Brain that has
+  no document row is read as `emptyBrain()`: absence of that row is not by
+  itself proof of an incompatible or corrupt folder. The source does not assign
+  an application-specific SQLite `application_id` or schema version marker.
+  A `version: 1` JSON field or table name alone is not a trustworthy claim of
+  ownership of an arbitrary directory.
+- The installed Chord adapter offers `mode: "read-only"` and does not itself
+  configure or checkpoint that connection. That is useful, but it does **not**
+  prove literally no filesystem changes: SQLite documents that a read-only WAL
+  database may need its `-wal` and `-shm` present or permission to create them.
+  The WAL is part of the database state. Reading only the main file, ignoring a
+  hot WAL, or assuming immutable mode is safe could misclassify a folder.
+  See [SQLite read-only WAL](https://www.sqlite.org/wal.html#readonly).
+- `wipeProjectBrain` rejects a `.brain` symlink and removes a real directory,
+  but recursive removal can be interrupted partway. The current wipe is not a
+  proven old-format recognition or crash-safe startup-reset protocol. A reset
+  confirmation must not be remembered merely in memory if a later restart could
+  mistake the partially removed folder for a fresh or unknown one.
+
+**Consequence for the plan.** First define what evidence is sufficient to
+recognize a known old Carto folder, including a never-written Brain and hot WAL;
+ambiguous or unreadable folders must be left alone. Define pre-confirmation
+inspection that respects the WAL and preserves the person's data. Separately
+specify fresh-folder creation, a new durable format discriminator, explicit
+confirmation, non-interactive refusal, interrupted/failed deletion and retries.
+A proposed marker or rename protocol is not yet proof of these properties.
+
+### 5.2 Automatic collapse can strand unanswered inputs
+
+`unansweredInputs` collects failed-run inputs and queued Pi inbox items into the
+in-memory `carry` array. The Brain's person Chat is recorded separately as text;
+the carried input can also contain non-text content and a `steer`/`followUp`
+mode. `performCollapse` creates the destination projection and an initially
+empty destination database, commits the Brain/archive handoff, and
+`recoverCollapse` removes the old generation. Only after `collapse()` returns
+does `collapseLiveSession` open the destination and call `admitInput` for each
+carried input. The Brain journal records source, destination, owner and committed
+state; it does not store the `carry` array. Carried Chat IDs are deliberately
+excluded from the new frozen head so those messages can be admitted in the body.
+
+**Source-derived crash window:** interruption after old-store removal and before
+all destination admissions leaves no documented recovery path for the remaining
+in-memory inputs. Text may still exist as Brain Chat or an archive item in some
+cases, but that is not equivalent to proving the original input, images, mode,
+order and unanswered status are delivered to the rebuilt agent. A crash after
+some admissions also needs safe retry without duplicates. This has not been
+reproduced, and does not mean every automatic collapse loses inputs. Ordinary
+`submitInput` also writes person Chat before Pi admission; its own interruption
+boundary needs consideration rather than assuming these two stores commit
+atomically.
+
+The recovery gate must specify exactly when a destination has durably accepted
+**each** carry, how retries identify the same submission across a crash, how the
+old source or a durable handoff remains available until then, and how resume is
+ordered relative to recovery. Preserve all input content and admission mode,
+ordering and exactly-once observable behavior; do not use text equality as
+identity. A content-bearing handoff itself becomes a deletion/recovery copy that
+must be cleaned up by the established deletion protocol. Exercise before/after
+commit, source removal and every admission, including duplicate text and images.
+
+### 5.3 A retained tool result can already contain the call
+
+The call/result problem is not limited to a collapse sweep. In `src/ui/app.ts`,
+archive-now reads `readGenerationEphemera`, saves the result in the Brain archive,
+then omits it from the live context. That result's `ephemeral.model` can already
+include the assistant call. If the call is deleted later in the same generation,
+filtering new sweep items will not remove the call embedded in this existing
+archive row. For a deferred call deletion, `performCollapse` computes all swept
+items first and only then filters the marked call ID, so the surviving result can
+already contain the call's pairing payload. These are code-path deductions, not
+an experiment. `restorePending` and its retry path also require consideration.
+
+`ArchivedItem.ephemeral.text` is independently displayable, but
+`archive-editor.ts` currently assumes a result's model is a two-message
+call/result pair; `restoreEphemeral` validates and replays that pair. A correct
+new representation therefore must cover archive display, full result content
+(including images), editing, restore marking, apply-now restore and automatic
+retry, not just remove the first message. Do not assume a text summary alone
+preserves an image result. The result's own text or image may independently
+contain the same words as the call: text matching alone cannot identify
+ownership. No new-format representation has been tested.
+
+A separate pin conflict needs the person's decision. A pinned `read` result is
+refreshed from the file at collapse: `PinnedEphemeral.entity.path` is derived
+from the read call's arguments. If that call is deleted but the output is kept
+pinned, retaining the path preserves refresh but retains an argument of the
+deleted call; removing it protects that argument but changes the pin to a
+non-refreshing saved result. The existing decisions do not say which should
+win. This is distinct from permissive Atlas links and from an output's own
+independently retained contents.
+
+### 5.4 Delete paths have different completion boundaries
+
+The source distinguishes these operations; a single SQL delete cannot stand in
+for all of them:
+
+| Action | Current logical path | Copies/recovery the redesign must account for |
+| --- | --- | --- |
+| Live ephemeral `!d` | Pi context edit omits/replaces a contribution; the old entry remains in the append-only generation. | That generation and its WAL remain until collapse; a pin or previously archived result can be a separate Brain copy. Do not claim immediate byte cleanup or force collapse. |
+| Ephemeral delete mark | Brain stores the item ID; collapse excludes the item from `swept` and clears its mark. | The pairing metadata issue above, kept pins, source generation, projection and cleanup failures. |
+| Brain record apply-now | Optional matching Chat contribution is omitted; Brain action commits; the same-generation head is rewritten. | Existing generation entries, edit journal, Brain WAL, both snapshot files and temps. A logical commit does not prove those copies are gone. |
+| Archive apply-now delete | `applyArchive({ kind: "drop" })` deletes the archive row; the UI currently says it is deleted for good. | Brain WAL and recoverable pending state; any separate retained item is evaluated by identity, not by matching its text. |
+| Collapse / archive expiry | Brain/archive changes and committed handoff share a transaction; recovery removes the old generation. | Journal, source DB/WAL/SHM, both snapshots and temps, and any durable content copies introduced for carry/recovery. |
+
+The new completion contract must say which logical action is complete and which
+cleanup remains pending, not use today's success message as evidence that bytes
+are gone. A pending cleanup representation cannot retain the content being
+removed indefinitely, nor destroy content still needed for recovery. The precise
+transactional marker, admission blocking/retry and filesystem ordering remain
+open; this table is an ownership checklist, not a complete deletion algorithm.
+Diagnostic logs and the `--logging` report remain exempt.
+
+### 5.5 `--logging` reaches more than one entry point
+
+`collapseLiveSession` currently collects diagnostic snapshot data and calls
+`appendCollapseLog` unconditionally after opening the new generation. Both
+hosts use the live-session path. In the TUI, `/copy-session` reaches
+`copySession` through the slash-command dispatcher as well as the palette;
+the help list advertises it separately. `copySession` reads history and calls
+`copyWithFallback`. Gating only the palette or only the file write would leave
+another path enabled. A future implementation must also gate diagnostic
+collection, dispatch and advertisement while leaving `/copy` and recovery
+alone, and retain the existing full report and fallback when enabled. No option
+plumbing has been implemented or verified here.
+
+## 6. Stages and gates
 
 The following are planning stages, not permission to implement an incomplete
 protocol. Each stage's actual edits and verification follow `AGENTS.md`; a
@@ -252,7 +392,7 @@ probes. Plan any genuinely necessary investigative probes or measurements in
 accordance with `AGENTS.md`, and do not represent a probe as acceptance testing.
 Device-specific validation may require explicit access or cooperation.
 
-## 6. Current decision status
+## 7. Current decision status
 
 The user's requirements and operational scope above are confirmed. The
 per-record Chord/SQLite approach is the investigator's recommendation; the
@@ -260,6 +400,6 @@ person's question about whether the proposal is solid for intent does not by
 itself prove every design mechanism or performance claim. The core goals and
 constraints are clear enough to draft this plan. **The proposal and this plan
 are not yet implementation-ready** because gates A–F and the old-folder
-protocol remain unresolved. No new product question is necessary to start the
-planning stage; obtaining actual installed runtime versions and target-device
+protocol remain unresolved. The pinned-read-result conflict in §5.3 requires a
+person's decision; obtaining actual installed runtime versions and target-device
 verification will be necessary for the runtime gate.

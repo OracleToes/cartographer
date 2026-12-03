@@ -140,6 +140,9 @@ test("reopening an existing generation store with a changed model updates pi.age
   }
 });
 
+// These restart cases use separate projects, homes, servers, and child processes.
+// Run them together so their process-startup costs do not form a serial tail.
+test.describe("model restart and recovery", { concurrency: 2 }, () => {
 test("config model on restart is the model sent over HTTP, not the old generation's model", async () => {
   const home = mkdtempSync(join(tmpdir(), "carto-model-config-"));
   const root = mkdtempSync(join(tmpdir(), "carto-model-project-"));
@@ -287,6 +290,7 @@ test("a prepared old-model request recovered from the Brain uses the configured 
     rmSync(home, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
+});
 });
 
 test("switchSessionModel mid-run lets the in-flight request finish and swaps at the next natural boundary", async () => {
