@@ -342,18 +342,19 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "atlas",
       description:
-        "Create or update an Atlas node: either lasting project understanding or a node in your task/plan graph (goals linked to steps down to atomic leaves, worked leaves-before-stems, attached to the files they touch). Pass `handle` to update an existing node in place as work progresses; omit `handle` for a new node. Links and attachments replace the existing set on update, and nodes need not connect to anything.",
+        'Create or update an Atlas node: either lasting project understanding or a node in your task/plan graph (goals linked to steps down to atomic leaves, worked leaves-before-stems, attached to the files they touch). Every call requires both `title` and `text`, including updates; for example: {"title":"Parser design","text":"The parser checks input."}. Pass `handle` to update an existing node in place; omit `handle` for a new node. Links and attachments replace the existing set on update: omitting either clears that set, so include the links or attachments you want to keep. Nodes need not connect to anything.',
       parameters: obj({
         handle: opt(HandleRef),
-        title: str({ description: "The node's name: what this understanding or task node is about." }),
-        text: Text,
-        links: opt(arr(HandleRef)),
+        title: str({ description: "Required on every call, including updates: the node's name, describing the understanding or task." }),
+        text: str({ description: "Required on every call, including updates: the complete node text." }),
+        links: opt(arr(HandleRef, { description: "The complete set of Atlas handles; omission clears it on update." })),
         attachments: opt(
           arr(
             union([
               obj({ kind: lit("file"), path: str() }),
               obj({ kind: lit("record"), handle: HandleRef }),
             ]),
+            { description: "The complete set of attachments; omission clears it on update." },
           ),
         ),
       }),

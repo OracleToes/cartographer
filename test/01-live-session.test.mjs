@@ -9,6 +9,7 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { InboxDoc } from "@earendil-works/pi-durable";
+import { compile } from "@earendil-works/pi-schema";
 import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
@@ -167,6 +168,36 @@ test("interrupting a run whose bash call is open settles the run instead of orph
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
+});
+
+test("Atlas tells the agent its required fields and omission behavior, and implements that behavior", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const atlas = createTools({ root, brain, session }).find((tool) => tool.name === "atlas");
+  const api = { callId: "atlas-contract", now: () => 123, conversationId: "c", taskId: "t" };
+  try {
+    const validate = compile(atlas.parameters);
+    assert.equal(validate.check({ text: "body" }), false);
+    assert.equal(validate.check({ title: "title" }), false);
+    assert.equal(validate.check({ title: "title", text: "body" }), true);
+    assert.match(atlas.description, /Every call requires both `title` and `text`/);
+    assert.match(atlas.description, /omitting either clears that set/);
+    await brain.apply({ kind: "atlas.upsert", node: { id: "linked", title: "linked", text: "", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
+    const linkedHandle = handleOf((await brain.read()).handles, "atlas", "linked");
+    await atlas.execute({ title: "original", text: "body", links: [linkedHandle], attachments: [{ kind: "file", path: "src/verify-me.ts" }] }, api, BACKGROUND_CONTEXT);
+    let current = await brain.read();
+    const id = "atlas:atlas-contract";
+    const handle = handleOf(current.handles, "atlas", id);
+    assert.deepEqual(current.atlas.find((node) => node.id === id).links, ["linked"]);
+    assert.equal(current.atlas.find((node) => node.id === id).attachments.length, 1);
+    await atlas.execute({ handle, title: "revised", text: "new body" }, api, BACKGROUND_CONTEXT);
+    current = await brain.read();
+    const updated = current.atlas.find((node) => node.id === id);
+    assert.equal(updated.title, "revised");
+    assert.equal(updated.text, "new body");
+    assert.deepEqual(updated.links, []);
+    assert.deepEqual(updated.attachments, []);
+  } finally { await cleanup(); }
 });
 
 test("the tree is addressable: a directory handle anchors it, a file handle does not", async () => {
