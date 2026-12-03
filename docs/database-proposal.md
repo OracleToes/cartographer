@@ -14,7 +14,9 @@ investigation establishes why the proposed direction is plausible, but it has
 **not established the complete deletion, runtime, and migration protocols**.
 Those gaps are listed as blockers rather than hidden as implementation details.
 No benchmark, crash experiment, raw-byte deletion experiment, or compatibility
-test of the proposed runtime was performed for this document.
+test of the proposed runtime was performed for this document. The follow-up
+source investigation in §7 and the unanswered person decisions in §8 were added
+on the next turn; they do not make this an implementation-ready plan.
 
 ## 1. What Carto needs
 
@@ -305,3 +307,223 @@ schema, operation boundaries, migration and cleanup state machines, logging
 contract, runtime enforcement, acceptance tests and any necessary SPEC changes.
 Until then, the per-record SQLite layout is a recommendation and the findings
 above are the investigation—not an approved, implementation-ready design.
+
+## 7. Follow-up investigation: further derivable facts
+
+This section records source-level analysis, not a test of the proposed redesign.
+It separates what can be derived from the project from product choices in §8.
+
+### 7.1 Tool-result restoration and omitted calls
+
+The exact data flow in `src/runtime/collapse.ts` is:
+
+1. `readGenerationEphemera` reads the live entries and overlays Pi's recorded
+   omit/replace edits for the item contributions that will be swept.
+2. It separately scans **original** assistant messages and saves each complete
+   original tool-call part as a possible result-pairing message. Effective calls
+   replace that fallback when available. For a `read` call, the path is also
+   extracted into the result's `ephemeral.data`.
+3. When a tool-result entry is swept, its archive row can contain both the
+   result and that saved assistant call in `ephemeral.model`, plus call ID,
+   tool name and possibly path in `ephemeral.data`. Thus an omitted call's
+   arguments and path can survive inside the result's record even after the
+   original generation is deleted.
+4. `restoreEphemeral` expects a result's saved model to contain a matching
+   assistant call and tool result; it gives the pair a fresh call ID and submits
+   both to Pi. The existing `work restores retain their actual Pi messages and
+   tool result pairing` test covers the normal pair, not the deleted-call case.
+
+Pi's installed `harness/context.js` `orderToolResults` explicitly drops an
+unmatched tool result from the model's ordered context and synthesizes a missing
+result for an unmatched call. Consequently simply restoring the original result
+alone does not reproduce the current model-visible behavior. Replaying the
+original call would reintroduce the thing the person deleted. Inventing a dummy
+call or converting the result into another message is a change in meaning and
+has not been established as equivalent or portable across providers. A result
+can also contain text copied from its input, which is a separate content issue;
+matching identical substrings does not reliably establish item ownership.
+
+The code establishes the conflict and narrows the alternatives, but cannot tell
+us whether the person would prefer keeping an independently selected output
+available without ordinary restore, transforming its restore representation, or
+removing it too. That is question Q1. Existing pinned and archived results may
+already carry the old paired call; fixing only future sweeps is not enough.
+
+### 7.2 Projection replacement is not a single atomic pair
+
+`writeSnapshot` writes two temporary files, then renames Markdown and JSON in
+separate calls. Its comment describes the pair as atomic, but those two renames
+are not one filesystem transaction: interruption between them can leave a new
+Markdown file alongside an old JSON sidecar. This is especially significant
+when rewriting an **existing** generation, because both old final files already
+exist. The current collapse journal covers source/destination generations, not
+this same-generation snapshot replacement.
+
+The apply-now Brain path in `applyRecordActionNow` first commits the Brain
+record's removal or archive move, then calls `rewriteHeadSnapshot`. If the
+process stops after the database commit and before the snapshot is fully
+replaced, the existing path has no specific journal for completing that head
+rewrite. On reopening, `openLiveSession` reads the existing projection files;
+it does not infer that they must be rebuilt from the just-applied action. This
+is a source-level crash window, not a claim that a crash was reproduced. A
+recovery design must preserve the frozen head's selection and byte-prefix
+behavior while ensuring that a deleted record is not silently resurrected from
+an old head. Similar same-generation unpin/head-rewrite paths must be covered.
+
+### 7.3 Crash versus power-loss durability of the handoff
+
+The Brain and live generation use different SQLite files. Carto's journal
+coordinates them logically, but the installed adapter sets WAL
+`synchronous=NORMAL`. SQLite states that such commits survive an application
+crash but may roll back after a system crash or power loss; WAL `FULL` adds a
+sync on each transaction commit. In the current collapse, the Brain transaction
+marks the handoff committed and recovery then unlinks the old generation. Thus
+application-crash tests alone do not establish that the committed handoff and
+new destination survive a sudden power loss before the old source is removed.
+This is a durability reasoning gap, not a reproduced loss.
+
+Using `FULL` for the relevant SQLite commits is a documented way to strengthen
+the database side, but is not by itself proof that separately created
+projection files, the new generation database, renames and directory entries
+are durable in the required order on every supported platform. Those ordering
+and error cases still need an explicit, platform-appropriate protocol and
+validation. Do not solve them by removing the generation journal or treating
+multiple WAL databases as one atomic transaction. Sources:
+[SQLite synchronous](https://www.sqlite.org/pragma.html#pragma_synchronous),
+[WAL](https://www.sqlite.org/wal.html), and
+[SQLite temporary files / multi-database transactions](https://www.sqlite.org/tempfiles.html).
+
+### 7.4 Existing identities and order limit what can be inferred
+
+- New person inputs include `chatRecordId` in their Pi entry. Legacy entries
+  without it are matched only where a text has a single unmatched live entry
+  and a single matching Brain record (`personChatBindings`). Ambiguous repeated
+  text deliberately does not establish identity. Diagnostic `flattenEntry`
+  stores one flattened entry ID and one body, but not stable IDs for every
+  assistant part or reliable Brain-record provenance. Whole-entry flattening and
+  truncation further limit retrospective identification. Text search cannot
+  reliably scrub just one old item while preserving unrelated identical text.
+- `chat.record` appends without an explicit duplicate-ID guard, whereas Atlas
+  and Ledger upserts replace matching IDs. `decode` validates the Brain version
+  and several array shapes but does not validate all IDs as unique. This does
+  **not** establish that the person's actual Brain contains duplicates. It
+  establishes that a migration cannot silently assume a unique-key constraint
+  was enforced on all legacy input. Detect any ambiguity and preserve the
+  source rather than discarding data or inventing identities.
+- Brain arrays have observable order, archive reads use `ORDER BY rowid`,
+  `readChat` sorts by creation time then ID, and handle reconciliation uses
+  existing entries/counters and creation order for newcomers. They are not one
+  interchangeable ordering rule. Migration and record operations must preserve
+  each relevant behavior, including handles and old array order; an index on
+  timestamp alone is not equivalent.
+
+### 7.5 Logging and exported copies: current scope
+
+The only automatic, content-bearing diagnostic file found in the Carto source
+is the bounded collapse JSONL file. `/copy-session` is a TUI diagnostic action
+and palette command, not a headless dump command; when used it calls
+`copyWithFallback`, which attempts a clipboard copy **and always attempts** a
+mode-0600 fallback file in the OS temporary directory, even when clipboard copy
+succeeds. `/copy` and selection copying use related facilities but are ordinary
+explicit copy operations, not automatic collapse logging. Normal UI transcript,
+error/status output, Pi persistence, and recovery state are functional behavior,
+not diagnostic logging. `onReport` is an optional session callback passed to
+Pi, not evidence of a second automatically written Carto log.
+
+`--logging` must reach both TUI and headless session options so collapse logging
+is consistently gated; the existing session dump entry points must be gated
+without disabling normal `/copy`, status/error output, or crash recovery. The
+CLI flag naturally applies to that invocation; no persistent configuration was
+requested. Disabling new collection is not deletion of an existing log. Current
+legacy log records have insufficient provenance for precise per-item erasure,
+and a full dump or its fallback can already have been copied elsewhere. Q2 and
+Q3 distinguish the user's desired treatment of Carto's retained log from a
+person-requested export.
+
+### 7.6 Runtime evidence and scope
+
+The Node 24.22.3 release is an LTS security release, and its tagged SQLite header
+and changelog identify SQLite 3.54.1 (§4). The tagged `node:sqlite` documentation
+calls the API **release candidate**, not fully stable. Node's tagged
+`src/node_metadata.cc` sets its reported SQLite version from the
+`SQLITE_VERSION` compile-time header. For an independently built or dynamically
+linked binary, relying only on `process.versions.sqlite` therefore is not proof
+of the actually loaded library; query `SELECT sqlite_version()` as well and
+compare the actual results before touching Brain data. A matching version number
+alone is not proof of identical compile options or binary provenance.
+
+The repository has a shell installer and a Node installer, an `env node`
+launcher, and no stated supported operating-system/CPU matrix. The npm registry
+lists `node@24.22.3` and a Linux x64 binary package, but package metadata is not
+proof of successful installation or compatibility, nor a reason to assume the
+person's machine is Linux x64. Record the actual deployment targets (Q4) before
+choosing distribution artifacts. The particular LTS version, installation
+method and tested security-update procedure remain engineering decisions; the
+person need not choose a version number.
+
+### 7.7 Recovering migration and cleanup: requirements we can derive
+
+The existing startup opens the Brain before `openLiveSession`; live opening then
+reconciles a pending collapse, validates the pending edit's generation, opens
+Pi, recovers the edit, and retries acknowledged-pending restores. A migration
+must either preserve the exact old journal records for this order or resolve
+them through a proven sequence; it cannot assume a clean shutdown. In
+particular, a context-edit journal contains original/replacement content and its
+Pi generation and must not be dropped simply because the format changes.
+
+The existing `SqliteDatabase.get` can retrieve the result row of a checkpoint,
+where `exec` discards it. A checked `TRUNCATE` must run outside a transaction;
+SQLite's successful truncate completes with a zero-length WAL, while busy or
+errors cannot be described as completion. For an interruption-safe cleanup, a
+non-content-bearing pending marker written in the **same transaction as the
+delete** can distinguish work to retry after reopen; the marker may be cleared
+only after the required cleanup has actually succeeded. That is a design
+candidate, not a proven complete state machine: interactions with subsequent
+writes, projections, live-generation deferral, filesystem durability and power
+loss need to be resolved and validated. If cleanup cannot complete, Carto must
+not claim completion or destroy recovery data. This conclusion follows from the
+person's real-deletion requirement and does not require asking them to choose a
+SQLite pragma or a retry algorithm.
+
+## 8. Questions for the person — unanswered
+
+These are product decisions that cannot be inferred safely from the source.
+Recommendations are the investigator's, not decisions already made. No change to
+live ephemeral `!now`, no support for older Carto versions, and no multi-writer
+scenario is being proposed.
+
+**Q1 — Output whose tool call was deleted.** If the person deletes a tool call
+but keeps its separate output, should Carto (a) keep the output in the archive
+as readable data but refuse its ordinary paired restore unless a safe way to
+restore it without the deleted call is established, or (b) delete the output as
+well? Another possibility is a clearly labelled restore *as text*, which changes
+its original role and must be designed and validated. Recommendation: preserve
+the separately selected output and do not silently reintroduce the deleted call
+or silently delete the output; explain any restore limitation. Is that the
+behavior you want?
+
+**Q2 — Diagnostic history when deleting an item.** With `--logging`, full
+collapse history is useful, but old flattened logs cannot reliably identify
+every particular record or part. When a deletion may affect existing diagnostic
+history, may Carto remove the whole affected log rather than leave an
+unidentifiable copy? This can erase unrelated diagnostic history; keeping it
+means deletion cannot honestly be called complete for that Carto-managed log.
+Recommendation: remove the affected log conservatively and report that the
+history was cleared, while keeping full diagnostics for other logged activity.
+This is a proposed trade-off, not permission to delete the current log now.
+
+**Q3 — Explicitly requested exports.** `/copy-session` currently creates a
+reported fallback file even when copying succeeds; the clipboard and any files
+the person moves or commits are outside Carto's reliable control. Should a
+reported, person-requested diagnostic dump/fallback be treated as an export the
+person owns and removes, rather than an internal log that Carto promises to
+recall on each record deletion? Recommendation: yes, with the path and boundary
+made clear; automatic internal logs and temporary working files remain Carto's
+responsibility. No claim is made that the current fallback is already covered
+by that contract.
+
+**Q4 — Runtime deployment targets.** Which operating systems and CPU
+architectures actually need to run Carto? The repository does not establish
+this, and a pinned runtime's distribution and filesystem durability need a
+concrete support matrix. The investigator should choose and verify the Node and
+SQLite versions and update mechanism; the person need not select them.
