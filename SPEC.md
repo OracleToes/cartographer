@@ -257,11 +257,16 @@ in a new store, with only what survives the collapse in it. The previous store
 is deleted as a whole, so everything it held is gone rather than hidden. This is
 what makes a real deletion possible at all; it is not an optimisation.
 
-The head is written first in the new store, in its fixed order, byte for byte as
-it stood before. Keeping it identical is what lets the provider's cached prefix
-survive a collapse, so a collapse pays for the body and the tail and never for
-the head again. Anything that would change a head byte between generations must
-be paid for at the collapse instead.
+A new generation starts with the stable instructions and tool definitions,
+followed by a fresh projection of the Brain. The longest unchanged projection
+prefix stays in place; other unchanged regions precede changed regions. Changed
+and deleted content cannot remain in the old prefix. A provider can reuse only
+an identical token prefix it still has cached, so even unchanged material after
+the first difference may need to be read again. A marker-only start or resume
+keeps the frozen projection before the body even when no persistent user message
+precedes the agent's work. Ordinary tool rounds and later messages must not move
+it or rewrite the already-landed body; the fresh state block remains the tail.
+Cache retention is the server's, not a promise Carto can make.
 
 **Nothing outside a collapse removes text.** A deletion is not carried out in
 place, and no mechanism that hides an entry from the context is a substitute for
@@ -410,23 +415,22 @@ The prefill is what the model reads. It has three regions, in this order:
 
 ### 5.1 Head
 
-The head is fixed, clustered by type, and in one order:
-
-```text
-system prompt → tool definitions and schemas → atlas entries → ledger entries
-→ chat entries → pinned files → pinned ephemera
-```
-
-Every position is stable. The head appears in this order on every request and
-does not change between collapses. Its composition changes only when the Brain
-changes, never because of new activity.
+The head starts with the system instructions and tool definitions, then the
+Brain projection grouped into Atlas, Ledger, Chat, pinned files and pinned
+ephemera. Each group's internal order is preserved. At collapse, unchanged
+groups are kept ahead of changed groups where this does not shorten the old
+unchanged prefix. This order is frozen for the generation. For the local
+OpenAI-compatible providers, the instructions and tools form the system turn;
+the projection is prefixed to the first user turn, so servers can checkpoint the
+stable system independently. The projection is context, not a person's message.
+The chat template determines the exact order of instructions and tool schemas.
 
 **Pinned files and pinned ephemera stand for their source, not for a copy of a
 read.** A pinned file is the file at the moment of collapse: it is read again and
 placed in the head as the file now stands, so the head holds the file, not a
 quotation of it and not a stale snapshot. Pinned ephemera is held the same way,
-each item under its own handle. This is why the head stays byte-stable across a
-collapse while the files it carries change (§5.5).
+each item under its own handle. A changed file therefore changes the projection
+at collapse and may invalidate the cached suffix (§5.5).
 
 ### 5.2 Body
 
@@ -837,7 +841,11 @@ mode; it does not write a file or command layer beside them.
   the one before. The package applies them all or nothing and refuses a file that
   does not exist. Editing an existing file is the only thing it does. Carto adds
   the handle: it resolves the handle to the path before the package sees it.
-- **`bash`** runs a command through the project's environment. The name is the
+- **`bash`** runs a command through the project's environment. Its maximum runtime
+  is 10 seconds by default, configurable with `bashTimeoutSeconds` in the global
+  config; an individual call may ask for a shorter timeout, never a longer one.
+  Pi stops the process group at the deadline and reports the timeout with any
+  retained output. Use `proc` for work intended to run longer. The name is the
   package's, and it is what an agent that has used a coding tool before already
   knows.
 
@@ -908,9 +916,10 @@ carries the highlight for a pin that has no other row, such as a file. The Atlas
 the Ledger, the transcript and the Tree are where a pending record or pin is
 read and changed. The body holds every message the model receives, the agent's `chat`
 calls and its plain text included; the tail is the state block as sent. The
-head is listed in §5.1's order, the system prompt first (it is the first
-section of the system message, ahead of the projection); the tools are shown as
-registered, `bash` with Carto's sentence. The token count covers what is shown.
+head lists the instructions and registered tools first, followed by the frozen
+projection in its actual order; `bash` includes Carto's sentence. The model's
+chat template may place tool definitions before the instructions on the wire.
+The token count covers what is shown.
 
 **An edit made there is an edit to the source of truth.** A Brain-backed entry is
 edited in the Brain, and the change is everywhere that record appears: the
@@ -1055,9 +1064,13 @@ It shows three quantities, each in its own colour:
 The bar also shows prefill and decode speeds in tokens per second. During an
 active prompt read, the prefill speed and remaining-time estimate are highlighted;
 during generation, the decode speed is highlighted. Paused, finished, or lost
-requests keep their figures in the quieter ink. When the server has not supplied
-a progress or speed figure, it is unknown, not zero or an invented live
-measurement. On narrow terminals the bar may shorten its labels.
+requests keep their figures in the quieter ink. A new request retains the last
+speeds for the same model and endpoint, marked `*` until each is measured again;
+those earlier speeds are not used to estimate the current prefill ETA. When the
+server has not supplied a progress or speed figure, it is unknown, not zero or
+an invented live measurement. When supplied by the server, the status also shows
+the request's cached-token count; missing cache data remains unknown. On narrow
+terminals the bar may shorten its labels.
 
 The two prefill quantities are the point of the bar. Prefill is the slow half of
 a long context, and a bar that shows how far along the read is tells the person

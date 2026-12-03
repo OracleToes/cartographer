@@ -68,7 +68,7 @@ export const SleepTask = defineTask<
         if (active && conversation !== undefined) {
           // Admission and completion are the same durable commit: neither a
           // crash nor a retry can commit one without the other.
-          await conversation.submit(tx, { type: "input", content: STATE_BLOCK_MARKER, whenBusy: "followUp" });
+          await conversation.admit(tx, { type: "input", content: STATE_BLOCK_MARKER, whenBusy: "followUp" });
         }
         if (active) {
           rest.active = null;

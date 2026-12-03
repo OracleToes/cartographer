@@ -34,7 +34,21 @@ import { applyArchiveMarks, withoutMark, type ArchivedItem, type ArchivedRecord,
 import type { PinnedEphemeral } from "../domain/records.js";
 import { applyWrite, type BrainWrite } from "../domain/brain.js";
 import { assertFileScope, isImageFile, lexicalProjectPath, readProjectSettings, resolvePinnedFile, resolveReadReference } from "./workspace.js";
-import { contextDirectory, removeSnapshot, snapshotPaths, writeSnapshot } from "./projection-files.js";
+import { contextDirectory, orderProjection, removeSnapshot, snapshotPaths, writeSnapshot, type SnapshotPart } from "./projection-files.js";
+
+/** Legacy snapshots have no part hashes; use canonical order until the next freeze. */
+function snapshotPartOrder(path: string): SnapshotPart[] {
+  try {
+    const sidecar = JSON.parse(readFileSync(path, "utf8")) as { parts?: unknown };
+    if (!Array.isArray(sidecar.parts)) return [];
+    return sidecar.parts.filter((part): part is SnapshotPart =>
+      typeof part === "object" && part !== null &&
+      ["atlas", "ledger", "chat", "files", "ephemera"].includes(part.id) &&
+      typeof part.hash === "string" && /^[0-9a-f]{64}$/.test(part.hash));
+  } catch {
+    return [];
+  }
+}
 
 export interface GenerationFiles {
   generation: string;
@@ -702,9 +716,9 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
     const record = [...next.chat].reverse().find((candidate) => candidate.author === "user" && candidate.text === text && !handedOn.has(candidate.id));
     if (record !== undefined) handedOn.add(record.id);
   }
-  const projection = projectContext(next, fileTexts, options.person ?? personName(), {
+  const projection = orderProjection(projectContext(next, fileTexts, options.person ?? personName(), {
     chat: new Set(next.chat.filter((record) => !handedOn.has(record.id)).map((record) => record.id)),
-  });
+  }), snapshotPartOrder(live.sidecar), readFileSync(live.markdown, "utf8"));
 
   // Reserve the handoff before creating any destination files. Recovery can
   // distinguish a partial destination from a committed sweep even if the
@@ -785,7 +799,9 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
   } catch {
     held = undefined;
   }
-  writeSnapshot(root, generation, projectContext(brain, fileTexts, person, held === undefined ? {} : { chat: held }), now);
+  const projection = projectContext(brain, fileTexts, person, held === undefined ? {} : { chat: held });
+  const paths = snapshotPaths(root, generation);
+  writeSnapshot(root, generation, orderProjection(projection, snapshotPartOrder(paths.sidecar), readFileSync(paths.markdown, "utf8")), now);
 }
 
 /** A Brain record a collapse is about to act on, and the archive row it becomes when it is archived. */

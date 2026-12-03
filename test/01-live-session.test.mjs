@@ -9,6 +9,7 @@ import test from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { InboxDoc } from "@earendil-works/pi-durable";
+import { compile } from "@earendil-works/pi-schema";
 import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
@@ -27,6 +28,7 @@ import {
   closeLiveSession,
   interruptRun,
   openLiveSession,
+  resumeSession,
   restoreEphemeral,
   sessionTranscript,
   submitInput,
@@ -36,6 +38,7 @@ import {
 import { configuredModels } from "../dist/runtime/llama-swap-model.js";
 import { ephemeralItemId, generationPaths, readGenerationEphemera } from "../dist/runtime/collapse.js";
 import { createTools } from "../dist/runtime/tools.js";
+import { bashTool } from "../dist/runtime/carto-extension.js";
 import { STATE_BLOCK_MARKER } from "../dist/domain/state-block.js";
 import { RestCallDoc, RestDoc, SleepTask } from "../dist/runtime/sleep-task.js";
 
@@ -67,7 +70,7 @@ const blockOf = (messages) => messages.find((message) => message.role === "user"
 const flatten = (messages) => JSON.stringify(messages);
 
 // Independent cases own separate projects and harnesses.
-test.describe("live session (continued)", { concurrency: 2 }, () => {
+test.describe("live session (continued)", { concurrency: 3 }, () => {
 test("the bash tool runs through the conversation's environment: a real command, real stdout", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, captured, factory, ref } = fauxSetup();
@@ -82,6 +85,54 @@ test("the bash tool runs through the conversation's environment: a real command,
     assert.equal(settled.status, "done");
     const flat = flatten(captured.at(-1));
     assert.match(flat, /carto-bash-ok/, "the tool result carries the command's stdout");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("bash applies the configured hard limit even when the model asks for longer", async () => {
+  const timeouts = [];
+  const api = {
+    env: { cwd: "/", exec: async (_command, options) => { timeouts.push(options.timeout); return { ok: true, value: { exitCode: 0 } }; } },
+    output: () => {}, diagnostic: () => {}, retainedOutput: () => ({ text: "", truncated: false }),
+  };
+  await bashTool().execute({ command: "true" }, api, BACKGROUND_CONTEXT);
+  const tool = bashTool(20);
+  await tool.execute({ command: "true" }, api, BACKGROUND_CONTEXT);
+  await tool.execute({ command: "true", timeout: 5 }, api, BACKGROUND_CONTEXT);
+  await tool.execute({ command: "true", timeout: 999 }, api, BACKGROUND_CONTEXT);
+  await assert.rejects(tool.execute({ command: "true", timeout: 0 }, api, BACKGROUND_CONTEXT), /Invalid timeout/);
+  assert.deepEqual(timeouts, [10, 20, 5, 20]);
+  assert.match(tool.description, /at most 20 seconds/);
+  assert.match(tool.parameters.properties.timeout.description, /at most 20/);
+});
+
+test("a timed out bash call returns its output and lets the agent continue", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf partial-output; sleep 30 & child=$!; printf ' childpid=%s' \"$child\"; wait \"$child\"", timeout: 300 }, { id: "timed-bash" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "timed-bash-end" })], { stopReason: "toolUse" })),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, bashTimeoutSeconds: 0.2 });
+  try {
+    assert.equal((await (await submitInput(session, "run a hanging command")).wait(BACKGROUND_CONTEXT)).status, "done");
+    assert.equal(captured.length, 2, "the next model request happens after the deadline");
+    const result = captured[1].find((message) => message.role === "toolResult" && message.toolCallId === "timed-bash");
+    assert.equal(result?.isError, true);
+    const resultText = JSON.stringify(result);
+    assert.match(resultText, /partial-output/);
+    assert.match(resultText, /timed out after 0\.2 seconds/);
+    // Linux may retain the killed child as a zombie until its new parent reaps it.
+    if (process.platform === "linux") {
+      const pid = resultText.match(/childpid=(\d+)/)?.[1];
+      assert.ok(pid, "the shell started a child before the timeout");
+      let stat;
+      try { stat = readFileSync(`/proc/${pid}/stat`, "utf8"); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+      assert.ok(stat === undefined || /\) Z /.test(stat), "the child is no longer running");
+    }
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
@@ -117,6 +168,36 @@ test("interrupting a run whose bash call is open settles the run instead of orph
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
+});
+
+test("Atlas tells the agent its required fields and omission behavior, and implements that behavior", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const atlas = createTools({ root, brain, session }).find((tool) => tool.name === "atlas");
+  const api = { callId: "atlas-contract", now: () => 123, conversationId: "c", taskId: "t" };
+  try {
+    const validate = compile(atlas.parameters);
+    assert.equal(validate.check({ text: "body" }), false);
+    assert.equal(validate.check({ title: "title" }), false);
+    assert.equal(validate.check({ title: "title", text: "body" }), true);
+    assert.match(atlas.description, /Every call requires both `title` and `text`/);
+    assert.match(atlas.description, /omitting either clears that set/);
+    await brain.apply({ kind: "atlas.upsert", node: { id: "linked", title: "linked", text: "", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
+    const linkedHandle = handleOf((await brain.read()).handles, "atlas", "linked");
+    await atlas.execute({ title: "original", text: "body", links: [linkedHandle], attachments: [{ kind: "file", path: "src/verify-me.ts" }] }, api, BACKGROUND_CONTEXT);
+    let current = await brain.read();
+    const id = "atlas:atlas-contract";
+    const handle = handleOf(current.handles, "atlas", id);
+    assert.deepEqual(current.atlas.find((node) => node.id === id).links, ["linked"]);
+    assert.equal(current.atlas.find((node) => node.id === id).attachments.length, 1);
+    await atlas.execute({ handle, title: "revised", text: "new body" }, api, BACKGROUND_CONTEXT);
+    current = await brain.read();
+    const updated = current.atlas.find((node) => node.id === id);
+    assert.equal(updated.title, "revised");
+    assert.equal(updated.text, "new body");
+    assert.deepEqual(updated.links, []);
+    assert.deepEqual(updated.attachments, []);
+  } finally { await cleanup(); }
 });
 
 test("the tree is addressable: a directory handle anchors it, a file handle does not", async () => {
@@ -262,7 +343,7 @@ test("a timed wake commits admission and completion together and does not revive
     taskId: 42,
     conversationId: 1,
     now: () => 123,
-    conversation: async () => ({ submit: async (tx, submission) => {
+    conversation: async () => ({ admit: async (tx, submission) => {
       assert.equal(submission.content, STATE_BLOCK_MARKER);
       tx.messages += 1;
     } }),
@@ -602,11 +683,11 @@ test("the head stays byte-identical across Brain writes and a projection read fa
     const head = headOf(captured[0]);
     const markdown = generationPaths(root, session.generation).markdown;
     const projection = readFileSync(markdown, "utf8");
-    const system = captured[0].find((message) => message.role === "system" && message.sections?.["carto-context"] !== undefined);
+    const system = captured[0].find((message) => message.role === "system" && message.sections?.["carto-instructions"] !== undefined);
     assert.match(system?.sections["carto-instructions"], /OracleToes/);
-    const sections = Object.keys(system.sections);
-    assert.ok(sections.indexOf("carto-instructions") < sections.indexOf("carto-context"), "the model receives the instructions before the frozen projection");
-    assert.equal(system.sections["carto-context"], projection, "the model receives the same frozen bytes the UI reads");
+    assert.equal(system.sections["carto-context"], undefined, "the varying projection is outside the checkpointable system turn");
+    const firstUser = captured[0].find((message) => message.role === "user");
+    assert.ok(firstUser.content.startsWith(`<carto-frozen-context>\n${projection}\n</carto-frozen-context>\n\n`), "the model receives the frozen bytes before the person's turn");
 
     // The projection file goes away: the next read must keep the shown bytes,
     // not re-project the Brain (which the agent has since written to).
@@ -615,7 +696,8 @@ test("the head stays byte-identical across Brain writes and a projection read fa
 
     const second = await submitInput(session, "second turn");
     await second.wait(BACKGROUND_CONTEXT);
-    assert.equal(headOf(captured.at(-1)), head, "the head is byte-identical across Brain writes and a projection read failure");
+    assert.equal(headOf(captured.at(-1)), head, "the system is byte-identical across Brain writes and a projection read failure");
+    assert.ok(captured.at(-1).find((message) => message.role === "user").content.startsWith(`<carto-frozen-context>\n${projection}\n</carto-frozen-context>\n\n`), "the same frozen projection remains on the wire");
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
@@ -905,7 +987,9 @@ const pausedServer = async (before, after) => {
       const call = { tool_calls: [{ index: 0, id: `call-${number}`, type: "function", function: { name: "sleep", arguments: "{}" } }] };
       response.write(frame({ role: "assistant", content: "" }));
       response.write(frame(call));
-      response.end(`${frame({}, "tool_calls")}data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 20, total_tokens: 1020, prompt_tokens_details: { cached_tokens: 700 } }, timings: { prompt_per_second: 125, predicted_per_second: 25, predicted_n: 20 } })}\n\ndata: [DONE]\n\n`);
+      // Strata with include_usage sends timings on the finish chunk, then
+      // a separate usage-only chunk with no choices or timings.
+      response.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], timings: { prompt_per_second: 125, predicted_per_second: 25, predicted_n: 20 } })}\n\ndata: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 20, total_tokens: 1020, prompt_tokens_details: { cached_tokens: 700 } } })}\n\ndata: [DONE]\n\n`);
       seen.push(`turn ${number}: sleep`);
       return;
     }
@@ -937,6 +1021,130 @@ const waitUntil = async (predicate, label) => {
   }
   assert.fail(`timed out waiting for ${label}`);
 };
+
+test("autonomous resumes keep the frozen head and landed body in place across bash, reopen, and a later person message", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const requests = [];
+  const names = ["bash", "bash", "sleep", "bash", "sleep", "bash", "sleep"];
+  const server = createServer((request, response) => {
+    if (request.method !== "POST") { response.writeHead(404); response.end(); return; }
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      requests.push(JSON.parse(body));
+      const name = names[requests.length - 1] ?? "sleep";
+      const args = name === "bash" ? { command: `printf round${requests.length}` } : {};
+      const call = { tool_calls: [{ index: 0, id: `cache-call-${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] };
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(frame({ role: "assistant", content: "" }));
+      response.write(frame(call));
+      response.end(`${frame({}, "tool_calls")}data: [DONE]\n\n`);
+    });
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const ref = { provider: "llama-swap", modelId: "ByteShape" };
+  const models = configuredModels({ version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: `http://127.0.0.1:${server.address().port}/v1` }, ref);
+  const options = { root, brain, models, model: ref, person: "OracleToes" };
+  let session = await openLiveSession(options);
+  try {
+    const started = await resumeSession(session);
+    await started.submission.wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    assert.equal(requests.length, 3);
+    await closeLiveSession(session);
+    session = await openLiveSession(options);
+    const resumed = await resumeSession(session);
+    await resumed.submission.wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    assert.equal(requests.length, 5);
+    await (await submitInput(session, "a later person message")).wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    assert.equal(requests.length, 7);
+
+    const frozen = requests[0].messages.find((message) => message.role === "user").content.split("<carto-state>")[0];
+    assert.match(frozen, /<carto-frozen-context>/);
+    for (const request of requests) {
+      assert.deepEqual(request.tools, requests[0].tools);
+      assert.equal(request.cache_prompt, true);
+      assert.ok(request.messages.find((message) => message.role === "user").content.startsWith(frozen));
+      assert.equal(request.messages.filter((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("<carto-state>\n")).length, 1, "only the current state block is sent");
+    }
+    // From the second request onward, the complete landed body must remain in
+    // exactly the same wire order and content; only its trailing block moves.
+    for (let index = 1; index < requests.length - 1; index += 1) {
+      const previous = requests[index].messages.slice(0, -1);
+      assert.deepEqual(requests[index + 1].messages.slice(0, previous.length), previous, `body changed after request ${index + 1}`);
+    }
+    assert.match(JSON.stringify(requests[2].messages), /round1/);
+    assert.match(JSON.stringify(requests[6].messages), /a later person message/);
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await new Promise((resolveClose) => { server.closeAllConnections(); server.close(resolveClose); });
+    await cleanup();
+  }
+});
+
+test("collapse keeps the wire system prefix stable and orders unchanged projection regions ahead of changes", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const requests = [];
+  const server = createServer((request, response) => {
+    if (request.method !== "POST") { response.writeHead(404); response.end(); return; }
+    let body = "";
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      requests.push(JSON.parse(body));
+      const call = { tool_calls: [{ index: 0, id: `sleep-${requests.length}`, type: "function", function: { name: "sleep", arguments: "{}" } }] };
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(frame({ role: "assistant", content: "" }));
+      response.write(frame(call));
+      response.end(`${frame({}, "tool_calls")}data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 10, total_tokens: 1010, prompt_tokens_details: { cached_tokens: 321 } } })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
+  const ref = { provider: "llama-swap", modelId: "ByteShape" };
+  const models = configuredModels({ version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: endpoint }, ref);
+  const atlas = { id: "stable-atlas", title: "Stable map", text: "keep stable", links: [], attachments: [], createdAt: 1, updatedAt: 1 };
+  const ledger = { id: "changing-ledger", kind: "goal", text: "old goal", status: "open", answer: null, createdAt: 2, updatedAt: 2 };
+  await brain.apply({ kind: "atlas.upsert", node: atlas }, 1);
+  await brain.apply({ kind: "ledger.upsert", entry: ledger }, 2);
+  await brain.apply({ kind: "file.pin", path: "src/verify-me.ts", pinned: "user" }, 3);
+  const options = { root, brain, models, model: ref, person: "OracleToes" };
+  let session = await openLiveSession(options);
+  try {
+    await (await submitInput(session, "first question")).wait(BACKGROUND_CONTEXT);
+    assert.equal(session.state.reportedCachedTokens, 321, "the cache count comes from the server's final usage");
+    await brain.apply({ kind: "ledger.upsert", entry: { ...ledger, text: "new goal", updatedAt: 4 } }, 4);
+    session = (await collapseLiveSession(session, options, "test")).session;
+    const nextHead = readFileSync(session.markdownPath, "utf8");
+    assert.ok(nextHead.indexOf("keep stable") < nextHead.indexOf("new goal"));
+    assert.ok(nextHead.indexOf("new goal") < nextHead.indexOf("export const answer"), "the shared beginning of the changed ledger stays before the file");
+    assert.doesNotMatch(nextHead, /old goal/);
+    await (await submitInput(session, "second question")).wait(BACKGROUND_CONTEXT);
+    assert.equal(requests.length, 2);
+    const before = requests[0];
+    const after = requests[1];
+    assert.deepEqual(after.tools, before.tools, "tool declarations stay identical");
+    assert.equal(before.cache_prompt, true, "llama.cpp is explicitly asked to reuse the prompt cache");
+    assert.equal(after.cache_prompt, true);
+    assert.equal(after.messages[0].role, "system");
+    assert.equal(after.messages[0].content, before.messages[0].content, "the complete system turn survives the collapse");
+    assert.doesNotMatch(after.messages[0].content, /Stable map|old goal|new goal/);
+    const userBefore = before.messages.find((message) => message.role === "user").content;
+    const userAfter = after.messages.find((message) => message.role === "user").content;
+    let commonLength = 0;
+    while (commonLength < userBefore.length && userBefore[commonLength] === userAfter[commonLength]) commonLength += 1;
+    const common = userBefore.slice(0, commonLength);
+    assert.match(common, /keep stable/, "the identical prefix also includes unchanged Brain content");
+    assert.match(common, /Ledger — what you are working on/, "the unchanged beginning of a changed region is retained too");
+    assert.match(userAfter, /new goal/);
+    assert.doesNotMatch(userAfter, /old goal/);
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await new Promise((resolveClose) => { server.closeAllConnections(); server.close(resolveClose); });
+    await cleanup();
+  }
+});
 
 test("interrupting a paused stream releases the gate and stops the run", async () => {
   const { root, brain, cleanup } = await fixture();

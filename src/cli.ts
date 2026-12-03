@@ -39,6 +39,7 @@ function usage(): string {
     "  --user <name>               What the agent calls you. Default: the account that launched",
     "                              Carto (config: \"userName\").",
     "  config: treePageSize         Tree entries per state-block page (1–2000; default 100).",
+    "  config: bashTimeoutSeconds   Maximum bash runtime in seconds (default 10).",
     "  config: visionModels         Array of exact llama-swap model IDs that support images.",
     "  --root <dir>                Project root holding .brain/. Default: the current directory.",
     "  --headless                  Run the line driver instead of the workspace.",
@@ -150,6 +151,7 @@ try {
     root, brain, models, model: activeModel, person, onModelChange,
     ...(config.collapseWarningPercent === undefined ? {} : { collapseWarningPercent: config.collapseWarningPercent }),
     ...(config.treePageSize === undefined ? {} : { treePageSize: config.treePageSize }),
+    ...(config.bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds: config.bashTimeoutSeconds }),
     ...(refreshCapacity === undefined ? {} : { refreshCapacity }),
   });
   const stdinIsTty = (process.stdin as { isTTY?: boolean }).isTTY === true;

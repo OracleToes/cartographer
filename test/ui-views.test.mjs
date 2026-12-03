@@ -234,6 +234,20 @@ test("sidebar's ordered prompt strip supports hover, click, grouping, and short 
   assert.ok(plain(lines.join("\n")).includes("transcript"));
 });
 
+test("the context view follows reordered frozen projection regions", () => {
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: "a", title: "map", text: "map text", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
+  brain = applyWrite(brain, { kind: "ledger.upsert", entry: { id: "l", kind: "goal", text: "goal text", status: "open", answer: null, createdAt: 2, updatedAt: 2 } }, 2);
+  brain = applyWrite(brain, { kind: "file.pin", path: "notes", pinned: "user" }, 3);
+  const projection = projectContext(brain, new Map([["notes", "file text"]]), "OracleToes");
+  const byId = new Map(projection.parts.map((part) => [part.id, part.text]));
+  const text = [byId.get("atlas"), byId.get("files"), byId.get("ledger")].join("\n\n");
+  const view = new ContextView();
+  view.setData({ brain, projectionText: text, systemPrompt: "", tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "" });
+  const kinds = view.promptSections()[0].nodes.map((node) => node.kind);
+  assert.deepEqual(kinds, ["system", "atlas", "files", "ledger"]);
+});
+
 test("the transcript follows the frozen head and its actions target the same items as context", () => {
   let brain = emptyBrain();
   const record = (id, author, text, time) => ({ id, author, text, createdAt: time, updatedAt: time });
@@ -811,6 +825,10 @@ test("TranscriptView displays tool name in card header when known", () => {
   const headerLine = rendered[0];
   assert.ok(headerLine.includes("read"), "a tool card is called by its tool's name");
   assert.ok(headerLine.includes("running"));
+  for (const status of ["sleeping", "waiting"]) {
+    transcript.setLive([{ kind: "tool", id: "live-tool-1", name: "read", args: "", live: true, status }]);
+    assert.ok(transcript.render(80)[0].includes(status), `a parked call shows ${status}`);
+  }
 });
 
 test("Atlas and Ledger have no pin: p does nothing there, since only the archive pins a Brain entry", () => {
@@ -1003,6 +1021,8 @@ test("prefill changes only the uncached tail without resizing or moving the rest
     assert.equal(done.slice(total), idle.slice(total));
     session.prefillTotal = undefined;
     assert.equal(cells(bar.render(width)[1]), idle, "unknown progress does not invent an overlay");
+    Object.assign(session, { prefillTotal: 6_000, prefillCached: undefined, prefilledTokens: 4_000 });
+    assert.equal(cells(bar.render(width)[1]), idle, "an unknown cache count does not paint the body as invalidated");
     Object.assign(session, { prefillTotal: 6_000, prefillCached: 6_000, prefilledTokens: 6_000 });
     const allCached = cells(bar.render(width)[1]);
     assert.equal(allCached, idle, "an entirely cached prompt does not recolor anything");
@@ -1018,13 +1038,14 @@ test("the context bar highlights only live prefill ETA and the current phase's s
   const bar = new TokenBarView({ session: { state: session }, parts: { system: 1000, transcript: 0, toolWork: 0 } });
   const telemetry = createModelTelemetry(session);
   const id = telemetry.start();
-  telemetry.event(id, { prompt_progress: { total: 2000, processed: 1000, time_ms: 10000 } });
+  telemetry.event(id, { prompt_progress: { total: 2000, processed: 1000, cache: 0, time_ms: 10000 } });
   let line = bar.render(100)[0];
   assert.ok(line.includes(tokens.warn("P 100.0")));
   assert.ok(line.includes(tokens.warn(" ~10s")));
   assert.ok(line.includes(tokens.muted("D —")));
   assert.equal(visibleWidth(line), 100);
 
+  assert.match(plain(line), /cached 0/, "the cache count is the server's progress field");
   telemetry.event(id, { choices: [{ delta: { content: "hello" } }], timings: { predicted_per_second: 42 } });
   line = bar.render(100)[0];
   assert.ok(line.includes(tokens.muted("P 100.0")));
@@ -1061,6 +1082,43 @@ test("the context bar highlights only live prefill ETA and the current phase's s
   assert.equal(session.requestActive, false);
 });
 
+test("the bar keeps previous measurements distinct until this request reports new rates", () => {
+  const session = { contextWindow: 10_000, lastReportedInput: 2000 };
+  const bar = new TokenBarView({ session: { state: session }, parts: { system: 0, transcript: 0, toolWork: 0 } });
+  const telemetry = createModelTelemetry(session);
+  const first = telemetry.start("model-a");
+  telemetry.event(first, { timings: { prompt_per_second: 125, predicted_per_second: 25 } });
+  telemetry.end(first, false);
+
+  const second = telemetry.start("model-a");
+  assert.equal(session.prefillTotal, undefined, "previous prompt progress is not carried over");
+  let line = bar.render(80)[0];
+  assert.match(plain(line), /P 125\.0\* D 25\.0\*/);
+  assert.ok(!line.includes(tokens.warn("P 125.0*")), "a previous rate is not live");
+  assert.match(plain(bar.render(40)[0]), /P 125\.0\* D 25\.0\*/, "compact status retains both rates");
+
+  telemetry.event(second, { prompt_progress: { total: 5000, processed: 500, cache: 0, time_ms: 0 } });
+  assert.doesNotMatch(plain(bar.render(100)[0]), /~\d+s/, "a previous rate is not used for an ETA");
+  telemetry.event(second, { prompt_progress: { total: 5000, processed: 1000, cache: 0, time_ms: 1000 } });
+  line = bar.render(100)[0];
+  assert.ok(line.includes(tokens.warn("P 1000.0")), "the current measurement is highlighted");
+  assert.match(plain(line), /D 25\.0\*/);
+  telemetry.event(second, { choices: [{ delta: { content: "hello" } }] });
+  line = bar.render(100)[0];
+  assert.ok(!line.includes(tokens.accent("D 25.0*")), "the previous decode rate is not live");
+  telemetry.event(second, { choices: [{ delta: {}, finish_reason: "stop" }], timings: { predicted_per_second: 30 } });
+  line = bar.render(100)[0];
+  assert.ok(line.includes(tokens.accent("D 30.0")), "the final timing replaces the previous decode rate");
+  telemetry.end(second, false);
+
+  const third = telemetry.start("model-b");
+  assert.equal(session.prefillRate, undefined, "different models do not inherit rates");
+  assert.equal(session.decodeRate, undefined);
+  telemetry.event(second, { timings: { prompt_per_second: 999, predicted_per_second: 999 } });
+  assert.equal(session.decodeRate, undefined, "a late old event cannot restore a previous model's rate");
+  telemetry.end(third, false);
+});
+
 test("model telemetry tracks delta-based prefill rate across heartbeats, handles missing cache, and detects generation start", () => {
   let responses = 0;
   const state = { onResponse: () => { responses += 1; } };
@@ -1072,20 +1130,23 @@ test("model telemetry tracks delta-based prefill rate across heartbeats, handles
   telemetry.response(id);
   assert.equal(responses, 1);
 
-  // Chunk 1 omits cache: defaults to 0 instead of dropping the chunk.
+  // Omitted cache is unknown, not zero: do not invent the split or a rate.
   telemetry.event(id, { prompt_progress: { total: 2000, processed: 500, time_ms: 1000 } });
   assert.equal(state.prefillTotal, 2000);
   assert.equal(state.prefilledTokens, 500);
-  assert.equal(state.prefillCached, 0);
-  assert.equal(state.prefillRate, 500);
+  assert.equal(state.prefillCached, undefined);
+  assert.equal(state.reportedCachedTokens, undefined);
+  assert.equal(state.prefillRate, undefined);
 
-  // Heartbeat chunk with unchanged processed keeps the previous valid rate.
-  telemetry.event(id, { prompt_progress: { total: 2000, processed: 500, time_ms: 1500 } });
-  assert.equal(state.prefillRate, 500);
-
-  // Delta rate: +500 tokens over +2500ms (from baseline 500@1000ms to 1000@3500ms) -> 200 tok/s.
-  telemetry.event(id, { prompt_progress: { total: 2000, processed: 1000, time_ms: 3500 } });
+  telemetry.event(id, { prompt_progress: { total: 2000, processed: 500, cache: 200, time_ms: 1500 } });
+  assert.equal(state.prefillCached, 200);
   assert.equal(state.prefillRate, 200);
+  // A later heartbeat can omit the count; keep this request's reported value.
+  telemetry.event(id, { prompt_progress: { total: 2000, processed: 500, time_ms: 2000 } });
+  assert.equal(state.prefillCached, 200);
+  assert.equal(state.prefillRate, 200);
+  telemetry.event(id, { prompt_progress: { total: 2000, processed: 1000, time_ms: 3500 } });
+  assert.equal(state.prefillRate, 250);
   assert.equal(state.prefillActive, true);
 
   // delta.reasoning clears prefillActive (matching pi-prefill).

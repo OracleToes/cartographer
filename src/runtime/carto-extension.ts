@@ -13,12 +13,13 @@
 import { readFile } from "node:fs/promises";
 import { statSync } from "node:fs";
 
-import { CompactionTask, GenerationTask, defineExtension, defineTool, hook, runEndTask, section, type ToolRegistration } from "@earendil-works/pi-durable";
+import { CompactionTask, GenerationTask, defineExtension, defineTool, hook, hookTask, section, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import type { Message } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { isContextOverflow, isRecoverableLength } from "@earendil-works/pi-ai/utils/overflow";
 
+import { DEFAULT_BASH_TIMEOUT_SECONDS, parseBashTimeoutSeconds } from "./config.js";
 import { handleOf } from "../domain/handles.js";
 import { latestToolFailures, type StaleKind } from "../domain/state-engine.js";
 import type { CartoBrain } from "../domain/records.js";
@@ -53,7 +54,7 @@ import { promptHandles } from "../ui/prompt-handles.js";
 export function cartoInstructions(person: string): string {
   return [
     `You are Carto: the working attention on one project, kept for ${person}. Plain text without a tool call is your own thinking, ${person} does not read it; **${person} only hears you through \`chat\`**, so say what matters there plainly, once.`,
-    `Every visible item carries a handle: H is this prompt, Y tools, A/L/C Brain records, U is ${person}'s messages, X your working, B the \`<carto-state>\` block, T1 the tree (F files, D directories), J persistent jobs, R/S tool and shell results, and P pins. Each request ends with \`<carto-state>\` showing mode, fullness, session-observed writes, staleness, jobs, tree, pins, and marks. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
+    `Every visible item carries a handle: H is this prompt, Y tools, A/L/C Brain records, U is ${person}'s messages, X your working, B the \`<carto-state>\` block, T1 the tree (F files, D directories), J persistent jobs, R/S tool and shell results, and P pins. The opening \`<carto-frozen-context>\` contains the frozen Brain projection, not a new message from ${person}. Each request ends with \`<carto-state>\` showing mode, fullness, session-observed writes, staleness, jobs, tree, pins, and marks. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
     `Think before you move. When given a task, map the problem and its steps into a loose graph in Atlas: goals linked to steps down to atomic leaves attached to the files they touch, working leaves before stems with no rigid order beyond that. Keep Ledger light and live: your active leaf, open questions, what is solved, and current progress.`,
     `Build in small, atomic steps: one function, one line, one value change, or one focused chunk at a time. When adding a file, \`create\` minimal boilerplate or a skeleton first, then grow it incrementally with \`edit\` so each step is easy to read, run, and judge. Update your existing Atlas or Ledger handle in place as you go, for nearly every change, so a collapse at any moment (even mid-step) leaves your progress, solved pieces, and next move intact.`,
     `Experience and verify what you build before handing it over. Build and maintain one reusable, non-accumulative, low-token interactive testing harness shaped for the project, like your own dev dashboard: extend it in place as the project grows rather than piling up one-off test files or growing scripted sequences. Use it to drive the real product as someone using it and as a developer, manipulate live state directly, jump into tricky states and edge cases, and inspect compact state output after each action so bugs surface to you instead of ${person}. Treat \`sleep\` as a last resort: keep exercising the product, probing edge cases, and fixing what breaks until you can genuinely find nothing else left to verify or improve, and \`sleep\` only when work is exhausted.`,
@@ -128,6 +129,8 @@ export interface CartoExtensionOptions {
   jobs?: JobTable;
   /** Absolute path of the frozen projection for this generation. */
   markdownPath: string;
+  /** Maximum time for a bash call, in seconds. */
+  bashTimeoutSeconds?: number;
   now?: () => number;
 }
 
@@ -390,12 +393,53 @@ export async function renderLiveStateBlock(
  * package keeps its own bounds and says them (§1); the shell is trusted in both
  * modes and is not a sandbox (§6.1).
  */
-export function bashTool(): ToolRegistration {
+export function bashTool(configuredTimeout?: number): ToolRegistration {
+  const limit = parseBashTimeoutSeconds(configuredTimeout, "bash") ?? DEFAULT_BASH_TIMEOUT_SECONDS;
   const base = createBashTool();
+  const properties = base.parameters.properties as { command: object; timeout: object };
   return defineTool({
     ...base,
-    description: `${base.description ?? "Run a command."} Runs in the project root for shell commands (builds, tests, linters, git). Do not use bash to read, create, or edit project files (use read, edit, or create) or for long-lived interactive processes (use proc). Not sandboxed in read only mode, where what stops a command that writes is you.`,
+    parameters: { ...base.parameters, properties: { ...properties, timeout: { ...properties.timeout, description: `Optional timeout in seconds; at most ${limit}.` } } },
+    description: `${(base.description ?? "Run a command.").replace("Optionally provide a timeout in seconds.", `Stops after at most ${limit} seconds; an optional timeout may be shorter but cannot extend this limit.`)} Runs in the project root for shell commands (builds, tests, linters, git). Do not use bash to read, create, or edit project files (use read, edit, or create) or for long-lived interactive processes (use proc). Not sandboxed in read only mode, where what stops a command that writes is you.`,
+    async execute(args, api, context) {
+      const timeout = args.timeout === undefined ? limit : Number.isFinite(args.timeout) && args.timeout > 0 ? Math.min(args.timeout, limit) : args.timeout;
+      return base.execute({ ...args, timeout }, api, context);
+    },
   });
+}
+
+/**
+ * Keep the constant instructions and tools in the leading system turn, so
+ * servers can checkpoint that boundary even when the Brain changes. Pi keeps
+ * the projection as a durable system section; only the outgoing request moves
+ * it to the front of the first user turn when that turn starts the body.
+ * A marker-only start leaves no durable user turn: in that case anchor the
+ * projection before the body, not in a later user turn after tool calls.
+ */
+function separateFrozenHead(messages: readonly Message[]): Message[] {
+  let projection: string | undefined;
+  const result = messages.map((message): Message => {
+    if (message.role !== "system" || message.sections === undefined || !("carto-context" in message.sections)) return message;
+    const { "carto-context": value, ...sections } = message.sections;
+    projection = value ?? undefined;
+    return { ...message, sections };
+  });
+  if (projection === undefined) throw new Error("The frozen context is missing from the model request.");
+  const index = result.findIndex((message) => message.role !== "system");
+  const first = result[index];
+  if (first === undefined) throw new Error("The model request has no body for the frozen context.");
+  const prefix = `<carto-frozen-context>\n${projection}\n</carto-frozen-context>\n\n`;
+  if (first.role === "user") {
+    result[index] = { ...first, content: typeof first.content === "string"
+      ? prefix + first.content
+      : [{ type: "text", text: prefix }, ...first.content] };
+  } else {
+    // In an autonomous generation the first actual user turn may appear much
+    // later, after many assistant and tool messages. Inserting here keeps the
+    // projection in the same position even if that user eventually speaks.
+    result.splice(index, 0, { role: "user", content: prefix, timestamp: 0 });
+  }
+  return result;
 }
 
 export function createCartoExtension(options: CartoExtensionOptions) {
@@ -420,7 +464,8 @@ export function createCartoExtension(options: CartoExtensionOptions) {
       /**
        * The frozen projection for this generation: written once at creation,
        * read verbatim ever since, so the prompt prefix stays byte-stable
-       * between collapses. A crash reopens the identical bytes.
+       * between collapses. A crash reopens the identical bytes. The request
+       * hook moves this section to the opening user turn for cache reuse.
        *
        * No fallback when the read fails. A live re-projection from the Brain
        * would drift as the agent writes, breaking the head from a transient
@@ -445,7 +490,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
             options.session.collapseRequested = "context overflow; compaction declined";
             options.session.collapseTrigger = "automatic";
           }
-          return { decline: true };
+          return { kind: "decline" };
         },
       }),
       hook(GenerationTask, {
@@ -484,7 +529,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
             work.requests += 1;
           }, (handles) => { options.session.requestTreeHandles = handles; });
           options.session.lastStateBlock = block;
-          return { messages: asPiMessages(appendStateBlock(visible, block, now())) };
+          return { messages: separateFrozenHead(asPiMessages(appendStateBlock(visible, block, now()))) };
         },
         afterResponse: (message) => {
           const usage = message.usage;
@@ -524,7 +569,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
             session.collapseTrigger = "automatic";
             return undefined;
           }
-          return { continue: STATE_BLOCK_MARKER };
+          return { kind: "continue", continue: STATE_BLOCK_MARKER };
         },
         afterRun: async (run, api, context) => {
           if (run.reason !== "terminate") return;
@@ -534,7 +579,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
           // A tree-only terminal round asks for the new block. Sleep and
           // collapse deliberately stop, even if the model called tree alongside.
           if (calls.length === 0 || !calls.every((call) => call.name === "tree")) return;
-          return { tasks: [runEndTask(TreeReadTask, {})] };
+          return { tasks: [hookTask(TreeReadTask, {})] };
         },
       }),
     ],
@@ -548,7 +593,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
       // `bash` is pi-durable's own (§7, §12): it runs through the env wired in
       // live-session, an abort kills the command, and its retained tail and
       // spill file are the package's bounds, stated in its description (§1).
-      bashTool(),
+      bashTool(options.bashTimeoutSeconds),
     ],
   });
 }

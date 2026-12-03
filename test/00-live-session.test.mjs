@@ -86,6 +86,29 @@ test("a new generation reads existing file pins rather than reporting them unrea
   }
 });
 
+test("manual Pi compaction is declined without rewriting the transcript or calling the model", async () => {
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const { faux, models, ref } = fauxSetup();
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await session.conversation.configure({ compaction: { enabled: false, keepRecentTokens: 1 } }, BACKGROUND_CONTEXT);
+    for (const text of ["first message", "second message"]) {
+      await session.conversation.submit({ type: "write", entry: { kind: "test.compaction", model: [{ role: "user", content: text, timestamp: 1 }] } }, BACKGROUND_CONTEXT);
+    }
+    const before = await session.conversation.context(BACKGROUND_CONTEXT);
+    const task = await session.conversation.compact(undefined, BACKGROUND_CONTEXT);
+    const outcome = await session.harness.waitForTask(task, BACKGROUND_CONTEXT);
+    assert.equal(outcome.state.outcome.status, "completed");
+    assert.equal(faux.state.callCount, 0, "declining must not ask the model for a summary");
+    assert.deepEqual((await session.conversation.context(BACKGROUND_CONTEXT)).messages, before.messages);
+    assert.equal(session.state.collapseTrigger, "automatic");
+    assert.match(session.state.collapseRequested, /compaction declined/);
+  } finally {
+    await closeLiveSession(session);
+    await cleanup();
+  }
+});
+
 test("the continuation loop: a text-only answer is continued with a marker, stripped on the next request", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, captured, factory, ref } = fauxSetup();

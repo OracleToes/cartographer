@@ -14,7 +14,7 @@ export const TreeReadTask = defineTask<{}, { phase: "queue" }, {}, object>({
         // Admission and completion are atomic: a restart cannot queue the
         // continuation twice or lose it after marking the task complete.
         if (conversation !== undefined) {
-          await conversation.submit(tx, { type: "input", content: STATE_BLOCK_MARKER, whenBusy: "followUp" });
+          await conversation.admit(tx, { type: "input", content: STATE_BLOCK_MARKER, whenBusy: "followUp" });
         }
         return { status: "terminal" as const, outcome: { status: "completed" as const, result: {} } };
       }, context);

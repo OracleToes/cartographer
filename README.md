@@ -18,6 +18,8 @@ hash -r
 
 The installer builds Carto and installs it into `~/.carto`. Add the `export PATH=...` line to your shell's startup file to keep the command available in new terminals. To update, pull changes in the checkout and run `./install.sh` again. The installer replaces its installed program files but keeps `config.json`.
 
+This version uses Pi durable 1.7, which can migrate older generation and tool tasks. Older Carto versions cannot necessarily reopen tasks written by this version; back up your project's `.brain/` before upgrading if you might need to roll back.
+
 ## Start a project
 
 Start your model server, then open a terminal in the project you want Carto to work on:
@@ -62,7 +64,7 @@ Unpinned temporary material is swept into the **Archive**, which only you can in
 
 Project memory, the archive, and session data live in the project's `.brain/` directory. Carto creates an ignore rule there for Git, but already-tracked files or forced additions can still be committed. This data can contain sensitive conversation and file content; back it up and protect it accordingly. Model requests go to the server you configured.
 
-Carto starts in **edit** mode and can run shell commands without an approval prompt. You can switch to read-only and adjust file scope from the command palette (or `/mode` in headless mode). **Neither setting is a sandbox:** the shell can still modify files and access paths outside the project. Use Carto only with a model and environment you trust, and use version control or backups for your project.
+Carto starts in **edit** mode and can run shell commands without an approval prompt. Bash calls stop after 10 seconds by default. Set `"bashTimeoutSeconds": 30` in `~/.carto/config.json` to change the maximum; a call can request a shorter timeout but cannot exceed your configured limit. For longer-running processes the agent can use `proc`. You can switch to read-only and adjust file scope from the command palette (or `/mode` in headless mode). **Neither setting is a sandbox:** the shell can still modify files and access paths outside the project. Use Carto only with a model and environment you trust, and use version control or backups for your project.
 
 To start a project session over, use `/wipe` or the workspace palette and confirm. This permanently removes that project's entire `.brain/`, including its Brain, archive, sessions, and settings; it does not delete project files or global configuration. Close other Carto instances on that project first.
 
