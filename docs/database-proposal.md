@@ -15,8 +15,8 @@ investigation establishes why the proposed direction is plausible, but it has
 Those gaps are listed as blockers rather than hidden as implementation details.
 No benchmark, crash experiment, raw-byte deletion experiment, or compatibility
 test of the proposed runtime was performed for this document. The follow-up
-source investigation in §7 and the unanswered person decisions in §8 were added
-on the next turn; they do not make this an implementation-ready plan.
+source investigation in §7 and the person's answers in §8 do not make this an
+implementation-ready plan.
 
 ## 1. What Carto needs
 
@@ -24,9 +24,11 @@ on the next turn; they do not make this an implementation-ready plan.
   Atlas, pins, handles, marks, archive, and recovery behavior intact.
 - Reduce the cost of ordinary small changes as the Brain grows, without claiming
   a measured performance improvement before there is a measurement.
-- A delete must remove the relevant Carto-managed stored content, not just hide
-  it from queries. Treat SQLite's journals, Carto recovery copies, generation
-  stores, projections, and diagnostic logs as part of the investigation.
+- A delete must remove relevant Carto-managed working and recovery content, not
+  just hide it from queries. Include SQLite journals, recovery copies, generation
+  stores and projections. **Diagnostic logs and `--logging` diagnostics are
+  exempt** from deletion, validation and related interference by the person's
+  explicit decision; logs can retain content after its working copy is deleted.
 - Apply SQLite and filesystem best practices. There is no requirement to burn
   data off SSDs or erase external backups, filesystem snapshots, or model-server
   caches. A separate intentional copy is not automatically the same record.
@@ -35,10 +37,13 @@ on the next turn; they do not make this an implementation-ready plan.
   until that generation is removed at collapse. This is not a collapse and does
   not spend archive grace (`SPEC.md` §4.1).
 - Enable collapse logging and other diagnostics such as the session dump only
-  with `--logging`, preserving their existing usefulness when enabled. This is
-  the person's later direction and supersedes the earlier metadata-only logging
-  recommendation in the transcript.
-- Standardize Node and SQLite to consistent, stable versions.
+  with `--logging`, preserving their existing usefulness when enabled. They are
+  exempt from deletion/validation and must not be scrubbed, cleared or altered
+  in response to a record deletion. This supersedes the earlier metadata-only
+  logging and deletion-driven log-clearing recommendations.
+- Standardize Node and SQLite to consistent, stable versions across the person's
+  Linux Lenovo laptop and Android device running Termux. CPU architectures and
+  exact runtime provisioning remain to be established, not guessed.
 - One person and one agent use a Brain at a time. The person updates it through
   Carto. Support for older Carto versions and multiple simultaneous Brain
   readers or writers is not a design target. Crash recovery remains necessary.
@@ -186,9 +191,9 @@ original tool-call message as fallback pairing metadata for a tool result if
 the call has been omitted from the visible context. The archive's restore
 payload can therefore retain the omitted call as part of a different item's
 saved model messages. This is not solved merely by filtering the omitted call
-itself. The interaction between real deletion and preserving a restorable tool
-result must be resolved before claiming complete deletion; silently breaking the
-result's restoration or reintroducing the deleted call is not acceptable.
+itself. The person's decision is to keep the output readable, without silently
+reintroducing the deleted call; ordinary paired restore may be refused with an
+explanation until a safe alternative is established (§8).
 
 ### Diagnostic logs and other copies
 
@@ -204,14 +209,12 @@ transcript UI, status/error messages, and actual recovery journals are not
 merely diagnostic logging and should not be disabled as a side effect.
 
 The requested `--logging` is to gate collapse logging and diagnostic session
-dumps, preserving their content and utility when enabled. The design must
-specify both TUI command/palette and any headless paths, disabled behavior,
-restart semantics, and treatment of existing logs; it must not silently delete
-the person's existing diagnostic history. Logging is an independent retained
-copy: enabling it alone does not prove a later delete removed it. Exact
-identity/provenance, deletion from prior logs, and explicit exported copies are
-unresolved (§6). The existing file is best-effort and bounded, not a deletion
-journal.
+dumps, preserving their content and utility when enabled. The person explicitly
+exempted logging from deletion, validation and related interference: existing
+and future logs are not scrubbed or cleared when a record is deleted. They may
+retain deleted text, by design. The design must specify TUI command/palette,
+headless collapse logging, disabled behavior and restart semantics. The existing
+file is best-effort and bounded, not a deletion journal.
 
 Other content-bearing places include projection Markdown and JSON sidecars,
 crash-left projection temp files, the Brain's context-edit journal (`before` and
@@ -279,14 +282,15 @@ load-bearing choices to the implementation stage:
 1. **Deletion identity and recovery:** establish the exact lifecycle of Brain,
    archive, Pi, projection, temporary and journal copies across delete,
    archive, restore, edit and collapse. Resolve the omitted-call/tool-result
-   fallback above without losing restorable content or keeping a deleted call.
+   fallback according to the person's answer: preserve the readable output
+   without keeping or replaying the deleted call; explain any restore limitation.
    Define crash states, checked SQLite cleanup, what is reported pending, and
    when a deletion can truthfully be called complete.
-2. **Opt-in diagnostic retention:** reconcile useful full `--logging` history
-   with real deletion, including existing logs, later deletions, marked content
-   captured before collapse, and prior session-dump exports. Do not silently
-   remove existing logs or assume content can always be matched to an item.
-   Establish an explicit policy before presenting a complete design.
+2. **Opt-in diagnostics:** gate collapse logging and session dumps with
+   `--logging` while keeping their existing usefulness. The person has resolved
+   the retention policy: diagnostic logs and logging are exempt from record
+   deletion and validation; do not scrub or clear them on deletion. Work out the
+   option plumbing without treating log content as a deletion-cleanup target.
 3. **Node/SQLite:** verify the candidate runtime and SQLite on supported paths,
    choose the exact installation/enforcement/update mechanism, and prove Carto
    and its dependencies work with it. The tagged source is evidence of bundled
@@ -343,11 +347,12 @@ has not been established as equivalent or portable across providers. A result
 can also contain text copied from its input, which is a separate content issue;
 matching identical substrings does not reliably establish item ownership.
 
-The code establishes the conflict and narrows the alternatives, but cannot tell
-us whether the person would prefer keeping an independently selected output
-available without ordinary restore, transforming its restore representation, or
-removing it too. That is question Q1. Existing pinned and archived results may
-already carry the old paired call; fixing only future sweeps is not enough.
+The person answered Q1: keep the separately selected output readable in the
+archive rather than delete it, and do not replay the deleted call. Refuse its
+ordinary paired restore unless a safe way to restore it without the deleted call
+is established, explaining the limitation. Existing pinned and archived results
+may already carry the old paired call; fixing only future sweeps is not enough.
+The exact safe implementation still requires investigation and validation.
 
 ### 7.2 Projection replacement is not a single atomic pair
 
@@ -434,11 +439,11 @@ Pi, not evidence of a second automatically written Carto log.
 is consistently gated; the existing session dump entry points must be gated
 without disabling normal `/copy`, status/error output, or crash recovery. The
 CLI flag naturally applies to that invocation; no persistent configuration was
-requested. Disabling new collection is not deletion of an existing log. Current
-legacy log records have insufficient provenance for precise per-item erasure,
-and a full dump or its fallback can already have been copied elsewhere. Q2 and
-Q3 distinguish the user's desired treatment of Carto's retained log from a
-person-requested export.
+requested. Disabling new collection is not deletion of an existing log. The
+person explicitly exempted logging and logs from deletion/validation: do not
+scrub, delete or validate diagnostic log content as part of a record deletion.
+A full diagnostic dump or its fallback can already have been copied elsewhere;
+see the clarification in §8.
 
 ### 7.6 Runtime evidence and scope
 
@@ -452,14 +457,19 @@ of the actually loaded library; query `SELECT sqlite_version()` as well and
 compare the actual results before touching Brain data. A matching version number
 alone is not proof of identical compile options or binary provenance.
 
-The repository has a shell installer and a Node installer, an `env node`
-launcher, and no stated supported operating-system/CPU matrix. The npm registry
-lists `node@24.22.3` and a Linux x64 binary package, but package metadata is not
-proof of successful installation or compatibility, nor a reason to assume the
-person's machine is Linux x64. Record the actual deployment targets (Q4) before
-choosing distribution artifacts. The particular LTS version, installation
-method and tested security-update procedure remain engineering decisions; the
-person need not choose a version number.
+The repository has a shell installer and a Node installer and an `env node`
+launcher. The person uses a Linux Lenovo laptop and Android through Termux;
+CPU architectures are not yet known. Do not assume a Linux x64 binary also runs
+in native Termux. The Termux `nodejs-lts` build recipe at the 2026-11-11
+[security-release commit](https://github.com/termux/termux-packages/blob/a224e5d63071c6ddc4de3d81163441779c6cc8d7/packages/nodejs-lts/build.sh)
+selects Node 24.22.3, targets Android and uses `--shared-sqlite`; at that commit
+[Termux libsqlite](https://github.com/termux/termux-packages/blob/a224e5d63071c6ddc4de3d81163441779c6cc8d7/packages/libsqlite/build.sh)
+is 3.54.1. This proves what those recipes specified, not what is installed on
+the person's device, package availability, or tested Carto compatibility. The
+shared library can be updated independently of Node. The runtime design must
+verify both actual versions and support both environments; the particular LTS
+version, installation method and tested security-update procedure remain
+engineering decisions, not a request for the person to choose a version number.
 
 ### 7.7 Recovering migration and cleanup: requirements we can derive
 
@@ -485,45 +495,41 @@ not claim completion or destroy recovery data. This conclusion follows from the
 person's real-deletion requirement and does not require asking them to choose a
 SQLite pragma or a retry algorithm.
 
-## 8. Questions for the person — unanswered
+## 8. Answers and clarification
 
-These are product decisions that cannot be inferred safely from the source.
-Recommendations are the investigator's, not decisions already made. No change to
-live ephemeral `!now`, no support for older Carto versions, and no multi-writer
-scenario is being proposed.
+These answers supersede the earlier unanswered questions and investigator
+recommendations. No change to live ephemeral `!now`, support for older Carto
+versions, or a multi-writer scenario is being proposed.
 
-**Q1 — Output whose tool call was deleted.** If the person deletes a tool call
-but keeps its separate output, should Carto (a) keep the output in the archive
-as readable data but refuse its ordinary paired restore unless a safe way to
-restore it without the deleted call is established, or (b) delete the output as
-well? Another possibility is a clearly labelled restore *as text*, which changes
-its original role and must be designed and validated. Recommendation: preserve
-the separately selected output and do not silently reintroduce the deleted call
-or silently delete the output; explain any restore limitation. Is that the
-behavior you want?
+**Q1 — Output whose tool call was deleted: answered yes.** Preserve the
+separately selected output as readable archive data; do not silently delete it
+or replay its deleted call. Refuse ordinary paired restore until a safe way to
+restore without the deleted call is established, and explain the limitation.
 
-**Q2 — Diagnostic history when deleting an item.** With `--logging`, full
-collapse history is useful, but old flattened logs cannot reliably identify
-every particular record or part. When a deletion may affect existing diagnostic
-history, may Carto remove the whole affected log rather than leave an
-unidentifiable copy? This can erase unrelated diagnostic history; keeping it
-means deletion cannot honestly be called complete for that Carto-managed log.
-Recommendation: remove the affected log conservatively and report that the
-history was cleared, while keeping full diagnostics for other logged activity.
-This is a proposed trade-off, not permission to delete the current log now.
+**Q2 — Diagnostic history: answered no.** Logs and `--logging` diagnostics are
+exempt from deletion, validation and related interference. Leave them intact
+and retain their use as-is when enabled; do not scrub or clear them because a
+record is deleted. Logs can retain content that no longer exists in working
+storage. This reverses the investigator's recommendation to clear affected
+logs; that recommendation is withdrawn.
 
-**Q3 — Explicitly requested exports.** `/copy-session` currently creates a
-reported fallback file even when copying succeeds; the clipboard and any files
-the person moves or commits are outside Carto's reliable control. Should a
-reported, person-requested diagnostic dump/fallback be treated as an export the
-person owns and removes, rather than an internal log that Carto promises to
-recall on each record deletion? Recommendation: yes, with the path and boundary
-made clear; automatic internal logs and temporary working files remain Carto's
-responsibility. No claim is made that the current fallback is already covered
-by that contract.
+**Q3 — Explicitly requested exports: clarification, not a separate answer.**
+`/copy-session` assembles a diagnostic report and attempts to copy it to the
+clipboard. It also attempts to save a copy as a text file in the operating
+system's temporary directory and reports that path, even if the clipboard copy
+succeeds. The question was whether deleting a Brain item should also reach back
+and remove such previously saved reports. The person said they did not understand
+the question. Their Q2 answer already exempts `--logging` diagnostics from
+deletion and validation; do not treat the earlier Q3 recommendation as a separate
+confirmed decision or ask to scrub those reports. Normal, non-diagnostic copy
+and editor paths are distinct from `--logging` and retain their existing behavior
+unless separately directed.
 
-**Q4 — Runtime deployment targets.** Which operating systems and CPU
-architectures actually need to run Carto? The repository does not establish
-this, and a pinned runtime's distribution and filesystem durability need a
-concrete support matrix. The investigator should choose and verify the Node and
-SQLite versions and update mechanism; the person need not select them.
+**Q4 — Runtime deployment targets: answered.** The person runs Carto on a Linux
+Lenovo laptop and Android through Termux. Exact CPU architectures and installed
+versions have not been supplied and must not be guessed. The investigator must
+choose and verify a consistent Node/SQLite strategy for both environments.
+
+The separate recovery findings are tracked in
+[`planned-fixes.md`](planned-fixes.md); that document is an issue register, not
+an implementation-ready plan or permission to implement the fixes.
