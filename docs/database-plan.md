@@ -56,9 +56,9 @@ approved every proposed engineering choice:
   Carto's control.
 - Standardize and verify the actual Node and SQLite versions on both deployment
   targets: **EndeavourOS Linux x86_64** and **Android 12 aarch64 using Termux**.
-  The exact versions, provisioning, and security-update process are not yet
-  established. The supplied device information does not identify the installed
-  Node or SQLite versions.
+  The installed versions are recorded under gate D; the person chose minimum
+  versions checked at startup over pinned exact versions. The minimum values
+  are not yet decided.
 
 `SPEC.md` §3.4 says nothing outside collapse removes text, whereas the current
 Brain/archive apply-now paths perform immediate logical actions and §4.1
@@ -194,7 +194,27 @@ before Brain data is modified and how security updates are rolled out.
 
 Do not claim either device was tested from this sandbox. Establish what
 verification can run here and what must be run on the person's devices or a
-representative environment. Actual installed versions are not yet supplied.
+representative environment.
+
+**Installed versions (2026-12-03, reported by the person from each device):**
+
+| | EndeavourOS x86_64 | Termux, Android 12 aarch64 |
+| --- | --- | --- |
+| Node | 22.23.5 (Arch `nodejs-lts-jod`) | 26.14.0 (Termux `nodejs`) |
+| SQLite loaded by `node:sqlite` | 3.54.1, bundled in Node (no shared `libsqlite3` linked) | 3.54.1, shared: the package depends on `libsqlite` |
+| SQLite changes when | Node is updated | any `pkg upgrade` |
+
+Both targets follow rolling package repositories. On Termux, a partial upgrade
+left Node unable to start (`libicui18n.so.79` not found) until a full
+`pkg upgrade`; held-back packages are not a workable way to fix versions there.
+
+**Decision (person, 2026-12-03): minimum versions, checked at startup — not
+pinned exact versions.** Carto states a minimum Node and a minimum SQLite,
+reads the versions actually loaded at runtime, and refuses before opening or
+modifying the Brain if either is below its minimum. Both devices are updated
+through their normal package managers; a new version is verified by running
+`npm test` on it. The earlier Node 24.22.3 candidate is dropped: it matches
+neither device. The minimum values themselves are not yet decided.
 
 ### E. Schema, operations and evidence
 
@@ -401,5 +421,5 @@ itself prove every design mechanism or performance claim. The core goals and
 constraints are clear enough to draft this plan. **The proposal and this plan
 are not yet implementation-ready** because gates A–F and the old-folder
 protocol remain unresolved. The pinned-read-result conflict in §5.3 requires a
-person's decision; obtaining actual installed runtime versions and target-device
-verification will be necessary for the runtime gate.
+person's decision; the runtime gate still needs its minimum versions and
+target-device verification.
