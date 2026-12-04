@@ -767,20 +767,11 @@ later ones are queued by mode, as today.
 
 #### B.7 Questions for the person
 
-1. **Stage 1. An automatic collapse stopped before it committed.**
-   - The source run was already aborted, so the person's unanswered messages
-     now exist only in the carry rows.
-   - On the next start, should Carto:
-     - (a) run the automatic collapse again by itself, reusing those rows and
-       delivering each message exactly once to the rebuilt agent;
-     - (b) keep the old generation and return the messages to it, admitting
-       a row only when its original submission is no longer queued there; or
-     - (c) keep the old generation, keep the rows, and show a notice until the
-       person collapses?
-   - **Recommendation: (a).** §4 says an automatic collapse goes on by itself
-     and nobody un-sticks the agent. (b) also re-places messages that a
-     failed run had already put in the old transcript, so they appear twice
-     there.
+1. **Stage 1 — decided (person, 2026-12-04): (a).** An automatic collapse
+   that stopped before it committed is run again by itself on the next start,
+   reusing the attempt's carry rows (never recomputing them) and delivering
+   each carried message exactly once to the rebuilt agent. The old generation
+   is not resumed and the messages are not returned to it.
 2. **Stage 2. A message whose sending was interrupted before Pi took it.**
    - Pi never received it, and the Brain holds only a content-free marker.
    - Should Carto:
