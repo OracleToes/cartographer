@@ -11,7 +11,7 @@ below supersede conflicting recommendations in those documents. `SPEC.md`
 remains the specification except where the person's later instructions override
 it; this draft is not a specification.
 
-No proposed runtime, schema, deletion protocol, crash protocol, benchmark, or
+No proposed runtime, schema, deletion protocol, crash protocol, or
 physical-byte deletion experiment has been verified as part of this draft. The
 existing test suite checks today's code, not this plan.
 
@@ -21,10 +21,8 @@ These are the person's expressed requirements, not a claim that they have
 approved every proposed engineering choice:
 
 - Make deletion real at the application level, using best practices, and make
-  recovery safe. **Speed is not a goal** (person, 2026-12-04): Carto is for
-  local models on modest projects, so the refactor is not justified by, and
-  does not need, a measured speedup. Do not claim one, or an erasure guarantee beyond the supported storage contract. SSD
-  wear-leveling, external backups, filesystem snapshots and material outside
+  recovery safe. Do not claim an erasure guarantee beyond the supported
+  storage contract. SSD wear-leveling, external backups, filesystem snapshots and material outside
   Carto's control are not required to be erased.
 - The Brain is used by one person and one agent at a time; Brain updates go
   through Carto. Older Carto releases and independent concurrent readers or
@@ -87,8 +85,7 @@ are changed together, as well as domain validation and stale-editor checks.
 Changing the schema alone will not remove whole-Brain costs: current callers
 frequently read and serialize the entire state. The final design must identify
 which ordinary reads and writes become record-level and which genuinely need a
-whole snapshot. Speed is not a goal (§1); record-level access is chosen where
-it makes deletion and recovery simpler, not to win a benchmark.
+whole snapshot.
 
 ## 3. Incompatible old folders: replacement, not migration
 
@@ -282,9 +279,7 @@ semantics the new format must reproduce rather than attempting old-data
 conversion. A unique constraint must correspond to the new format's actual
 identity rules, not assumptions borrowed from incomplete old-data validation.
 
-No small-versus-large timing comparison is required (person, 2026-12-04: speed
-is not a goal). The suite's existing budget, and the phone run with
-`--no-limit`, are enough to catch a regression that matters. Exercise stale edits, marks, pins, grace, handles, ordering, permissive Atlas
+Exercise stale edits, marks, pins, grace, handles, ordering, permissive Atlas
 links, cache-prefix/resume behavior and error paths.
 
 ### F. Diagnostic option plumbing
