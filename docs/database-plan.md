@@ -223,6 +223,14 @@ moved from Node 22 to the Node 26 line so both targets share it. The
 `package.json` `engines` field (`>=22.19.0`) and the startup check are
 implementation work and are not yet changed.
 
+**Compiler (person, 2026-12-04): TypeScript 6 on both targets.** TypeScript 7
+(the native Go compiler) cannot run on Termux: there is no `android` platform
+package, and the `linux-arm64` binary is killed with `SIGSYS` at startup because
+its file-watcher `init` calls `fanotify_init`, which Android's seccomp policy
+forbids. The project moved to TypeScript 6.0.3 (JavaScript, runs wherever Node
+does), and the person raised the `npm test` budget from 10 to 20 seconds to
+allow for the slower compiler.
+
 ### E. Schema, operations and evidence
 
 Specify the physical schema, indexes, transaction boundaries and operation

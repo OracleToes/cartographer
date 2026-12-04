@@ -27,7 +27,7 @@ the end of the stage, and nothing else in the middle is allowed to consume it.
 
 | Command | When | Budget |
 | --- | --- | --- |
-| `npm test` (build + suite) | At the end of the stage, once, after every edit is made | the suite must finish in **10 seconds, total** |
+| `npm test` (build + suite) | At the end of the stage, once, after every edit is made | the suite must finish in **20 seconds, total** |
 
 `npm test` is `npm run build && node test/guard.mjs`. The build is the first
 step inside it. Nothing else in this file — or anywhere else — runs builds,
@@ -35,7 +35,7 @@ tsc, or tests: a build, one-off test, or probe mid-turn is the same mistake as
 a test mid-stage and is banned outright.
 
 The budget is the **whole suite**, not a per-test allowance. The guard aborts
-the run at 10 seconds and tells the agent it is taking too long — that abort
+the run at 20 seconds and tells the agent it is taking too long — that abort
 is a failure, not a pass. The suite overrunning the budget means something is
 wrong with the test, not with the budget. The usual cause: a test that sleeps
 to let a watcher fire, or a test that polls until a durable task settles. The

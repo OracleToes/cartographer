@@ -2,7 +2,7 @@
  * The suite's budget guard (AGENTS.md §5).
  *
  * `npm test` runs this script, which builds and then runs every test. The
- * budget covers both phases, enforced by aborting the process group at 10 seconds.
+ * budget covers both phases, enforced by aborting the process group at 20 seconds.
  *
  * A suite that runs past the budget is killed and the command exits 1 with
  * a plain message — that is a failure, not a pass. The fix is to improve
@@ -15,7 +15,7 @@ import { join } from "node:path";
 
 import { printAgentReminder } from "./agent-reminder.mjs";
 
-const BUDGET_MS = 10_000;
+const BUDGET_MS = 20_000;
 
 // The collapse worker also imports fast-suite, which imports these small suites.
 // Everything else is still discovered automatically as its own test worker.
