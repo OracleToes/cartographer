@@ -8,6 +8,9 @@
  * a plain message — that is a failure, not a pass. The fix is to improve
  * the slow test or drop the worst offender, then re-run npm test.
  *
+ * `npm test -- --no-limit` runs without the budget. It exists for the person to
+ * check Carto on a slow target (Termux on the phone); it is never the agent's
+ * end-of-stage gate (AGENTS.md §5).
  */
 import { spawn } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
@@ -16,6 +19,7 @@ import { join } from "node:path";
 import { printAgentReminder } from "./agent-reminder.mjs";
 
 const BUDGET_MS = 20_000;
+const unlimited = process.argv.includes("--no-limit");
 
 // The collapse worker also imports fast-suite, which imports these small suites.
 // Everything else is still discovered automatically as its own test worker.
@@ -37,7 +41,7 @@ const killChild = () => {
   if (!child?.pid) return;
   try { process.kill(-child.pid, "SIGTERM"); } catch { /* already gone */ }
 };
-const timer = setTimeout(() => {
+const timer = unlimited ? undefined : setTimeout(() => {
   aborted = true;
   killChild();
 }, BUDGET_MS);
@@ -68,6 +72,9 @@ try {
     console.error(`build and test suite exceeded ${BUDGET_MS / 1000} seconds — aborting the run`);
     printAgentReminder();
     process.exit(1);
+  }
+  if (unlimited) {
+    console.log(`--no-limit: the ${BUDGET_MS / 1000}-second budget was not enforced (total ${((performance.now() - started) / 1000).toFixed(2)}s)`);
   }
   printAgentReminder();
   process.exit(code);

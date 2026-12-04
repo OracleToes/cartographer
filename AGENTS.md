@@ -191,6 +191,10 @@ substitute for reading the code.
   slow test or drop the worst offender, then re-run `npm test` with the change
   in place. Never shorten the budget, never add a per-test exemption, never
   raise the budget because a test overshot it.
+- **`npm test -- --no-limit` is the person's, not yours.** It runs the same
+  build and suite without the budget, so the person can check Carto on the
+  phone (Termux), which cannot finish in 20 seconds. The agent never uses it,
+  never as the end-of-stage gate, and never to get past an overrun.
 - Remove what does not earn its cost: obsolete cases, implementation mirroring,
   duplicate coverage, unused fixtures. Deleting is a deliverable, not a loss.
   See `docs/tests.md` for the full policy.

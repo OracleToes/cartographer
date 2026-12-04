@@ -43,6 +43,11 @@ fix is to improve the slow test or drop the worst offender — and to re-run —
 never to add a per-test exemption, never to shorten or raise the budget by
 hand.
 
+The one exception is the person's: `npm test -- --no-limit` runs the same
+build and suite with no budget, for checking Carto on the phone (Termux), where
+the build alone takes about 9 seconds. It reports the total time it took. The
+agent's end-of-stage gate is always plain `npm test`.
+
 ## What a test must earn
 
 A test earns its place by catching a break that matters. Before adding one, name
