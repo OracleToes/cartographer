@@ -199,6 +199,22 @@ test("resumeSession wakes a sleeping agent immediately and unpauses an idle paus
     },
   ]);
 
+  // TEMPORARY DIAGNOSTIC (Termux hang, 2026-12-04): reports the step this test
+  // is waiting on when it stalls, then is removed. On the desktop it finishes
+  // in well under the watchdog's delay and prints nothing.
+  const started = Date.now();
+  const steps = [];
+  const step = (name) => steps.push(`${Date.now() - started}ms ${name} (turns=${turns})`);
+  const dump = (why) => {
+    console.error(`[resume-diag] ${why}`);
+    for (const line of steps) console.error(`[resume-diag]   ${line}`);
+    console.error(`[resume-diag] active resources: ${JSON.stringify(process.getActiveResourcesInfo())}`);
+  };
+  const onBeforeExit = () => dump("event loop drained");
+  process.once("beforeExit", onBeforeExit);
+  const watchdog = setTimeout(() => dump("still waiting after 2000ms"), 2000);
+
+  step("openLiveSession");
   const session = await openLiveSession({
     root,
     brain,
@@ -207,22 +223,32 @@ test("resumeSession wakes a sleeping agent immediately and unpauses an idle paus
   });
   try {
     // First turn puts the agent into a 600s sleep.
+    step("resumeSession #1");
     const first = await resumeSession(session);
     assert.equal(first.kind, "started");
+    step("first.submission.wait");
     await first.submission.wait(BACKGROUND_CONTEXT);
+    step("waitForRunEnd #1");
     await waitForRunEnd(session);
     assert.equal(turns, 1);
 
     // Pause while idle, then resumeSession unpauses AND wakes immediately.
+    step("togglePause");
     await togglePause(session, true);
     assert.equal(session.state.paused, true);
+    step("resumeSession #2");
     const second = await resumeSession(session);
     assert.equal(second.kind, "started");
     assert.equal(session.state.paused, false);
+    step("second.submission.wait");
     await second.submission.wait(BACKGROUND_CONTEXT);
+    step("waitForRunEnd #2");
     await waitForRunEnd(session);
     assert.equal(turns, 2);
+    step("done");
   } finally {
+    clearTimeout(watchdog);
+    process.removeListener("beforeExit", onBeforeExit);
     await closeLiveSession(session);
     await cleanup();
   }
