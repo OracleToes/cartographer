@@ -792,16 +792,11 @@ later ones are queued by mode, as today.
        Those would be rebuilt from the Brain.
    - **Recommendation: (a), with (b) as an explicit, confirmed action.** It
      should not be a silent repair.
-4. **Stage 2. Queued person messages and an interrupt.**
-   - To keep a message recoverable while it is queued, Carto would admit
-     person messages with Pi's `onAbort: "keep"`. A stop (`Esc`, or `^v`
-     between requests) would then leave queued messages queued, so the next
-     run answers them. Today Pi withdraws them as unanswered.
-   - Should Carto:
-     - (a) keep queued messages through an interrupt; or
-     - (b) keep today's withdrawal? With (b), an input marker for a withdrawn
-       message is resolved by reporting it, as in question 2 (a).
-   - **Recommendation: (a).** It matches "nothing the person said is lost".
+4. **Stage 2 — decided (person, 2026-12-04): (a).** Person messages are
+   admitted with Pi's `onAbort: "keep"`. An interrupt (`Esc`, or `^v` between
+   requests) ends the current run and leaves queued messages queued; the next
+   run answers them. This changes today's behaviour, where Pi withdraws them;
+   SPEC.md must be reconciled with it at implementation.
 5. **Stage 3. Storage that refuses a directory `fsync`.**
    - On some FUSE-backed paths, such as Termux's `/sdcard`, `fsync` on a
      directory fails with `EINVAL` or `ENOSYS`.
