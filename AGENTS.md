@@ -133,6 +133,18 @@ build is not a test; a build never runs on its own, mid-stage or otherwise.
 **PROBE** — a throwaway check for something you were not sure worked. It is not
 kept, and it is not a substitute for a test. See §5.
 
+**STAGE 1 / STAGE 2 / STAGE 3 (questions and decisions)** — tiers of a question
+or decision for the spec. Not the same word as STAGE / SLICE above, which is a
+unit of work.
+- **Stage 1** — load-bearing, fundamental: other things cannot be decided
+  without it, or it should really be considered first.
+- **Stage 2** — features and intent.
+- **Stage 3** — polish.
+
+Settle stage 1 before stage 2, and stage 2 before stage 3. Stop and consult the
+person on any stage 1 question and on matters of taste or nuance; do not settle
+those yourself.
+
 ## 4. How to work
 
 A **stage** is one complete unit of work that ends when you are ready to tell the
