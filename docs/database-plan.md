@@ -972,19 +972,16 @@ placement.
    person's Cancel (`aborted`): `model_error`, `interrupted`, `restart_limit`,
    `turn_limit`, `faulted` and `orphaned`. This widens today's
    `unansweredInputs`, which carries only `model_error`.
-7. **Stage 2. A person collapse and queued messages.**
+7. **Stage 2 — decided (person, 2026-12-05): a person collapse carries
+   queued messages, as an automatic collapse does.**
    - Today a person-started collapse stops the run, drops the person's queued
      messages with a status line ("queued message(s) dropped by the
-     collapse", `app.ts`), and carries nothing. It acts as a Cancel for them.
-     SPEC §4's "Messages queued when the collapse runs … are carried into the
-     new generation" is written under automatic collapse.
-   - Should a person collapse:
-     - (a) keep dropping queued messages, as a Cancel does, with the status
-       line; or
-     - (b) carry them into the new generation, as an automatic collapse does?
-   - **Recommendation: (a).** A person collapse is the person's own act, like
-     `Ctrl-X`, and it matches the decision on question 4. Choose (b) if
-     collapsing should never cost a message.
+     collapse", `app.ts:1895-1907`), and carries nothing. That changes: the
+     person collapse carries them into the new generation, and the status
+     line goes.
+   - A person who wants them gone presses `Ctrl-X` twice before collapsing
+     (question 4).
+   - Both kinds of collapse follow one carry path and one recovery design.
 
 #### B.8 Acceptance checks
 
