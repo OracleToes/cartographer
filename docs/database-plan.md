@@ -119,6 +119,11 @@ Constraints for a safe implementation, derived from that decision:
 These are safety constraints, not a completed discriminator or reset protocol.
 The person did not ask for migration or for automatic deletion without consent.
 
+**Decision (person, 2026-12-04): headless refuses and exits.** Faced with a
+known incompatible old `.brain`, headless Carto prints the project path and the
+same explanation as the TUI, changes nothing, and exits non-zero. There is no
+flag that pre-approves the reset; it is confirmed only interactively, in the TUI.
+
 ## 4. What must be established before implementation
 
 These are **gates**, not implementation-stage instructions to discover missing
