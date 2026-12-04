@@ -1243,7 +1243,8 @@ for placement.
      - Recommendation: **(a)**. It is the decision's wording, "drops the
        messages still queued", needs no timer, and the status line after
        the first press says what a second press would drop.
-   - **(ii) An edit while messages are kept.** An edit is placed at once,
+   - **(ii) An edit while messages are kept. Decided (person, 2026-12-05):
+     (a), refuse it.** An edit is placed at once,
      so it would place them and start a run (B.1).
      - (a) Refuse it, with "N queued messages wait: send one, or `Ctrl-X`
        to drop them".
