@@ -777,16 +777,12 @@ later ones are queued by mode, as today.
    person is told one message did not arrive and must be sent again. The
    Brain keeps only the content-free marker; no second copy of message
    content is written.
-3. **Stage 3. The named head revision is missing or damaged at start.**
-   - Should Carto:
-     - (a) refuse to open and preserve everything, as today; or
-     - (b) offer a confirmed repair? The repair recovers the head text from
-       the live store's latest `pi.system` entries, so the prompt prefix is
-       kept. It loses only the sidecar: the frozen Chat selection, the part
-       order for the next collapse, and the handle list of head ephemera.
-       Those would be rebuilt from the Brain.
-   - **Recommendation: (a), with (b) as an explicit, confirmed action.** It
-     should not be a silent repair.
+3. **Stage 3 — decided (person, 2026-12-04): refuse to open, and offer a
+   confirmed repair.** Carto never repairs silently. On the person's
+   confirmation it recovers the head text from the live store's latest
+   `pi.system` entries (keeping the prompt prefix) and rebuilds the sidecar —
+   frozen Chat selection, part order for the next collapse, head-ephemera
+   handles — from the Brain.
 4. **Stage 2 — decided (person, 2026-12-04): `Ctrl-X` stays SPEC §9's Cancel.**
    (Corrects an earlier record of this question, which named `Esc` and
    "interrupt"; the stop key is `Ctrl-X`, `src/ui/commands.ts:43`, and SPEC §9
