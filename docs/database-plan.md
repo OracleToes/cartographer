@@ -231,6 +231,16 @@ forbids. The project moved to TypeScript 6.0.3 (JavaScript, runs wherever Node
 does), and the person raised the `npm test` budget from 10 to 20 seconds to
 allow for the slower compiler.
 
+**Target verification (2026-12-04, run by the person):** today's suite passes
+on both targets with TypeScript 6.0.3 — EndeavourOS, Node 26.13.1: 301/301,
+build ≈1.9s, total under 5s; Termux, Node 26.14.0: 301/301, build 9.30s, tests
+12.5s, total 22.12s. The phone cannot meet the 20-second budget, so the person
+added `npm test -- --no-limit` for checking on it (AGENTS.md §5). This verifies
+today's code on both targets; the new storage format still has to be verified
+on both once it exists. Gate D's remaining item is implementation work: the
+startup check that refuses Node < 26.13.1 or SQLite < 3.54.1 before the Brain
+is opened, and the matching `package.json` `engines` field.
+
 ### E. Schema, operations and evidence
 
 Specify the physical schema, indexes, transaction boundaries and operation
@@ -436,4 +446,5 @@ itself prove every design mechanism or performance claim. The core goals and
 constraints are clear enough to draft this plan. **The proposal and this plan
 are not yet implementation-ready** because gates A–F and the old-folder
 protocol remain unresolved. The pinned-read-result conflict in §5.3 requires a
-person's decision; the runtime gate still needs target-device verification.
+person's decision; the runtime gate's decisions are made and both targets pass
+today's suite, leaving only its startup check to implement.
