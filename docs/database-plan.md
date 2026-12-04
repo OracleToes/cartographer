@@ -272,6 +272,39 @@ Read from the source, not reproduced:
   `interrupted`, `restart_limit` or `turn_limit` run are dropped.
   `collapseLiveSession` computes `carry` only for an automatic collapse. A
   person collapse drops queued messages with a status line (`app.ts`).
+- **Carry delivery.** `collapseLiveSession` admits the carry one input at a
+  time (`live-session.ts:1244-1245`). The first is admitted to an idle
+  conversation, so it is placed at once and starts a run
+  (`submissions.js:258-262`). The others queue behind that run and are placed
+  at its first boundary. The first request sees only the first message. The
+  carry is admitted even when paused; only the state block waits for unpause.
+- **A stop keeps queued messages.** `Ctrl-X` calls `interruptRun`
+  (`live-session.ts:979`), which aborts only the run task
+  (`harness.abortTask`). The run's own inputs settle `unanswered` with reason
+  `aborted` (`generation.js:331`), and `endRun` records `runFailure` with that
+  reason (`live.js:73-101`). Queued inputs stay in the inbox: Pi withdraws them
+  only on a conversation abort or an abort cascade (`withdrawInputs`,
+  `scheduler.js:488, 891`). Under Pi's default `afterFailedRun: "keep"`
+  (`agent.js:61`) no new run starts.
+- **Any idle admission places kept inputs.** When the conversation is idle and
+  its inbox is not empty, any submission, a write included, is queued and then
+  placed by a `final` boundary together with every queued input, and a run
+  starts (`admitSubmission`, `submissions.js:221-244`). So a kept message is
+  placed by the person's next message, `Ctrl-R`'s state block, a sleep wake or
+  a tree read (`sleep-task.ts:71`, `tree-read-task.ts:17`), or one of Carto's
+  own writes: an apply-now omit, a restore, an edit.
+- **A queued input has no entry.** Its entry is appended only when it is
+  placed (`appendInput`, `inbox.js:65, 76`). `harness.abortSubmission`
+  (`harness.js:212`, `submissions.js:104-116`) withdraws a queued one and
+  settles it `unanswered` with reason `aborted`: the same status a stop gives
+  a run's inputs. It withdraws even an `onAbort: "keep"` input.
+- **Agent Chat text in the archive.** The sweep skips a `chat` call part
+  (`ephemeralPartsOf`, `collapse.ts:475`) but archives its result. The
+  result's restore payload is `[callMessage, result]` (`collapse.ts:302-303`),
+  and `callMessage` holds the call's `arguments.text`, which is the Chat text
+  (`tools.ts:335-336`). When an edit removed the call, the original call is
+  used (`collapse.ts:266, 279`). Deleting the Chat record leaves that copy in
+  the archive.
 
 #### B.2 Rules every operation follows
 
@@ -315,7 +348,8 @@ Read from the source, not reproduced:
 7. **The model never sees a state that a committed decision has superseded.**
    Recovery cannot run before Pi resumes (B.5). Instead, every request is
    rewritten by Carto's `beforeRequest` hook, and Carto's gated model wrapper
-   refuses to send it if the hook could not make it safe (B.5). The sweep
+   sends it only on the hook's positive approval of those exact messages
+   (B.5). The sweep
    applies committed operations the same way (B.4 e).
 8. **Operations queue; conflicts are refused narrowly.** Unfinished
    operation rows form a queue per generation (B.5, "Several operations at
@@ -366,7 +400,14 @@ Read from the source, not reproduced:
   - an abort places nothing, and queued writes "stay for later placement";
   - `conversation.abort()` withdraws queued inputs unless they were
     submitted with `onAbort: "keep"` (`withdrawAbortedInputs`). Carto does
-    not use `keep` (decision on question 4).
+    not use `keep`, and does not need it. Under question 4 a stop aborts only
+    the run task, which withdraws nothing (B.1). A Cancel withdraws by
+    submission (B.4 i). The only conversation abort is a collapse's step 3,
+    and the carry rows stand for what it withdraws.
+- Pi-durable's `harness.abortSubmission(id)` (`harness.js:212`), which
+  withdraws one queued submission and reports `already_placed` or `settled`
+  otherwise (`submissions.js:104-116`). Unlike submit, admit, abort and wait,
+  it does not call `tasks.resume()`.
 - **Process lock.** Chord implements one that the kernel releases with its
   holder: an abstract Unix socket on Linux and Android
   (`chord/dist/node/workers/lock.js`, `processLock`). It is **not exported**:
@@ -399,13 +440,19 @@ In the Brain database:
 
 - **Generation record**: the live generation id, its state (`creating` or
   `live`, B.4 g), and its current head revision. For that revision it holds
-  the id, the creation time and a SHA-256 of its Markdown (B.5 step 5). This
-  replaces today's mtime ordering in `discoverGenerations`.
+  the id, the creation time and a SHA-256 of its Markdown. The hash is
+  checked whenever the revision is opened or read (B.5 step 5, and the head
+  read). This replaces today's mtime ordering in `discoverGenerations`
+  (`collapse.ts:91-93`).
 - **Operation rows**, a queue per generation (rule 8). Each holds `op_id`,
   queue position, kind, generation and phase. Its targets are held by
   identity: Pi entry id and part key (with the answering `toolResult` for a
-  call part), record kind and id, archive item id. It also holds the
-  `requestId`s the operation will use.
+  call part), record kind and id, archive item id. A person Chat target is
+  held by its record id, because its input may still be queued with no entry
+  (B.1). It is resolved when used: to the entry whose `carto.user` data names
+  the record, or else to the submission of `carto.input:<record id>` or of
+  the carry row bound to it. The row also holds the `requestId`s the
+  operation will use.
 - **Collapse journal**. It holds today's `source`, `destination` and
   `committed`, plus `trigger`, `reason`, the destination's head revision id,
   and a `state` of `reserved`, `committed`, `rolled-back` or `delivered`.
@@ -425,6 +472,15 @@ In the Brain database:
 
   One extra row of kind `start` stands for the state-block start that an
   unpaused automatic collapse owes when it carries nothing.
+
+  Per question 7, a person collapse writes carry rows exactly as an
+  automatic one does. The journal's `trigger` is the only difference.
+- **Cancel record** (B.4 i): the generation, the submission ids the Cancel
+  withdraws, in inbox order, and the outcome of each. It is content-free. It
+  is deleted with the source's operation rows at the collapse that removes
+  its generation, because the input-marker rule (B.4 f) and the carry rule
+  (B.4 e, step 3) read it until then. Pi's `aborted` status cannot be used
+  instead: a stop, a refusal and a Cancel all give it (B.1).
 - **Released head ephemera**: an item pinned in an earlier generation and
   unpinned in this one, so it is still in the current head. It keeps its
   handle and text, has no pin, and is swept by the next collapse (B.4 b).
@@ -474,15 +530,19 @@ orphan rule covers a failure of that deletion.
    - Compute the new head from `B1`, using `R0`'s `chat` selection and order,
      as `rewriteHeadSnapshot` does. Released head ephemera that this operation
      does not target keep their place.
-   - Find the Pi targets: the person entry bound by `chatRecordId`, or the
-     agent's `chat` call part by its call id. A call part's target includes
-     its `toolResult`.
+   - Find the Pi targets: the person record by its id (B.3), or the agent's
+     `chat` call part by its call id. A call part's target includes its
+     `toolResult`.
    - Find any carry row bound to the record (B.3).
+   - For an agent Chat delete, find every archive row whose restore payload
+     holds that call id. Earlier collapses archived the call's result with
+     the call, and so with the Chat text (B.1).
    - Mint `op_id` and W(`R1` files).
 2. *T1, the decision (Brain, `FULL`).*
    - Run the stale check against `B0` (rule 8).
    - Apply the delete, or the move into the archive.
-   - For a delete, also delete every carry row bound to the record.
+   - For a delete, also delete every carry row bound to the record, and every
+     archive row found above.
    - Name `R1` as the head revision, with its Markdown hash and creation time.
    - Append the operation row to the generation's queue, with its targets and
      `requestId`s `carto.op:<op_id>:<n>`.
@@ -493,6 +553,23 @@ orphan rule covers a failure of that deletion.
    unfinished row applied in queue order, then `omitOneNow`'s part-key logic.
    Do not block the caller on placement. A target whose effective
    contribution is already empty counts as done.
+   - **One P at a time per generation, in queue order**, through one chain
+     as today's `omitQueues` does (`live-session.ts:429-441`). Pi's inbox
+     order then equals the queue order, which the last-edit-wins rule needs
+     (B.5, "Several operations at once").
+   - **A person message that is still queued** has no entry to omit (B.1).
+     P withdraws it with `harness.abortSubmission` on the submission the
+     record resolves to. `aborted` completes the target at once: the
+     withdrawal is the Pi commit. `already_placed` means a boundary placed it
+     first; P then omits the entry the submission names. `settled` with an
+     entry is omitted the same way; `settled` without one needs nothing.
+   - **While a stop has left person messages queued** and no run is live, a
+     write would place them and start a run (B.1), which the stop did not
+     ask for. P's writes then wait; a withdrawal does not, since it places
+     nothing. The hook and the sweep enforce the row meanwhile. The waiting
+     writes are submitted once a run is live again (Carto's session watch
+     sees `pi.live.run`), or once the inbox holds no person input (a Cancel,
+     B.4 i). Edits are question 8 (ii).
 4. *T2.* Delete the row as soon as every write it submitted is placed. Each of
    these does it, whichever comes first:
    - the waiter Carto attaches to each submission (`submission.wait`, not
@@ -511,7 +588,7 @@ orphan rule covers a failure of that deletion.
 | Stop | State found | Recovery |
 | --- | --- | --- |
 | before T1 | `R1` files not named | Delete them. The record is untouched and nothing was reported. |
-| after T1, before or during P | operation row | Submit any missing write by `requestId`, and attach its waiter. The hook enforces the decision on every request until T2. |
+| after T1, before or during P | operation row | Submit any missing write by `requestId`, or redo a withdrawal (idempotent: `settled`), and attach its waiter. The hook enforces the decision on every request until T2. |
 | after P, before T2 | operation row, writes submitted | Resubmits are deduplicated. T2 follows the first placement observed. |
 | after T2 | cleanup marker | Retry the file cleanup. The marker resolves at the next collapse. |
 
@@ -638,6 +715,18 @@ is placed at once and T2 follows immediately. The row's content changes:
   - P is `restoreEphemeral`;
   - T2 is `restore-complete` plus removing the row, done when placement is
     observed, as in (a).
+  - **A `!r` row still unfinished at a collapse.** Today it can restore
+    twice. The archive row keeps `restorePending` and its `restore` mark, so
+    the destination restores it again (`openLiveSession`,
+    `live-session.ts:340`). A placed restore entry in the source is also
+    swept as a new incoming item. The rule is one outcome, whatever was
+    placed: the row counts as **not yet restored**. The sweep skips every
+    `carto.restored` entry whose `archiveId` names the row's item, placed or
+    not, including half of a call and result pair. The archive row stays
+    `restorePending` and is placed once in the destination as a
+    collapse-committed restore. Nothing is lost: the archive row holds the
+    content. While the row is unfinished, an apply-now on that restored
+    entry names the row's target, so rule 8 refuses it.
 - Restoring a Brain record is one Brain transaction and is not cross-store.
 
 **(e) Collapse**
@@ -645,23 +734,42 @@ is placed at once and T2 follows immediately. The row's content changes:
 1. *Hold input.* Carto's own input path waits for the collapse: `submitInput`
    and the hosts' send actions. SPEC §4 already says a message sent during
    the rebuild waits for the new session.
-2. *Stop the run.*
+2. *Stop the run.* Per question 7, both kinds take one path from here on.
    - **Person collapse:** `interruptRun` first, as `app.ts` does today, so a
-     queued edit cannot deadlock the collapse. Today a person collapse also
-     drops queued messages with a status line (`app.ts`, "queued message(s)
-     dropped by the collapse"). It acts as a Cancel for them, and carries
-     nothing (`collapseLiveSession` computes `carry` only when automatic).
-     Whether that stays is **question 7**.
+     queued edit cannot deadlock the collapse. This is a stop (question 4):
+     the run's inputs settle `aborted` and queued messages stay queued (B.1).
+     Today's drop goes: the status line "queued message(s) dropped by the
+     collapse" and the clearing of `state.pending` (`app.ts:1895-1897`) are
+     removed. The person drops queued messages first with a Cancel (B.4 i).
    - **Automatic collapse:** the run that asked for the collapse has already
      ended.
+   - **Both:** abort every other live task of the conversation with
+     `abortTask`, which withdraws nothing (B.1): the rest a sleep left and a
+     tree read. Each can admit a state block (`sleep-task.ts:71`,
+     `tree-read-task.ts:17`), and any admission would place the queued
+     messages and start a run (B.1). Carto's own admissions are held by
+     step 1, and P's writes wait (B.4 a, step 3).
 
    No live run can now place or answer an input before T-reserve.
 3. *T-reserve (Brain).*
-   - Compute `carry` with `unansweredInputs` from the stopped source. Which
-     failure reasons count is **question 6**.
-   - In one transaction, insert the collapse journal (`reserved`) with a new
-     attempt id and destination id, and the carry rows in order.
-   - A `start` row is written only if the session is not paused.
+   - Compute `carry` from the stopped source, for both kinds. Per question 6
+     it holds:
+     - every input still queued in Pi's inbox;
+     - the inputs of the last run, if it ended unanswered for any reason
+       (`runFailure`, any reason, `aborted` included), **unless** a Cancel
+       record of this generation names that run (question 8 (iii)).
+
+     A Cancel's withdrawn inputs are no longer queued, so they are never
+     carried. An input bound to a Chat record that is deleted, or that an
+     unfinished delete row targets, is left out: deleted text is never
+     carried. This replaces `unansweredInputs`' `model_error`-only test
+     (`live-session.ts:1134`).
+   - In one transaction, insert the collapse journal (`reserved`) with its
+     `trigger`, a new attempt id and destination id, and the carry rows in
+     order.
+   - A `start` row is written only for an automatic collapse, and only if
+     the session is not paused. A person collapse that carries nothing waits
+     for the person, as today.
 
    Then run `conversation.abort({ background: true })` to end the background
    tasks. It withdraws whatever is still queued, and the carry rows now stand
@@ -673,6 +781,10 @@ is placed at once and T2 follows immediately. The row's content changes:
      therefore never reaches the archive through an unplaced P. An archive-now
      item is never swept a second time, because its archive id already exists
      and the sweep only inserts if absent.
+   - The result of a `chat` call is not archived, as its call is not
+     (`collapse.ts:475`). Both are the Chat record's, and the result's
+     payload would copy the Chat text into the archive (B.1).
+   - Entries of an unfinished `!r` row are skipped (B.4 d).
    - Released head ephemera become incoming items.
    - The automatic-collapse System Chat is one of the sweep's writes, with id
      `chat:system-collapse:<destination>`.
@@ -685,8 +797,8 @@ is placed at once and T2 follows immediately. The row's content changes:
    - Today's `applyCollapse`: sweep, marks, grace and `restorePending` rows.
    - The live generation and head revision become the destination's, with the
      revision's hash and creation time.
-   - Delete the source's operation rows. Their effect is in the sweep and the
-     head, and the source is going away.
+   - Delete the source's operation rows and Cancel records. The rows' effect
+     is in the sweep and the head, and the source is going away.
    - The journal state becomes `committed`.
    - Insert the cleanup marker for the source. The markers that waited for
      this generation (the decision in (a)) resolve once step 7 completes.
@@ -702,14 +814,27 @@ is placed at once and T2 follows immediately. The row's content changes:
    - Classify an existing submission by its real status, not by the
      deduplicated answer:
      - `queued`, `placed` or `done`, or `unanswered` with an entry: delivered.
-     - `unanswered` without an entry: withdrawn by the person's Cancel (SPEC
-       §9). Recovery never aborts and nothing else withdraws in the
-       destination, so this resolves as cancelled and is not admitted again.
+     - `unanswered` without an entry: withdrawn. If a Cancel record of the
+       destination names it, it resolves as cancelled and is not admitted
+       again. A row whose bound record was deleted is already gone, with its
+       withdrawal (B.4 a). Nothing else withdraws in the destination, and
+       recovery never aborts, so any other case is reported and not
+       re-admitted. Pi's `aborted` status alone is never read as a Cancel.
    - A `start` row admits the state block under the same rule.
+   - The pause is the person's and outlives either kind of collapse. Carried
+     messages are still delivered while paused, so they start a run, as SPEC
+     §4 says ("A paused agent is not restarted, but the person's own
+     messages are still delivered") and today's automatic path does. Only
+     the `start` row waits for unpause.
+   - The first carried message starts the run. The rest queue behind it and
+     are placed by their mode: a steer at its first boundary, a follow-up
+     after it answers (B.1). Whether the first request should see all of them
+     is **question 9**.
 
-   Carry admissions do **not** use `onAbort: "keep"`. A Cancel in the new
-   generation drops them like any queued message, which matches the person's
-   `Ctrl-X` decision. Nothing in this design needs them to survive an abort.
+   Carry admissions do **not** use `onAbort: "keep"`, and need not. In the
+   destination a stop withdraws nothing, and a Cancel withdraws by
+   submission whatever `onAbort` says (B.1). A carried message still queued
+   when the person cancels is dropped like any queued message (B.4 i).
 9. *T-done (Brain).* Delete the carry rows and the journal row (`delivered`),
    and set the cleanup marker for the carry rows.
 10. Pi is already running, from step 8's admissions (B.5).
@@ -717,7 +842,7 @@ is placed at once and T2 follows immediately. The row's content changes:
 | Stop | State found | Recovery |
 | --- | --- | --- |
 | before 3 | no journal | Nothing durable changed. The source still holds its inputs, and the retry computes `carry` afresh. |
-| 3–5 | journal `reserved`, carry rows | Delete the destination files and keep the source. Set the journal to `rolled-back` and **keep it with its carry rows**. Per the decision on question 1, re-run the collapse on the next start: it reuses these rows and never calls `unansweredInputs` again. |
+| 3–5 | journal `reserved`, carry rows | Delete the destination files and keep the source. Set the journal to `rolled-back` and **keep it with its carry rows**. Per the decision on question 1, re-run the collapse on the next start, whichever its `trigger` (question 7): it reuses these rows and never computes `carry` again. The re-run happens before Pi opens the source (B.5 step 6). |
 | 6–7 | `committed` | Verify the destination and delete the source. |
 | 8, between admissions | `committed`, carry rows | Apply the step 8 rule to every row. The prefix already admitted is not repeated, and order holds. |
 | 9 | cleanup marker | Retry cleanup. |
@@ -732,6 +857,18 @@ is placed at once and T2 follows immediately. The row's content changes:
 The re-run therefore admits from the rows only. The source and whatever it
 still has queued are swept.
 
+**Why the re-run never opens the source with Pi.** A Harness on the source
+resumes its tasks on the first submit, admit, abort or wait (B.5). A resumed
+run could place and answer the inputs the carry rows stand for, and the
+destination would then receive them a second time. Steps 2 and 3 have
+nothing to do in a re-run: no Harness is open, and the rows exist. The sweep
+reads the source read-only (`openNodeSqliteDatabase` with `mode:
+"read-only"`, `collapse.ts:213`), and applies the source's unfinished
+operation rows itself (step 4). Their Pi writes are never submitted to the
+source. The old generation is not resumed, as question 1 says. A person
+collapse that was rolled back is re-run the same way, with its `trigger` and
+`reason` from the journal.
+
 **(f) Ordinary input** (`submitInput`)
 
 The decision point is Pi's admission (the rule 1 exception).
@@ -739,8 +876,9 @@ The decision point is Pi's admission (the rule 1 exception).
 - **M1.** The Brain inserts the input marker with `requestId`
   `carto.input:<record id>` and the message's `createdAt`.
 - **M2.** Pi admits the input with that `requestId` and `entry: carto.user`
-  naming the record id. Per the person's `Ctrl-X` decision, there is no
-  `onAbort: "keep"`.
+  naming the record id, without `onAbort: "keep"`. Under question 4 it is
+  not needed: a stop withdraws nothing, and a Cancel withdraws by
+  submission whatever `onAbort` says (B.1).
 - **M3.** The Brain inserts the Chat record with the text of the admitted
   content (`userText`, from memory in the live process) and deletes the
   marker.
@@ -757,7 +895,7 @@ It looks the `requestId` up read-only:
 | absent | The message never arrived. Report it, per the decision on question 2. |
 | `queued` | M3, with the text from its inbox item. |
 | `placed`, `done`, or `unanswered` with an entry | M3, with the text from its entry. |
-| `unanswered` without an entry | The person's Cancel withdrew it. It resolves as cancelled, not lost: drop the marker, write no record, and say so. Submissions store no content (`submissions.js`), so no text could be recovered anyway. |
+| `unanswered` without an entry | Withdrawn. This is not expected: a Cancel and a collapse take their turn in the same `admitting` chain as M1–M3 (`app.ts:1858-1862`), so they run after M3, and startup resolves the marker before either can run. If a Cancel record names the submission, it resolves as cancelled, not lost: drop the marker, write no record, and say so. If a carry row names it, M3 uses the carry row's content and binds the row to the record. Otherwise it is reported as not arrived, per question 2. Pi's `aborted` status alone is never read as a Cancel. Submissions store no content (`submissions.js`), so no text can come from Pi. |
 
 With every new-format person input carrying its record id,
 `personChatBindings`' text-equality fallback is not needed for new-format
@@ -787,11 +925,17 @@ and each must resolve the Brain-named revision instead:
 | `unansweredInputs` | sidecar `chat` |
 | `app.ts` | sidecar in several handlers; projection text |
 | `collapse.ts` | `discoverGenerations`, `recoverCollapse`, `rewriteHeadSnapshot` |
-| `staleFileHandles` in `carto-extension.ts` | the head's **mtime**, as the freeze time |
+| `discoverGenerations` (`collapse.ts:91-93`) | the **mtimes** of store, Markdown and sidecar, to order generations |
+| `performCollapse` (`collapse.ts:721`) | Markdown, for the prefix order of the new head |
+| `carto-context` section (`carto-extension.ts:479`) | Markdown, at every `prepare` |
+| `LiveSession.markdownPath` (`live-session.ts:114`, set at `:238` and `:292`) | a path fixed at open; read by `app.ts:564` and `app.ts:1677` (projection text), and passed by `app.ts:679` to the state block |
+| `staleFileHandles` in `carto-extension.ts` | the head's **mtime**, as the freeze time. Reached through `staleMarksFor` (`carto-extension.ts:197, 326`) from the extension's state block and from `app.ts:679` |
 
-They all go through one function that returns the named revision's paths and
-creation time. That function **fails rather than falls back**. Today's
-`.catch` fallbacks do silent damage:
+The `markdownPath` field and the extension option of that name go. They all
+go through one function that returns the named revision's paths, creation
+time and verified text. It checks the text against the Brain's SHA-256 (B.5
+step 5). That function **fails rather than falls back**. Today's `.catch`
+fallbacks do silent damage:
 
 - `applyRecordActionNow` and `unansweredInputs` treat an unreadable sidecar as
   "every Chat id is in the head". That corrupts `personChatBindings` and the
@@ -801,6 +945,42 @@ creation time. That function **fails rather than falls back**. Today's
 `staleFileHandles` uses the revision's recorded creation time, because a
 rewrite's new file must not reset pin-drift detection differently from
 today's in-place rewrite.
+
+**(i) Stop and Cancel** (`Ctrl-X`, question 4)
+
+- **Stop, the first press.** Today's `interruptRun`, unchanged. Carto
+  writes nothing durable. The run's inputs settle `aborted`, queued
+  messages stay queued, and no run starts (B.1). The status line says how
+  many messages are kept and that `Ctrl-X` again drops them. While they
+  wait, P's writes wait (B.4 a, step 3).
+- **Cancel, the second press.** Which press counts as the second is
+  **question 8 (i)**. This design assumes its recommendation: a press that
+  finds no live run and at least one queued input. Presses are serialized
+  by the `admitting` chain (`app.ts:2794`), so a quick second press runs
+  after the first has stopped the run.
+  1. *C1 (Brain, the decision).* Read the queued inputs from Pi's inbox
+     (`InboxDoc`, as `unansweredInputs` does). Insert the Cancel record
+     (B.3): the generation and their submission ids in inbox order. Per
+     question 8 (iii), it also names the run the stop ended
+     (`runFailure.taskId`, when its reason is `aborted`), so a later
+     collapse does not carry that run's inputs. A queued state block goes
+     too: it would only restart the run the person stopped.
+  2. *C2 (Pi).* `abortSubmission` each id in order, through the same
+     per-generation chain as P. Record each outcome. `aborted`: dropped.
+     `already_placed`: it reached the agent first, and the person is told.
+     `settled`: already withdrawn.
+  3. The dropped lines leave `state.pending`, and the status line says how
+     many were dropped. Their Chat records stay in the Brain, as after
+     today's person-collapse drop (question 8 (iv)).
+
+  The Brain goes first because Pi's record of the withdrawal is `unanswered`
+  with reason `aborted`, which a stop and a refusal also give (B.1). Only
+  the Cancel record says the person dropped them.
+
+| Stop | State found | Recovery |
+| --- | --- | --- |
+| before C1 | no record | Nothing happened. The messages are still kept. |
+| after C1 | Cancel record, ids without an outcome | B.5 step 8 withdraws them before Carto's first submit. No stored run can place them first: a Cancel is only made when no run is live. |
 
 #### B.5 Startup order, and request enforcement
 
@@ -824,31 +1004,42 @@ Startup order:
    which starts no task.
 4. Collapse journal:
    - `reserved`: roll back to `rolled-back` (B.4 e);
-   - `committed`: roll forward.
+   - `committed`: roll forward to step 7 of B.4 e; delivery is step 10 here.
 5. Head files and the generation record.
    - Delete every revision and `.tmp-*` file the Brain does not name, and any
      `creating` generation (B.4 g).
-   - If the named revision is missing or does not parse, refuse to open and
-     offer the confirmed repair (decision on question 3), under one
-     constraint. The repair reuses the latest `pi.system` `carto-context`
+   - Read the named revision and check its Markdown against the SHA-256 the
+     Brain recorded (B.3). This is done on every open, not only after a
+     crash.
+   - If the named revision is missing, does not parse, or does not match its
+     hash, refuse to open and offer the confirmed repair (decision on
+     question 3), under one constraint. The repair reuses the latest `pi.system` `carto-context`
      text only if its hash equals the hash the Brain recorded for the named
      revision. Pi appends `pi.system` entries only in `prepare`, so after T1
      the latest entry can still be `R0`, which holds the deleted record.
    - If the hashes differ, the repair rebuilds the head from the Brain, and
      says the prompt prefix is lost.
-6. Open the live Pi store with `FULL`, then run `Harness.open`, `root` and the
+6. If the journal is `rolled-back`, re-run that collapse now, automatic or
+   person (decisions on questions 1 and 7). It runs B.4 e steps 4–7 from its
+   rows, **before any Harness opens the source**, so no stored source run
+   can resume and answer what the rows carry (B.4 e, "Why the re-run never
+   opens the source with Pi"). Its T-commit makes the destination live;
+   the steps below open the destination.
+7. Open the live Pi store with `FULL`, then run `Harness.open`, `root` and the
    model reconcile.
-7. For each queued operation row, submit any missing Pi write and attach its
-   waiter (B.4 a, step 4). This may resume a stored run; enforcement below
-   protects it.
-8. Place collapse-committed restores, then carry rows (B.4 e, step 8).
-9. If the journal is `rolled-back`, re-run the automatic collapse from its
-   rows (decision on question 1).
-10. Call `harness.resume()`, then start the UI or headless loop and retry
+8. Finish any unfinished Cancel (B.4 i): `abortSubmission` for each id its
+   record lists without an outcome. This does not resume tasks (B.2).
+9. For each queued operation row, submit any missing Pi write and attach its
+   waiter (B.4 a, step 4), under the same rule for kept messages as P. This
+   may resume a stored run; enforcement below protects it.
+10. Place collapse-committed restores, then carry rows (B.4 e, step 8), then
+    T-done.
+11. Call `harness.resume()`, then start the UI or headless loop and retry
     gate A cleanup.
 
-Recovery never aborts a run. Today `recoverContextEdit` refuses to open when a
-run exists, and this order removes that refusal.
+Recovery never aborts a run. Step 8 only finishes a Cancel the person already
+made, and withdraws queued inputs, not a run. Today `recoverContextEdit`
+refuses to open when a run exists, and this order removes that refusal.
 
 **Effective contribution.** One pure function, shared by the hook, by P's
 replacement and by the sweep:
@@ -868,48 +1059,95 @@ replacement and by the sweep:
 request. `hooks.each` catches it and reports `extension_error` unless the
 invocation was aborted (`scheduler.js`). The request then goes out with
 `view.messages` (`generation.js`). The same is true of today's pending-edit
-throw in `carto-extension.ts`. So enforcement has two parts.
+throw in `carto-extension.ts`. A hook that throws before it records a
+refusal would therefore let a stale request go out. So enforcement has two
+parts, and the second **fails closed**: a request goes out only on a
+positive approval.
 
 The **hook** always returns messages and never relies on throwing:
 
-- **Head.** It reads the Brain-named revision under the head lock and uses
-  that text in `separateFrozenHead`, whatever Pi's section render produced.
+- **Head.** It uses the Brain-named revision's text in `separateFrozenHead`,
+  whatever Pi's section render produced. The text is the one verified
+  against the recorded SHA-256 at open (B.5 step 5) or written by the
+  operation that named it, held in memory with its hash. A file read takes
+  the head lock and is checked against the hash; on a mismatch the hook approves nothing, and
+  the damage is reported and leads to the question 3 repair at the next
+  open.
 - **Placed rows.** For a row whose placed entries it finds, by `op_id` or
   edit `operation`, it does T2.
 - **Pending rows.** For every other row, it replaces the target's messages
-  with the effective contribution. It locates them by comparing complete
-  serialized messages, timestamps and tool-call ids included, against the
-  contribution computed from the target entry's own history. If it cannot
-  produce exactly one safe result, it sets a refusal for this request in the
-  session state.
+  with the effective contribution. It locates them **by entry order**, not
+  by content alone. Inputs placed in one batch share Pi's `now`
+  (`applyBoundary`, `inbox.js:65`), so two identical texts give
+  byte-identical messages. The hook walks `api.entries` in order and
+  rebuilds the contributing messages by Pi's rule. The target is the n-th
+  message equal to its contribution, counting equal messages in entry
+  order. It takes the n-th equal message of the outgoing list. If the
+  numbers of equal messages differ between the two lists, it approves
+  nothing.
+- **Approval.** Only when every step above succeeded does the hook record an
+  approval in the session state: `api.taskId` and a SHA-256 of the exact
+  messages it returns. Any failure, a throw included, leaves no approval.
 
-Carto's **gated model wrapper** (`freeze.gate`, built in `openLiveSession`
-around every model call) checks that refusal, and the hook's head read,
-before contacting the provider. On a refusal it sends nothing and fails the
-call, and Carto interrupts the run with `interruptRun`. That is an Interrupt,
-not a Cancel (SPEC §9). The person is told why. Nothing stale reaches the
-provider, because the wrapper is the last step before the network.
+Carto's **gated model wrapper** (`freeze.gate`, built in `openLiveSession`)
+sees each call's `context.messages` (`stream-freeze.ts:199-207`). Before it
+contacts the provider, it computes their SHA-256 and takes the matching
+approval, which is used once. Without one, it refuses. It wraps `stream`
+and `streamSimple` (`stream-freeze.ts:196`). `complete` and `completeSimple`
+call `this.stream` and `this.streamSimple` (`pi-ai/dist/models.js:473-486`),
+so through the gated object they are gated too, and refused, as they never
+have an approval. Carto disables Pi's compaction, their one caller
+(`live-session.ts:260`, `compaction.js:133`). `fetchDeferred` is not
+wrapped. It sends no messages: it fetches the answer to a request already
+sent (`generation.js:197`), which cannot be recalled (B.4 a).
+
+**A refusal has one outcome: the run ends `aborted`, as an Interrupt.**
+- The wrapper returns a stream that emits nothing and ends only after the
+  request's `signal` (`runtime.signal`, `generation.js:150`) aborts.
+- It starts `abortTask` on the approval's task, as `interruptRun` does,
+  **detached**. Awaiting it inside the wrapper would deadlock: `abortTask`
+  waits for the run to finish (`scheduler.js:436`), and the run is waiting
+  on this stream.
+- When the stream ends, `classify` first calls `throwIfAborted`
+  (`generation.js:616`), so no assistant entry, retry or `model_error`
+  follows. The abort handler ends the run `unanswered` with reason
+  `aborted` (`generation.js:331`). A thrown error or an error stream would
+  instead race the abort: `faulted`, or a retry and then `model_error`.
+- If `abortTask` fails, the session is failing; the stream ends when the
+  Harness closes. A refusal for a task that is no longer live is ignored.
+
+This is an Interrupt, not a Cancel (SPEC §9): no Cancel record is written,
+queued messages stay, and a collapse carries the run's inputs (question 6).
+The person is told why. Nothing stale reaches the provider, because the
+wrapper is the last step before the network.
 
 The `carto-context` section also reads the Brain-named revision, so the
 `pi.system` entries Pi records track the head actually sent.
 
 **Several operations at once.** Rule 8 queues rows instead of allowing only
 one. A second apply-now during a run gets its own row, and its replacement is
-computed with the first row applied. Queue order is the inbox order Pi
-places them in, so the last-edit-wins rule cannot bring a part back. This
-keeps what today's serialized `omitQueues` gives, without waiting for
-placement.
+computed with the first row applied. P is submitted one at a time per
+generation, in queue order (B.4 a, step 3), so queue order is the inbox
+order Pi places them in, and the last-edit-wins rule cannot bring a part
+back. This keeps what today's serialized `omitQueues` gives, without waiting
+for placement.
 
 #### B.6 What the code and dependencies do not settle
 
-- **Whether `interruptRun` (`abortTask` on the run) withdraws queued
-  inputs.** `withdrawAbortedInputs` is documented for `Conversation.abort()`
-  and "abort cascades" (`inbox.js`). Whether a run task's abort is such a
-  cascade was not traced. It decides what a person collapse and the
-  wrapper's refusal do to queued messages (question 7).
-- **How a refused model call is classified.** It is not established whether
-  a failure from the gated wrapper is treated as a retryable model error.
-  The design does not depend on it, because Carto interrupts the run.
+- **Settled since the last draft: `interruptRun` withdraws nothing.** Pi
+  withdraws queued inputs only on a conversation abort or a cascade below a
+  cancelled task (`scheduler.js:488, 891`). A run task's abort settles only
+  the run's own inputs (`generation.js:331`). See B.1 and question 4.
+- **Settled since the last draft: how a refused call ends.** The wrapper's
+  refusal holds its stream until the run's signal aborts, so the run always
+  ends `aborted` (B.5). It does not depend on how Pi classifies a failed
+  call.
+- **Whether Pi stores a withdrawn input's content anywhere else.** A
+  withdrawal removes the inbox item (`removeInboxItem`, `inbox.js`), and
+  submissions store no content. Whether earlier versions of the `pi.inbox`
+  document survive in WAL frames or free pages was not checked. If they do,
+  they are the same class of copy as the decision in B.4 a, and go when
+  the generation is removed.
 - **SQLite directory sync.** Whether SQLite `fsync`s the directory when it
   creates a new database file was not checked against SQLite's source.
   Carto `fsync`s the directory itself.
@@ -982,6 +1220,73 @@ placement.
    - A person who wants them gone presses `Ctrl-X` twice before collapsing
      (question 4).
    - Both kinds of collapse follow one carry path and one recovery design.
+8. **Stage 2 — open: what exactly a second `Ctrl-X` is.** After the first
+   press no run is live, and the kept messages wait in Pi's inbox. They stop
+   being queued as soon as anything is admitted: the person's next message,
+   `Ctrl-R`, a sleep wake or tree read, or one of Carto's own writes (B.1).
+   The design already holds P's writes back (B.4 a, step 3). Four parts:
+   - **(i) Which press is the Cancel.**
+     - (a) By state: any press that finds no live run and at least one
+       queued input. A quick double press works, because presses are
+       serialized (`app.ts:2794`). If something placed the kept messages
+       first, a new run is answering them, and the next press is a stop
+       again; it keeps whatever is queued then. After a failed run that left
+       inputs queued (Pi's `afterFailedRun: "keep"`), the first press is
+       already a Cancel.
+     - (b) Armed, like `Ctrl-C` to leave (`compose.ts`): the first press
+       arms for a short window, and a second press inside it is the Cancel,
+       whatever the state. After the window a press is a stop again.
+     - (c) As (a), and reaching back: if a new run has already placed the
+       kept messages, the second press also stops it and omits their
+       entries (an apply-now delete in the live store, not a withdrawal).
+     - Recommendation: **(a)**. It is the decision's wording, "drops the
+       messages still queued", needs no timer, and the status line after
+       the first press says what a second press would drop.
+   - **(ii) An edit while messages are kept.** An edit is placed at once,
+     so it would place them and start a run (B.1).
+     - (a) Refuse it, with "N queued messages wait: send one, or `Ctrl-X`
+       to drop them".
+     - (b) Allow it; the run starts on the kept messages, as today.
+     - Recommendation: **(a)**, the same rule as P's writes.
+   - **(iii) The inputs of the stopped run.** They are in the context, not
+     queued. Under question 6 a later collapse carries them.
+     - (a) A Cancel also names that run, so a collapse does not carry its
+       inputs.
+     - (b) A Cancel drops only what is queued; the stopped run's inputs are
+       still carried.
+     - Recommendation: **(a)**. A second press says the person wants no
+       answer now.
+   - **(iv) The Chat records of dropped messages.**
+     - (a) They stay in the Brain, as after today's person-collapse drop.
+       Deleting them is a separate act.
+     - (b) A Cancel deletes them, as a gate A deletion.
+     - Recommendation: **(a)**.
+9. **Stage 2 — open: how carried messages start the new generation.** Today
+   the first carried message is admitted alone to the idle destination, so
+   it starts a run and the first request sees only it. The others queue and
+   are placed at that run's boundaries by their mode (B.1). SPEC §4 says
+   carried messages "are what it starts on". Pi offers no way to queue
+   several inputs in an idle conversation without starting a run: an idle
+   admission is placed at once (`submissions.js:258-262`), and `admit` is
+   called once per commit (pi-durable README, `admit(tx, draft)`).
+   - (a) Keep today's order. Each message keeps its own entry, binding and
+     mode. The agent may start on the first before it sees the rest. Under
+     `steeringMode: "all"` (`live-session.ts:254`) every queued steer lands
+     at the first boundary together.
+   - (b) One Pi input: Carto joins the carried messages, in order, into one
+     input whose `carto.user` entry names every record id. The first request
+     sees them all. One entry then stands for several Chat records, so
+     deleting one becomes a part-level edit of a user message, which
+     `omitOneNow` does not handle today.
+   - (c) A state block first, with the carried messages queued behind it as
+     follow-ups, placed together when it answers. It costs a request, and
+     the agent may work on the state block before it sees them.
+   - Recommendation: **(a)**, the smallest change with no new identity
+     rules. If "what it starts on" means the first request must see all of
+     them, (b).
+   - Whether carried messages start a run while paused is not asked: SPEC
+     §4 says they are delivered ("A paused agent is not restarted, but the
+     person's own messages are still delivered"), and today's code does so.
 
 #### B.8 Acceptance checks
 
@@ -998,6 +1303,18 @@ request as the hook produced it.
   - the archive row exists exactly once for archive;
   - there are no unnamed head files;
   - the head bytes before the changed part are identical to `R0`.
+- **Deleting a person message that is still queued**, behind a live run and
+  after a stop kept it. Stop after T1 and after the withdrawal. Repeat with
+  the run's boundary racing the withdrawal. Each must show:
+  - the message never placed and never in a request, or, when the
+    boundary won (`already_placed`), its entry omitted;
+  - no carry row and no carried input for it at a following collapse.
+- **Deleting an agent Chat record** whose call result an earlier collapse
+  archived: no archive row holds its text after T1, and a collapse never
+  archives a `chat` call's result.
+- **Apply-now after a stop kept messages**: no run starts, the request
+  hook and the sweep enforce the row, and P is submitted once a run is live
+  again or after a Cancel.
 - **Ephemeral apply-now, same-generation unpin and plain unpin**, pinned and
   released, in the head and in the body:
   - the item is never in neither place for archive;
@@ -1014,19 +1331,46 @@ request as the hook produced it.
   around each Pi write and before `restore-complete`. Each must show:
   - the item restored once, and its archive row gone once;
   - the gate C case refused at every retry.
+- **`!r` unfinished at a collapse**: its write unsubmitted, queued, placed,
+  and, for a pair, half placed. Each must show the item restored exactly
+  once, in the destination, and never swept as a new archive item.
 - **Automatic collapse** with carried inputs. The inputs include two
   identical texts, an image, a `steer` input, a `followUp` input and a
-  failed-run input (of each reason question 6 includes). Stop at every step
-  1–10 and between every admission. Add an input sent during the collapse,
-  and a carry input cancelled with `Ctrl-X` before T-done. Each must show:
+  failed-run input of each reason, `aborted` by a stop included (question
+  6). Stop at every step 1–10 and between every admission. Add an input
+  sent during the collapse, a carry input dropped by a Cancel before
+  T-done, and a run named by a Cancel record. Each must show:
   - each input delivered exactly once, in order, with its content and mode;
-  - the cancelled one never re-admitted;
+  - the cancelled one never re-admitted, and the Cancel-named run's inputs
+    not carried;
+  - a withdrawn carry submission that no Cancel record names reported, not
+    treated as cancelled;
   - the head leaving out exactly the carried Chat records;
   - the source present at every stop before 6;
-  - a rolled-back attempt re-run from its rows only;
-  - at most one System Chat.
-- **Person collapse**: the same stops. It must show queued messages handled
-  as question 7 decides, and no live run placing an input after T-reserve.
+  - a rolled-back attempt re-run from its rows only, before any Harness
+    opens the source: with a stored source run left in `request` and with
+    queued operation rows, no source task resumes, no Pi write reaches the
+    source, and nothing carried is answered in the source;
+  - at most one System Chat;
+  - while paused, carried messages delivered and no `start` row written.
+- **Person collapse**: the same stops and inputs, during a run and after a
+  stop kept messages. It must show:
+  - queued messages and the stopped run's inputs carried, as question 7
+    decides, with no "dropped by the collapse" line;
+  - a rolled-back person collapse re-run on the next start with its
+    `trigger` and `reason`;
+  - no `start` row, and nothing started when nothing is carried;
+  - no run placing an input after T-reserve, with a sleep's rest and a tree
+    read live when it starts.
+- **Stop and Cancel** (B.4 i). A first press during a run with messages
+  queued, then a second. Stop after C1 and between withdrawals. Repeat with
+  a boundary racing a withdrawal. Each must show:
+  - after the first press: no run, the messages still queued, no Cancel
+    record;
+  - after the second: the Cancel record, every listed input withdrawn once,
+    and `already_placed` reported;
+  - the second-press semantics question 8 (i) chooses, including a press
+    after something placed the kept messages.
 - **Collapse with unplaced operations**: a delete (person Chat, agent Chat,
   body ephemeral) and an archive-now whose P is still queued when a person
   collapse interrupts. Each must show:
@@ -1040,19 +1384,34 @@ request as the hook produced it.
   - the outgoing messages carry the effective contribution;
   - an agent Chat call is removed with its result;
   - a sibling `!d` and an earlier Chat edit are respected;
-  - when the hook cannot match, the wrapper sends nothing and the run is
-    interrupted.
+  - two identical person messages placed in one batch, one deleted:
+    exactly the deleted one is removed, and nothing is refused;
+  - when the hook cannot match, throws before approving, or returns
+    messages another hook then changes, the wrapper sends nothing;
+  - a `completeSimple` call without an approval is refused;
+  - a refusal always ends the run `aborted`: never `faulted`, a retry or
+    `model_error`, and the session does not deadlock;
+  - after a refusal, queued messages are still queued and no Cancel record
+    exists.
 - **Two apply-nows on the same assistant entry during one round**: neither
-  part comes back.
+  part comes back. Submitted concurrently, their writes reach Pi's inbox in
+  queue order.
 - **Idle apply-now**: the row is cleared without a model request, and a
   second operation is accepted.
 - **Ordinary input**: stop between M1, M2 and M3, with and without a queued
   run. Include a reply Chat record written before M3, which must still sort
-  after the message, and a queued message cancelled with `Ctrl-X`, which
-  must resolve as cancelled.
+  after the message. A marker whose submission a Cancel record names must
+  resolve as cancelled; one withdrawn with no Cancel record must be
+  reported as not arrived, never as cancelled.
 - **First generation**: stop between each step of B.4 g.
 - **Head repair**: a crash after T1 and before the next `prepare`, then a
   damaged named revision. The repair must not reuse the `R0` text.
+- **Head hash**: a named revision whose bytes no longer match the recorded
+  SHA-256 on an ordinary open refuses to open and offers the repair. A
+  mismatch found by the hook's read approves nothing.
+- **Head readers**: after a rewrite, every reader in B.4 h sees the named
+  revision: the state block's pin-drift time is its recorded creation time,
+  and generations are ordered by the Brain, not by mtime.
 - **Project lock**: a second Carto on the same project, including on an old
   `.brain`, is refused while the first lives, and opens after the first is
   `SIGKILL`ed.
