@@ -958,18 +958,11 @@ placement.
    paths, such as Termux's `/sdcard`), Carto treats it as "not supported",
    continues, and shows a one-time notice that crash safety on this storage
    depends on the platform. Any other error still fails the operation.
-6. **Stage 2. Which unanswered inputs an automatic collapse carries.**
-   - Today only the inputs of a run that failed with `model_error` are
-     carried (`unansweredInputs`). Inputs of a run that ended `interrupted`
-     (the host stopped mid-answer), `restart_limit`, `turn_limit`, `faulted`
-     or `orphaned` are swept into the archive. The rebuilt agent never sees
-     them.
-   - Should an automatic collapse carry:
-     - (a) the inputs of a run that ended unanswered for any reason except
-       the person's Cancel (`aborted`); or
-     - (b) only `model_error` inputs, as today?
-   - **Recommendation: (a).** SPEC §4 says nothing the person said is lost,
-     and these reasons are not the person's choice.
+6. **Stage 2 — decided (person, 2026-12-05): (a).** An automatic collapse
+   carries the inputs of a run that ended unanswered for any reason except the
+   person's Cancel (`aborted`): `model_error`, `interrupted`, `restart_limit`,
+   `turn_limit`, `faulted` and `orphaned`. This widens today's
+   `unansweredInputs`, which carries only `model_error`.
 7. **Stage 2. A person collapse and queued messages.**
    - Today a person-started collapse stops the run, drops the person's queued
      messages with a status line ("queued message(s) dropped by the
