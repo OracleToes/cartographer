@@ -20,9 +20,10 @@ existing test suite checks today's code, not this plan.
 These are the person's expressed requirements, not a claim that they have
 approved every proposed engineering choice:
 
-- Make the Brain database more efficient as it grows and make deletion real at
-  the application level, using best practices. Do not claim a measured speedup
-  or an erasure guarantee beyond the supported storage contract. SSD
+- Make deletion real at the application level, using best practices, and make
+  recovery safe. **Speed is not a goal** (person, 2026-12-04): Carto is for
+  local models on modest projects, so the refactor is not justified by, and
+  does not need, a measured speedup. Do not claim one, or an erasure guarantee beyond the supported storage contract. SSD
   wear-leveling, external backups, filesystem snapshots and material outside
   Carto's control are not required to be erased.
 - The Brain is used by one person and one agent at a time; Brain updates go
@@ -86,7 +87,8 @@ are changed together, as well as domain validation and stale-editor checks.
 Changing the schema alone will not remove whole-Brain costs: current callers
 frequently read and serialize the entire state. The final design must identify
 which ordinary reads and writes become record-level and which genuinely need a
-whole snapshot. Any performance result requires measurement.
+whole snapshot. Speed is not a goal (§1); record-level access is chosen where
+it makes deletion and recovery simpler, not to win a benchmark.
 
 ## 3. Incompatible old folders: replacement, not migration
 
@@ -280,13 +282,10 @@ semantics the new format must reproduce rather than attempting old-data
 conversion. A unique constraint must correspond to the new format's actual
 identity rules, not assumptions borrowed from incomplete old-data validation.
 
-Compare representative small and larger Brains for ordinary single-record
-read/write, full projection, collapse, archive and cleanup; capture elapsed time
-and relevant database/WAL size. Set out reproducible workload and environments;
-do not invent a speedup or performance threshold as an established requirement.
-Exercise stale edits, marks, pins, grace, handles, ordering, permissive Atlas
-links, cache-prefix/resume behavior and error paths. A schema-only benchmark is
-insufficient if real callers still load whole state.
+No small-versus-large timing comparison is required (person, 2026-12-04: speed
+is not a goal). The suite's existing budget, and the phone run with
+`--no-limit`, are enough to catch a regression that matters. Exercise stale edits, marks, pins, grace, handles, ordering, permissive Atlas
+links, cache-prefix/resume behavior and error paths.
 
 ### F. Diagnostic option plumbing
 
@@ -483,3 +482,16 @@ are not yet implementation-ready** because gates A–F and the old-folder
 protocol remain unresolved. The pinned-read-result conflict in §5.3 is decided:
 the pin keeps its path and keeps refreshing. The runtime gate's decisions are made and both targets pass
 today's suite, leaving only its startup check to implement.
+
+## 8. Separate future work: a lean Brain by practice
+
+Confirmed by the person on 2026-12-04, and **not part of this refactor**. The
+Brain should stay lean through how Carto works: record what is currently useful,
+drop what is not, and on a large project scope in the part it needs rather than
+map everything. Today the person keeps it lean by wiping the Brain and letting
+the agent rediscover the project; the goal is for that to become gradually less
+necessary as Carto matures, not to engineer it away at once. This is behaviour
+(what the agent records, collapse, pins, Atlas scope), not storage. The
+refactor's contribution is real deletion: targeted removal that actually removes
+can replace a whole-Brain wipe. How today's Atlas and file scope handle a large
+project has not been examined.
