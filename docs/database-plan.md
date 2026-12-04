@@ -1225,7 +1225,8 @@ for placement.
    being queued as soon as anything is admitted: the person's next message,
    `Ctrl-R`, a sleep wake or tree read, or one of Carto's own writes (B.1).
    The design already holds P's writes back (B.4 a, step 3). Four parts:
-   - **(i) Which press is the Cancel.**
+   - **(i) Which press is the Cancel. Decided (person, 2026-12-05): (a), by
+     state.**
      - (a) By state: any press that finds no live run and at least one
        queued input. A quick double press works, because presses are
        serialized (`app.ts:2794`). If something placed the kept messages
