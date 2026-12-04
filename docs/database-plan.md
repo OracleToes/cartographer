@@ -57,8 +57,8 @@ approved every proposed engineering choice:
 - Standardize and verify the actual Node and SQLite versions on both deployment
   targets: **EndeavourOS Linux x86_64** and **Android 12 aarch64 using Termux**.
   The installed versions are recorded under gate D; the person chose minimum
-  versions checked at startup over pinned exact versions. The minimum values
-  are not yet decided.
+  versions checked at startup over pinned exact versions: Node ≥ 26.13.1,
+  SQLite ≥ 3.54.1.
 
 `SPEC.md` §3.4 says nothing outside collapse removes text, whereas the current
 Brain/archive apply-now paths perform immediate logical actions and §4.1
@@ -200,7 +200,7 @@ representative environment.
 
 | | EndeavourOS x86_64 | Termux, Android 12 aarch64 |
 | --- | --- | --- |
-| Node | 22.23.5 (Arch `nodejs-lts-jod`) | 26.14.0 (Termux `nodejs`) |
+| Node | 26.13.1 (Arch `nodejs`; was 22.23.5 `nodejs-lts-jod` until 2026-12-04) | 26.14.0 (Termux `nodejs`) |
 | SQLite loaded by `node:sqlite` | 3.54.1, bundled in Node (no shared `libsqlite3` linked) | 3.54.1, shared: the package depends on `libsqlite` |
 | SQLite changes when | Node is updated | any `pkg upgrade` |
 
@@ -214,7 +214,14 @@ reads the versions actually loaded at runtime, and refuses before opening or
 modifying the Brain if either is below its minimum. Both devices are updated
 through their normal package managers; a new version is verified by running
 `npm test` on it. The earlier Node 24.22.3 candidate is dropped: it matches
-neither device. The minimum values themselves are not yet decided.
+neither device.
+
+**Minimums (person, 2026-12-04): Node ≥ 26.13.1, SQLite ≥ 3.54.1** — the
+lowest of each actually running on a target. Node 22 was rejected as the
+minimum because its maintenance support ends in April 2027; the desktop was
+moved from Node 22 to the Node 26 line so both targets share it. The
+`package.json` `engines` field (`>=22.19.0`) and the startup check are
+implementation work and are not yet changed.
 
 ### E. Schema, operations and evidence
 
@@ -421,5 +428,4 @@ itself prove every design mechanism or performance claim. The core goals and
 constraints are clear enough to draft this plan. **The proposal and this plan
 are not yet implementation-ready** because gates A–F and the old-folder
 protocol remain unresolved. The pinned-read-result conflict in §5.3 requires a
-person's decision; the runtime gate still needs its minimum versions and
-target-device verification.
+person's decision; the runtime gate still needs target-device verification.
