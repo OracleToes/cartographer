@@ -367,8 +367,12 @@ refreshed from the file at collapse: `PinnedEphemeral.entity.path` is derived
 from the read call's arguments. If that call is deleted but the output is kept
 pinned, retaining the path preserves refresh but retains an argument of the
 deleted call; removing it protects that argument but changes the pin to a
-non-refreshing saved result. The existing decisions do not say which should
-win. This is distinct from permissive Atlas links and from an output's own
+non-refreshing saved result.
+
+**Decision (person, 2026-12-04): keep the path.** A pinned `read` result whose
+call is deleted keeps `entity.path` and goes on refreshing from the file at
+collapse. The path is the one part of the deleted call that is retained; the
+rest of the call (its message, ID pairing and other arguments) is not. This is distinct from permissive Atlas links and from an output's own
 independently retained contents.
 
 ### 5.4 Delete paths have different completion boundaries
@@ -445,6 +449,6 @@ person's question about whether the proposal is solid for intent does not by
 itself prove every design mechanism or performance claim. The core goals and
 constraints are clear enough to draft this plan. **The proposal and this plan
 are not yet implementation-ready** because gates A–F and the old-folder
-protocol remain unresolved. The pinned-read-result conflict in §5.3 requires a
-person's decision; the runtime gate's decisions are made and both targets pass
+protocol remain unresolved. The pinned-read-result conflict in §5.3 is decided:
+the pin keeps its path and keeps refreshing. The runtime gate's decisions are made and both targets pass
 today's suite, leaving only its startup check to implement.
