@@ -944,15 +944,24 @@ placement.
    `pi.system` entries (keeping the prompt prefix) and rebuilds the sidecar —
    frozen Chat selection, part order for the next collapse, head-ephemera
    handles — from the Brain.
-4. **Stage 2 — decided (person, 2026-12-04): `Ctrl-X` stays SPEC §9's Cancel.**
-   (Corrects an earlier record of this question, which named `Esc` and
-   "interrupt"; the stop key is `Ctrl-X`, `src/ui/commands.ts:43`, and SPEC §9
-   says "Cancel is an interrupt plus dropping what was queued".) `Ctrl-X`
-   stops the run and drops queued person messages, as today. The design must
-   not rely on `onAbort: "keep"` for person messages to make them
-   crash-safe; instead a Cancel's withdrawal is an intended outcome, and an
-   input marker whose message was withdrawn by a Cancel resolves as cancelled,
-   not as lost. SPEC §9's Interrupt (send now) is unchanged.
+4. **Stage 2 — decided (person, 2026-12-05): the first `Ctrl-X` stops and
+   keeps; a second `Ctrl-X` drops queued messages.** (Replaces an earlier
+   record that said `Ctrl-X` "stays SPEC §9's Cancel … drops queued person
+   messages, as today". That premise was false: today `Ctrl-X`
+   (`src/ui/commands.ts:43`) calls `interruptRun`, which aborts only the run
+   task (`harness.abortTask`); Pi withdraws queued inputs only when a whole
+   conversation is aborted (`withdrawInputs`, `scheduler.js:488, 891`), so
+   today queued messages survive `Ctrl-X` and the next run answers them.)
+   - The first `Ctrl-X` stops the run and keeps the person's queued messages,
+     as today.
+   - A second `Ctrl-X` drops the messages still queued. That second press is
+     SPEC §9's Cancel; SPEC §9 is to be updated to describe the two presses.
+   - A Cancel's withdrawal is an intended outcome. An input marker whose
+     message was withdrawn by the person's Cancel resolves as cancelled, not
+     as lost. Carto must record that Cancel durably itself; Pi's `aborted`
+     status cannot tell it apart from a stop (every `interruptRun` settles
+     inputs `unanswered`/`aborted`).
+   - SPEC §9's Interrupt (send now) is unchanged.
 5. **Stage 3 — decided (person, 2026-12-04): (a).** On storage where
    `fsync` of a directory fails with `EINVAL` or `ENOSYS` (some FUSE-backed
    paths, such as Termux's `/sdcard`), Carto treats it as "not supported",
