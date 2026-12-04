@@ -184,6 +184,14 @@ process interruptions and I/O failures at transition boundaries, and state what
 such checks cannot prove about actual power loss on each platform. Preserve
 frozen-head selection and prompt prefix.
 
+**Decision (person, 2026-12-04): `synchronous = FULL`.** A commit that has
+returned must survive a power loss or OS crash, so a reported deletion is
+permanent and cannot reappear. Today Pi defaults to `NORMAL` for both the
+Brain and the live generation store (`src/runtime/brain-store.ts`); the new
+format sets `FULL` on every Carto-managed database. Snapshot files, renames and
+directories still need their own fsync ordering, which the recovery state
+machine above must specify.
+
 ### C. Retained output after a call is deleted
 
 Source inspection found that current collapse can copy an omitted call's full
