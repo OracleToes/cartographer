@@ -482,10 +482,13 @@ reverses today's order, where Pi goes first. Today a stop after the omit
 leaves a record that is still in the Brain but hidden from the model, so it
 is neither deleted nor kept.
 
-> **Placeholder: awaiting the person's decision on Brain-record bytes in
-> the live generation.** Even when this
-> works as designed, a deleted Brain record still has copies in the live Pi
-> store until collapse, and no cleanup marker names them:
+> **Decision (person, 2026-12-04): these copies wait for the next collapse,
+> as live-ephemeral `!d` does.** Deleting a Brain record does not force a
+> collapse and Carto does not rewrite Pi's append-only store. The deletion's
+> cleanup marker names the live generation and stays pending until collapse
+> removes that generation; the notice says it will be cleaned at the next
+> collapse. A deleted Brain record still has these copies in the live Pi
+> store until then:
 >
 > - every earlier `pi.system` entry that rendered a head containing it
 >   (`planSystemEntries` in `prompt.js`, appended in `generation.js`
@@ -497,7 +500,8 @@ is neither deleted nor kept.
 > - any `carto.edit-chat` entries holding earlier edited values;
 > - the frames of those writes in the store's WAL.
 >
-> These are not designed here.
+> The marker resolves when collapse's removal of the old generation (and its
+> WAL) completes.
 
 **(b) Apply-now on an ephemeral item, including same-generation unpin**
 (archive-now and delete-now, in the `app.ts` branches above)
