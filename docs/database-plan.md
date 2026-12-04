@@ -149,6 +149,17 @@ bounded by SQLite, filesystem and platform guarantees; neither a row query nor
 a raw-byte scan proves physical erasure on every storage device. Avoid turning
 an existing diagnostic log into a deletion-validation target.
 
+**Decision (person, 2026-12-04): a deletion is reported done when the logical
+removal commits.** The record is then gone from the Brain, every view and the
+model's context. Physical cleanup of Carto's own files (pages, WAL, journals,
+snapshots) starts immediately after; a durable, content-free "cleanup pending"
+marker is kept until it succeeds, cleanup is retried after a crash or a block,
+and Carto shows a notice while cleanup is still pending. A blocked or failed
+cleanup never undoes or fails the deletion. "Physically gone" is bounded by
+SQLite and filesystem guarantees; SSD wear-leveling and backups stay out of
+scope. The live-ephemeral delay is unchanged: its bytes are cleaned when
+collapse removes the old generation.
+
 ### B. Cross-store and projection recovery
 
 Specify and validate recovery of an interrupted operation across the Brain DB,
