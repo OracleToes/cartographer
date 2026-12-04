@@ -180,6 +180,13 @@ requirement. Define and verify a clear restore refusal unless a safe alternative
 is established; do not assume a synthetic call or rewritten provider message is
 equivalent.
 
+**Decision (person, 2026-12-04): refuse.** Restoring an output whose call was
+deleted is refused with an explanation that the call was deleted and the output
+remains readable in the archive. No synthetic call and no plain-content
+restore in this refactor; a plain-content restore can be added later without
+changing the stored representation. The refusal covers every restore path:
+restore marking, apply-now restore and automatic retry.
+
 ### D. Runtime and operational support
 
 Select a specific Node/SQLite pairing and a practical way to install, verify and
