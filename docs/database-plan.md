@@ -772,16 +772,11 @@ later ones are queued by mode, as today.
    reusing the attempt's carry rows (never recomputing them) and delivering
    each carried message exactly once to the rebuilt agent. The old generation
    is not resumed and the messages are not returned to it.
-2. **Stage 2. A message whose sending was interrupted before Pi took it.**
-   - Pi never received it, and the Brain holds only a content-free marker.
-   - Should Carto:
-     - (a) tell the person on the next start that one message did not arrive
-       and must be sent again; or
-     - (b) keep the whole message, images included, in the Brain for the
-       moment between the two commits, so it can be delivered again? That
-       writes every message's content twice, and the copy has to be cleaned
-       as gate A requires.
-   - **Recommendation: (a).** The window is two local commits long.
+2. **Stage 2 — decided (person, 2026-12-04): (a).** A message whose sending
+   was interrupted before Pi took it is reported on the next start: the
+   person is told one message did not arrive and must be sent again. The
+   Brain keeps only the content-free marker; no second copy of message
+   content is written.
 3. **Stage 3. The named head revision is missing or damaged at start.**
    - Should Carto:
      - (a) refuse to open and preserve everything, as today; or
