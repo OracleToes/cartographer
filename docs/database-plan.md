@@ -792,11 +792,15 @@ later ones are queued by mode, as today.
        Those would be rebuilt from the Brain.
    - **Recommendation: (a), with (b) as an explicit, confirmed action.** It
      should not be a silent repair.
-4. **Stage 2 — decided (person, 2026-12-04): (a).** Person messages are
-   admitted with Pi's `onAbort: "keep"`. An interrupt (`Esc`, or `^v` between
-   requests) ends the current run and leaves queued messages queued; the next
-   run answers them. This changes today's behaviour, where Pi withdraws them;
-   SPEC.md must be reconciled with it at implementation.
+4. **Stage 2 — decided (person, 2026-12-04): `Ctrl-X` stays SPEC §9's Cancel.**
+   (Corrects an earlier record of this question, which named `Esc` and
+   "interrupt"; the stop key is `Ctrl-X`, `src/ui/commands.ts:43`, and SPEC §9
+   says "Cancel is an interrupt plus dropping what was queued".) `Ctrl-X`
+   stops the run and drops queued person messages, as today. The design must
+   not rely on `onAbort: "keep"` for person messages to make them
+   crash-safe; instead a Cancel's withdrawal is an intended outcome, and an
+   input marker whose message was withdrawn by a Cancel resolves as cancelled,
+   not as lost. SPEC §9's Interrupt (send now) is unchanged.
 5. **Stage 3. Storage that refuses a directory `fsync`.**
    - On some FUSE-backed paths, such as Termux's `/sdcard`, `fsync` on a
      directory fails with `EINVAL` or `ENOSYS`.
