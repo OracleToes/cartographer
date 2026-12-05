@@ -447,6 +447,26 @@ Read from the source, not reproduced:
      - no action on either queue calls `admitting`. Today only the
        collapse, a send and `Ctrl-X` do (`app.ts:1867, 2008, 2794`). So a
        collapse that awaits the queue never waits on its own turn.
+     - the parked delete records what was pressed (part, target id, mark
+       or now) and **re-resolves the target at its turn**. The collapse
+       may have moved it: a swept ephemeral item becomes an archive row
+       with the same id (B.4 b), and a record marked for archive moves to
+       the archive. Today `markRecord` resolves an ephemeral item only in
+       the frozen head or the live store (`app.ts:1186-1241`), so it would
+       say "that item is no longer in the live context" and do nothing.
+       At its turn the delete acts on whichever exists: the live item or
+       record, as today; else the archive row with that id, where a mark
+       becomes the archive's delete mark, and a delete-now becomes that
+       mark and the drop in one Brain transaction (today a drop needs the
+       person's mark first, `app.ts:899-903`). A target found nowhere was
+       already deleted by the collapse, and the status line says so;
+     - the status line says "delete waits for the collapse" when a delete
+       parks. Further presses park behind it in press order. The archive
+       view's `d` `d` keeps working: the view arms the item at the first
+       press (`archive-view.ts:139-152`) and keeps the arming across
+       refreshes while the selection stays (`:180-196`), so the second
+       press calls `onApplyNow` and parks after the mark; its turn finds
+       the mark.
    - **How a pause waits.** Today `runPause` is not guarded (`app.ts:2103`).
      `togglePause` acts on `state.session` (`live-session.ts:880-925`):
      during a collapse that is the source. Before T-reserve it races the
@@ -479,9 +499,22 @@ Read from the source, not reproduced:
      the run the collapse starts, so waiting on `exclusive` would hold a
      line until that run ends. There is no `Ctrl-X` or Cancel. `/model` and
      `/pause` run outside `exclusive` (`headless.ts:363-377, 408-440`) and
-     today race such a collapse. Instead, the driver keeps a promise for the
-     collapse in progress. `/model` and `/pause` await it, not `exclusive`,
-     and then act on the new session. `/mode` writes project settings, not
+     today race such a collapse, as does `/resume` in its held-stream
+     branch (`headless.ts:381-389`). Instead, the driver keeps a promise for
+     the collapse that is pending or in progress:
+     - it is opened synchronously in the session watch, before
+       `exclusive` is queued, whenever the session holds a collapse
+       request (`collapseRequested`, the field `settle` reviews,
+       `headless.ts:232`), as the TUI sets `state.collapsing` before its
+       `admitting` turn. `settle` opens it too, before it calls
+       `runCollapse`, if none is open. It settles when that `settle` call
+       has collapsed or decided not to. So the wait for `exclusive` is
+       covered;
+     - `/model`, `/pause` and the held-stream `/resume` await it, not
+       `exclusive`, and then read `session` afresh, after `settle` has
+       reassigned it (`headless.ts:239`), so they act on the new session.
+       A held stream cannot exist across a collapse, so `/resume` then
+       finds nothing held and takes its ordinary path. `/mode` writes project settings, not
      the Brain or Pi, and is unaffected.
 
    The agent writes nothing in the window, because no run is live (B.4 e,
@@ -594,10 +627,16 @@ In the Brain database:
   resolves to that entry. Rule 8 makes the delete wait while delivery runs, so
   T1 can never fall between reading a carry row and writing it. The row
   also holds the `requestId`s the operation will use.
-  The generation record holds a **queue version**, a counter that every
-  T1 and T2 of a row bumps. A carry retire does not: it changes nothing a
-  request shows. A request approval
-  records it, and the gated wrapper compares it before sending (B.5).
+  The generation record holds a **removal version**, a counter bumped only
+  by a T1 that removes or changes content a request may hold: an apply-now
+  delete or archive whose target is in the live context (it names a new
+  head revision or has a Pi target), and a Chat or work edit. Nothing else
+  bumps it: not a T2 (the hook already sends the effective contribution,
+  so the request is the same before and after), not a restore (it adds
+  content and supersedes nothing), not a carry retire, not a mark or pin,
+  and not a Brain write whose target is in neither the head nor the live
+  store. A request approval records it, and the gated wrapper compares it
+  before sending (B.5).
 - **Collapse journal**. It holds today's `source`, `destination` and
   `committed`, plus `trigger`, `reason`, the destination's head revision id,
   and a `state` of `reserved`, `committed`, `rolled-back`, `written` or
@@ -1002,6 +1041,19 @@ line says "N queued messages wait: send one, or `Ctrl-X` to drop them". The row'
         writes are skipped (`item.mode === "write"`, as today,
         `live-session.ts:1147`).
 
+     **Content is the current one, never the raw first one.** Today part 2
+     takes the raw entry's `model[0]` (`live-session.ts:1141-1144`) and
+     part 3 the inbox item's content (`:1148-1151`). After a stop, an edit
+     of a delivered input's Chat record is allowed (idle, nothing queued),
+     so the raw entry would put the old text back. Instead:
+     - part 2 takes the entry's **effective contribution** (B.5): Pi's last
+       `replace` (a `carto.edit-chat` included) with every unfinished row
+       applied. An entry whose contribution is empty is left out;
+     - part 3 has no entry. For an input bound to a Chat record, its text
+       is the record's current text in the Brain; its other parts
+       (images) come from the inbox item. An unbound input is taken as Pi
+       holds it.
+
      Left out: `STATE_BLOCK_MARKER` inputs, from either part (today's inbox
      part carries them, B.1); inputs bound to a Chat record that is no
      longer in the Brain, that carries a delete or archive mark (this
@@ -1052,7 +1104,11 @@ line says "N queued messages wait: send one, or `Ctrl-X` to drop them". The row'
 6. *T-commit (Brain, the decision).*
    - Today's `applyCollapse`: sweep, marks, grace and `restorePending` rows.
      Its stale check (`brain-store.ts:489-490`, after the reads at
-     `:487-488`) stays as a guard. Rule 8
+     `:487-488`) stays as a guard. It compares the whole Brain and archive
+     as JSON, so the reads it compares must cover only records, ephemera
+     and the archive: never operation rows, carry rows, journals, Cancel
+     records, cleanup markers or the removal version, which this design
+     writes during a collapse's own steps. Rule 8
      holds or refuses the person's writes and no run is live, so it should
      not fire.
      If it does, the attempt is treated as a stop before T-commit: the
@@ -1091,9 +1147,17 @@ line says "N queued messages wait: send one, or `Ctrl-X` to drop them". The row'
        admits only if the inbox holds nothing and no run is live. Nothing
        should be there: the store is new, step 1 holds Carto's input, rule 8
        holds the person's, restores are placed at once, and no stored task
-       exists. If something is, the write is not admitted, delivery stops,
-       the journal stays `committed`, and Carto reports it; the next start
-       tries again.
+       exists. If something is, the write is not admitted and delivery
+       stops; the journal stays `committed` or `written`. Person actions
+       must not run on that session: a person message would go in ahead
+       of the carried ones. So the stop is a collapse failure with no
+       reopen. In-process, Carto closes the session, says why, and exits,
+       as today's failed collapse recovery does (`app.ts:1957-1961`)
+       instead of reopening (`:1947-1956`); headless exits likewise. At the
+       next start, B.5 step 9 finishes delivery before the UI starts. If
+       it stops there again, Carto refuses to open, says why, and offers
+       only "try again", as question 12 decides for a failing re-run. No
+       person action ever runs while delivery is unfinished.
      - A repeated `requestId` returns the existing submission and writes
        nothing (`submissions.js:171-178`), so re-issuing after a crash is
        safe.
@@ -1144,25 +1208,22 @@ line says "N queued messages wait: send one, or `Ctrl-X` to drop them". The row'
      attempt and a `seq`. It records their `seq`s with the approval. The
      gated wrapper, which is the last step before the network, marks the
      request as gone out on the provider's first sign that it accepted it:
-     an `onResponse` call with a status below 400, or the stream's `start`
-     event (an `error` event never counts), whichever the provider gives
-     first. Then it commits, detached,
-     one Brain transaction that deletes those carry rows and sets the
-     gate A cleanup marker for their content.
+     an `onResponse` call with a status below 400, or the first
+     `onProviderStreamEvent`, whichever comes first (B.5 says how the
+     wrapper sees them). Then it commits, detached, one Brain transaction
+     that deletes those carry rows and sets the gate A cleanup marker for
+     their content.
    - **Never on an error response.** pi-ai calls `onResponse` for every
      failed HTTP attempt too: `retryProviderRequest` calls `onErrorResponse`
      on each (`pi-ai/dist/utils/provider-retry.js:90`), and the adapters
      route that to `onResponse` (`api/openai-completions.js:140`,
      `anthropic-messages.js:526`, `openai-responses.js:154`,
-     `google-shared.js:558`). The Google adapters call `onResponse` only
-     for failed attempts. A 429, a 5xx, a 401 or a context-overflow 400
+     `google-shared.js:558`). A 429, a 5xx, a 401 or a context-overflow 400
      means the model did not take the messages. If retries run out, the
      run fails `model_error` and a later collapse must still carry them.
-     So the status is checked, and a provider that gives no `onResponse`
-     on success retires on its `start` event. The adapters checked push it
-     only once the request returned without error
-     (`openai-completions.js:143`, `google-generative-ai.js:47`); the
-     others are for the implementation to confirm.
+     So the status is checked. A provider event comes only from a stream
+     the provider accepted. An error the provider sends inside an accepted
+     stream does retire: the request went out, as question 11 says (B.6).
    - **Outstanding retires.** The session keeps every retire commit it
      started until it settles, and step 3 awaits them. A retire that fails
      is caught, never left as an unhandled rejection. It is reported once,
@@ -1460,7 +1521,8 @@ Startup order:
    record lists without an outcome. This does not resume tasks (B.2).
 9. Place collapse-committed restores, then carry writes and the `continue`,
    paused or not (B.4 e, step 8), and end the journal if nothing is left
-   (step 10). This comes before any operation row's write, so the
+   (step 10). If delivery stops because the inbox is not empty, refuse to
+   open and offer only "try again" (step 6's rule). This comes before any operation row's write, so the
    destination's inbox is still empty when the carry is written.
 10. For each queued operation row, submit any missing Pi write and attach its
     waiter (B.4 a, step 4), under the parking rule (B.4 a, step 3). This
@@ -1500,9 +1562,13 @@ The **hook** always returns messages and never relies on throwing:
 - **Head.** It uses the Brain-named revision's text in `separateFrozenHead`,
   whatever Pi's section render produced. The text is the one verified
   against the recorded SHA-256 at open (B.5 step 5) or written by the
-  operation that named it, held in memory with its hash. A file read takes
+  operation that named it, held in memory with its id and hash. Under the
+  head lock the hook resolves the Brain-named revision id; if the memory
+  holds another id (a T1 committed and its cache update has not run
+  yet), it does the file read instead of using memory. A file read takes
   the head lock first, then resolves the Brain-named revision and reads
-  it, both inside the lock, and checks it against the hash. Resolving
+  it, both inside the lock, and checks it against the hash. Only a hash
+  mismatch on that read counts as damage. Resolving
   outside the lock could name `R0` just before B.4 a step 5 unlinks it,
   and report damage that is not there. On a mismatch the hook approves
   nothing, and the damage is reported and leads to the question 3 repair
@@ -1535,16 +1601,35 @@ The **hook** always returns messages and never relies on throwing:
   approval in the session state: `api.taskId`, a SHA-256 of the exact
   messages it returns, the `seq`s of carried entries (B.4 e, step 9)
   among them, and the Brain state it was computed from: the named head
-  revision id and the generation's queue version (B.3). Any failure,
+  revision id and the generation's removal version (B.3), both read last,
+  after the hook's own T2s. Any failure,
   a throw included, leaves no approval.
 
 Carto's **gated model wrapper** (`freeze.gate`, built in `openLiveSession`)
 sees each call's `context.messages` (`stream-freeze.ts:199-207`). Before it
 contacts the provider, it computes their SHA-256 and takes the matching
 approval, which is used once. Without one, it refuses. On the provider's
-first sign of acceptance (`onResponse` with a status below 400, or the
-`start` event; never an error response) it starts the carry retire commit
-for the approval's `seq`s, detached and tracked (B.4 e, step 9).
+first sign of acceptance it starts the carry retire commit for the
+approval's `seq`s, detached and tracked (B.4 e, step 9). It sees that sign
+through the callbacks it passes in, not through the stream: the wrapper
+returns pi-ai's stream untouched (`stream-freeze.ts:231`), and an
+`EventStream` has one consumer (`pi-ai/dist/utils/event-stream.js:62-77`),
+Pi's generation. So it wraps `onResponse` and `onProviderStreamEvent` in
+the options it already rewrites (`stream-freeze.ts:207-225`, as it does
+for llama-swap telemetry):
+- `onResponse` with a status below 400 counts; any other status never
+  does;
+- the first `onProviderStreamEvent` counts. Every adapter checked calls it
+  per raw provider event, only on a stream that was accepted
+  (`openai-completions.js:284`, `anthropic-messages.js:587`,
+  `google-generative-ai.js:54`, `google-vertex.js:57`,
+  `bedrock-converse-stream.js:210`, `openai-codex-responses.js:553` for
+  both SSE and WebSocket). That covers the Google adapters, which call
+  `onResponse` only for failures, and Codex's WebSocket transport, which
+  never calls `onResponse` or `fetch`. Bedrock's `onResponse` comes
+  through SDK middleware with the real status
+  (`bedrock-converse-stream.js:144, 207, 429`), so the status test applies
+  to it too.
 
 **Approved but not yet sent.** Between the approval and the network,
 pi-ai runs its lazy setup: auth and provider loading (`lazyStream` with
@@ -1552,15 +1637,24 @@ pi-ai runs its lazy setup: auth and provider loading (`lazyStream` with
 window would supersede what was approved. So the wrapper checks again at
 the last moment it reaches: in the per-call `fetch` it already installs
 (`stream-freeze.ts:209`), before each real fetch, retries included, it
-compares the approval's head revision id and queue version with the
+compares the approval's head revision id and removal version with the
 Brain's. A mismatch is a refusal. The `fetch` starts `interruptRun`
 detached, as below, waits for the signal to abort, and then throws the
 abort; pi-ai's retry loop rethrows an abort whenever the signal has
 aborted (`provider-retry.js:86-87`), so the run ends `aborted` the same
-way. Providers that do not
-send through `options.fetch` (Bedrock's SDK client, for one) get the
-check only before the inner call; that gap is the setup's await, and B.6
-lists it. It wraps `stream`
+way. If `interruptRun` finds no live run, the signal will never abort:
+the `fetch` then throws at once, and no run waits to classify the
+failure. The check matters most during pi-ai's own retries: they resend
+the same payload after a backoff of up to 60 s
+(`provider-retry.js:3, 98`) without passing Pi's hook again, so a
+removal in that wait would otherwise reach the provider. Because only a
+removal bumps the version, a T2, a restore or a write outside the
+context never refuses a request (B.6 lists what still does).
+Bedrock's SDK client and Codex's WebSocket transport
+(`openai-codex-responses.js:195-201`, transport `auto` tries the
+WebSocket first) do not send through `options.fetch`; they get the check
+only before the inner call, and that gap is the setup's await (B.6). It
+wraps `stream`
 and `streamSimple` (`stream-freeze.ts:196`). `complete` and `completeSimple`
 call `this.stream` and `this.streamSimple` (`pi-ai/dist/models.js:473-486`),
 so through the gated object they are gated too, and refused, as they never
@@ -1655,9 +1749,11 @@ for placement.
     the head") as "never put back in front of the model".
   - Question 11 says only a crash before the first request keeps a row.
     The body retires a row on the provider's first sign of acceptance (an
-    `onResponse` below 400, or the `start` event), never on an error
-    response. Two more cases keep a row: a stop after the request went out
-    but before the retire commit, and a retire commit that fails. A
+    `onResponse` below 400, or a provider event), never on an error
+    response. An error the provider sends inside a stream it accepted
+    does retire: the request went out, which is question 11's test. Two
+    more cases keep a row: a stop after the request went out but before
+    the retire commit, and a retire commit that fails. A
     collapse before the next request then carries the row once more, and
     the agent sees the message twice (B.4 e, step 9).
   - Question 10 speaks of `Ctrl-X`, a Cancel and a delete. Rule 8 also
@@ -1689,9 +1785,28 @@ for placement.
     (B.5 step 5). After a crash between a T1 and the next `prepare` that is
     the normal case, because the latest entry still holds `R0`.
   - The wrapper's last check before sending runs in the `fetch` it
-    installs. A provider that does not send through `options.fetch` gets
-    the check only before pi-ai's lazy setup, so a T1 during that await
-    can still be missed for it (B.5).
+    installs. Bedrock's SDK client and Codex's WebSocket transport do not
+    send through `options.fetch`; they get the check only before pi-ai's
+    lazy setup, so a removal during that await can still be missed for
+    them (B.5).
+  - A removal during a pi-ai retry backoff stops the run. pi-ai resends the
+    same payload without Pi's hook, so the wrapper refuses it if a delete,
+    archive or edit of content in the context committed meanwhile (B.5).
+    The run ends `aborted` like an Interrupt; headless then stays stopped
+    until `/resume`, and the TUI until `Ctrl-R` or a message. Writes that
+    remove nothing from the context (a T2, a restore, a mark, a delete of
+    a record in neither the head nor the live store) never do this.
+  - A delete that waits through a collapse re-resolves its target. When
+    the collapse swept the item into the archive, a mark becomes the
+    archive's delete mark and a delete-now drops the archive row at once,
+    with no second confirmation. No case was found where such a delete is
+    lost silently: a target found nowhere is reported as already deleted.
+  - When carry delivery finds the destination's inbox not empty, Carto
+    exits rather than reopening, and a second failure at startup refuses
+    to open with only "try again". No decision covers it; it follows
+    question 12's style (B.4 e, step 8).
+  - The carried text of a delivered input is its current text: an edit
+    made after a stop is carried, not the original (B.4 e, step 3).
   - A state-block `start` row ends its journal once admitted; it is not a
     person message, so question 11's retire rule does not apply to it.
   - Question 9 keeps each message's mode. Written in before the run starts,
@@ -1932,9 +2047,21 @@ for placement.
 Each check stops a child Carto process with `SIGKILL` at a named point, using
 an injected stop between two steps that only the tests use. It then reopens
 and inspects the Brain, the Pi store, the head files and the next model
-request **as the provider received it**: a fake provider registered behind
-`freeze.gate` records every call that passed the wrapper. A request the hook
-produced but the wrapper refused must not appear there.
+request **as the provider received it**. A request the hook produced but
+the wrapper refused must not appear there. Two kinds of fake provider are
+used:
+
+- **A local HTTP server reached through pi-ai's real adapters**, for
+  everything that depends on what happens below the stream: status codes,
+  pi-ai's retries and `onErrorResponse`, `onResponse`, provider events, and
+  the wrapper's `fetch`. It serves at least an OpenAI-compatible adapter
+  and one Google adapter, which calls `onResponse` only for failures. The
+  retire checks, the retry checks and the approved-but-unsent check run on
+  it; each must fail if the status test or the `fetch` check is removed.
+- **A stream-level fake registered behind `freeze.gate`**, which records
+  every call that passed the wrapper's approval check. It is used only for
+  what lives above the stream: the hook's rebuild, approvals and how a
+  refused stream ends.
 
 - **Record apply-now**: delete and archive, with the record in the frozen
   head and in the body. Stop before T1, after T1, after each P submit, and
@@ -2031,10 +2158,11 @@ produced but the wrapper refused must not appear there.
   - the agent calls `collapse` in the carried run's first answer, so the
     carried messages were seen once and a run ended right after: the next
     collapse carries none of the retired rows;
-  - the fake provider answers the first carried request with 500, then
-    with 429: nothing is retired after either. When retries run out, the
+  - on the HTTP fake, the first carried request is answered 500, then
+    429: nothing is retired after either. When retries run out, the
     run fails `model_error` and the next collapse carries every row. When
-    a retry succeeds, its success (`onResponse` below 400, or `start`)
+    a retry succeeds, its success (`onResponse` below 400, or a provider
+    event)
     retires them;
   - a retire commit still outstanding when a collapse starts: T-reserve
     waits for it, and the retired rows are not carried;
@@ -2064,7 +2192,11 @@ produced but the wrapper refused must not appear there.
     its store is created: the next re-run uses a new destination id, meets
     no existing file, and the old destination's files are deleted;
   - a stale T-commit (a Brain change forced by the test) rolled back and
-    re-run from the rows.
+    re-run from the rows;
+  - between step 4's snapshot and T-commit, the test writes bookkeeping
+    alone, with no record change: a carry row inserted and retired, an
+    operation row inserted and deleted, a journal update and a
+    removal-version bump. None trips the stale check.
 - **Person collapse**: the same stops and inputs, during a run and after a
   stop kept messages. It must show:
   - queued messages and the stopped run's inputs carried, as question 7
@@ -2083,6 +2215,11 @@ produced but the wrapper refused must not appear there.
     session, in order; archive, restore, other marks, pins, an editor and
     `Ctrl-R` are refused with "collapsing — hold on", the archive view's
     included;
+  - an ephemeral item in the body deleted during a collapse that sweeps
+    it, once as a mark and once applied now: after the collapse the
+    archive row carries the delete mark, or is dropped; nothing is lost
+    silently. The archive view's `d` `d` during a collapse ends in the
+    drop. A record the collapse already deleted is reported so;
   - a delete pressed during a collapse, with a context action already
     queued when the collapse began: the collapse completes (no deadlock on
     `contextActionQueue`), then the delete runs. Again with a second
@@ -2097,9 +2234,11 @@ produced but the wrapper refused must not appear there.
   - a first-press stop during a collapse whose carry starts a run: the
     stop acts on that run in the new session, and the carried rows are
     retired or kept by question 11;
-  - headless: `/model` and `/pause` during an automatic collapse wait for
-    it and act on the new session; neither waits for the carried run that
-    follows.
+  - headless: `/model`, `/pause` and `/resume` during an automatic
+    collapse wait for it and act on the new session; neither waits for the
+    carried run that follows. Again with the line arriving after the watch
+    saw the collapse request and before `settle` got `exclusive`: it still
+    waits and never acts on the source.
 - **Input marker before a collapse**: an M3 that fails in-process, then a
   collapse. The marker is resolved before T-reserve, its record written,
   and its message carried.
@@ -2132,6 +2271,14 @@ produced but the wrapper refused must not appear there.
 - **Editing a Chat record bound to an unretired carry row** (the carry's
   run stopped before its first request), then a collapse: the carry holds
   the edited text, never the old one.
+- **Editing a stopped run's input**: a run stopped with nothing queued,
+  the person edits the Chat record of one of its inputs, then a collapse:
+  the carried message holds the edited text. The same for an input with
+  an image: the image is kept.
+- **Delivery that finds the inbox not empty** (forced by the test): Carto
+  exits without letting any person action run, the next start finishes
+  delivery before the UI, and a second failure there refuses to open with
+  only "try again".
 - **Request enforcement**: with an unplaced row and a stored run left in
   `request` (restarting as `interrupted`, `retry`, `prepare`), and in tools.
   It must show:
@@ -2153,10 +2300,23 @@ produced but the wrapper refused must not appear there.
     that only called `end()` would hang the run);
   - a refusal whose request signal had already aborted before the
     stream was made ends at once;
-  - an approved request held by an injected stop in the wrapper, between
-    the approval and the real `fetch`, while a T1 commits: the `fetch`
-    check refuses it, nothing reaches the provider, and the run ends
-    `aborted`;
+  - on the HTTP fake, an approved request held by an injected stop in the
+    wrapper, between the approval and the real `fetch`, while a delete of
+    a record in the head commits its T1: the `fetch` check refuses it,
+    nothing reaches the server, and the run ends `aborted`;
+  - no self-inflicted refusal: a request whose hook does T2 for a placed
+    row, and a waiter's T2 between approval and `fetch`, both go out;
+  - on the HTTP fake, a 503 with a retry backoff: a delete of a Ledger
+    record outside the head and the live store, a restore and a T2 during
+    the backoff leave the retry to go out; a delete of a record in the
+    head during the backoff refuses the retry, which never reaches the
+    server;
+  - a `fetch` refusal when no run is live throws at once and nothing
+    hangs;
+  - the hook runs between a T1's commit and its in-memory head update: it
+    reads the file, reports no damage, and sends `R1`;
+  - on the HTTP fake with only provider events (no successful
+    `onResponse`), the first event retires the carried rows;
   - a hook head read racing B.4 a step 5's unlink of `R0`: no damage is
     reported, and the request carries `R1`;
   - headless prints the refusal's reason, not "nothing was left to do";
