@@ -523,7 +523,12 @@ Read from the source, not reproduced:
        at once on the current session, as today: a pause must reach a
        working agent. The collapse cannot start before the run ends, and
        `settle` awaits any such command still in flight before it calls
-       `runCollapse`, so the command never acts on a closing session;
+       `runCollapse`, so the command never acts on a closing session. It
+       learns of them through a tracked set: each of `/model`, `/pause`
+       and `/resume` adds its promise to the driver's in-flight set when it
+       starts acting on a session, and removes it when it settles; `settle`
+       awaits every promise in the set, failures included, right before
+       `runCollapse`;
      - `/model`, `/pause` and the held-stream `/resume` await it, not
        `exclusive`, and then read `session` afresh, after `settle` has
        reassigned it (`headless.ts:239`), so they act on the new session.
@@ -934,6 +939,18 @@ generation" does not mean "not in the head".
 - **Not in the current head.** The unpin removes the pin as today, and the
   sweep finds the item in the store.
 
+**Re-pinning a released head ephemeral** (the TUI's `toggleEphemeralPin`
+and the agent's `pin` tool) is one Brain commit that clears the release and
+sets the pin; the item keeps its head handle, and the next collapse carries
+it as pinned and does not archive it. Today an unpin removes the item from
+the Brain, so a later pin of an item the head shows inserts a fresh pin
+(`ephemeral.pin`, `brain.ts:59-69`; `app.ts` `toggleEphemeralPin`, its
+frozen-head branch; `tools.ts:464`). Under this design a released item
+is still held in the Brain, so `toggleEphemeralPin`'s "held, so unpin"
+branch must look at the pin: a held item with no pin is pinned again. A
+pin that only added a pin row would leave the item both pinned and
+released, and the collapse would archive an item that is still pinned.
+
 An item pinned in this generation and shown by a rewritten head is both a
 released head ephemeral and a body entry of the same generation. Both give
 the same archive id: the pinned item's id is the `ephemeralItemId` the sweep
@@ -1056,10 +1073,12 @@ line says "N queued messages wait: send one, or `Ctrl-X` to drop them". The row'
      holds:
      1. the message carry rows still unretired from the collapse that made
         this generation, in `seq` order; never a `start` row, which ends
-        its journal once admitted (step 10). Per question 11 a row is retired once
-        the first request holding its message went out (step 9), so a row
-        is left only if no such request ever went out: for example, the
-        carry's run was stopped or refused before its first request;
+        its journal once admitted (step 10). Per questions 11 and 15 a row
+        is retired at the first model output of a request holding its
+        message (step 9), so a row is left whenever no request has produced
+        output yet: the carry's run was stopped or refused before its first
+        request, or stopped while a request was out with no output (a slow
+        prefill, a held stream);
      2. the inputs of the last run, if it ended unanswered for any reason
         (`runFailure` present, any reason, `aborted` from a stop included):
         every submission in `runFailure.inputs` whose type is `input`. For a
@@ -1252,8 +1271,9 @@ line says "N queued messages wait: send one, or `Ctrl-X` to drop them". The row'
    - A `start` row admits the state block, with `requestId`
      `carto.carry:<attempt id>:start`, under the same deduplication, and
      only when there are no carried messages.
-9. *Retire (Brain), per question 11.* A carry row is retired once the first
-   model request of the destination that holds its message has gone out.
+9. *Retire (Brain), per questions 11 and 15.* A carry row is retired at
+   the first model output of a destination request that holds its
+   message.
    - **Detection.** The request hook (B.5) finds the carried entries in the
      messages it approves: `carto.user` entries whose data names this
      attempt and a `seq`. It records their `seq`s with the approval. The
@@ -1293,8 +1313,11 @@ line says "N queued messages wait: send one, or `Ctrl-X` to drop them". The row'
      before the request's first model output keeps the rows: a slow local
      prefill can take a minute or more, and a held stream (`freeze()`,
      `stream-freeze.ts:237`) relays no events until it is let go or
-     abandoned (`:248`). So does a stop between that output and the
-     retire commit. A run that resumes or retries retires them at its
+     abandoned (`:248`). In a live process, output then the retire is
+     never lost: the retire is tracked from the moment the output is
+     relayed, and step 3 awaits it. Only a `SIGKILL` between that output
+     and the retire commit keeps the rows past it; on reopen the run
+     restarts as `interrupted`. A run that resumes or retries retires them at its
      first output. A collapse that comes first carries them once more, and
      the agent may then see those messages twice (B.6).
    - A refused request never retires anything: nothing went out.
@@ -1339,7 +1362,7 @@ a delete wait, and refuses an archive, until step 8's writes are in.
 | 8, between writes | `committed`, carry rows | Submit every row's write by `requestId`, inbox checked as above. The prefix already written is deduplicated, and order holds. |
 | 8, writes in, before the `continue` | `committed` or `written` | Set `written`, then submit the `continue`, paused or not. |
 | 8, after the `continue` | `written`, `continue` present | The `requestId` returns it. Set `running`. |
-| 9, request out, rows not deleted | `running`, rows | The retried request retires them; a collapse first carries them once more (step 9). |
+| 9, request out, no output yet, or output relayed and retire not committed | `running`, rows | The restarted run's first output retires them; a collapse first carries them once more (step 9, question 15). |
 | 10 | no rows, journal present | Delete the journal; retry cleanup. |
 
 **Re-running.** A re-run, after a rollback or a stale T-commit, runs steps 4–7
@@ -1540,8 +1563,12 @@ Startup order:
    a folder the first is using.
 2. Run the old-folder check (§3). Open the Brain with `FULL`.
 3. Resolve the input marker (B.4 f) by a read-only look at the live store,
-   which starts no task. First check that the Brain-named store file
-   exists; if it is missing, refuse to open and say so, as step 7 does.
+   which starts no task. This step runs only when an input marker exists
+   and the Brain names a generation in state `live`; with no generation
+   record, or one still `creating` (B.4 g, cleared at step 5), it is
+   skipped. Before the read it checks that the live generation's store
+   file exists; if it is missing, refuse to open and say so, as step 7
+   does.
 4. Collapse journal:
    - `reserved`: roll back to `rolled-back` (B.4 e);
    - `committed`: roll forward to step 7 of B.4 e; delivery is step 9 here;
@@ -1683,7 +1710,23 @@ a **relay stream**: today the wrapper returns pi-ai's stream untouched
 wrapper returns its own `AssistantMessageEventStream`, consumes the inner
 one, pushes each event on, and ends with the inner `result()`, as pi-ai's
 own `forwardStream` does (`pi-ai/dist/api/lazy.js:25-38`). The first
-relayed event that is neither `start` nor `error` triggers the retire.
+relayed event that is neither `start` nor `error` triggers the retire,
+with two rules:
+- **Tracked before it is relayed.** On that event the relay first adds
+  the retire to the session's outstanding set, synchronously, and only
+  then pushes the event on to Pi. Step 3 awaits that set, so a stop or
+  collapse right after the first output can never read the rows before
+  the retire is known.
+- **`deferred` is not output.** A `done` whose `stopReason` is `deferred`
+  means the provider stored the request; the answer is fetched later
+  through `fetchDeferred` (`generation.js:197`, `:622-626`), which the
+  wrapper does not gate, as it sends no messages. A deferred job can still
+  be cancelled with no answer (`generation.js:432, 460`), so counting it
+  would retire messages the model never read, against question 15. The
+  wrapper keeps the approval's `seq`s by the deferred handle in memory,
+  and wraps `fetchDeferred` on the gated object only to observe it: a
+  returned answer with content retires them. After a restart that memory
+  is gone, and the rows retire at the next relayed output (B.6).
 This is adapter-independent: it works the same for the Google adapters,
 which call `onResponse` only for failures, for Codex's WebSocket
 transport, which never calls `onResponse` or `fetch`, and for Bedrock.
@@ -1705,9 +1748,11 @@ relay always ends with a result:
 **Telemetry.** Today the wrapper calls `telemetry.start` for llama-swap
 before the inner call, and `telemetry.end` when the stream's `result()`
 settles (`stream-freeze.ts:205-206, 228-230`). A refused call must not
-leave that progress slot open: the wrapper calls `telemetry.start` only
-after the approval check passes, and a refusal inside `fetch` still ends
-it, because the relay's `result()` always settles.
+leave a progress slot open, nor end one it never opened. The wrapper calls
+`telemetry.start` only after the approval check passes, and ties
+`telemetry.end` to that same id: a call refused before the check opens no
+slot and ends none; a refusal inside `fetch` comes after the start, and
+the relay's `result()` always settles, so it ends that slot once.
 
 **Approved but not yet sent.** Between the approval and the network,
 pi-ai runs its lazy setup: auth and provider loading (`lazyStream` with
@@ -1837,8 +1882,11 @@ for placement.
     however long the request has been out. A slow local prefill can take
     a minute or more; a stream held by a pause relays nothing. A later
     collapse then carries the message once more, and the agent may see it
-    twice. The same holds for a stop between the first output and the
-    retire commit, and for a retire commit that fails (B.4 e, step 9).
+    twice. The same holds after a `SIGKILL` between the first output and
+    the retire commit, then a reopen, and for a retire commit that fails
+    (B.4 e, step 9). A `deferred` answer is not output (B.5): its rows
+    retire when the polled answer arrives, and after a restart only at the
+    next relayed output.
   - Question 10 speaks of `Ctrl-X`, a Cancel and a delete. Rule 8 also
     makes a message send, a pause and a model switch wait, and keeps
     today's refusal for archive, restore, other marks, pins, editors and
@@ -2215,7 +2263,10 @@ used:
   - an item pinned in this generation, brought into the head by a rewrite,
     then unpinned: it becomes a released head ephemeral, the next rewrite
     leaves the head bytes before it unchanged, and the next collapse
-    archives it once.
+    archives it once;
+  - a released head ephemeral pinned again, by the person and by the
+    agent: one Brain item, pinned, no release; the next collapse carries
+    it as pinned and writes no archive row.
 - **Edit**, Chat and work. Stop after the Brain commit inside the callback,
   after the Pi commit, and after the row is cleared. Each must show:
   - the edit placed exactly once;
@@ -2258,11 +2309,12 @@ used:
   - `SIGKILL` while paused with the journal `written`: the reopened session
     is unpaused (question 13: a restart forgets the pause), sends the
     `continue` once, and the first request holds every carried message;
-  - each carry row retired once the first request holding its message
-    reached the fake provider (question 11), and not before: a request the
-    wrapper refused retires nothing. A carry run stopped or failed after
-    that request leaves no row, and the next collapse does not carry the
-    retired messages;
+  - each carry row retired at the first model output of a request holding
+    its message (questions 11 and 15), and not before: a request that
+    reached the server but produced no output yet retires nothing, and a
+    request the wrapper refused retires nothing. A carry run stopped or
+    failed after that output leaves no row, and the next collapse does not
+    carry the retired messages;
   - the agent calls `collapse` in the carried run's first answer, so the
     carried messages were seen once and a run ended right after: the next
     collapse carries none of the retired rows;
@@ -2280,11 +2332,20 @@ used:
   - a first response that retires every row before step 8 sets
     `running`: the journal is already gone, and setting `running` changes
     nothing and raises nothing;
-  - a stop after the first request reached the provider and before the
-    retire commit, then a collapse before any new request: the rows are
-    carried once more, and only once;
-  - a carried run stopped before its first request: the next collapse
-    carries the unretired rows once, ahead of the rest;
+  - `SIGKILL` after the first output was relayed and before the retire
+    commit, then reopen: the restarted run's first output retires the
+    rows. Again with a collapse asked for while that restarted request has
+    no output yet: the rows are carried once more, and only once;
+  - in a live process, a stop or collapse right after the first output
+    is relayed: the retire is already in the outstanding set, T-reserve
+    waits for it, and nothing is carried again;
+  - a carried run stopped before its first model output, both before its
+    first request and while a request is out with no output (slow
+    prefill): the next collapse carries the unretired rows once, ahead of
+    the rest;
+  - a `deferred` answer: the `done` with `stopReason` `deferred` retires
+    nothing; the polled answer retires the rows; after a restart between
+    the two, the next relayed output retires them;
   - every journal ends: carrying nothing (person collapse, paused automatic
     collapse), only a `start` row, and its last row deleted by an apply-now
     once the collapse returned;
@@ -2349,7 +2410,10 @@ used:
     saw the collapse request and before `settle` got `exclusive`: it still
     waits and never acts on the source. During a live run in which the
     agent called `collapse`, `/pause` acts at once on that run, and the
-    collapse starts only after it returns.
+    collapse starts only after it returns. Again with `/model` still in
+    flight (its switch delayed by the test) when the run ends: `settle`
+    waits for it, and the switch lands on the source before the collapse
+    closes it, never on a closing session.
 - **Input marker before a collapse**: an M3 that fails in-process, then a
   collapse. The marker is resolved before T-reserve, its record written,
   and its message carried.
@@ -2380,7 +2444,7 @@ used:
   the row, and a later collapse does not carry it. A record marked for
   archive or delete when a collapse starts is not carried.
 - **Editing a Chat record bound to an unretired carry row** (the carry's
-  run stopped before its first request), then a collapse: the carry holds
+  run stopped before its first model output), then a collapse: the carry holds
   the edited text, never the old one.
 - **Editing a stopped run's input**: a run stopped with nothing queued,
   the person edits the Chat record of one of its inputs, then a collapse:
@@ -2441,7 +2505,8 @@ used:
   - a slow prefill (the HTTP fake delays its first byte) stopped before
     any output: the rows stay;
   - llama-swap telemetry: a refused call, before and inside `fetch`,
-    leaves no progress slot open;
+    leaves no progress slot open, and a call refused before the check
+    ends no slot it never opened;
   - the hook with a T1 injected between its row read and its approval:
     the approval holds the version read first, the wrapper refuses, and
     the deleted text never reaches the server;
@@ -2465,7 +2530,10 @@ used:
   after the message. A marker whose submission a Cancel record names must
   resolve as cancelled; one withdrawn with no Cancel record must be
   reported as not arrived, never as cancelled.
-- **First generation**: stop between each step of B.4 g.
+- **First generation**: stop between each step of B.4 g. Each reopen
+  opens the project with no refusal; in particular a stop after g1, with
+  the record `creating` and no store on disk, passes step 3, is cleared at
+  step 5, and starts again.
 - **Head repair**: a crash after T1 and before the next `prepare`, then a
   damaged named revision. The repair must not reuse the `R0` text, and the
   rebuilt sidecar's Chat selection and part order must equal the generation
