@@ -164,8 +164,8 @@ SQLite and filesystem guarantees; SSD wear-leveling and backups stay out of
 scope. The live-ephemeral delay is unchanged: its bytes are cleaned when
 collapse removes the old generation.
 
-**Status: design drafted from source reading (2026-12-05), revised after a
-first independent review the same day. Not implemented and not exercised. The
+**Status: design drafted from source reading (2026-12-05), revised after
+two independent reviews the same day. Not implemented and not exercised. The
 questions in A.9 are open.** Claims about
 today's code and the dependencies cite file and line. Claims about SQLite
 behaviour that the installed source cannot show are marked "SQLite docs" and
@@ -214,9 +214,11 @@ it through one Chord connection per process (`openBrain`,
   work edit's new value. Today's `chat_edit_journal` holds the old text in
   `before` (B.1); B.4 c replaces it with ids. A content row is deleted when
   its work is done, and that delete is a deletion here (B.2 rule 6).
-- *A deleted call embedded in a kept result.* A pinned or archived tool
-  result's `ephemeral.model` can hold the assistant message with the call,
-  arguments included (§5.3). The sweep builds that payload as
+- *A deleted call embedded in a kept result.* An archived tool result's
+  `ephemeral.model` can hold the assistant message with the call, arguments
+  included (§5.3). A pin carries no `model`, only `entity`
+  (`records.ts:131-147`); a pinned `read` result's `entity.path` comes from
+  the call's arguments. The sweep builds that payload as
   `[callMessage, result]` (`collapse.ts:303`), and keeps the original call
   for it when an edit removed the call (`collapse.ts:260-266`). When the
   call is deleted and the result is kept, the call's arguments are a
@@ -235,8 +237,11 @@ sqlite/storage.js:435-448`). Read-only connections are opened by the sweep
 (`collapse.ts:213`, closed at `:322`) and by collapse recovery's check
 (`collapse.ts:148`, closed at `:153`). A collapse also opens the new
 destination store writable and closes it at once (`collapse.ts:746-747`),
-and B.4 e step 8 opens it as the next live store. Append-only: entries,
-`pi.system` heads, edits, inbox and document revisions. Reached by `!d` and record now
+and B.4 e step 8 opens it as the next live store. Gate B adds three more:
+B.5 step 3's read-only look at the live store, the read of `pi.system` in
+step 5's repair, and B.4 g step 2's creation of a first store.
+Append-only: entries, `pi.system` heads, edits, inbox and document
+revisions. Reached by `!d` and record now
 (the copies are listed in B.4 a's decision), and removed whole by collapse
 (B.4 e step 7). Carto never deletes rows from it to erase. It already has
 `secure_delete = ON` (`live-session.ts:194`); nothing here relies on that.
@@ -261,22 +266,36 @@ after T1 (B.4 a step 5); the rest go with their generation.
   as they are opened, so a crash leaves only freed blocks (SQLite docs,
   temporary files). Whether they exist depends on `temp_store` and on
   compile options (A.8).
+- **Bash output spill files**, `$TMPDIR/tmp-<random>/pi-output-<uuid>.log`.
+  Carto registers pi-durable's bash tool (`carto-extension.ts:17, 398`).
+  When a command's output is long, the tool writes all of it to such a file
+  (`pi-durable/dist/env/node.js:735-741`; the directory comes from
+  `mkdtemp(join(tmpdir(), …))`, `:1166-1190`) and stores the path in the
+  result as `fullOutputPath` (`tools/bash.js:19, 86`). Nothing deletes the
+  file. It belongs to the result by identity (the path in its details), so
+  deleting the result leaves its full output on disk indefinitely. Who
+  removes it, and when, is question 7; until then it is one of A.7's
+  limits.
 - The editor temp, `carto-edit-*/message.md` in the OS temp directory
   (`compose.ts:118-140`). It holds the text being composed or edited, which
   can be a record later deleted. It is removed in a `finally`; a `SIGKILL` or
   power loss while the editor is open leaves it outside `.brain`, where no
   startup step looks.
 
-**Exports handed to the person (not Carto's to clean).** The `/copy`
-fallback file (`clipboard.ts:95-98`) and the scratch copy
-(`app.ts:2640-2645`). Carto tells the person each path in the status line;
-from then on the file is theirs, like the clipboard.
+**An export handed to the person (not Carto's to clean).** The `/copy`
+fallback file (`clipboard.ts:95-98`), written because the person asked to
+copy and the clipboard failed. Carto shows its path; from then on it is
+theirs, like the clipboard.
 
-**The edit-recovery draft** (`app.ts:2443-2446`, and the same at `:2486`,
-`:2536` and `:2573`). Carto writes it on its own when an edit fails, and it
-holds the record's new text; the status line shows its path. Whether it is
-the person's export or Carto's file is question 5. Until that is answered,
-this draft treats it as an export.
+**Files Carto writes on its own and leaves.** The edit-recovery draft
+(`app.ts:2443-2446`, and the same at `:2486`, `:2536` and `:2573`), written
+when an edit fails, with the record's new text. The scratch copy
+(`editScratch`, `app.ts:2639-2645`), which the person can ask for, but which
+Carto also opens silently in place of an edit it cannot make
+(`app.ts:2393-2395, 2404, 2463, 2518-2520, 2546-2551`), with a record's or
+an item's text. Neither is ever deleted; the status line shows each path.
+Whether they are the person's or Carto's is question 5. Until it is
+answered, this draft treats them as exports.
 
 **Diagnostic logs (exempt).** `.brain/collapse-log.jsonl`
 (`collapse-log.ts:59, 124`), which holds context dumps, and `/copy-session`
@@ -345,7 +364,9 @@ its own id, gate C's retained output of a deleted call (with its path, per
    the Brain before reading it and names the setting, as gate D refuses a
    SQLite below its minimum: no file system causes that, only a SQLite
    Carto cannot rely on. What happens when `journal_mode` does not read
-   back `wal` is question 4.
+   back `wal` is question 4. The same `journal_mode` readback runs on every
+   writable open of a generation store, through the helper of A.4, so a
+   store never runs in rollback-journal mode unnoticed.
    `temp_store` stays at its default. SQLite unlinks its temporary files
    as soon as it opens them (SQLite docs, temporary files; E3), so they
    leave only freed blocks, which A.7 puts out of scope anyway. Keeping
@@ -403,20 +424,24 @@ until T2 or the collapse (A.1); the marker adds none.
 per path). Two leftovers are also written, each in a Brain commit of its
 own, because no deletion names them:
 
-- prepared revision files that a failed T1 could not delete get a
-  `revision` target;
+- prepared revision files that a T1 that failed before `COMMIT` could not
+  delete get a `revision` target;
 - destination files that a collapse rollback could not delete get a
   `generation` target (A.6).
 
-**An ambiguous T1.** A T1 whose `COMMIT` throws may still have committed,
-for example on an I/O error after its frames were written. Before deleting
-prepared files or writing a row, the caller re-reads the generation record.
-If it names `R1`, T1 committed: `R1` is the head and nothing is deleted
-(gate B must then treat the operation as committed, A.6 change 4). If the
-re-read fails, nothing is deleted and no row is written. If writing the row
-fails, likely with the same `SQLITE_FULL`, nothing more is tried. In both
-cases B.5 step 5's orphan rule deletes the files at the next start if the
-Brain does not name them.
+**An ambiguous T1.** A T1 whose `COMMIT` throws may still have committed.
+If the WAL sync fails after the commit frame was written, the connection's
+in-memory WAL index says "not committed", but WAL recovery after a crash
+can still replay the commit (SQLite docs, WAL; E9). A re-read on the same
+connection therefore settles nothing. After any `COMMIT` error Carto
+deletes no prepared file and writes no row in this process. It tells the
+person the outcome is unknown until Carto restarts, not that the deletion
+failed. At the next start, B.5 step 5's orphan rule runs after WAL
+recovery: an `R1` that the recovered Brain names is the head; one it does
+not name is deleted. An error before `COMMIT` (a statement failing inside
+the transaction) is a plain failure: the transaction rolled back, and the
+prepared files are deleted at once as B says, with a `revision` row if that
+fails.
 
 **Cleared** by a Brain transaction after the target's work succeeded
 (A.4): `DELETE` where the key matches **and** `epoch` still equals the
@@ -443,14 +468,22 @@ removal version (B.4 a step 2, B.4 e step 6, B.3).
 
 A **pass** works through the marker rows. One pass runs at a time per
 process. Collapse step 7 (B.4 e) is a pass over the source's `generation`
-target, and is serialized with the others.
+target, and is serialized with the others. A request for a pass while one
+runs is remembered, not dropped. When a pass ends, another starts at once
+if a request came in meanwhile, or if a row's clear was skipped because its
+`epoch` changed.
+
+A target's state (waiting, blocked, or ready) is evaluated when its work
+runs, not when step 1 read the row: a collapse can commit in between.
 
 1. Read every row and its `epoch`.
 2. Do each `revision` target, then each `generation` target, then the
    `brain` target, as below. File targets come first so that the clearing
    commit is the last Brain write of the pass.
 3. In one Brain transaction, clear every row whose work succeeded (A.3).
-4. If a row failed or was blocked, schedule the next pass (below).
+4. Start the next pass at once if one was requested meanwhile or a clear
+   was skipped for a new `epoch`. If a row failed or was blocked, schedule
+   a retry (below).
 
 **`brain` target.**
 
@@ -523,29 +556,35 @@ target, and is serialized with the others.
   re-run, B.4 e); it is the destination of a `reserved` journal (its
   rollback owns it); or it is the source of a `committed` journal, where
   B.4 e step 7, which verifies the destination first, is the only actor.
-  A waiting row is not a failure.
+  Step 7 itself acts as that owner: it runs the target while the journal
+  is `committed`. A waiting row is not a failure.
 - **No open connection.** Carto keeps a registry of the store paths it has
-  open, and a path in it counts as blocked. Every open enters it: the live
-  store, the sweep's and the recovery check's read-only connections, the
-  destination's open-then-close in `performCollapse`
-  (`collapse.ts:746-747`) and B.4 e step 8's open. A path leaves it when
-  `DatabaseSync.close` returns. If the close throws, the path stays and the
-  target stays blocked until the process exits; `closeLiveSession`
-  swallows such errors (`live-session.ts:1093`), so the pass trusts the
-  registry, not that call. In a collapse the order already holds: the
-  Harness and its connection close in step 3, and the sweep and the
-  recovery check close theirs in `finally` (`collapse.ts:152-153,
-  321-322`).
-- **Unlink** `<G>.sqlite-wal`, `<G>.sqlite-shm`, every `<G>.head.*` file
-  and `<G>.sqlite`, then `fsync` `.brain/context/`. Any order is
-  recoverable: the row keeps G named until every file is gone, and startup
-  finds a lone `-wal` or `-shm` (A.6). This draft takes the WAL first,
-  since it holds the newest frames, and the main file last. Today's
-  recovery unlinks the main file first (`collapse.ts:159-162`);
-  `removeGenerationFiles` leaves `-wal` and `-shm` behind entirely
-  (`collapse.ts:109-111`), and discovery matches only `.sqlite` and the
-  projection names (`collapse.ts:79`), so such a `-wal` is never found.
-  Errors are classified as for a revision.
+  open, and a path in it counts as blocked. Chord's `DatabaseSync` is
+  protected (`node.d.ts:25`), and the live store's first close is
+  pi-durable's, inside `harness.close` (`SqliteStorage.closeDatabase`,
+  `storage.js:442-448`); `closeLiveSession`'s second `close()` then returns
+  because Chord's `closed` flag is set (`node.js:154-156`), and it swallows
+  errors anyway (`live-session.ts:1093`). So every store is opened through
+  one Carto helper that returns a wrapper around Chord's adapter: it is
+  what Carto hands to `SqliteStorage.open`, it enters the path in the
+  registry, and it records the outcome of the first `close()`. A path
+  leaves the registry when that close resolves; a rejection keeps it, and
+  the target blocked, until the process exits. Every open goes through the
+  helper: the live store, B.5 step 3's read-only look, step 5's `pi.system`
+  read for the repair, B.4 g step 2's creation, the destination's creation
+  (today `collapse.ts:746-747`), B.4 e step 8's open, the sweep's read
+  (`collapse.ts:213`) and the recovery check (`collapse.ts:148`). That
+  `SqliteStorage.open` accepts such a wrapper is unverified (A.8).
+- **Unlink** `<G>.sqlite-wal`, `<G>.sqlite-shm`, `<G>.sqlite-journal`,
+  every `<G>.head.*` file, and `<G>.sqlite` last; then `fsync`
+  `.brain/context/`. The main file goes last so that a stop part-way always
+  leaves the main file, which the row still names; Carto's own removals
+  thus never leave a lone `-wal` or `-shm`, and startup can treat one as
+  foreign (A.6). Today's recovery unlinks the main file first
+  (`collapse.ts:159-162`); `removeGenerationFiles` leaves `-wal` and `-shm`
+  behind entirely (`collapse.ts:109-111`), and discovery matches only
+  `.sqlite` and the projection names (`collapse.ts:79`), so such a `-wal`
+  is never found. Errors are classified as for a revision.
 - **No overwrite before unlinking.** On btrfs (copy-on-write), writing over
   a file does not reach its old blocks; f2fs is log-structured and writes
   in place only under some of its update policies; and any SSD remaps
@@ -560,7 +599,8 @@ target, and is serialized with the others.
 - `revision`: after both files are gone (unlinked or `ENOENT`) and the
   directory `fsync` returned or is not supported;
 - `generation`: after all of G's files are gone and the directory `fsync`
-  returned or is not supported, with G kept by nothing.
+  returned or is not supported, with G kept by nothing, or with G the
+  source of the `committed` journal whose step 7 is doing the work.
 
 The clear is always its own commit after the work, never the removal's
 transaction.
@@ -583,9 +623,10 @@ transaction.
 
 **Disk full and I/O errors.**
 
-- If the removal transaction itself fails (for example `SQLITE_FULL`), the
-  deletion did not happen and is reported as failed. That is not a cleanup
-  failure.
+- If the removal transaction fails before `COMMIT` (for example
+  `SQLITE_FULL` on a write), it rolled back: the deletion did not happen and
+  is reported as failed. A `COMMIT` error is ambiguous (A.3). Neither is a
+  cleanup failure.
 - The checkpoint may need to grow `brain.sqlite`; `SQLITE_FULL` keeps the
   row. The WAL keeps working.
 - Unlinks and directory `fsync`s need no new data blocks. Any error other
@@ -602,8 +643,9 @@ the generation a collapse ends.
 - **`!d`, delete-now of an ephemeral item** (B.4 b). Done at T1. Targets:
   `brain`; `revision` for `R0` if the head was rewritten; `generation` for
   live, because the store keeps the entry until collapse (§1). If the item
-  is a tool call whose result is kept (pinned, released or archived), T1
-  also rewrites that result's payload (A.1; depends on gate C).
+  is a tool call whose result is archived, T1 also rewrites that archive
+  row's payload (A.1; depends on gate C). A pinned or released result holds
+  no call message; a pinned `read` result keeps its `entity.path` (§5.3).
 - **Ephemeral delete mark.** The mark removes nothing; the item stays in the
   context until the collapse. Done at that collapse's T-commit. Targets:
   `brain`; `generation` for source. A kept result of a deleted call is
@@ -674,16 +716,19 @@ Against B.5's startup order:
   and `.tmp-*` files, startup:
   - empties the temporary directory question 3 chooses, if it chooses one
     Carto can find;
-  - deletes a `<G>.sqlite-wal` or `<G>.sqlite-shm` whose `<G>.sqlite` is
-    absent, when nothing names G. With no main file, no database can use
-    them. The sidecars of a main file that is present are never touched,
-    named or not (rule 2);
+  - keeps and reports a `<G>.sqlite-wal`, `-shm` or `-journal` whose
+    `<G>.sqlite` is absent and that nothing names, as B.2 rule 2 does for
+    an unnamed store. The files are not inert: opening `<G>.sqlite` beside
+    a lone `-wal` would replay its frames. And Carto's own removals never
+    leave one (A.4, main file last), so a lone sidecar comes from outside
+    Carto or an older Carto, and may hold the only copy of something;
   - clears `revision` rows whose files are gone and whose revision the
     Brain does not name.
 
-  A failed deletion of an unnamed revision writes a `revision` row and does
-  not stop the start (A.2 rule 8). If the row cannot be written either,
-  the orphan rule tries again at the next start.
+  A failed deletion of an unnamed revision, a `.tmp-*` file or a
+  `creating` generation (B.4 g) writes a row and does not stop the start
+  (A.2 rule 8). If the row cannot be written either, the orphan rule tries
+  again at the next start.
 - **Step 11.** One full pass. If startup refuses to open at any of steps 3
   to 9, Carto still runs the `brain` part of a pass before it closes the
   Brain. A checkpoint changes no logical state, and Chord's close would
@@ -716,10 +761,11 @@ B; each change below is needed before both gates are consistent.
 3. *B.4 e, recovery of a stop at 3–5.* A destination file that the rollback
    cannot unlink gets a `generation` row in the rollback's commit, so it
    never becomes an unnamed store.
-4. *B.4, a failed T1.* The caller re-reads the generation record before
-   it deletes anything; if `R1` is named, T1 committed and the operation
-   goes on as committed. Prepared revision files that cannot be deleted get
-   a `revision` row (A.3).
+4. *B.4, a failed T1.* After a `COMMIT` error, nothing is deleted and no
+   row is written in-process; the person is told the outcome is unknown
+   until restart, and startup's orphan rule settles it after WAL recovery
+   (A.3). After an error before `COMMIT`, prepared files that cannot be
+   deleted get a `revision` row.
 5. *B.4 a step 5, its recovery table, and B.4 b through its "same shape".*
    Step 5 runs D(`R0`) itself and then checkpoints, and the table's first
    recovery is "Retry D(`R0`)", so nothing is said to clear the rows. Step
@@ -732,15 +778,26 @@ B; each change below is needed before both gates are consistent.
 7. *B.4 e step 6 (T-commit).* T-commit also writes the `brain` row when
    anything left the Brain or the archive. Today it writes only the
    source's row.
-8. *B.2 rule 2, for lone sidecars.* A `-wal` or `-shm` whose main file is
-   absent and that nothing names is not a store: startup deletes it (A.6).
-   Rule 2's "preserved and reported" covers only a main file.
-9. *B.5 steps 4 and 5, failures.* A failed unlink in step 4's roll-forward
-   or in step 5's deletion of unnamed revisions keeps or writes a row and
-   does not refuse to open (A.6).
-10. *B.4 b (T1) and B.4 e step 4 (the sweep).* A deleted call's kept
+8. *B.2 rule 2, for lone sidecars.* Rule 2 also covers a `-wal`, `-shm`
+   or `-journal` whose main file is absent and that nothing names: kept and
+   reported (A.6). This only states what the rule already implies.
+9. *B.5 steps 4 and 5, failures.* A failed unlink in step 4's roll-forward,
+   or in step 5's deletion of unnamed revisions, `.tmp-*` files or a
+   `creating` generation, keeps or writes a row and does not refuse to
+   open (A.6).
+10. *B.4 b (T1) and B.4 e step 4 (the sweep).* A deleted call's archived
     result is rewritten in T1 or T-commit, and the sweep never embeds a
     deleted call, both in gate C's representation (A.1).
+11. *B.4 b (T1).* A delete-now also writes the `generation` row for live,
+    as change 6 does for B.4 a.
+12. *B.5 step 6.* "If the re-run fails … refuses to open" excludes a
+    failed D(source) at step 7: that keeps the row and the start goes on.
+13. *B.4 a's recovery table.* The row "after T2 … The marker resolves at
+    the next collapse" holds only for the `generation` row for live. The
+    `brain` and `revision` rows clear at the next pass.
+14. *B.4 g step 2 and B.5 steps 3 and 5.* Their opens of a store go through
+    A.4's helper, so the registry sees them, and the `journal_mode`
+    readback runs on B.4 g's writable open.
 
 #### A.7 Limits
 
@@ -774,10 +831,12 @@ B; each change below is needed before both gates are consistent.
 - Timing: the live store's copies remain until the next collapse, with no
   upper bound, as decided.
 - Where the directory `fsync` is not supported (B, question 5), a power
-  loss can bring back an unlinked file after its row has cleared. A
-  returned `<G>.sqlite` is then an unnamed store, which B.2 rule 2 keeps
-  and reports; a returned revision is deleted at the next start as
-  unnamed.
+  loss can bring back any of the unlinked files after the row has cleared.
+  A returned `<G>.sqlite`, or a lone `-wal` or `-shm`, is then kept and
+  reported (B.2 rule 2, A.6); a returned revision is deleted at the next
+  start as unnamed.
+- Bash spill files in the OS temp directory, until question 7 is answered
+  (A.1).
 
 No hash of deleted text is left in Carto's files: the generation record
 holds the SHA-256 of the named revision only (B.3), and `R0`, whose sidecar
@@ -802,7 +861,10 @@ SQLite 3.54.1; Termux, Node 26.14.0 with shared `libsqlite` 3.54.1):
   columns and the WAL's size after. With another process holding a read
   transaction, and separately the write lock, under `busy_timeout = 0`:
   whether the reply is `busy = 1` or a `SQLITE_BUSY` error, and that the WAL
-  keeps its frames. Whether SQLite syncs the truncation.
+  keeps its frames. A reading of SQLite's `OP_Checkpoint` suggests it turns
+  `SQLITE_BUSY` into `busy = 1`, so the throw may never happen; A.4 treats
+  both as blocked either way, and E2 records which occurs. Whether SQLite
+  syncs the truncation.
 - **E3, temporary files.** That SQLite unlinks its temporary files when it
   opens them on both targets: during a large sort, with `SQLITE_TMPDIR`
   pointed at an empty directory, the directory lists no file. Termux's
@@ -815,11 +877,21 @@ SQLite 3.54.1; Termux, Node 26.14.0 with shared `libsqlite` 3.54.1):
 - **E6, handles.** After `close()`, `/proc/self/fd` shows no handle to the
   file; whether SQLite removes the WAL at the last close. The registry of
   A.4 does not depend on it.
-- **E7, no stall.** A timer firing every 10 ms keeps firing while a pass
+- **E7, stalls.** A timer firing every 10 ms keeps firing while a pass
   meets a blocked checkpoint (a reader or a writer in another process).
+  Also measure the stall of a successful TRUNCATE checkpoint, which copies
+  frames and syncs twice on the event loop, with a large WAL on the phone:
+  it runs after every removal.
 - **E8, file-size limit.** Which SQLite error a write past `RLIMIT_FSIZE`
   gives, and whether `SIGXFSZ` stays ignored in Node when the parent shell
   ignores it (A.10 check 6).
+- **E9, an ambiguous commit.** Make the WAL sync of a commit fail after its
+  frame is written (a fault-injecting file system or a failing device,
+  probably manual), kill the process, reopen: whether recovery replays the
+  commit, and whether startup's orphan rule then keeps `R1` (A.3).
+- **E10, a temp directory per process.** Whether pi-durable's `tmpdir()`
+  follows a `TMPDIR` that Carto sets at run time, and how the bash tool
+  builds its children's environment (question 7).
 
 Gaps in the dependencies:
 
@@ -839,7 +911,8 @@ Gaps in the dependencies:
   (`live-session.ts:193-195`), closed by `SqliteStorage.close`
   (`storage.js:442-448`), plus the read-only ones in `collapse.ts`. Not
   every pi-durable code path was read; E6 lists the open handles before
-  step 7.
+  step 7. Whether `SqliteStorage.open` accepts a Carto wrapper around
+  Chord's adapter (A.4) depends on the type it requires; not checked.
 - **Gate E** must provide the marker table and the archive row's source
   generation (A.5).
 
@@ -861,23 +934,29 @@ Gaps in the dependencies:
 2. **Does an edit get a deletion's cleanup?** An edit replaces text. The
    old text stays in the Brain's WAL until a checkpoint, and in the live
    store until the next collapse: the original entry and any earlier
-   `carto.edit-chat` value. Today nothing says it is cleaned.
+   `carto.edit-chat` value. An edit does not rewrite the head:
+   `rewriteHeadSnapshot` is called only by apply-now and marks
+   (`live-session.ts:834`; `app.ts:1209, 1231, 1242`), so an edited head
+   record's old text also stays in the named revision until the next
+   collapse. Today nothing says any of it is cleaned.
    - (a) No. An edit is not a deletion: no row and no notice. The old Brain
      bytes go at the next checkpoint (`secure_delete` still zeroes them),
      with no promise.
-   - (b) Yes, in full. An edit writes the rows a deletion of the old value
-     would (`brain`, `R0`'s `revision`, `generation` for live), with
-     `deletion` set. The cost: after every edit a notice that lasts until
-     the next collapse.
-   - (c) Yes for Carto's own files, not for the live store. An edit writes
-     `brain` and `R0`'s `revision` with `deletion` set, but no `generation`
-     row. The old text leaves the Brain and the head files within a
-     second; the live store keeps it until the next collapse, without a
+   - (b) The Brain only. An edit writes a `brain` row with `deletion` set,
+     so the old text leaves the Brain's files within a second. The head
+     file and the live store keep it until the next collapse, without a
      notice.
-   - Recommendation: **(c)**. An edit is often how someone removes
-     something they should not have written, and (c) cleans what Carto
-     can clean at once without a notice that lasts hours after every
-     edit.
+   - (c) Like a deletion. As (b), plus a `generation` row for live: a
+     notice after every edit that lasts until the next collapse. The head
+     still keeps the old text until then.
+   - (d) As (c), and an edit of a head record also rewrites the head and
+     names a new revision, so the old revision goes at the next pass. This
+     is a gate B change, and each such edit pays the prompt-prefix cache
+     again from the edited record on.
+   - Recommendation: **(b)**. It cleans at once the one place an edit can
+     be cleaned without new costs. (c) adds an hours-long notice after
+     every edit while removing nothing sooner; (d) makes every head edit
+     cost a prefix rebuild.
 3. **Where does the editor's temporary file live?** Carto writes the text
    being composed or edited to a file for the person's editor
    (`compose.ts:118-140`). If Carto is killed while the editor is open, the
@@ -896,7 +975,7 @@ Gaps in the dependencies:
      the project. An editor still open from a killed session loses its
      file, as in (b).
    - Recommendation: **(c)**.
-4. **What if the Brain cannot use WAL?** The design assumes WAL (gate B,
+4. **What if a store cannot use WAL?** The design assumes WAL (gate B,
    A.4). Some file systems refuse it, and `journal_mode` then reads back
    another mode. A project on Termux's shared storage (`/sdcard`, a FUSE
    mount) may be one; E4 has not been run.
@@ -909,18 +988,23 @@ Gaps in the dependencies:
    - (c) Open without the cleanup guarantee, with a permanent notice.
    - Recommendation: **(a)**, after E4: if `/sdcard` takes WAL, the case
      rarely arises.
-5. **Whose file is the edit-recovery draft?** When an edit fails, Carto
-   saves the new text to a file on its own and shows the path
-   (`app.ts:2443-2446`). If the person later deletes that record, the draft
-   still holds its text.
-   - (a) The person's export, like the `/copy` fallback: never cleaned.
-   - (b) Carto's file: it lives where question 3 puts temporary files and
-     is deleted at the next start.
-   - (c) Carto's file, deleted when the person deletes the record it was
-     for; a crash leaves it for (b)'s startup sweep.
-   - Recommendation: **(a)**. It exists so the person can rescue text Carto
-     failed to save, and Carto told them where it is; deleting it behind
-     them could lose that text.
+5. **Whose are the files Carto writes on its own and leaves?** Two kinds
+   (A.1). The edit-recovery draft, saved when an edit fails
+   (`app.ts:2443-2446`). The scratch copy, which Carto also opens silently
+   in place of an edit it cannot make (`app.ts:2393-2395, 2463,
+   2546-2551`). Both hold record or item text, both show their path in the
+   status line, and neither is ever deleted. If the person later deletes
+   the record, the file still holds its text.
+   - (a) The person's: never cleaned, like the `/copy` fallback.
+   - (b) Carto's: they live where question 3 puts temporary files and are
+     deleted at the next start.
+   - (c) Carto's, deleted when the person deletes the record or item they
+     came from; a crash leaves them for (b)'s startup sweep.
+   - (d) The draft is the person's, as (a); the scratch copy is Carto's,
+     as (b).
+   - Recommendation: **(d)**. The draft exists so the person can rescue
+     text Carto failed to save, and deleting it behind them could lose that
+     text. A scratch copy is a view of text that is still in Carto.
 6. **What does the archive view say after a drop?** Today it says "deleted
    for good" (A.5). The item is gone for good, but its bytes may remain
    until cleanup clears.
@@ -928,6 +1012,26 @@ Gaps in the dependencies:
    - (b) "deleted", with the notice.
    - Recommendation: **(b)**. Beside a notice that says cleanup is pending,
      "for good" reads as a claim about the bytes.
+7. **Who removes a bash result's full output?** pi-durable's bash tool
+   writes long output to `pi-output-<uuid>.log` under the OS temp directory
+   and never deletes it (A.1). The result keeps the path, so the agent can
+   read the full output later.
+   - (a) Carto deletes the file when its result is deleted, and when the
+     result's generation collapses. The deletion writes a row naming the
+     file's two random path parts; that is content-free, but an exception
+     to A.2 rule 5's "no path". After a collapse, an archived result's
+     path points at nothing.
+   - (b) Carto points `TMPDIR` for its own process at a per-generation
+     directory inside question 3's directory, so spill files go there, and
+     passes the person's own `TMPDIR` to the commands it runs. The
+     directory goes with its generation (A.4) and at startup. A deleted
+     result's output then waits for the next collapse, like the live
+     store's copy (§1). Depends on E10.
+   - (c) Out of scope: the files stay until the OS clears its temp
+     directory, as listed in A.7.
+   - Recommendation: **(b)**. It matches the decided live-generation delay,
+     needs no path in the marker, and also catches spill files a crash
+     leaves.
 
 #### A.10 Acceptance checks
 
@@ -939,20 +1043,24 @@ ephemeral item, a tool result, a tool call's arguments while its result is
 kept, an archived item, a carry row and a work edit's value. The
 **scanner** reads the raw bytes of every file under `.brain/`,
 recursively: databases, `-wal`, `-shm`, head revisions, `.tmp-*` and
-crash-left files, and question 3's temporary directory if it has one. It
-skips only `collapse-log.jsonl`, by name.
+crash-left files. It also reads question 3's temporary directory if it has
+one, and every `pi-output-*.log` spill file whose path a test result
+recorded (question 7). It skips only `collapse-log.jsonl`, by name. A bash
+result long enough to spill gets its own token.
 
 **Controls.** The scanner is trusted only once it has found a token:
 
 - right after T1, before any pass, the token is in `brain.sqlite-wal`;
 - with `secure_delete = OFF` (a test seam), a control table holding one
   token row, deleted with no other write before the scan, leaves the token
-  in `brain.sqlite` after a successful pass;
+  in `brain.sqlite` when scanned at check 7's seam, after the checkpoint
+  and before the clear (the clear is a write);
 - with the checkpoint left out of the pass, the token stays in the WAL;
 - after `!d`, the token is in the live store until the collapse;
 - each of checks 13–15 fails with the code broken on purpose: the clear as
-  a plain `DELETE` without the `epoch` compare (13), no wait on a
-  `committed` journal's source (14), no check for a named revision (15).
+  a plain `DELETE` without the `epoch` compare, or no re-pass (13); no wait
+  on a `committed` journal's source (14); no check for a named revision
+  (15).
 
 **Checks.**
 
@@ -974,7 +1082,9 @@ skips only `collapse-log.jsonl`, by name.
      row, and the token is gone.
    - At each stop of B.4 e step 7: the same.
    - During a checkpoint, killed from another process while a large WAL is
-     being copied: the row stays, and the next start's pass clears it.
+     being copied: the row stays, and the next start's pass clears it. A
+     kill can miss the window and the assertion still holds, so this one
+     is manual, not in the suite.
    A kill cannot show a missing `fsync`: the page cache survives it (B.8).
 4. **Blocked checkpoint.** A second process holds a read transaction on
    `brain.sqlite`. A deletion reports done; the row stays; the notice says
@@ -991,22 +1101,28 @@ skips only `collapse-log.jsonl`, by name.
    unlink and `fsync`. For SQLite: `PRAGMA max_page_count` set just above
    the database's size makes the next growth fail with `SQLITE_FULL`; and
    a child started as `sh -c "trap '' XFSZ; ulimit -f <blocks>; exec node
-   …"` gets a write error once a file would pass the limit (E8). A failed
-   removal commit changes nothing and reports the deletion failed. A failed
-   checkpoint or clear keeps the row, and a later pass finishes. A real
-   full file system (a loop-mounted image, which needs root) stays a manual
-   check on the desktop.
+   …"` gets a write error once a file would pass the limit (E8).
+   `max_page_count` can fail the removal commit or the clearing commit, but
+   not a checkpoint, which writes only pages already committed; only the
+   `ulimit -f` child exercises a failing checkpoint. A removal that fails
+   before `COMMIT` changes nothing and reports the deletion failed. A
+   failed checkpoint or clear keeps the row, and a later pass finishes. A
+   real full file system (a loop-mounted image, which needs root) stays a
+   manual check on the desktop.
 7. **No live WAL is unlinked.** A spy on Carto's file helper records every
    unlink. Across checks 1–6 it never sees the Brain's `-wal` or `-shm`,
-   the live store's, or a path in the open-store registry. Every
+   or the live store's, and before each unlink it reads `/proc/self/fd`
+   (present on Linux and Android): no path being unlinked is open in the
+   process. The registry is not the reference, since it is what is being
+   tested. Every
    successful checkpoint returns `busy = 0`, and at a seam between the
    checkpoint and the clear the Brain's WAL is zero bytes. (After the clear
    it is not: the clearing commit writes new frames.)
 8. **Waiting rows wait.** A `generation` row for live is never acted on;
    repeated restarts keep the live store and the row.
-9. **Leftovers at startup.** A planted `<G>.sqlite-wal` holding a token,
-   with no main file and no name, is deleted. A planted unnamed
-   `<G>.sqlite` with its `-wal` is kept and reported (B.2 rule 2). If
+9. **Leftovers at startup.** A planted unnamed `<G>.sqlite-wal` with no
+   main file, and a planted unnamed `<G>.sqlite` with its `-wal`, are both
+   kept and reported (B.2 rule 2, A.6). If
    question 3 chooses (b) or (c), a file left in that directory by a killed
    editor session is deleted.
 10. **Readbacks.** A test seam that makes `secure_delete` or `synchronous`
@@ -1019,18 +1135,36 @@ skips only `collapse-log.jsonl`, by name.
     (with `npm test -- --no-limit`, the person's).
 13. **A deletion during a pass.** At a seam between pass step 1 and the
     clear, a second deletion commits on the same target. Its row survives
-    the clear with its new `epoch`, and the next pass handles it.
-14. **A collapse during a pass.** A pass has read its rows; a collapse's
-    T-commit then writes the source's `generation` row. The pass leaves it,
-    because the source of a `committed` journal waits for step 7, and step
-    7 clears it.
-15. **A named revision.** A `revision` row naming the Brain's current
-    revision, as after an ambiguous T1: the pass deletes no file, clears
-    the row and reports once.
+    the clear with its new `epoch`, and a re-pass starts and clears it with
+    no other trigger: no timer, no new removal, no restart.
+14. **A collapse during a pass.** A `generation` row for the live
+    generation exists from an earlier `!d`. A pass reads it while that
+    generation is live; at a seam after the pass's step 1, a collapse runs
+    to T-commit, so the row's generation is now the source of a
+    `committed` journal; the seam holds step 7 back. The pass must leave
+    the row: the file-helper spy shows no source file unlinked before step
+    7's verification of the destination, and step 7 then clears the row.
+15. **A named revision.** A planted `revision` row naming the Brain's
+    current revision: the pass deletes no file, clears the row and reports
+    once.
 16. **A deleted call with a kept result.** The token is in the call's
-    arguments, and the result is pinned and also archived. After the
-    deletion's commit no Brain row holds the token; after the pass no file
-    does; the result is still readable. Depends on gate C.
+    arguments, and the result is archived; a pinned `read` result of the
+    same call keeps only its path. After the deletion's commit no Brain row
+    holds the token; after the pass no file does; the result is still
+    readable. Depends on gate C.
+17. **Bash spill.** A deleted bash result whose output spilled: per
+    question 7's answer, the spill file is gone after the pass or after the
+    collapse.
+
+**Time.** By estimate, not measured: checks 1, 2, 7, 8, 9, 10, 13–15 run in
+process on temporary Brains, well under a second each on the desktop.
+Check 3 spawns a Node child per seam, about ten seams at roughly 100 ms
+each, so around a second. Check 6's `max_page_count` part is in process;
+its `ulimit -f` child adds one spawn. Together they should fit in a few
+seconds of `npm test`'s 20 on the desktop; if they do not, AGENTS.md §5's
+rule applies (improve or drop, never raise the budget). On Termux they run
+under the person's `--no-limit`. Check 3's kill during a checkpoint, E9 and
+the real full file system are manual.
 
 What these checks cannot prove is what B.8 says: process kills test
 ordering and idempotency, not power loss; and a raw scan of Carto's files
@@ -3777,9 +3911,9 @@ today's suite, leaving only its startup check to implement. Gate B has a
 drafted recovery design, revised after two reviews, that has not been
 exercised. Questions 1–5 are decided, as is the handling of Brain-record bytes
 in the live generation. Questions 6 and 7 are open. Gate A has a drafted
-deletion and cleanup design (A.1–A.10), revised after one review and not
-exercised; its six questions in A.9 are open, and A.6 lists the ten changes
-it needs in gate B.
+deletion and cleanup design (A.1–A.10), revised after two reviews and not
+exercised; its seven questions in A.9 are open, and A.6 lists the fourteen
+changes it needs in gate B.
 
 ## 8. Separate future work: a lean Brain by practice
 
