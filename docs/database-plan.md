@@ -1250,7 +1250,10 @@ for placement.
        to drop them".
      - (b) Allow it; the run starts on the kept messages, as today.
      - Recommendation: **(a)**, the same rule as P's writes.
-   - **(iii) The inputs of the stopped run.** They are in the context, not
+   - **(iii) The inputs of the stopped run. Decided (person, 2026-12-05): (b).
+     Delivered messages are never dropped; the person deletes or archives
+     them by hand.** A Cancel drops only what is queued and does not name the
+     stopped run. (Option (a) below is rejected.) They are in the context, not
      queued. Under question 6 a later collapse carries them.
      - (a) A Cancel also names that run, so a collapse does not carry its
        inputs.
