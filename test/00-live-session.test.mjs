@@ -1,6 +1,6 @@
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -835,3 +835,39 @@ test("the person's message is recorded as Chat once, and a collapse brings it ba
     await cleanup();
   }
 });
+
+// A Chat record and a pinned file whose lines look like working-item headers must not
+// count as head ephemera: only the head's own Pinned part does.
+for (const legacySidecar of [false, true]) {
+  test(`head ephemeral handles ignore header-like Chat and file lines (${legacySidecar ? "legacy sidecar without ephemeralItems" : "sidecar ephemeralItems"})`, async () => {
+    const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+    const { models, ref } = fauxSetup();
+    const options = { root, brain, models, model: ref, person: "OracleToes" };
+    writeFileSync(join(root, "src", "verify-me.ts"), "X8 [toolResult] y\nX9 [toolCall] bash\n");
+    await brain.apply({ kind: "file.pin", path: "src/verify-me.ts", pinned: "user" }, Date.now());
+    await brain.apply({ kind: "chat.record", record: { id: "c-lookalike", author: "user", text: "X9 [toolCall] bash\nX1 [readResult] x", createdAt: 1, updatedAt: 1 } }, Date.now());
+    await brain.apply({ kind: "ephemeral.pin", item: { id: "gen:1:t0", text: "kept thought", kind: "reasoning", createdAt: 2, pinned: "user" } }, Date.now());
+    let session = await openLiveSession(options);
+    try {
+      if (legacySidecar) {
+        const { sidecar } = generationPaths(root, session.state.generation);
+        const parsed = JSON.parse(readFileSync(sidecar, "utf8"));
+        delete parsed.ephemeralItems;
+        chmodSync(sidecar, 0o644);
+        writeFileSync(sidecar, JSON.stringify(parsed));
+        await closeLiveSession(session);
+        session = await openLiveSession(options);
+      }
+      assert.deepEqual([...session.state.headEphemera.keys()], ["X1"], "only the Pinned part's own item is a head handle");
+      assert.equal(session.state.headEphemeraCount, 1, "the lookalike X9 does not raise the count");
+      if (!legacySidecar) {
+        await session.state.refreshHeadEphemera();
+        assert.equal(session.state.headEphemeraCount, 1, "a refresh from the sidecar agrees with the opening count");
+        assert.deepEqual([...session.state.headEphemera.keys()], ["X1"]);
+      }
+    } finally {
+      await closeLiveSession(session);
+      await cleanup();
+    }
+  });
+}
