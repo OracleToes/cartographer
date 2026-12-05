@@ -706,6 +706,11 @@ In the Brain database:
   generation, so it is still in the head. That includes an item pinned in
   this generation that a rewrite brought into the head (B.1). It keeps its
   handle and text, has no pin, and is swept by the next collapse (B.4 b).
+  It is stored as its own Brain list, `releasedEphemera` (id, generation,
+  handle, kind, text, entity), not in `ephemera`: `PinnedEphemeral`
+  requires `pinned` (`records.ts:145-146`), and every reader of
+  `ephemera` takes an entry there as pinned. An item is in at most one of
+  the two lists.
 - **Input marker**: Chat record id, `requestId`, generation and `createdAt`
   (B.4 f).
 - **Gate A cleanup-pending marker**, written in the same transaction as the
@@ -940,16 +945,31 @@ generation" does not mean "not in the head".
   sweep finds the item in the store.
 
 **Re-pinning a released head ephemeral** (the TUI's `toggleEphemeralPin`
-and the agent's `pin` tool) is one Brain commit that clears the release and
-sets the pin; the item keeps its head handle, and the next collapse carries
-it as pinned and does not archive it. Today an unpin removes the item from
-the Brain, so a later pin of an item the head shows inserts a fresh pin
-(`ephemeral.pin`, `brain.ts:59-69`; `app.ts` `toggleEphemeralPin`, its
-frozen-head branch; `tools.ts:464`). Under this design a released item
-is still held in the Brain, so `toggleEphemeralPin`'s "held, so unpin"
-branch must look at the pin: a held item with no pin is pinned again. A
-pin that only added a pin row would leave the item both pinned and
-released, and the collapse would archive an item that is still pinned.
+and the agent's `pin` tool) is one Brain commit: the `ephemeral.pin` write
+deletes the item's `releasedEphemera` entry and inserts the pin in the same
+transaction. The item keeps its head handle, and the next collapse carries
+it as pinned and does not archive it. A pin that only added a pin would
+leave the item both pinned and released, and the collapse would archive an
+item that is still pinned. Likewise, the unpin of a head item is one
+`ephemeral.unpin` write that removes the pin and inserts the
+`releasedEphemera` entry. Today `ephemeral.pin` only inserts or replaces
+in `ephemera` (`brain.ts:59-69`) and `ephemeral.unpin` only removes from
+it (`brain.ts:100-105`).
+
+Both entry points already behave right on a released item, because they
+look only in `ephemera`, where a released item is not:
+- **The person's toggle is a pin.** `toggleEphemeralPin` unpins only an
+  item it finds in `ephemera`; otherwise it takes the item from the frozen
+  head and writes `ephemeral.pin` (`app.ts`, its "held" and frozen-head
+  branches). A released item is shown by the head, so the toggle pins it,
+  and the write clears the release.
+- **The agent's `unpin` is a no-op.** The tool calls `ephemeral.unpin`
+  only for an item held in `ephemera` (`tools.ts:454-455`), so for a
+  released item it writes nothing. The item stays visible until the next
+  collapse and is archived then. The tool's reply ("is unpinned; it will
+  not be carried through the next collapse") is already true.
+- **The agent's `pin`** writes `ephemeral.pin` (`tools.ts:464`), which
+  clears the release as above.
 
 An item pinned in this generation and shown by a rewritten head is both a
 released head ephemeral and a body entry of the same generation. Both give
@@ -1280,7 +1300,8 @@ line says "N queued messages wait: send one, or `Ctrl-X` to drop them". The row'
      gated wrapper, which is the last step before the network, marks the
      request as seen on the first model output it relays for that request:
      the first event other than `start` and `error`, that is a `text_*`,
-     `thinking_*` or `toolcall_*` event, or `done` (B.5 says how the
+     `thinking_*` or `toolcall_*` event, or `done`, except a `done` whose
+     `stopReason` is `deferred` (B.5 says how the
      wrapper sees them). Then it commits, detached, one Brain transaction
      that deletes those carry rows and sets the gate A cleanup marker for
      their content.
@@ -1784,7 +1805,7 @@ call `this.stream` and `this.streamSimple` (`pi-ai/dist/models.js:473-486`),
 so through the gated object they are gated too, and refused, as they never
 have an approval. Carto disables Pi's compaction, their one caller
 (`live-session.ts:260`, `compaction.js:133`). `fetchDeferred` is not
-wrapped. It sends no messages: it fetches the answer to a request already
+gated, only observed for the retire (above). It sends no messages: it fetches the answer to a request already
 sent (`generation.js:197`), which cannot be recalled (B.4 a).
 
 **A refusal has one outcome: the run ends `aborted`, as an Interrupt.**
