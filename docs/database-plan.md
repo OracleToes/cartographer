@@ -507,15 +507,23 @@ Read from the source, not reproduced:
        request (`collapseRequested`, the field `settle` reviews,
        `headless.ts:232`), as the TUI sets `state.collapsing` before its
        `admitting` turn. `settle` opens it too, before it calls
-       `runCollapse`, if none is open. It settles when that `settle` call
-       has collapsed or decided not to. So the wait for `exclusive` is
-       covered;
+       `runCollapse`, if none is open. It resolves when `runCollapse`
+       returns, or when `settle` decides not to collapse; never later, so
+       nothing waits for the carried run that `settle` then follows
+       (`headless.ts:239-240`). So the wait for `exclusive` is covered;
      - the watch fires only after a run ends, so a line can arrive between
        the run's end and the callback. `/model`, `/pause` and `/resume`
        therefore also check `session.state.collapseRequested`
-       synchronously: if it is set and no promise is open, the command
-       opens it and queues the same `settle` the watch would, then
-       awaits it;
+       synchronously, **and only when no run is live**: if it is set and
+       no promise is open, the command opens it and queues the same
+       `settle` the watch would, then awaits it;
+     - the agent also sets `collapseRequested` in the middle of a run
+       (the `collapse` tool, `tools.ts:608`; an overflow,
+       `carto-extension.ts:552`). While that run is live the commands act
+       at once on the current session, as today: a pause must reach a
+       working agent. The collapse cannot start before the run ends, and
+       `settle` awaits any such command still in flight before it calls
+       `runCollapse`, so the command never acts on a closing session;
      - `/model`, `/pause` and the held-stream `/resume` await it, not
        `exclusive`, and then read `session` afresh, after `settle` has
        reassigned it (`headless.ts:239`), so they act on the new session.
@@ -638,9 +646,9 @@ In the Brain database:
   delete or archive whose target is in the live context (it names a new
   head revision or has a Pi target), any apply-now delete or archive of a
   Chat record (a queued person message can be placed between prepare and
-  T1, so "no Pi target at prepare" proves nothing), and a Chat or work
-  edit. Nothing else
-  bumps it: not a T2 (the hook already sends the effective contribution,
+  T1, so "no Pi target at prepare" proves nothing). Nothing else
+  bumps it: not an edit (edits are idle-only, B.4 c, so no request, and
+  no pi-ai retry, is in flight), not a T2 (the hook already sends the effective contribution,
   so the request is the same before and after), not a restore (it adds
   content and supersedes nothing), not a carry retire, not a mark or pin,
   and not a Brain write whose target is in neither the head nor the live
@@ -748,13 +756,21 @@ orphan rule covers a failure of that deletion.
    - For an agent Chat delete, find every archive row whose restore payload
      holds that call id. Earlier collapses archived the call's result with
      the call, and so with the Chat text (B.1).
-   - Mint `op_id`. **Only if the new head text differs from `R0`'s** (the
-     record is in `R0`'s head), W(`R1` files). A record in neither the head
-     nor the live store, such as a Ledger record written after the head
-     was made, keeps `R0` as the head, as B.4 b already does for an
-     ephemeral item.
+   - Mint a fresh `op_id` for **each** prepare, a re-prepare after a stale
+     T1 included. `<rev>` is the `op_id` and files are created exclusively,
+     so reusing an id whose failed T1 could not delete its files would hit
+     `EEXIST`.
+   - **Only if the new head text differs from `R0`'s**, W(`R1` files). It
+     differs when the record is in `R0`'s head, or when the rewrite pulls
+     in later Brain writes (B.6, "Rewrites pull in later Brain writes").
+     Otherwise, as for a Ledger record written after the head was made,
+     `R0` stays the head, as B.4 b already does for an ephemeral item.
 2. *T1, the decision (Brain, `FULL`).*
-   - Run the stale check against `B0` (rule 8).
+   - Run the stale check against `B0` (rule 8). It compares records,
+     ephemera, the archive, the live generation id and the named head
+     revision id. It never compares bookkeeping: carry rows and their
+     retires, operation rows and their T2s, journals, Cancel records,
+     cleanup markers and the removal version. B.4 b uses the same set.
    - Apply the delete, or the move into the archive.
    - For a delete **or an archive**, also delete every unretired carry row
      bound to the record: an archived record is out of the model's view
@@ -1273,13 +1289,14 @@ line says "N queued messages wait: send one, or `Ctrl-X` to drop them". The row'
      and the rows stay. The next approved request holding them retries the
      retire. A collapse before that carries them once more, as in the
      crash window below.
-   - **Crash window.** A stop after the request went out and before that
-     commit keeps the rows. On reopen the run restarts as `interrupted` and
-     retries (B.5), and the retry's request retires them. Only if a collapse
-     comes first, before any request, does step 3 carry them once more: the
-     agent then sees those messages twice. Question 11's "only a crash
-     before that first request keeps the row" is exceeded by this window
-     (B.6).
+   - **When a row is kept** (question 15). Any stop, abort or collapse
+     before the request's first model output keeps the rows: a slow local
+     prefill can take a minute or more, and a held stream (`freeze()`,
+     `stream-freeze.ts:237`) relays no events until it is let go or
+     abandoned (`:248`). So does a stop between that output and the
+     retire commit. A run that resumes or retries retires them at its
+     first output. A collapse that comes first carries them once more, and
+     the agent may then see those messages twice (B.6).
    - A refused request never retires anything: nothing went out.
 10. *Journal end (T-done, Brain).* The journal row is deleted (`delivered`)
     in the transaction that leaves it with nothing to deliver or retire:
@@ -1523,7 +1540,8 @@ Startup order:
    a folder the first is using.
 2. Run the old-folder check (§3). Open the Brain with `FULL`.
 3. Resolve the input marker (B.4 f) by a read-only look at the live store,
-   which starts no task.
+   which starts no task. First check that the Brain-named store file
+   exists; if it is missing, refuse to open and say so, as step 7 does.
 4. Collapse journal:
    - `reserved`: roll back to `rolled-back` (B.4 e);
    - `committed`: roll forward to step 7 of B.4 e; delivery is step 9 here;
@@ -1670,6 +1688,27 @@ This is adapter-independent: it works the same for the Google adapters,
 which call `onResponse` only for failures, for Codex's WebSocket
 transport, which never calls `onResponse` or `fetch`, and for Bedrock.
 
+**The relay's contract.** It is the same contract as pi-ai's
+`forwardStream`, and Pi depends on it: Pi awaits `events.result()` after
+its `for await` (`generation.js:605`), and `end()` with no result never
+resolves `result()` (`pi-ai/dist/utils/event-stream.js:51-55`). So the
+relay always ends with a result:
+- it pushes each inner event on, and ends with the inner `result()`,
+  so the message, its `usage` and `durationMs` are the inner stream's;
+- the retire trigger runs detached and its errors are caught; an
+  exception from it or from any observer never stops the relay;
+- if the inner iteration throws or ends without a result, the relay ends
+  as `lazyStream`'s `.catch` does (`pi-ai/dist/api/lazy.js:57-65`): an
+  `error` event and `end(message)` with an `AssistantMessage` whose
+  `stopReason` is `aborted` if the signal has aborted, else `error`.
+
+**Telemetry.** Today the wrapper calls `telemetry.start` for llama-swap
+before the inner call, and `telemetry.end` when the stream's `result()`
+settles (`stream-freeze.ts:205-206, 228-230`). A refused call must not
+leave that progress slot open: the wrapper calls `telemetry.start` only
+after the approval check passes, and a refusal inside `fetch` still ends
+it, because the relay's `result()` always settles.
+
 **Approved but not yet sent.** Between the approval and the network,
 pi-ai runs its lazy setup: auth and provider loading (`lazyStream` with
 `applyAuth`, `pi-ai/dist/models.js:465-481`), which awaits. A T1 in that
@@ -1792,11 +1831,14 @@ for placement.
     relayed event other than `start` and `error`), not when the request
     is sent: an HTTP error and a stream that opens with an error (Codex,
     `openai-codex-responses.js:553, 558-571`) both mean the model never
-    took the messages. An error after some output does retire. Two
-    more cases keep a row: a stop after the request went out but before
-    the retire commit, and a retire commit that fails. A
-    collapse before the next request then carries the row once more, and
-    the agent sees the message twice (B.4 e, step 9).
+    took the messages. An error after some output does retire.
+    Question 15 decides this reading. **Consequence:** any stop, abort or
+    collapse before the request's first model output keeps the row,
+    however long the request has been out. A slow local prefill can take
+    a minute or more; a stream held by a pause relays nothing. A later
+    collapse then carries the message once more, and the agent may see it
+    twice. The same holds for a stop between the first output and the
+    retire commit, and for a retire commit that fails (B.4 e, step 9).
   - Question 10 speaks of `Ctrl-X`, a Cancel and a delete. Rule 8 also
     makes a message send, a pause and a model switch wait, and keeps
     today's refusal for archive, restore, other marks, pins, editors and
@@ -1832,14 +1874,17 @@ for placement.
     lazy setup, so a removal during that await can still be missed for
     them (B.5).
   - A removal during a pi-ai retry backoff stops the run. pi-ai resends the
-    same payload without Pi's hook, so the wrapper refuses it if a delete,
-    archive or edit of content in the context committed meanwhile (B.5).
+    same payload without Pi's hook, so the wrapper refuses it if a delete
+    or archive of content in the context committed meanwhile (B.5).
     The run ends `aborted` like an Interrupt; headless then stays stopped
     until `/resume`, and the TUI until `Ctrl-R` or a message. Writes that
-    remove nothing from the context (a T2, a restore, a mark, a delete of
-    a Ledger or Atlas record in neither the head nor the live store) never
-    do this: such a delete names no new head revision either (B.4 a,
-    step 1). Every delete or archive of a Chat record does, even one that
+    remove nothing from the context (a T2, a restore, a mark) never do
+    this. A delete of a Ledger or Atlas record in neither the head nor the
+    live store usually does not either, but it can: its head rewrite pulls
+    in later Brain writes, such as a new pin (B.4 a, step 1), and a
+    changed head names a new revision, which the wrapper's check sees.
+    That costs only liveness, never correctness. Every delete or archive
+    of a Chat record does, even one that
     turns out not to be in the request, because a queued person message
     can be placed between prepare and T1.
   - A delete that waits through a collapse re-resolves its target. When
@@ -1851,6 +1896,13 @@ for placement.
     exits rather than reopening, and a second failure at startup refuses
     to open with only "try again". No decision covers it; it follows
     question 12's style (B.4 e, step 8).
+  - A plain unpin of an item the head shows keeps it visible until the
+    next collapse, then archives it, as SPEC §4 step 2 says (B.4 b). That
+    is a visible change from today: `ephemeral.unpin` removes the item
+    from the Brain, the head is built only from pinned items
+    (`projectContext`), and the next same-generation head rewrite drops
+    it at once (B.1); after a collapse it goes nowhere. An unpin
+    therefore no longer frees head space within the generation.
   - The carried text of a delivered input is its current text: an edit
     made after a stop is carried, not the original (B.4 e, step 3).
   - A state-block `start` row ends its journal once admitted; it is not a
@@ -2295,7 +2347,9 @@ used:
     collapse wait for it and act on the new session; neither waits for the
     carried run that follows. Again with the line arriving after the watch
     saw the collapse request and before `settle` got `exclusive`: it still
-    waits and never acts on the source.
+    waits and never acts on the source. During a live run in which the
+    agent called `collapse`, `/pause` acts at once on that run, and the
+    collapse starts only after it returns.
 - **Input marker before a collapse**: an M3 that fails in-process, then a
   collapse. The marker is resolved before T-reserve, its record written,
   and its message carried.
@@ -2374,6 +2428,20 @@ used:
     reads the file, reports no damage, and sends `R1`;
   - on the Google adapter, which gives no successful `onResponse`, the
     first model output retires the carried rows;
+  - the relay stream: an abort mid-stream through it leaves the partial
+    committed and the run `aborted`; its `result()`, `usage` and
+    `durationMs` equal the inner stream's; `start` then `done` with no
+    content retires; a thinking-only answer retires; an exception thrown
+    by the retire trigger or an observer still ends the stream with a
+    result; an inner stream that throws or ends without a result still
+    ends the relay with one;
+  - a stream held by a pause through the relay retires nothing until its
+    first output is let through; a collapse while it is held carries the
+    rows once more (question 15);
+  - a slow prefill (the HTTP fake delays its first byte) stopped before
+    any output: the rows stay;
+  - llama-swap telemetry: a refused call, before and inside `fetch`,
+    leaves no progress slot open;
   - the hook with a T1 injected between its row read and its approval:
     the approval holds the version read first, the wrapper refuses, and
     the deleted text never reaches the server;
@@ -2403,7 +2471,9 @@ used:
   rebuilt sidecar's Chat selection and part order must equal the generation
   record's.
 - **Missing live store**: the Brain-named store deleted. Carto refuses to
-  open and creates no empty store.
+  open at startup step 3, before any read, and creates no empty store.
+- **Re-prepare after a stale T1** whose file deletion failed: the new
+  prepare mints a new `op_id` and never meets `EEXIST`.
 - **A re-run that keeps failing** (a corrupt source): Carto refuses to open,
   says why, and offers only "try again" (question 12). Nothing on disk
   changes, no other choice is offered, and a fixed cause lets the next
