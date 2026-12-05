@@ -1726,8 +1726,11 @@ for placement.
     replaces "retire when a run holding the rows ends answered" (B.4 e step 9,
     B.3, B.6). Chat records are not affected: they stay, as question 8 (iv)
     says.
-12. **Stage 2 — open: what Carto offers when re-running a stopped collapse
-    keeps failing.** Question 1 re-runs a collapse that stopped before it
+12. **Stage 2 — decided (person, 2026-12-05): (a), only "try again".** Carto
+    refuses to open, says why, and offers nothing that touches data; (b) and (c)
+    are not offered. A cause the person cannot fix keeps the project closed,
+    and a wipe is then the way out. (Options as asked:) what Carto offers when
+    re-running a stopped collapse keeps failing. Question 1 re-runs a collapse that stopped before it
     committed. If the re-run fails every time (a corrupt source store, a
     check that keeps failing, an I/O error), the project never opens. Carto
     refuses to open and says why (B.5 step 6); the question is what it then
