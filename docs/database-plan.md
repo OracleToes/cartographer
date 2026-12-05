@@ -1267,6 +1267,18 @@ for placement.
        Deleting them is a separate act.
      - (b) A Cancel deletes them, as a gate A deletion.
      - Recommendation: **(a)**.
+   - **(v) After the first press. Decided (person, 2026-12-05): visible
+     waiting; `Ctrl-R` delivers.** Today the kept messages are stranded:
+     the stop ends the run without placing them (`generation.js:305-333`),
+     and the header keeps saying "running" because each queued message's
+     delivery wait never settles (`app.ts:2007-2022`, `run-activity.ts`),
+     which also disables `Ctrl-R` (`app.ts:2809`). Instead:
+     - The header shows a stopped state with the number of queued messages,
+       not "running".
+     - `Ctrl-R` resume is enabled and delivers the kept messages (it starts
+       a run on them). A second `Ctrl-X` drops them. The person's next
+       message also delivers them, as today.
+     - A queued message's wait no longer holds the "running" state.
 9. **Stage 2 — open: how carried messages start the new generation.** Today
    the first carried message is admitted alone to the idle destination, so
    it starts a run and the first request sees only it. The others queue and
