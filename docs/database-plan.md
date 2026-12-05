@@ -2088,6 +2088,15 @@ for placement.
     delivered the messages, and the person can delete them by hand. B.6 lists
     this as a consequence of questions 8 (iii) and 10.
 
+15. **Stage 2 — decided (person, 2026-12-05): (1), a carry row is retired at
+    the request's first model output.** Question 11's "once the request went
+    out" is read as the first real output of that request (the first relayed
+    event that is neither `start` nor `error`). A stop or collapse before any
+    output (a slow prefill, a held stream) keeps the row, and a later
+    collapse carries the message once more. Retiring at send time was
+    rejected: a provider that rejects the request as its first event would
+    lose the message. B.6 lists this as a case beyond question 11's wording.
+
 #### B.8 Acceptance checks
 
 Each check stops a child Carto process with `SIGKILL` at a named point, using
