@@ -294,7 +294,7 @@ export function parseProjection(text: string): FrozenEntry[] {
     }
     // A file's header or a Chat record's header: the length line, then that many lines.
     const key = region === "chat" ? HEADER.chat?.exec(line)?.[1] ?? line : /^(.*) · pinned by /.exec(line)?.[1] ?? line;
-    const counted = /^⟂ (\d+) lines$/.exec(all[at + 1] ?? "");
+    const counted = /^⟂ (\d+) lines?$/.exec(all[at + 1] ?? "");
     const end = counted === null ? -1 : at + 2 + Number(counted[1]);
     if (end >= 0 && end <= all.length) {
       entries.push({ key, kind: region, lines: all.slice(at, end), body: all.slice(at + 2, end) });
@@ -314,6 +314,15 @@ export function parseProjection(text: string): FrozenEntry[] {
     entry.body = legacy.has(entry) ? rest.map((line) => (line.startsWith("  ") ? line.slice(2) : line)) : rest;
   }
   return entries;
+}
+
+/** The handles of the working items the head holds, read from its Pinned part only. */
+export function headEphemeraHandles(text: string): Set<string> {
+  return new Set(
+    parseProjection(text)
+      .filter((entry) => entry.kind === "ephemera" && /^X\d+ \[(?:toolCall|reasoning|plainText|readResult|toolResult|personMessage)\]/.test(entry.lines[0] ?? ""))
+      .map((entry) => entry.key),
+  );
 }
 
 /** A frozen entry as a person reads it: its header without the handle, its text as written. */

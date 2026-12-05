@@ -435,10 +435,10 @@ at collapse and may invalidate the cached suffix (§5.5).
 **A file's text and a Chat record's text are in the head exactly as written**:
 no indent, no line numbers, no quoting, so a line the agent copies from the head
 is a line of the file. Each sits under its header line (the file's `path · pinned
-by …`, the record's handle line) after one length line, `⟂ N lines`, where N is
-the number of lines of text that follow it. The reader takes exactly N lines and
-never scans the text, so a line in it that looks like a header, a region title, a
-blank gap or a length line is only text. A file the collapse could not read has
+by …`, the record's handle line) after one length line, `⟂ N lines` (`⟂ 1 line`
+for one), where N is the number of lines of text that follow it. The reader takes
+exactly N lines and never scans the text, so a line in it that looks like a
+header, a region title, a blank gap or a length line is only text. A file the collapse could not read has
 its placeholder line and no length line. A head frozen before the length line
 existed is read as it was written, its indented text with the indent removed;
 the next collapse rebuilds it in the current form.
@@ -914,9 +914,10 @@ somewhere.
 its place.** There is no placeholder and no sentence describing a row instead of
 being it. A head row is the frozen head's own lines: a record, a pinned item, and
 a pinned file with the text the collapse read, each as written there (a file's
-and a Chat record's text after their length line, §5.1), in both views. The head is listed from the frozen bytes, so a record or a pin that has
-left the Brain since the freeze is still shown, marked as leaving at the next
-collapse, because the model still reads it. **Nothing the head does not hold is
+and a Chat record's text after their length line, §5.1), in both views. The
+head is listed from the frozen bytes, so a record or a pin that has left the
+Brain since the freeze is still shown, marked as leaving at the next collapse,
+because the model still reads it. **Nothing the head does not hold is
 listed in the head**, not with a note and not in a row of its own: a record
 written, or a file or an item pinned, since the freeze is not in the context
 yet, and a view of the context does not show it where it is not. A pending change

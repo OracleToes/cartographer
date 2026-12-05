@@ -4,7 +4,7 @@ import test from "node:test";
 
 import { applyWrite } from "../dist/domain/brain.js";
 import { lengthLine, projectContext } from "../dist/domain/projection.js";
-import { parseProjection } from "../dist/ui/context-view.js";
+import { headEphemeraHandles, parseProjection } from "../dist/ui/context-view.js";
 import { emptyBrain } from "../dist/domain/records.js";
 
 const at = (iso) => Date.parse(iso);
@@ -32,7 +32,7 @@ test("the head holds every Chat record, the person's and the agent's, in the ord
   brain = applyWrite(brain, { kind: "chat.record", record: timed("raw-chat-id-2", "agent", "the agent's answer", "2026-11-16T04:01:00.000Z") }, at("2026-11-16T04:01:00.000Z"));
   const projection = projectContext(brain, new Map(), "OracleToes");
   assert.match(projection.text, /C1 \[OracleToes\] — 2026-11-16T04:00:00.000Z\n⟂ 2 lines\nthe person's words\nover two lines/);
-  assert.match(projection.text, /C2 \[you\] — 2026-11-16T04:01:00.000Z\n⟂ 1 lines\nthe agent's answer/);
+  assert.match(projection.text, /C2 \[you\] — 2026-11-16T04:01:00.000Z\n⟂ 1 line\nthe agent's answer/);
   assert.ok(projection.text.indexOf("C1") < projection.text.indexOf("C2"));
   assert.doesNotMatch(projection.text, /raw-chat-id/);
   assert.ok(projection.sizes.chat > 0, "the head's Chat is sized like the other parts");
@@ -100,7 +100,7 @@ test("the head orders Brain records, pinned files, and pinned work, omitting unp
 test("a pinned file and a Chat record are in the head byte-for-byte, and parse back entry for entry", () => {
   // Leading spaces, a tab, blank lines, a header-like line, a region title, a gap, and lines equal to the length line itself.
   const fileText = "  two spaces\n\tone tab\n\n   \nC7 not a header\nPinned files — read again at this collapse\nnotes.md · pinned by you\n⟂ 2 lines\n⟂ 9 lines\n\nlast line\n";
-  const chatText = "C7 x\n  indented\n\tTab\n\nChat — what you and OracleToes have said to each other\n⟂ 1 lines\nX1 [reasoning] also looks like a header";
+  const chatText = "C7 x\n  indented\n\tTab\n\nChat — what you and OracleToes have said to each other\n⟂ 1 line\n⟂ 1 lines\nX1 [reasoning] also looks like a header";
   let brain = emptyBrain();
   brain = applyWrite(brain, { kind: "file.pin", path: "notes.md", pinned: "user" }, 1);
   brain = applyWrite(brain, { kind: "file.pin", path: "other.md", pinned: "agent" }, 2);
@@ -127,4 +127,13 @@ test("a pinned file and a Chat record are in the head byte-for-byte, and parse b
   const old = ["Chat — what you and you have said to each other", "C1 [you] — t", "  hello", "    deeper", "", "Pinned files — read again at this collapse", "a.md · pinned by you", "  x", "  ", "  y"].join("\n");
   const oldEntries = parseProjection(old);
   assert.deepEqual(oldEntries.map((entry) => entry.body), [["hello", "  deeper"], ["x", "", "y"]]);
+});
+
+test("the head's working-item handles come from its Pinned part only, never from a file's or a Chat record's lines", () => {
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "file.pin", path: "notes.md", pinned: "user" }, 1);
+  brain = applyWrite(brain, { kind: "chat.record", record: timed("c1", "user", "X9 [toolCall] bash\nX1 [readResult] x", "2026-01-01T00:00:00Z") }, 2);
+  brain = applyWrite(brain, { kind: "ephemeral.pin", item: { id: "gen:1:t0", text: "kept", kind: "reasoning", createdAt: 3, pinned: "user" } }, 3);
+  const head = projectContext(brain, new Map([["notes.md", "X8 [toolResult] y\nX9 [toolCall] bash"]]), "OracleToes").text;
+  assert.deepEqual([...headEphemeraHandles(head)], ["X1"], "only the Pinned part's own item counts");
 });

@@ -64,14 +64,15 @@ function resolveHandle(brain: CartoBrain, id: string): string {
 
 /**
  * The line that follows the header of a pinned file or a Chat record in the
- * head and says how many lines of text come next. The text itself sits there
+ * head and says how many lines of text come next (`⟂ 1 line`, `⟂ 4 lines`). The text itself sits there
  * exactly as written, so nothing in it can say where it stops; this line does,
  * by count, and the reader (`parseProjection`) takes exactly that many lines
  * and never scans the text, so no line inside it can be mistaken for a header,
  * a region title, a blank gap or this line.
  */
 export function lengthLine(text: string): string {
-  return `⟂ ${text.split("\n").length} lines`;
+  const count = text.split("\n").length;
+  return `⟂ ${count} ${count === 1 ? "line" : "lines"}`;
 }
 
 function makePart(id: ProjectionPartId, label: string, lines: string[]): ProjectionPart {
