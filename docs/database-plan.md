@@ -1261,7 +1261,8 @@ for placement.
        still carried.
      - Recommendation: **(a)**. A second press says the person wants no
        answer now.
-   - **(iv) The Chat records of dropped messages.**
+   - **(iv) The Chat records of dropped messages. Decided (person,
+     2026-12-05): (a), they stay.**
      - (a) They stay in the Brain, as after today's person-collapse drop.
        Deleting them is a separate act.
      - (b) A Cancel deletes them, as a gate A deletion.
