@@ -1558,6 +1558,15 @@ for placement.
     where a Cancel or a delete would break the collapse's recovery rules, the
     design makes that action wait, not fail, unless it cannot.
 
+11. **Stage 2 — decided (person, 2026-12-05): (1), a carry row is retired
+    once the agent has seen it.** A carry row is retired as soon as the first
+    model request of the new generation went out containing its message. After
+    that, no later collapse carries it again, even if the run was stopped or
+    failed. Only a crash before that first request keeps the row. This
+    replaces "retire when a run holding the rows ends answered" (B.4 e step 9,
+    B.3, B.6). Chat records are not affected: they stay, as question 8 (iv)
+    says.
+
 #### B.8 Acceptance checks
 
 Each check stops a child Carto process with `SIGKILL` at a named point, using
