@@ -1750,8 +1750,9 @@ for placement.
       be what fails.
     - Recommendation: **(a) and (b) both offered**, (a) first. (b) loses no
       bytes and always lets the project open.
-13. **Stage 3 — open: does a pause survive a person collapse and a
-    restart?** Today the pause is memory-only (B.4 e, "Pause"). A `SIGKILL`
+13. **Stage 3 — decided (person, 2026-12-05): (b).** A person collapse keeps
+    the pause too, as an automatic one does; a restart still forgets it. (Asked
+    as:) does a pause survive a person collapse and a restart? Today the pause is memory-only (B.4 e, "Pause"). A `SIGKILL`
     forgets it, and a person collapse opens the new generation unpaused,
     while an automatic collapse keeps it (`live-session.ts:204, 1241`).
     Carried messages are delivered either way (question 9).
