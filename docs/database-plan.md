@@ -164,6 +164,651 @@ SQLite and filesystem guarantees; SSD wear-leveling and backups stay out of
 scope. The live-ephemeral delay is unchanged: its bytes are cleaned when
 collapse removes the old generation.
 
+**Status: design drafted from source reading (2026-12-05). Not implemented,
+not exercised and not reviewed. The questions in A.9 are open.** Claims about
+today's code and the dependencies cite file and line. Claims about SQLite
+behaviour that the installed source cannot show are marked "SQLite docs" and
+are listed as experiments in A.8; none of them has been run.
+
+#### A.1 Inventory
+
+Where deleted content can live, who owns the bytes, and which §5.4 path
+reaches it. The paths are abbreviated: `!d` (live ephemeral delete-now),
+*ephemeral mark*, *record now* (Brain record apply-now), *archive drop*
+(archive apply-now delete) and *collapse* (collapse and archive expiry, with
+the record and archive delete marks a collapse applies).
+
+**The Brain database**, `.brain/brain.sqlite` (`paths.ts:47-48`). Carto owns
+it through one Chord connection per process (`openBrain`,
+`brain-store.ts:251-255`; `cli.ts:132`, reopened only after `close` at
+`cli.ts:150-154`). Internal state, reached by every path.
+
+- *Rows.* Today one JSON Brain document and one row per archive item, plus
+  counters and two journals (`brain-store.ts:121-133`). In the new format,
+  per-record rows and gate B's bookkeeping (B.3). Current-row storage: a
+  delete removes or rewrites a row.
+- *Freed space inside the file.* Freed cell space, freed b-tree and overflow
+  pages, and freelist pages. `openBrain` already sets `secure_delete = ON`
+  (`brain-store.ts:255`). With `ON`, SQLite overwrites deleted content with
+  zeros, freelist pages included; `FAST` would leave freelist pages (SQLite
+  docs, `PRAGMA secure_delete`).
+- *WAL*, `brain.sqlite-wal`. Whole page images of every transaction since
+  the last reset, including the pages as they were before a delete. Chord
+  sets WAL and a 1,000-page auto-checkpoint (`chord/dist/sqlite/node.js:4,
+  182-184`). An auto-checkpoint is passive and does not shrink the file, so
+  old frames past the point where the WAL restarts stay until overwritten
+  (SQLite docs, WAL). Chord's `close()` runs `wal_checkpoint(TRUNCATE)` with
+  `exec` and discards its result (`node.js:152-166`). Today's `compact()`
+  (checkpoint and `VACUUM`, `brain-store.ts:622-625`) is called only by a
+  test (`test/brain-store.test.mjs:152`).
+- *SHM*, `brain.sqlite-shm`. The WAL index: frame numbers and page numbers,
+  no page content (SQLite docs, WAL file format). Not a content location;
+  scanned anyway (A.10).
+- *Journals and bookkeeping in the Brain* (B.3). Content-free: operation
+  rows, the collapse journal, Cancel records, the input marker. Content:
+  carry rows until retired, and a work edit's new value. Today's
+  `chat_edit_journal` holds the old text in `before` (B.1); B.4 c replaces
+  it with ids. A content row is deleted when its work is done, and that
+  delete is a deletion here (B.2 rule 6).
+
+**The live generation store**, `.brain/context/<gen>.sqlite` with `-wal` and
+`-shm`. Pi-durable owns the contents; Carto opens the one connection
+(`live-session.ts:193-195`) and closes it (`closeLiveSession`,
+`live-session.ts:1089-1093`; `SqliteStorage.close`, `pi-durable/dist/storage/
+sqlite/storage.js:435-448`). Read-only connections are opened by the sweep
+(`collapse.ts:213`, closed at `:322`) and by collapse recovery's check
+(`collapse.ts:148`, closed at `:153`). Append-only: entries, `pi.system`
+heads, edits, inbox and document revisions. Reached by `!d` and record now
+(the copies are listed in B.4 a's decision), and removed whole by collapse
+(B.4 e step 7). Carto never deletes rows from it to erase. It already has
+`secure_delete = ON` (`live-session.ts:194`); nothing here relies on that.
+
+**Head revision files**, `<gen>.head.<rev>.md` and `.json` (B.3; today
+`<gen>.projection.md` and `.json`, `projection-files.ts:73-80`). Derived
+duplicates, owned by Carto. The Markdown holds the head text. Today's
+sidecar holds each head ephemeral item with its text (`ephemeralItems`,
+`projection-files.ts:94-95`; `projection.ts:198`) and a SHA-256 of each
+part's text (`projection-files.ts:20-22, 90`). A replaced revision is removed
+after T1 (B.4 a step 5); the rest go with their generation.
+
+**Temporary and crash-left files.**
+
+- `.tmp-<pid>` snapshot temps (`projection-files.ts:85-100`). Today a stop
+  between write and rename leaves them. B.3 writes final names exclusively,
+  and B.5 step 5 deletes any `.tmp-*`.
+- Prepared revision files of a failed T1, and the destination files of a
+  `reserved` or `rolled-back` collapse (B.4, B.4 e). Unnamed; B deletes them.
+- SQLite's own temporary files: sorts, statement journals and `VACUUM`'s
+  copy. They hold live content at the time. The unix VFS unlinks them as soon
+  as they are opened, so a crash leaves only freed blocks (SQLite docs,
+  temporary files). Whether they exist depends on `temp_store` and on
+  compile options (A.8).
+- The editor temp, `carto-edit-*/message.md` in the OS temp directory
+  (`compose.ts:118-140`). It holds the text being composed or edited, which
+  can be a record later deleted. It is removed in a `finally`; a `SIGKILL` or
+  power loss while the editor is open leaves it outside `.brain`, where no
+  startup step looks.
+
+**Exports handed to the person (not Carto's to clean).** The `/copy`
+fallback file (`clipboard.ts:95-98`), the scratch copy (`app.ts:2640-2645`)
+and the edit-recovery draft (`app.ts:2443-2446`). Carto tells the person
+each path in the status line; from then on the file is theirs, like the
+clipboard.
+
+**Diagnostic logs (exempt).** `.brain/collapse-log.jsonl`
+(`collapse-log.ts:59, 124`), which holds context dumps, and `/copy-session`
+output. Per §1 and §5.5 they are never scrubbed by a deletion and never a
+validation target.
+
+**No content.** `.brain/.gitignore` (`paths.ts:20-45`),
+`.brain/settings.json` (`workspace.ts:78-89`), `~/.carto/config.json`
+(`config.ts:167`), and the content-free bookkeeping above.
+
+**A duplicate or a separate item.** Decided by identity, never by text
+(B.2 rule 5). A copy belongs to the deleted item when it carries the item's
+identity:
+
+- the item's own id: its record, its pin (a pin has the item's id, so
+  delete-now removes it, B.4 b), its released head entry, its marks;
+- an entry naming it: a `carto.user` entry's `chatRecordId`, an agent Chat
+  call part by call id, a `carto.restored` entry's archive id;
+- a carry row bound to it, a work edit's value for it;
+- an archive row whose restore payload holds a deleted call (B.4 a);
+- a head revision or sidecar that rendered it, and the live store's history.
+
+Separate items are kept: another record with equal text, an archive row with
+its own id, gate C's retained output of a deleted call (with its path, per
+§5.3), and every export above.
+
+#### A.2 Rules every deletion follows
+
+1. **Done at the logical commit; cleanup after it.** The deletion is
+   reported at the Brain commit that removes the item: T1 for apply-now
+   (B.4 a, b), the archive drop's own commit, or a collapse's T-commit. That
+   same transaction inserts the cleanup-pending marker's targets (A.3).
+   Cleanup starts only after that commit has returned, never runs inside a
+   transaction, and never changes logical state: no outcome of cleanup
+   restores, fails or delays an item, a journal or a generation.
+2. **Copies are reached by identity.** Duplicates (A.1) that are Brain rows
+   are removed in the logical transaction. Duplicates in files or in the
+   live store are named as targets. Separate items are not touched.
+3. **SQLite overwrites; Carto unlinks only whole discarded files.** Inside a
+   database that stays, deleted bytes go through `secure_delete` and a
+   TRUNCATE checkpoint. Carto never edits, truncates or unlinks such a
+   database's files. Carto unlinks only files that a committed Brain decision
+   discarded whole: a replaced head revision, an ended generation, and
+   leftovers that nothing names.
+4. **Never unlink a WAL a database still uses.** Carto never unlinks the
+   Brain's WAL, the live store's WAL, or the WAL of a store kept as unnamed
+   (B.2 rule 2). A discarded generation's WAL is unlinked only after the
+   commit that discarded it has returned and every Carto connection to that
+   store is closed, and its main file goes last (A.4).
+5. **A marker names places, never content.** It names the Brain, a
+   generation id or a revision id. It never holds a record id, an item or
+   archive id, a path, a hash or text: it outlives the item and must not
+   identify it.
+6. **Open-time settings are read back.** Every writable Brain connection
+   sets `secure_delete = ON` and `temp_store = MEMORY`, and keeps
+   `journal_mode = WAL`. Each is read back with `get`. Chord sets WAL with
+   `exec` and discards the reply (`node.js:182`); SQLite answers with the
+   mode actually in force, and a file system that cannot do WAL keeps the
+   old one (SQLite docs, `PRAGMA journal_mode`). If a readback differs,
+   Carto refuses to open the Brain before reading it and names the setting,
+   as gate D refuses a SQLite below its minimum.
+7. **Carto's own content temp files live under `.brain`.** The editor temp
+   moves from the OS temp directory (`compose.ts:118`) to `.brain/tmp/`, so
+   a crash-left one is deleted at the next start (A.6). Exports (A.1) stay
+   where they are.
+8. **A cleanup failure is reported, never fatal.** It keeps the marker and
+   the notice. It does not fail the operation, refuse to open, or block
+   other writes. Rule 6 is a configuration check, not a cleanup failure.
+9. **Diagnostics are exempt.** Cleanup never reads, rewrites or deletes
+   `collapse-log.jsonl` or `/copy-session` output.
+10. **No `VACUUM`.** Under `secure_delete = ON` it adds nothing to erasure.
+    It rewrites the whole database through the WAL and needs free space up
+    to the database's size (SQLite docs, `VACUUM`), which would put
+    disk-full on the cleanup path. `auto_vacuum` stays off: zeroed freelist
+    pages stay in the file. Today's `compact()` is dropped or kept test-only.
+
+#### A.3 Durable state
+
+The **cleanup-pending marker** is a table in the Brain (logical shape; the
+physical schema is gate E). One row per target:
+
+- `kind`: `brain`, `revision` or `generation`;
+- `generation`: the generation id, for `revision` and `generation`;
+- `revision`: the revision id (an `op_id` or a destination id, B.3), for
+  `revision`;
+- `requested`: a counter, raised by every transaction that adds work to the
+  target;
+- `person`: set when a person's deletion inserted or raised the row. Read
+  only by the notice (question 1).
+
+The row is unique on (`kind`, `generation`, `revision`). Writing a target
+is an upsert that raises `requested` and ORs `person`.
+
+**Content-free.** A generation id is `gen-<UTC time>Z-<6 hex digits>`
+(`collapse.ts:70-73`); a revision id is a random `op_id` or destination id
+(B.3). Neither comes from content. The row holds no time, count, path or
+error text. Attempt counts and the last error code are kept in memory only.
+
+**Written** in the transaction of the logical removal (A.5 lists the targets
+per path). Two leftovers are also written, each in a Brain commit of its
+own, because no deletion names them:
+
+- prepared revision files that a failed T1 could not delete get a
+  `revision` target;
+- destination files that a collapse rollback could not delete get a
+  `generation` target (A.6).
+
+**Cleared** by a Brain transaction after the target's work succeeded
+(A.4): `DELETE` where the key matches **and** `requested` equals the value
+read before the work. A deletion that commits during the work has raised
+`requested`, so its row stays for the next pass.
+
+**Writes while cleanup is pending** are allowed without restriction.
+Conflicts between operations are gate B's (B.2 rule 8), not cleanup's. A
+later write does not bring deleted bytes back: it writes new page images of
+live content, and zeroed space stays zeroed. The `brain` target needs one
+TRUNCATE checkpoint that starts after the deleting commit; any later one
+covers every earlier commit. On the Brain's single connection, Chord's queue
+runs operations in call order (`node.js:7-54, 129-150`), so a checkpoint
+issued after the commit returned starts after it.
+
+**Several pending deletions** share a target's row. The live generation's
+`generation` row collects every deletion made in that generation and clears
+once, at the collapse that removes it.
+
+Gate B already leaves the marker out of its stale checks and out of the
+removal version (B.4 a step 2, B.4 e step 6, B.3).
+
+#### A.4 The cleanup procedure
+
+A **pass** works through the marker rows. One pass runs at a time per
+process. Collapse step 7 (B.4 e) is a pass over the source's `generation`
+target, and is serialized with the others.
+
+1. Read every row and its `requested` value.
+2. Do each `revision` target, then each `generation` target, then the
+   `brain` target, as below. File targets come first so that the clearing
+   commit is the last Brain write of the pass.
+3. In one Brain transaction, clear every row whose work succeeded (A.3).
+4. If a row failed or was blocked, schedule the next pass (below).
+
+**`brain` target.**
+
+- The deleted bytes in `brain.sqlite`'s pages are already zeros: the
+  deleting transaction wrote them, under `secure_delete = ON`, as WAL
+  frames (SQLite docs; experiment E1).
+- Run `get("PRAGMA wal_checkpoint(TRUNCATE)")` on the Brain's connection,
+  outside any transaction. Use `get`, not `exec`: `exec` drops the reply
+  (`node.js:70-74`), and the reply's first column, `busy`, is the only sign
+  that a checkpoint was blocked (SQLite docs, `PRAGMA wal_checkpoint`).
+  Success is no exception and `busy = 0`. SQLite then has copied every frame
+  into the database, synced it, and truncated the WAL to zero bytes (SQLite
+  docs; E2).
+- **What can block it.** TRUNCATE waits, through the busy handler, until no
+  other connection is writing or reading from the WAL (SQLite docs). Inside
+  Carto nothing does: the Brain has one connection per process, its
+  operations are serial, and `get` and `all` finish within one call
+  (`node.js:75-88`). B.2 rule 9's lock keeps out a second new Carto. A block
+  can therefore come only from outside: an older Carto (B.2 rule 9), a
+  `sqlite3` shell, or a backup tool that uses SQLite. A plain file copy
+  takes no lock and blocks nothing. The live store's connection is on
+  another file and cannot block it.
+- **When blocked**, the busy handler waits up to the busy timeout, 5,000 ms
+  by Chord's default (`node.js:5, 174`), and holds the Brain's queue that
+  long; then `busy = 1`. The row stays, the notice says cleanup is blocked,
+  and the WAL keeps the old frames until a later pass succeeds.
+- **Errors.** `SQLITE_FULL` (the database file must grow to take frames past
+  its end) and `SQLITE_IOERR` throw from `get`. The row stays. The WAL is
+  still the valid state, so nothing else changes (SQLite docs).
+- **Durable truncation.** Whether SQLite syncs the truncation itself is not
+  shown here (E2). Step 3's clearing commit runs under `FULL`, which syncs
+  the WAL file (B.2, "Dependency mechanisms"), and on Linux `fsync` also
+  flushes the file's metadata, its size included (`fsync(2)`). So by the
+  time the clear is durable the truncation is too; a crash before it leaves
+  the row, and the next pass checkpoints again.
+- Carto never unlinks `brain.sqlite-wal` or `-shm`. SQLite removes the WAL
+  at the last connection's clean close (SQLite docs; E6); nothing relies on
+  it.
+
+**`revision` target** (generation G, revision X).
+
+- If the Brain names X as G's current revision, do nothing, keep the row
+  and report the inconsistency once. A named revision is never deleted.
+- Otherwise take the session's head lock (B.4 a step 5) when a session is
+  open, unlink `<G>.head.<X>.md` and then `.json`, release the lock, and
+  `fsync` `.brain/context/`.
+- `ENOENT` on an unlink is success. `EINVAL` or `ENOSYS` from the directory
+  `fsync` is "not supported" (B, question 5). Any other error fails the
+  target.
+
+**`generation` target** (generation G).
+
+- **Waiting, not attempted**, while something still keeps G: it is the
+  Brain's live generation; it is a `creating` generation (B.4 g owns it);
+  it is the source of a `reserved` or `rolled-back` journal (kept for the
+  re-run, B.4 e); or it is the destination of a `reserved` journal (its
+  rollback owns it). A waiting row is not a failure.
+- **No open connection.** Carto keeps a registry of the store paths it has
+  open. A path in it counts as blocked. In a collapse this holds by order:
+  the Harness and its connection close in step 3 (`closeLiveSession`), and
+  the sweep and the recovery check close their read-only connections in
+  `finally` (`collapse.ts:152-153, 321-322`).
+- **Unlink in this order:** `<G>.sqlite-wal`, `<G>.sqlite-shm`, every
+  `<G>.head.*` file, and `<G>.sqlite` last. Then `fsync` `.brain/context/`.
+  The main file goes last because discovery keys on it: today's discovery
+  matches only `.sqlite` and the projection names (`collapse.ts:79`), so a
+  `-wal` left behind its main file is never found again. Today's recovery
+  unlinks the main file first (`collapse.ts:159-162`), and
+  `removeGenerationFiles` leaves `-wal` and `-shm` behind entirely
+  (`collapse.ts:109-111`). Errors are classified as for a revision.
+- **No overwrite before unlinking.** On btrfs (copy-on-write) and f2fs
+  (log-structured), writing over a file does not reach its old blocks, and
+  any SSD remaps writes. Overwriting would claim more than it does (A.7).
+
+**Crash leftovers that no row names** are handled at startup (A.6).
+
+**When each row may be cleared:**
+
+- `brain`: after a TRUNCATE checkpoint that started after every commit
+  counted in `requested` returned `busy = 0` without an error;
+- `revision`: after both files are gone (unlinked or `ENOENT`) and the
+  directory `fsync` returned or is not supported;
+- `generation`: after all of G's files are gone and the directory `fsync`
+  returned or is not supported, with G kept by nothing.
+
+The clear is always its own commit after the work, never the removal's
+transaction.
+
+**When a pass runs.**
+
+- Right after each logical removal returns. The caller does not await it;
+  the session tracks it, as it tracks retire commits (B.4 e step 9).
+- At collapse step 7, for the source.
+- At startup (A.6).
+- At shutdown, before the Brain closes: one pass, awaited, with one
+  checkpoint attempt. Chord's `close()` then checkpoints again and discards
+  the result.
+- After a pass leaves a failed or blocked row: again after 1 s, then
+  doubling up to 5 minutes, while the process runs. A new removal resets
+  the delay. Waiting `generation` rows are not retried on a timer; collapse
+  step 7 acts on them when their generation ends.
+- A row never expires and attempts are not capped. The notice stays until
+  the row clears.
+
+**Disk full and I/O errors.**
+
+- If the removal transaction itself fails (for example `SQLITE_FULL`), the
+  deletion did not happen and is reported as failed. That is not a cleanup
+  failure.
+- The checkpoint may need to grow `brain.sqlite`; `SQLITE_FULL` keeps the
+  row. The WAL keeps working.
+- Unlinks and directory `fsync`s need no new data blocks. Any error other
+  than `ENOENT` keeps the row (btrfs can report `ENOSPC` for metadata).
+- If the clearing commit fails, the rows stay; the work is idempotent and
+  the next pass repeats it.
+
+#### A.5 Per delete path
+
+For each path: where the deletion is done, the targets that transaction
+writes, and what the person sees. "Live" is the live generation; "source" is
+the generation a collapse ends.
+
+- **`!d`, delete-now of an ephemeral item** (B.4 b). Done at T1. Targets:
+  `brain`; `revision` for `R0` if the head was rewritten; `generation` for
+  live, because the store keeps the entry until collapse (§1).
+- **Ephemeral delete mark.** The mark removes nothing; the item stays in the
+  context until the collapse. Done at that collapse's T-commit. Targets:
+  `brain`; `generation` for source.
+- **Record now, delete** (B.4 a). Done at T1. Targets: `brain`; `revision`
+  for `R0` if `R1` replaced it; `generation` for live, per B.4 a's
+  decision. The archive rows holding an agent Chat call and the bound carry
+  rows go in T1, under `brain`.
+- **Record now, archive** (B.4 a). Not a deletion: the archive keeps the
+  text. Targets: `brain` and `R0`'s `revision`, as B.4 a writes them. No
+  `generation` target: nothing was promised about the live store's copies
+  of an archived record.
+- **Record delete mark, archive delete mark, archive expiry.** Done at the
+  collapse's T-commit. Target: `brain`.
+- **Archive drop** (`applyArchive({ kind: "drop" })`). Done at its commit.
+  Target: `brain`. Also `generation` for live when the dropped item was
+  archived in the live generation and its entries are still in the live
+  store: an ephemeral archive-now (B.4 b) or a record archive-now. Today's
+  `sweptAtGeneration` cannot tell this apart. An apply-now stamps the live
+  generation (`brain-store.ts:586, 611`), but a collapse stamps the
+  destination (`collapse.ts:751-753` passes the new generation to
+  `applyCollapse`, `brain-store.ts:503`), which never held the item. Gate E
+  adds a content-free field to each archive row: the generation whose store
+  held it when it was archived. The drop writes the `generation` target for
+  it if it is still live. Today the archive view says "deleted for good";
+  it now says "deleted", with the notice while cleanup is pending.
+- **Every collapse.** T-commit writes `generation` for source (B.4 e step 6)
+  and `brain` if anything left the Brain or the archive. Step 7 does the
+  source's work, which also clears every deletion that waited for it.
+- **Carry retire** (B.4 e step 9) and **the delete of a content-bearing
+  journal row** (B.2 rule 6). Target: `brain`. No person deletion.
+- **Edits.** See question 2.
+- **Not marker paths.** A Cancel (B.4 i) drops queued messages and deletes
+  nothing: their Chat records stay (B.7 question 8 (iv)). A whole-Brain
+  reset (§3, and today's `WIPE_REQUESTED`, `paths.ts:61-76`) removes the
+  directory with its markers; §3 owns its interruption and retry.
+
+**What the person sees.** The deletion reports done at its commit, as
+today, and cannot come back: the commit is durable under `FULL`, and
+cleanup only removes bytes. While a row the notice covers is pending, the
+notice gives one of four states:
+
+- cleaning up (a pass is running or due);
+- waiting for the next collapse (only `generation` rows for live are left);
+- blocked (the checkpoint reported `busy`, for example another program has
+  the Brain open);
+- failed, with the error code, retrying.
+
+Where it appears, and which rows it covers, is question 1.
+
+#### A.6 Startup, and interaction with gate B
+
+Against B.5's startup order:
+
+- **Step 2, open the Brain.** The readbacks of A.2 rule 6 run here. SQLite
+  recovers a hot WAL itself when the Brain opens; Carto never removes it.
+  Deleted bytes may still be in that WAL until step 11.
+- **Step 4, collapse journal.** A `committed` journal rolls forward through
+  B.4 e step 7, which is the source's `generation` work (A.4), and clears
+  the row.
+- **Step 5, head files.** In addition to B's deletion of unnamed revisions
+  and `.tmp-*` files, startup:
+  - deletes everything in `.brain/tmp/` (A.2 rule 7);
+  - deletes a `<G>.sqlite-wal` or `<G>.sqlite-shm` whose `<G>.sqlite` is
+    absent, when nothing names G. With no main file, no database can use
+    them. The sidecars of a main file that is present are never touched,
+    named or not (rule 2);
+  - clears `revision` rows whose files are gone and whose revision the
+    Brain does not name.
+- **Step 11.** One full pass. If startup refuses to open at any of steps 3
+  to 9, Carto still runs the `brain` part of a pass before it closes the
+  Brain. A checkpoint changes no logical state, and Chord's close would
+  truncate the WAL anyway without clearing the row (`node.js:159-160`).
+  File targets are left on a refusal: the refusal means Carto does not
+  trust its view of the files.
+- A `generation` row for the live generation survives restarts unchanged,
+  and the notice shows from the first frame.
+
+**With gate B's operations.**
+
+- The hook reads the named revision under the head lock; a `revision`
+  target unlinks under the same lock and never a named revision. Cleanup
+  never touches the live store. The `brain` part runs on the Brain's queue,
+  so it is ordered with T1, T2 and retires.
+- During a collapse (B.2 rule 8) a pass only acts on targets nothing keeps,
+  and the source is kept until T-commit. Step 7 is itself the pass for the
+  source.
+
+**What gate B must change for this design.** This draft does not edit gate
+B; each change below is needed before both gates are consistent.
+
+1. *B.2 rule 2.* A store or revision that only a cleanup row names is named
+   for deletion: the pass deletes it, and it is not "preserved and
+   reported". Otherwise a source whose step 7 unlink failed, after the
+   journal moved on to `written`, would be kept for ever at the next start.
+2. *B.4 e step 7.* D(source) is the `generation` procedure of A.4, in its
+   order (WAL, SHM, head files, main file). A failure there does not stop
+   the collapse: step 8 goes on, and the row keeps the source named.
+3. *B.4 e, recovery of a stop at 3–5.* A destination file that the rollback
+   cannot unlink gets a `generation` row in the rollback's commit, so it
+   never becomes an unnamed store.
+4. *B.4, a failed T1.* Prepared revision files that cannot be deleted get a
+   `revision` row (A.3).
+5. *B.4 a step 5 and B.4 b.* "Checkpoint the Brain" is the `brain` part of
+   a pass, with its reply read; never Chord's `exec`, which drops it.
+
+#### A.7 Limits
+
+**Guaranteed** once a deletion's rows have cleared:
+
+- From the logical commit on, the item is in no Brain read, no view and no
+  model request (gate B), and the commit survives a crash (`FULL`).
+- No Carto-managed file under `.brain`, read through the file system, holds
+  its bytes, the exempt diagnostic logs aside. Before the rows clear, the
+  copies in A.1 may remain, and the notice says so.
+
+**Not guaranteed:**
+
+- Blocks the file system has freed: a truncated WAL's old length, unlinked
+  files, and on copy-on-write or log-structured file systems (btrfs, f2fs)
+  the old physical copy of every page SQLite zeroed. Also an ext4 journal in
+  `data=journal` mode. Carto has no portable way to reach them.
+- SSD wear-leveling and remapping, and when the device discards freed
+  blocks.
+- Backups, file-system snapshots, sync tools that copied `.brain`.
+- Memory: the process heap, swap and core dumps.
+- Copies outside Carto's files: the exports in A.1, clipboard managers,
+  terminal scrollback, an editor's own swap, backup and undo files, and the
+  model server's prompt cache and logs (§1).
+- Power loss beyond what `FULL`, the `fsync` calls and the device's flushes
+  honour (B.8, "What these checks cannot prove").
+- Timing: the live store's copies remain until the next collapse, with no
+  upper bound, as decided.
+
+No hash of deleted text is left in Carto's files: the generation record
+holds the SHA-256 of the named revision only (B.3), and `R0`, whose sidecar
+holds its part hashes, is deleted. A hash would confirm a guess, not reveal
+text.
+
+#### A.8 What the code and dependencies do not settle
+
+Experiments, to run on both targets (EndeavourOS, Node 26.13.1 with bundled
+SQLite 3.54.1; Termux, Node 26.14.0 with shared `libsqlite` 3.54.1):
+
+- **E1, `secure_delete`.** Insert a token as an inline cell, an overflow
+  chain longer than a page, and an indexed value; delete; checkpoint with
+  TRUNCATE; scan `brain.sqlite` and its `-wal`. Expected: no token. Control:
+  the same with `secure_delete = OFF` finds it in the main file.
+- **E2, TRUNCATE checkpoint.** With no other connection: the reply's three
+  columns and the WAL's size after. With another process holding a read
+  transaction: `busy = 1` after the busy timeout, and the WAL keeps its
+  frames. Whether SQLite syncs the truncation.
+- **E3, temporary files.** Read back `temp_store` and
+  `PRAGMA compile_options`. Termux's `libsqlite` is built by Termux, with
+  options not read here. With `temp_store = MEMORY`, check that a large sort
+  creates no file in any directory SQLite may use for temporary files.
+- **E4, `journal_mode`.** The readback in Termux's app storage, and on a
+  FUSE path such as `/sdcard`, where WAL may be refused.
+- **E5, crash ordering.** The kill tests of A.10. As B.8 says, they prove
+  ordering, not power loss.
+- **E6, handles.** After `close()`, `/proc/self/fd` shows no handle to the
+  file; whether SQLite removes the WAL at the last close. The registry of
+  A.4 does not depend on it.
+- **E7, the stall.** How long a blocked checkpoint holds the Brain's queue.
+
+Gaps in the dependencies:
+
+- **Chord has no checkpoint call.** Its facade exposes `exec`, `run`,
+  `runCounted`, `get` and `all` (`node.d.ts:28-32`); the `DatabaseSync` is
+  a protected field (`node.d.ts:25`). A pragma can be run with `get`,
+  which reads the reply. But a short busy timeout for the checkpoint alone
+  cannot be set atomically: `PRAGMA busy_timeout` before and after are
+  separate queue operations, and another operation could run between them
+  with the short timeout. The choice is between accepting up to the busy
+  timeout per blocked attempt (E7) and asking upstream for a checkpoint
+  method with its own timeout. A second Brain connection is no answer: its
+  checkpoint would hold off Carto's own writers instead.
+- **Chord's `close()` drops the checkpoint's reply** (`node.js:159-160`)
+  and its open drops `journal_mode`'s (`node.js:182`). A.2 rule 6 and A.4
+  work around both; neither needs a change upstream.
+- **Other handles on a store.** Source reading found one connection per
+  store: the one Carto passes to `SqliteStorage.open`
+  (`live-session.ts:193-195`), closed by `SqliteStorage.close`
+  (`storage.js:442-448`), plus the read-only ones in `collapse.ts`. Not
+  every pi-durable code path was read; E6 lists the open handles before
+  step 7.
+- **Gate E** must provide the marker table and the archive row's source
+  generation (A.5).
+
+#### A.9 Questions for the person
+
+1. **What does the cleanup notice look like, and which cleanups show it?**
+   The decision says Carto shows a notice while cleanup is pending. Most
+   cleanups clear within a second. A deletion in the live generation waits
+   for the next collapse, so its notice can last for hours. Collapse, carry
+   retire and archive-now also write rows, but delete nothing the person
+   asked to delete.
+   - (a) A persistent indicator in the header whenever any row is pending,
+     and a status-line message with the state (A.5) when it changes.
+     Headless prints one line on stderr per change.
+   - (b) As (a), but only rows set by a person's deletion show it. Other
+     rows show only when they are blocked or fail.
+   - (c) A status-line message at each change, with no persistent
+     indicator.
+   - Recommendation: **(b)**. It tells the person about their own
+     deletions and about real trouble, without flashing at every collapse.
+2. **Does an edit get a deletion's cleanup?** An edit replaces text. The
+   old text stays in the Brain's WAL until a checkpoint, and in the live
+   store until the next collapse: the original entry and any earlier
+   `carto.edit-chat` value. Today nothing says it is cleaned.
+   - (a) No. An edit is not a deletion: no row and no notice. The old Brain
+     bytes go at the next checkpoint (`secure_delete` still zeroes them),
+     with no promise.
+   - (b) Yes. An edit writes the targets a deletion of the old value would
+     (`brain`, `R0`'s `revision`, `generation` for live), with the notice.
+   - Recommendation: **(b)**. An edit is often how someone removes
+     something they should not have written, and the cost is one row and
+     one checkpoint.
+
+#### A.10 Acceptance checks
+
+**Setup.** Each check plants a distinct ASCII token, for example
+`CARTO-A-<random hex>`, so its UTF-8 and JSON-escaped forms are the same
+bytes. Tokens go into a person Chat record, an agent Chat record (with an
+archived result holding its call), a Ledger entry, an Atlas node, a pinned
+ephemeral item, a tool result, an archived item, a carry row and a work
+edit's value. The **scanner** reads the raw bytes of every file under
+`.brain/`, recursively: databases, `-wal`, `-shm`, head revisions,
+`.tmp-*`, `.brain/tmp/` and crash-left files. It skips only
+`collapse-log.jsonl`, by name.
+
+**Controls.** The scanner is trusted only once it has found a token:
+
+- right after T1, before any pass, the token is in `brain.sqlite-wal`;
+- with `secure_delete = OFF` (a test seam), the token is in
+  `brain.sqlite` after a successful pass;
+- with the checkpoint left out of the pass, the token stays in the WAL;
+- after `!d`, the token is in the live store until the collapse.
+
+**Checks.**
+
+1. **Each path of A.5.** After the pass, the token is in no scanned file,
+   except the live store while a `generation` row for live waits. After
+   the next collapse it is nowhere, the marker table is empty, and the
+   notice is gone.
+2. **Content-free rows.** No marker row holds the token, the deleted
+   record's id, the item's or archive row's id, or an Atlas path.
+3. **Kill at each step**, by `SIGKILL` of a child process at a named seam:
+   after T1 and before the pass; after the checkpoint and before the clear;
+   between each unlink of a `generation` target; before the directory
+   `fsync`; after the clear. On restart the item is still deleted, the row
+   is present until the pass, and then the token is gone and the row too.
+   The same at each stop of B.4 e step 7.
+4. **Blocked checkpoint.** A second process holds a read transaction on
+   `brain.sqlite`. A deletion reports done; the row stays; the notice says
+   blocked; the token is still in the WAL; other Brain writes succeed.
+   When the reader ends, the next retry clears the row and the token is
+   gone. The check sets a short busy timeout through Chord's
+   `busyTimeoutMs` option (`node.d.ts:14`), to keep `npm test` within its
+   20 seconds.
+5. **Unlink and `fsync` failures**, injected through Carto's file helper and
+   by a read-only `.brain/context/` (as in B.8): the row and the notice
+   stay, the deletion stays done, and the row clears once the cause is
+   gone.
+6. **Disk full.** Through the file helper: `ENOSPC` on unlink and `fsync`.
+   For SQLite: a small file system where one is available (a loop-mounted
+   image on the desktop needs root, so this is a manual check, not in the
+   suite, and not possible on Termux). A failed removal commit changes
+   nothing and reports the deletion failed. A failed checkpoint or clear
+   keeps the row, and a later pass finishes.
+7. **No live WAL is unlinked.** Across checks 1–6, the inode of the Brain's
+   `-wal` and of the live store's `-wal` never changes by Carto's doing,
+   and the Brain's WAL is zero bytes after a successful pass.
+8. **Waiting rows wait.** A `generation` row for live is never acted on;
+   repeated restarts keep the live store and the row.
+9. **Leftovers at startup.** A planted `<G>.sqlite-wal` holding a token,
+   with no main file and no name, is deleted. A planted unnamed
+   `<G>.sqlite` with its `-wal` is kept and reported (B.2 rule 2). A file
+   left in `.brain/tmp/` by a killed editor session is deleted.
+10. **Readbacks.** A test seam that makes `journal_mode`, `secure_delete`
+    or `temp_store` read back wrong makes Carto refuse to open, naming the
+    setting, before any Brain read.
+11. **Diagnostics untouched.** With `--logging`, `collapse-log.jsonl` is
+    byte-identical before and after a deletion and its cleanup.
+12. **Both targets.** E1–E4 and checks 1–4 run on EndeavourOS and on Termux
+    (with `npm test -- --no-limit`, the person's).
+
+What these checks cannot prove is what B.8 says: process kills test
+ordering and idempotency, not power loss; and a raw scan of Carto's files
+says nothing about blocks the file system or the device still hold (A.7).
+
 ### B. Cross-store and projection recovery
 
 Specify and validate recovery of an interrupted operation across the Brain DB,
@@ -2904,7 +3549,9 @@ the pin keeps its path and keeps refreshing. The runtime gate's decisions are ma
 today's suite, leaving only its startup check to implement. Gate B has a
 drafted recovery design, revised after two reviews, that has not been
 exercised. Questions 1–5 are decided, as is the handling of Brain-record bytes
-in the live generation. Questions 6 and 7 are open.
+in the live generation. Questions 6 and 7 are open. Gate A has a drafted
+deletion and cleanup design (A.1–A.10), not yet reviewed or exercised; its
+two questions in A.9 are open, and A.6 lists the changes it needs in gate B.
 
 ## 8. Separate future work: a lean Brain by practice
 
