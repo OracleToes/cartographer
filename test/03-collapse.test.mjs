@@ -138,7 +138,7 @@ test("collapse creates the new generation, sweeps the old store into the archive
     assert.equal(existsSync(newPaths.markdown), true);
     assert.equal(existsSync(newPaths.sidecar), true);
     const markdown = readFileSync(newPaths.markdown, "utf8");
-    assert.match(markdown, /Chat — what you and .* have said to each other\nC1 \[.*\] — .*\n  before collapse/);
+    assert.match(markdown, /Chat — what you and .* have said to each other\nC1 \[.*\] — .*\n⟂ 1 lines\nbefore collapse/);
     await store.close();
   } finally {
     for (const name of ["gen-20261116T020000Z-live001.sqlite", "gen-20261116T020000Z-live001.projection.md", "gen-20261116T020000Z-live001.projection.json"]) {

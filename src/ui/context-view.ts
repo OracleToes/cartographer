@@ -214,21 +214,34 @@ export interface FrozenEntry {
   /** `A3`, `L1`, `C2`, `X1` for a record; the path for a pinned file. */
   key: string;
   kind: "atlas" | "ledger" | "chat" | "ephemera" | "files";
-  /** The entry's own lines, exactly as they sit in the head. */
+  /** The entry's own lines, exactly as they sit in the head (a file's or a Chat record's length line included). */
   lines: string[];
+  /**
+   * The lines after the header, without the length line. For a file and a Chat
+   * record that is the text exactly as written; for the other kinds it is as
+   * they sit in the head (indented).
+   */
+  body: string[];
 }
 
 /**
  * The frozen projection, as entries. The projection is prefixed to the first
  * user turn on the wire; splitting it back into
  * its entries is a read of those bytes, never a re-render of the Brain. Records
- * are found by their handle; a pinned file by its header line, since every line
- * of a file's text is indented and only its header is not.
+ * are found by their handle. A Chat record and a pinned file are found by their
+ * header, then the length line that follows it (`⟂ 4 lines`), then exactly that
+ * many lines: their text sits in the head as written, so it can hold any line,
+ * and only the count says where it stops. The text is never scanned, so a line
+ * in it that looks like a header, a region title, a blank gap or a length line
+ * is just text. A head written before the length line existed has none; its text
+ * is read as indented lines and the indentation is removed.
  */
 export function parseProjection(text: string): FrozenEntry[] {
   const entries: FrozenEntry[] = [];
   let region: FrozenEntry["kind"] | undefined;
   let current: FrozenEntry | undefined;
+  /** Entries read without a length line: the indent of their text is to be removed. */
+  const legacy = new Set<FrozenEntry>();
   const REGIONS: Array<[RegExp, FrozenEntry["kind"]]> = [
     [/^Atlas — what you understand about the project$/, "atlas"],
     [/^Ledger — what you are working on$/, "ledger"],
@@ -242,7 +255,9 @@ export function parseProjection(text: string): FrozenEntry[] {
     chat: /^(C\d+) /,
     ephemera: /^(X\d+) /,
   };
-  for (const line of text.split("\n")) {
+  const all = text.split("\n");
+  for (let at = 0; at < all.length; at += 1) {
+    const line = all[at] ?? "";
     const heading = REGIONS.find(([pattern]) => pattern.test(line));
     if (heading !== undefined) {
       region = heading[1];
@@ -250,40 +265,64 @@ export function parseProjection(text: string): FrozenEntry[] {
       continue;
     }
     if (region === "files") {
-      // A file's lines are all indented, so an unindented empty line is the
-      // gap between this part and the next.
+      if (current !== undefined && legacy.has(current) && line.startsWith("  ")) {
+        current.lines.push(line);
+        continue;
+      }
+      // Between entries an empty line is the gap between this part and the next.
       if (line === "") {
         region = undefined;
         current = undefined;
         continue;
       }
-      if (!line.startsWith("  ")) {
-        const named = /^(.*) · pinned by /.exec(line);
-        current = { key: named?.[1] ?? line, kind: "files", lines: [line] };
-        entries.push(current);
+    } else if (region === "chat") {
+      if (HEADER.chat?.exec(line) === null || HEADER.chat?.exec(line) === undefined) {
+        current?.lines.push(line);
         continue;
       }
     } else if (region !== undefined) {
       const match = HEADER[region]?.exec(line);
       if (match !== null && match !== undefined && match[1] !== undefined) {
-        current = { key: match[1], kind: region, lines: [line] };
+        current = { key: match[1], kind: region, lines: [line], body: [] };
         entries.push(current);
         continue;
       }
+      current?.lines.push(line);
+      continue;
+    } else {
+      continue;
     }
-    current?.lines.push(line);
+    // A file's header or a Chat record's header: the length line, then that many lines.
+    const key = region === "chat" ? HEADER.chat?.exec(line)?.[1] ?? line : /^(.*) · pinned by /.exec(line)?.[1] ?? line;
+    const counted = /^⟂ (\d+) lines$/.exec(all[at + 1] ?? "");
+    const end = counted === null ? -1 : at + 2 + Number(counted[1]);
+    if (end >= 0 && end <= all.length) {
+      entries.push({ key, kind: region, lines: all.slice(at, end), body: all.slice(at + 2, end) });
+      current = undefined;
+      at = end - 1;
+    } else {
+      current = { key, kind: region, lines: [line], body: [] };
+      legacy.add(current);
+      entries.push(current);
+    }
   }
-  // The blank line that separates two parts belongs to neither.
   for (const entry of entries) {
+    if (!legacy.has(entry) && entry.body.length > 0) continue;
+    // The blank line that separates two parts belongs to neither.
     while (entry.lines.length > 1 && entry.lines[entry.lines.length - 1] === "") entry.lines.pop();
+    const rest = entry.lines.slice(1);
+    entry.body = legacy.has(entry) ? rest.map((line) => (line.startsWith("  ") ? line.slice(2) : line)) : rest;
   }
   return entries;
 }
 
-/** A frozen entry as a person reads it: its header without the handle, its text without the indent. */
+/** A frozen entry as a person reads it: its header without the handle, its text as written. */
 function readable(entry: FrozenEntry): { summary: string; body: string } {
-  const [first = "", ...rest] = entry.lines;
-  const text = rest.map((line) => (line.startsWith("  ") ? line.slice(2) : line));
+  const [first = ""] = entry.lines;
+  const text =
+    entry.kind === "chat" || entry.kind === "files"
+      ? entry.body
+      : entry.body.map((line) => (line.startsWith("  ") ? line.slice(2) : line));
   const header = entry.kind === "files" ? first : first.replace(/^\S+ /, "");
   if (entry.kind === "files") return { summary: header, body: [header, ...text].join("\n") };
   if (entry.kind === "chat") return { summary: oneLine(text.join(" ")) || header, body: [header, ...text].join("\n") };

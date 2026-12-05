@@ -62,12 +62,16 @@ function resolveHandle(brain: CartoBrain, id: string): string {
   return hit === undefined ? "(gone)" : hit.handle;
 }
 
-/** A file's text, indented under its line so the head reads as one document. */
-function indent(text: string): string {
-  return text
-    .split("\n")
-    .map((line) => `  ${line}`)
-    .join("\n");
+/**
+ * The line that follows the header of a pinned file or a Chat record in the
+ * head and says how many lines of text come next. The text itself sits there
+ * exactly as written, so nothing in it can say where it stops; this line does,
+ * by count, and the reader (`parseProjection`) takes exactly that many lines
+ * and never scans the text, so no line inside it can be mistaken for a header,
+ * a region title, a blank gap or this line.
+ */
+export function lengthLine(text: string): string {
+  return `⟂ ${text.split("\n").length} lines`;
 }
 
 function makePart(id: ProjectionPartId, label: string, lines: string[]): ProjectionPart {
@@ -143,7 +147,7 @@ export function projectContext(
     for (const record of held) {
       const speaker = record.author === "user" ? person : record.author === "system" ? "system" : "you";
       chat.push(`${partOf("chat", record.id)} [${speaker}] — ${iso(record.createdAt)}`);
-      chat.push(indent(record.text));
+      chat.push(lengthLine(record.text), record.text);
     }
   }
 
@@ -172,7 +176,8 @@ export function projectContext(
       const name = file.path === "" ? "." : file.path;
       const stale = file.stale === true ? " · [stale: the file is gone or has changed since this pin]" : "";
       files.push(`${name} · pinned by ${file.pinned === "user" ? person : "you"}${stale}`);
-      files.push(text === undefined ? "  (this file could not be read at the collapse)" : indent(text));
+      if (text === undefined) files.push("  (this file could not be read at the collapse)");
+      else files.push(lengthLine(text), text);
     }
   }
 
