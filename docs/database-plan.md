@@ -1279,32 +1279,31 @@ for placement.
        a run on them). A second `Ctrl-X` drops them. The person's next
        message also delivers them, as today.
      - A queued message's wait no longer holds the "running" state.
-9. **Stage 2 — open: how carried messages start the new generation.** Today
-   the first carried message is admitted alone to the idle destination, so
-   it starts a run and the first request sees only it. The others queue and
-   are placed at that run's boundaries by their mode (B.1). SPEC §4 says
-   carried messages "are what it starts on". Pi offers no way to queue
-   several inputs in an idle conversation without starting a run: an idle
-   admission is placed at once (`submissions.js:258-262`), and `admit` is
-   called once per commit (pi-durable README, `admit(tx, draft)`).
-   - (a) Keep today's order. Each message keeps its own entry, binding and
-     mode. The agent may start on the first before it sees the rest. Under
-     `steeringMode: "all"` (`live-session.ts:254`) every queued steer lands
-     at the first boundary together.
-   - (b) One Pi input: Carto joins the carried messages, in order, into one
-     input whose `carto.user` entry names every record id. The first request
-     sees them all. One entry then stands for several Chat records, so
-     deleting one becomes a part-level edit of a user message, which
-     `omitOneNow` does not handle today.
-   - (c) A state block first, with the carried messages queued behind it as
-     follow-ups, placed together when it answers. It costs a request, and
-     the agent may work on the state block before it sees them.
-   - Recommendation: **(a)**, the smallest change with no new identity
-     rules. If "what it starts on" means the first request must see all of
-     them, (b).
-   - Whether carried messages start a run while paused is not asked: SPEC
-     §4 says they are delivered ("A paused agent is not restarted, but the
-     person's own messages are still delivered"), and today's code does so.
+9. **Stage 2 — decided (person, 2026-12-05): carried messages are queued
+   together as real messages.** Each stays a separate message with its own
+   entry, Chat-record binding and mode, and the new generation's first request
+   sees all of them. The options offered (first message starts the run; join
+   into one input; state block first) were rejected.
+   - Why today's code cannot do this: an input admitted to an idle
+     conversation starts a run at once (`submissions.js:258-262`), and Pi
+     allows one admission per commit (`ReadAfterWrite`, `submissions.js:44-48`;
+     README "once per commit"), so admitting inputs one by one starts the run
+     on the first.
+   - Mechanism (proposed, read in Pi's source, not yet tested): for each
+     carry row, one `write` submission whose entry has `model` (a user
+     message) and the `carto.user` binding, with `requestId`
+     `carto.carry:<attempt>:<seq>`; an idle write with `model` is appended
+     without starting a run when the inbox is empty. Then one `continue`
+     submission (`requestId` `carto.carry:<attempt>:go`), which starts one run
+     on the context, so the first request holds all the messages
+     (`submissions.js:200-232`, README "Items a failed run left queued…").
+   - Consequences the writer must design: recovery must re-issue the
+     `continue` after a crash between the last write and the `continue`
+     (the carry rows record "writes done, continue pending"); the carried
+     writes settle `done` at once, so anything waiting on a carried
+     message's answer waits on the `continue` submission; the run's `first`
+     entry is unset (check what Carto's hooks read); the state block and the
+     pause rule (SPEC §4) are unchanged: no `continue` while paused.
 
 #### B.8 Acceptance checks
 
