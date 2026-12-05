@@ -1766,6 +1766,14 @@ for placement.
       depend on who started the collapse; persisting it across a crash is a
       larger change with less need.
 
+14. **Stage 2 — decided (person, 2026-12-05): a Cancel during a collapse
+    drops nothing.** Its presses wait with the other waiting actions
+    (question 10) and act on the new session. By then the collapse has written
+    the carried messages as delivered entries, which a Cancel never drops
+    (question 8 (iii)). The status line says so: the collapse already
+    delivered the messages, and the person can delete them by hand. B.6 lists
+    this as a consequence of questions 8 (iii) and 10.
+
 #### B.8 Acceptance checks
 
 Each check stops a child Carto process with `SIGKILL` at a named point, using
