@@ -1550,6 +1550,14 @@ for placement.
      wrong against the code; the design body must drop its hold-until-unpause
      rule.)
 
+10. **Stage 2 — decided (person, 2026-12-05): `Ctrl-X` during a collapse
+    keeps today's behaviour.** The press waits until the collapse finishes and
+    then acts on the new session (`app.ts:2791-2794`: "a stop pressed during
+    replacement targets the newly opened session"). It is not refused. The
+    refusal of person actions during a collapse (rule 8) must not cover it;
+    where a Cancel or a delete would break the collapse's recovery rules, the
+    design makes that action wait, not fail, unless it cannot.
+
 #### B.8 Acceptance checks
 
 Each check stops a child Carto process with `SIGKILL` at a named point, using
