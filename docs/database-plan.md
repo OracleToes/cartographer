@@ -1541,8 +1541,14 @@ for placement.
      (the carry rows record "writes done, continue pending"); the carried
      writes settle `done` at once, so anything waiting on a carried
      message's answer waits on the `continue` submission; the run's `first`
-     entry is unset (check what Carto's hooks read); the state block and the
-     pause rule (SPEC §4) are unchanged: no `continue` while paused.
+     entry is unset (check what Carto's hooks read); the state block is
+     unchanged. **Pause — decided (person, 2026-12-05): carried messages are
+     delivered even while paused, as today and as SPEC §4 says** ("A paused
+     agent is not restarted, but the person's own messages are still
+     delivered"; `live-session.ts:1242-1245`). The `continue` is submitted
+     while paused. (An earlier line here, "no `continue` while paused", was
+     wrong against the code; the design body must drop its hold-until-unpause
+     rule.)
 
 #### B.8 Acceptance checks
 
