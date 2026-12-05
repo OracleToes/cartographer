@@ -69,6 +69,7 @@ import { createModelTelemetry } from "./model-telemetry.js";
 import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, splitContextMessages } from "../domain/state-block.js";
 import { estimateContextTokens } from "../domain/estimate.js";
 import { createJobTable, type JobTable } from "./jobs.js";
+import { headEphemeraHandles } from "../ui/context-view.js";
 import { promptItemsOf } from "../ui/prompt-handles.js";
 import { readProjectSettings, writeProjectSettings, type ProjectSettings } from "./workspace.js";
 import { ensureBrainDirectory } from "./paths.js";
@@ -175,15 +176,18 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   }
   const paths = generationPaths(root, generation);
   const frozenText = await readFile(paths.markdown, "utf8");
-  const headHandles = new Set([...frozenText.matchAll(/^X(\d+) \[(?:toolCall|reasoning|plainText|readResult|toolResult|personMessage)\]/gm)].map((match) => `X${match[1]}`));
-  const headEphemeraCount = Math.max(0, ...[...headHandles].map((handle) => Number(handle.slice(1))));
+  // The frozen head's ephemeral handles. The sidecar records them when it can;
+  // otherwise they are read from the head's own Pinned part (never from a scan of
+  // the raw text, where a pinned file's or a Chat record's lines could match).
+  const sidecar = await readFile(paths.sidecar, "utf8").then((text) => JSON.parse(text) as { ephemeralItems?: Array<{ handle: string; item: import("../domain/records.js").PinnedEphemeral }> }).catch(() => ({ ephemeralItems: undefined }));
+  const headHandles = sidecar.ephemeralItems !== undefined ? new Set(sidecar.ephemeralItems.map((entry) => entry.handle)) : headEphemeraHandles(frozenText);
+  const headEphemeraCount = Math.max(0, ...[...headHandles].map((handle) => Number(handle.slice(1)) || 0));
   const openingBrain = await options.brain.read();
   const headEphemera = new Map(openingBrain.handles.entries.flatMap((entry) => {
     if (entry.kind !== "ephemera" || !headHandles.has(entry.handle)) return [];
     const item = openingBrain.ephemera.find((candidate) => candidate.id === entry.id);
     return item === undefined ? [] : [[entry.handle, item] as const];
   }));
-  const sidecar = await readFile(paths.sidecar, "utf8").then((text) => JSON.parse(text) as { ephemeralItems?: Array<{ handle: string; item: import("../domain/records.js").PinnedEphemeral }> }).catch(() => ({ ephemeralItems: undefined }));
   for (const entry of sidecar.ephemeralItems ?? []) if (headHandles.has(entry.handle)) headEphemera.set(entry.handle, entry.item);
 
   const database = await openNodeSqliteDatabase(paths.store);

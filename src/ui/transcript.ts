@@ -105,13 +105,14 @@ export function frozenTranscript(
   const entries: TranscriptEntry[] = [];
   let chatIndex = 0;
   for (const row of parseProjection(text)) {
-    const [header = "", ...lines] = row.lines;
+    const [header = ""] = row.lines;
+    const lines = row.body;
     if (row.kind === "chat") {
       const id = chatIds[chatIndex++];
       const record = brain.chat.find((candidate) => candidate.id === id);
       const speaker = /^C\d+ \[([^\]]*)\]/.exec(header)?.[1];
       const author = record?.author ?? (speaker === "system" ? "system" : speaker === person ? "user" : "agent");
-      const content = lines.map((line) => line.startsWith("  ") ? line.slice(2) : line).join("\n");
+      const content = lines.join("\n");
       entries.push({
         kind: author === "user" ? "person" : author === "system" ? "system" : "agent",
         text: content,

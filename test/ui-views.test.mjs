@@ -12,7 +12,7 @@ import { Registry, stopCommand } from "../dist/ui/commands.js";
 import { RunActivity } from "../dist/ui/run-activity.js";
 import { previewArchive, previewContext, previewTranscript, previewTree } from "../dist/ui/preview.js";
 import { TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, orderTranscript } from "../dist/ui/transcript.js";
-import { projectContext } from "../dist/domain/projection.js";
+import { lengthLine, projectContext } from "../dist/domain/projection.js";
 import { ContextView } from "../dist/ui/context-view.js";
 import { ArchiveView } from "../dist/ui/archive-view.js";
 import { AtlasView } from "../dist/ui/atlas-view.js";
@@ -580,7 +580,8 @@ test("the context view is the prefill: head, body, tail, every entry folds and s
       "",
       "Chat — what you and you have said to each other",
       "C1 [you] — 1970-01-01T00:00:00.002Z",
-      "  The context view is the prefill now.",
+      lengthLine("The context view is the prefill now."),
+      "The context view is the prefill now.",
     ].join("\n"),
     tools: [{ name: "read", description: "Read a file.", parameters: { type: "object" } }],
     transcriptMessages: [{ id: 2, role: "user", text: "show me the prompt" }],
@@ -1863,8 +1864,9 @@ const FROZEN_HEAD = [
   "",
   "Pinned files — read again at this collapse",
   "notes.md · pinned by OracleToes",
-  "  line one of the file",
-  "  ",
+  lengthLine("line one of the file\n\n  line three of the file"),
+  "line one of the file",
+  "",
   "  line three of the file",
   "src/gone.ts · pinned by you",
   "  (this file could not be read at the collapse)",
@@ -1917,7 +1919,8 @@ test("a pinned file's row is the file's lines as the head holds them, in both vi
   view.handleInput("\t");
   const real = plain(view.render(100).join("\n"));
   assert.ok(real.includes("notes.md · pinned by OracleToes"), "the model's view has the header line as written");
-  assert.ok(real.includes("  line one of the file"), "and the file's text as indented in the head");
+  assert.ok(real.includes("⟂ 3 lines"), "and the length line that precedes the file's text");
+  assert.ok(real.split("\n").some((row) => /│ line one of the file\s*$/.test(row)), "and the file's text as written in the head, with no indent added");
 });
 
 test("a file pinned since the freeze is not in the head's rows; the tail carries the highlight, and a file unpinned since is still shown", () => {
