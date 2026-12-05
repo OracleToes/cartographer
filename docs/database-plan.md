@@ -165,7 +165,7 @@ scope. The live-ephemeral delay is unchanged: its bytes are cleaned when
 collapse removes the old generation.
 
 **Status: design drafted from source reading (2026-12-05), revised after
-four independent reviews the same day. Not implemented and not exercised.
+five independent reviews the same day. Not implemented and not exercised.
 Six questions in A.9 are open; question 4 waits for E4.** Claims about
 today's code and the dependencies cite file and line. Claims about SQLite
 behaviour that the installed source cannot show are marked "SQLite docs" and
@@ -276,7 +276,7 @@ after T1 (B.4 a step 5); the rest go with their generation.
   live store keeps. Nothing in Carto or pi-durable reads the file back, and
   nothing deletes it. It belongs to the result by identity (the path in
   its details), so deleting the result leaves its full output on disk
-  indefinitely. Who removes it, and when, is question 7; until then it is
+  indefinitely. Who removes it, and when, is question 6; until then it is
   one of A.7's limits.
 - The editor temp, `carto-edit-*/message.md` in the OS temp directory
   (`compose.ts:118-140`). It holds the text being composed or edited, which
@@ -448,43 +448,80 @@ the WAL sync fails after the commit frame was written, the connection's
 in-memory WAL index says "not committed", but WAL recovery after a crash can
 still replay the commit (SQLite docs, WAL; E9). A re-read on the same
 connection therefore settles nothing. One rule, in Carto's store wrapper
-(A.4), covers every Brain commit Carto makes: T1, T-commit, the archive
-drop, edits, T2, carry retires, the rollback commit of B.4 e's recovery,
-the leftover-row commits above and startup's (A.6), and a pass's
+(A.4), covers every Brain commit Carto makes. For example: T1, T-commit,
+`beginCollapse` (`collapse.ts:730`), a re-run's new-destination commit,
+B.4 g's generation record, Cancel records and input-marker writes, pins,
+marks, edits, the archive drop, the agent's `chat` and `mark` writes
+(`tools.ts:336-522`), T2, carry retires, the rollback commit of B.4 e's
+recovery, the leftover-row commits above and startup's (A.6), and a pass's
 clearing commit.
 
-- **Classified by the flag only.** Chord's `transaction()` rethrows the
-  callback's error and a `COMMIT` error the same way, and throws an
+- **Clear or unclear: the flag decides.** Chord's `transaction()` rethrows
+  the callback's error and a `COMMIT` error the same way, and throws an
   `AggregateError` when the `ROLLBACK` after either also fails
   (`node.js:129-150`). The wrapper sets a flag as the last statement of
-  the callback it passes to Chord. A rejection with the flag set is
-  **unclear**: `COMMIT` ran and threw. A rejection without it is a **plain
-  failure**: the callback, or `BEGIN`, threw before `COMMIT`, so nothing
-  committed. The error's type and code are not consulted.
-- **An `AggregateError`** also means the `ROLLBACK` failed, so the
-  connection may still be inside a transaction, whatever the flag says.
-- **The rule.** After an unclear commit or any `AggregateError`, the
-  wrapper marks the Brain connection unusable and rejects every later
-  call on it except `close`. Carto then does nothing in process for the
-  operation: no file deletion, no marker row, no journal change. It tells
-  the person only that the outcome is unknown and to check the item after
-  the restart, closes the session, and reopens the project through B.5,
-  in the same process, as reset already closes and reopens the Brain
-  (`cli.ts:149-156`); if the reopen fails, it exits. Startup decides from
-  durable state by its ordinary rules: the orphan rule for prepared
-  revision files (B.5 step 5), the collapse journal for T-commit (B.5 step
-  4), and the marker rows the recovered Brain holds. It makes no report of
-  its own about the operation.
+  the callback it passes to Chord. A rejection without the flag is a
+  **plain failure**: the callback, or `BEGIN`, threw before `COMMIT`, so
+  nothing committed. A rejection with the flag set is **unclear**, with
+  one listed exception below. Error codes never make an unclear case
+  clear except through that list.
+- **The write-failure exception.** In WAL mode most pages reach the WAL
+  only at `COMMIT`, unless the page cache spills earlier, so a full disk
+  mostly shows up at `COMMIT`, with the flag set. SQLite writes a
+  transaction's frames with the commit frame last, and syncs only after
+  (SQLite docs, WAL). WAL recovery replays a commit only through a commit
+  frame whose salts and checksum match (SQLite docs, WAL file format), so
+  a `COMMIT` that failed while *writing* frames left nothing recovery will
+  replay. The list is two extended result codes, read from the error's
+  `errcode`: `SQLITE_FULL` and `SQLITE_IOERR_WRITE`. A flagged rejection
+  with one of them is a plain failure. Every other code, such as
+  `SQLITE_IOERR_FSYNC`, stays unclear. Two conditions: SQLite must write
+  nothing after the commit frame, which holds while the device reports
+  powersafe overwrite (otherwise a sync pads the last sector with copies
+  of the commit frame; SQLite docs, `SQLITE_POWERSAFE_OVERWRITE`); and E8
+  and E9 must confirm both codes on both targets. Until they do, the list
+  is empty, every flagged rejection is unclear, and a full disk at
+  `COMMIT` exits Carto (below).
+- **An `AggregateError`** means the `ROLLBACK` failed too. After
+  `SQLITE_FULL` or an I/O error SQLite may already have rolled the
+  transaction back itself (SQLite docs, result codes), and Chord's
+  `ROLLBACK` then throws "no transaction is active", for a transaction
+  that did not commit by itself. So the wrapper asks the `DatabaseSync` it
+  owns (A.4) whether a transaction is still open (`isTransaction`). If
+  none is, the connection is usable, and the first error is classified by
+  the two rules above. If one is, or the question throws, the connection's
+  state is unknown, and the rejection is handled as unclear.
+- **The rule for an unclear rejection.** The wrapper marks the connection
+  unusable and rejects every later call on it except `close`. Carto does
+  nothing more in process about the operation: no file deletion, no
+  marker row, no journal change. It tells the person that the outcome of
+  the deletion (or other change) is unknown, and that they should restart
+  Carto and check the item. Then it exits with a non-zero status, in the
+  TUI and headless alike. The exit is the host's ordinary one
+  (`app.ts:1508-1517`, `headless.ts:474-478`): the run is interrupted,
+  jobs are stopped, and the live store closes. Every Brain call on the
+  way rejects at once. The shutdown pass is skipped, and the wrapper
+  closes its `DatabaseSync` directly, without Chord's closing checkpoint,
+  and ignores any error. No new host path is needed. The next start
+  decides from durable state by B.5's ordinary rules: the orphan rule for
+  prepared revision files (B.5 step 5), the collapse journal for T-commit
+  (B.5 step 4), and the marker rows the recovered Brain holds. It makes no
+  report of its own about the operation.
+- **What the exit costs the person.** The turn in progress ends without
+  its answer. Background jobs stop, as at any exit: Carto stops them
+  itself, since they are spawned detached (`jobs.ts:351, 569-573`). If
+  the person's `$EDITOR` is open, Carto does not wait for it: the editor's
+  file stays where question 3 puts it, and the next start's sweep deletes
+  it, so text typed since the editor opened is lost unless the person
+  saves it elsewhere. How often: only when a `COMMIT` fails after its
+  frames may have reached the disk, which takes a failing device or
+  `fsync`. Until E9 confirms the write-failure list, a full disk at
+  `COMMIT` does too; a full phone is the likely case. Whether exiting is
+  acceptable is question 7.
 - **A plain failure** is the caller's ordinary failure: the deletion did
   not happen and is reported as failed. Prepared files are deleted at once,
   as B says, with a `revision` row if that fails. A plain failure of the
   clearing commit keeps the rows (A.4).
-- **Before the reopen.** Chord's `close()` checkpoints first
-  (`node.js:152-166`); whether that keeps or drops the frames of an
-  unclear commit is not known (E9). Either way the reopen reads one durable
-  answer, and nothing in the process wrote anything based on a guess.
-  Until then the screen may still show the item; no model request is
-  built, since the wrapper rejects reads too.
 
 **Cleared** by a Brain transaction after the target's work succeeded
 (A.4): `DELETE` where the key matches **and** `epoch` still equals the
@@ -533,7 +570,10 @@ runs, not when step 1 read the row: a collapse can commit in between.
    write lock makes `BEGIN IMMEDIATE` throw `SQLITE_BUSY` at once, before
    the callback: a plain failure, counted as blocked. The rows stay and the
    pass is retried on the timer. Without the bracket that `BEGIN` would
-   wait up to 5 s with the event loop frozen.
+   wait up to 5 s with the event loop frozen. Error codes have one job
+   here: they tell blocked (`SQLITE_BUSY`) from failed (anything else),
+   which only changes the notice. Whether a commit is clear or unclear is
+   decided by A.3's flag and its listed exception, never by these codes.
 4. Start the next pass at once if one was requested meanwhile or a clear
    was skipped for a new `epoch`. If a row failed or was blocked, schedule
    a retry (below).
@@ -623,7 +663,15 @@ runs, not when step 1 read the row: a collapse can commit in between.
   `storage.js:442-448`); `closeLiveSession`'s second `close()` then returns
   because Chord's `closed` flag is set (`node.js:154-156`), and it swallows
   errors anyway (`live-session.ts:1093`). So every store is opened through
-  one Carto helper that returns a wrapper around Chord's adapter. The
+  one Carto helper. It builds the store's `DatabaseSync` itself, applies
+  what Chord's open applies (`node.js:172-186`) and A.2 rule 6's
+  settings, wraps the handle in Chord's exported `NodeSqliteDatabase`
+  (`node.js:121-128`), and returns a wrapper around that. Owning the
+  handle lets the wrapper ask `isTransaction` and close it directly on
+  A.3's unclear path, and lets a test supply a `DatabaseSync` subclass
+  (checks 18 and 19). The wrapper forwards every call to Chord
+  synchronously, with no `await` before handing it on, so calls issued in
+  one tick reach Chord's queue in that tick and in call order. The
   wrapper implements the whole `SqliteDatabase` interface (`exec`, `run`,
   `runCounted`, `get`, `all`, `transaction`, `close`;
   `chord/dist/sqlite/database.d.ts:36-39`), is what Carto hands to
@@ -644,9 +692,17 @@ runs, not when step 1 read the row: a collapse can commit in between.
   the repair, B.4 g step 2's creation, the destination's creation
   (today `collapse.ts:746-747`), B.4 e step 8's open, the sweep's read
   (`collapse.ts:213`) and the recovery check (`collapse.ts:148`).
+- **Closing never waits.** Chord's `close()` runs its TRUNCATE checkpoint
+  under the connection's 5 s busy timeout (`node.js:5, 159-160`), so a
+  checkpoint blocked by another process would freeze the event loop at
+  every close. The wrapper's `close` forwards `exec("PRAGMA busy_timeout
+  = 0")` and then Chord's `close` in the same tick, on every path: exit,
+  reset, the closes inside a collapse, and pi-durable's close of the live
+  store. A blocked closing checkpoint then returns at once and leaves the
+  WAL as it is; the next open recovers it.
 - **Unlink** `<G>.sqlite-wal`, `<G>.sqlite-shm`, `<G>.sqlite-journal`,
   every `<G>.head.*` file, and `<G>.sqlite` last; then `fsync`
-  `.brain/context/`. If question 7 is answered (c), first remove G's
+  `.brain/context/`. If question 6 is answered (c), first remove G's
   spill directory, `<Q3 dir>/spill/<G>/`, with every file in it, and
   `fsync` its parent; `ENOENT` is success. The main file goes last so that
   a stop part-way always leaves the main file, which the row still names;
@@ -671,7 +727,7 @@ runs, not when step 1 read the row: a collapse can commit in between.
 - `revision`: after both files are gone (unlinked or `ENOENT`) and the
   directory `fsync` returned or is not supported;
 - `generation`: after all of G's files, and its spill directory under
-  question 7 (c), are gone and the directory `fsync` returned or is not
+  question 6 (c), are gone and the directory `fsync` returned or is not
   supported, with G kept by nothing, or with G the
   source of the `committed` journal whose step 7 is doing the work.
 
@@ -686,12 +742,16 @@ transaction.
 - At startup (A.6).
 - At shutdown, before the Brain closes: one pass, awaited, with one
   checkpoint attempt. Chord's `close()` then checkpoints again and discards
-  the result.
-- Reset (`cli.ts:149-156`) closes the Brain and wipes `.brain`. Before its
-  `close`, it stops the timer, lets a running pass finish its current
-  target and skip the rest, and awaits it. A pass never runs against a
-  closed or wiped Brain, and the reset does not wait for a blocked target,
-  since a blocked one returns at once.
+  the result. Not on A.3's unclear path, which skips the pass.
+- Reset closes the Brain and wipes `.brain` (`cli.ts:149-156`), reached
+  from the TUI by leaving `runTui` with `WIPE_REQUESTED` and entering it
+  again (`cli.ts:173-180`), and in headless through `wipeSession`
+  (`headless.ts:281-311`). Before its `close`, it stops the timer, lets a
+  running pass finish its current target and skip the rest, and awaits it.
+  A pass never runs against a closed or wiped Brain, and the reset does
+  not wait for a blocked target, since a blocked one returns at once.
+  Under question 3 (c), the editor temp and spill files live outside
+  `.brain`, so reset also empties the project's question 3 directory.
 - After a pass leaves a failed or blocked row: again after 1 s, then
   doubling up to 5 minutes, while the process runs, on a clock the tests
   can inject. A new removal resets the delay. Waiting `generation` rows are
@@ -705,8 +765,8 @@ transaction.
 
 - If the removal transaction fails before `COMMIT` (for example
   `SQLITE_FULL` on a write), it rolled back: the deletion did not happen and
-  is reported as failed. A `COMMIT` error is unclear (A.3). Neither is a
-  cleanup failure.
+  is reported as failed. A `COMMIT` error is unclear, and exits Carto,
+  unless A.3's write-failure list applies. Neither is a cleanup failure.
 - The checkpoint may need to grow `brain.sqlite`; `SQLITE_FULL` keeps the
   row. The WAL keeps working.
 - Unlinks and directory `fsync`s need no new data blocks. Any error other
@@ -755,7 +815,7 @@ the generation a collapse ends.
   adds a content-free field to each archive row: the generation whose store
   held it when it was archived. The drop writes the `generation` target for
   it if it is still live. Today the archive view says "deleted for good";
-  whether that changes is question 6.
+  whether that changes is question 1 (iii).
 - **Every collapse.** T-commit writes `generation` for source (B.4 e step 6)
   and `brain` if anything left the Brain or the archive. Step 7 does the
   source's work, which also clears every deletion that waited for it.
@@ -799,7 +859,7 @@ Against B.5's startup order:
   and `.tmp-*` files, startup:
   - empties the temporary directory question 3 chooses, if it chooses one
     Carto can find, except the live generation's spill directory;
-  - if question 7 is answered (c), removes every `spill/<G>/` directory
+  - if question 6 is answered (c), removes every `spill/<G>/` directory
     whose G is not the live generation. Step 4 has already rolled any
     `committed` source forward, and a `creating` generation has run no
     tool, so nothing else can still need one;
@@ -852,14 +912,13 @@ B; each change below is needed before both gates are consistent.
 3. *B.4 e, recovery of a stop at 3–5.* A destination file that the rollback
    cannot unlink gets a `generation` row in the rollback's commit, so it
    never becomes an unnamed store.
-4. *Every Brain commit in B.4 and B.5.* A.3's rule: a rejection is
-   classified by the wrapper's flag only. After an unclear commit or any
-   `AggregateError`, Carto writes nothing more on that connection, cleans
-   up nothing in process, tells the person the outcome is unknown, and
-   reopens through B.5, which decides by its ordinary rules. This replaces
-   case-by-case handling of a `COMMIT` error at T1, T-commit, T2, retires
-   and the rollback commit. After a plain failure of T1, prepared files
-   that cannot be deleted get a `revision` row.
+4. *Every Brain commit in B.4 and B.5.* A rejection is classified as in
+   A.3: by the wrapper's flag, with the listed write-failure exception
+   once E8 and E9 confirm it, and an `AggregateError` checked with
+   `isTransaction`. This replaces case-by-case handling of a `COMMIT`
+   error at T1, T-commit, T2, retires and the rollback commit. After a
+   plain failure of T1, prepared files that cannot be deleted get a
+   `revision` row.
 5. *B.4 a step 5, its recovery table, and B.4 b through its "same shape".*
    Step 5 runs D(`R0`) itself and then checkpoints, and the table's first
    recovery is "Retry D(`R0`)", so nothing is said to clear the rows. Step
@@ -897,13 +956,20 @@ B; each change below is needed before both gates are consistent.
 15. *B.5, refusals at steps 3–9.* Before Carto closes the Brain on such a
     refusal, it runs the `brain` part of a pass (A.6).
 16. *Every D of a generation's files.* Wherever gate B deletes a
-    generation's files, it uses A.4's `generation` order (WAL, SHM,
-    journal, head files, main file last, then the directory `fsync`), so
-    a stop part-way never leaves a lone `-wal`. The callers: B.4 e step 7
+    generation's files, it uses A.4's `generation` order: the spill
+    directory first under question 6 (c), then WAL, SHM, journal, head
+    files, the main file last, then the directory `fsync`. So a stop
+    part-way never leaves a lone `-wal`. The callers: B.4 e step 7
     (the source); the recovery table's row "3–5" and "Re-running"
     (the destination a rollback deletes); and B.4 g, with B.5 step 5,
     deleting a `creating` generation. A failure in any of them writes or
     keeps a `generation` row (changes 3 and 9).
+17. *An unclear commit.* On an unclear commit (A.3), Carto exits; B.5
+    decides at the next start. Pending question 7.
+18. *B.8, only if the measured suite misses its budget.* Its kill checks
+    keep one stop per distinct durable state instead of one per step
+    (A.10, "Time"). Not needed by the estimate; listed so that this
+    trim, if used, is a recorded change to B.8.
 
 #### A.7 Limits
 
@@ -943,8 +1009,13 @@ B; each change below is needed before both gates are consistent.
   and reported (B.2 rule 2, A.6); a lone `-shm` is deleted, since it
   holds no content; a returned revision is deleted at the next start as
   unnamed.
-- Bash spill files in the OS temp directory, until question 7 is answered
+- Bash spill files in the OS temp directory, until question 6 is answered
   (A.1).
+- Under question 3 (c), files in a moved or renamed project's old
+  directory. That directory is keyed by the project's real path, so after
+  a move no startup looks there, and a crash-left editor temp or a spill
+  file stays until the OS clears its temp directory or the person removes
+  `carto-<uid>/`.
 
 No hash of deleted text is left in Carto's files: the generation record
 holds the SHA-256 of the named revision only (B.3), and `R0`, whose sidecar
@@ -998,16 +1069,26 @@ SQLite 3.54.1; Termux, Node 26.14.0 with shared `libsqlite` 3.54.1):
   Also measure the stall of a successful TRUNCATE checkpoint, which copies
   frames and syncs twice on the event loop, with a large WAL on the phone:
   it runs after every removal.
-- **E8, file-size limit.** Which SQLite error a write past `RLIMIT_FSIZE`
-  gives. Node is said to set `SIGXFSZ` to ignored at startup (since about
-  v12); that is from memory and was not checked here. The `trap` in check
-  6 is harmless either way.
+- **E8, file-size limit and write errors.** Which SQLite error a write
+  past `RLIMIT_FSIZE` gives, read from the error's `errcode`: probably
+  `SQLITE_IOERR_WRITE` from `EFBIG`, not `SQLITE_FULL` (unverified).
+  Node is said to set `SIGXFSZ` to ignored at startup (since about v12);
+  that is from memory and was not checked here. The `trap` in check 6 is
+  harmless either way. Also: that `node:sqlite` errors carry the extended
+  code in `errcode`, and that `DatabaseSync` has `isTransaction` and can
+  be subclassed with `exec` overridden (A.3, A.4, checks 18 and 19), on
+  both Node versions. For A.3's write-failure list: a `COMMIT` that fails
+  with `SQLITE_FULL` or `SQLITE_IOERR_WRITE` while writing frames, with
+  the process then killed, never comes back committed after reopening,
+  over many runs with the limit placed at different offsets in the
+  commit's frames; and whether the device reports powersafe overwrite.
 - **E9, an unclear commit.** Make the WAL sync of a commit fail after its
   frame is written (a fault-injecting file system or a failing device,
-  probably manual). Then both ways: kill the process, or let A.3's rule
-  close the connection, whose `close()` checkpoints first. Reopen: whether
-  recovery replays the commit in each case, and that startup's ordinary
-  rules then keep or delete `R1` to match (A.3).
+  probably manual). Let A.3's rule exit Carto, which closes the handle
+  without a checkpoint. Reopen: whether recovery replays the commit, and
+  that startup's ordinary rules then keep or delete `R1` to match (A.3).
+  Also the reverse of E8's write case: a sync error after a complete
+  commit frame is reported with a code outside the write-failure list.
 
 Gaps in the dependencies:
 
@@ -1034,17 +1115,18 @@ Gaps in the dependencies:
 
 #### A.9 Questions for the person
 
-1. **How does the cleanup notice look, and does archive expiry show it?**
-   Which rows show it otherwise follows from the decision (A.5): a
-   deletion's rows while pending, and other rows only when blocked or
-   failed. A deletion in the live generation waits for the next collapse,
-   so its notice can last for hours.
+1. **How does the cleanup notice look, and what does it say?** Which rows
+   show it otherwise follows from the decision (A.5): a deletion's rows
+   while pending, and other rows only when blocked or failed. A deletion
+   in the live generation waits for the next collapse, so its notice can
+   last for hours. Headless has no header: under every option below it
+   prints one line on stderr each time the state changes.
    - (i) How it looks.
      - (a) A persistent indicator in the header while any such row is
        pending, and a status-line message with the state (A.5) when it
-       changes. Headless prints one line on stderr per change.
+       changes.
      - (b) A status-line message at each change, with no persistent
-       indicator. Headless as in (a).
+       indicator.
      - (c) As (a), and the indicator also says that a collapse finishes the
        cleanup early (a deletion never starts one by itself).
      - Recommendation: **(a)**. A notice that lasts hours needs a place
@@ -1056,8 +1138,17 @@ Gaps in the dependencies:
        normally for a moment during the collapse.
      - Recommendation: **(a)**. Nobody asked for it, so a notice about it
        answers no question the person had.
-2. **Does an edit get a deletion's cleanup?** An edit replaces text. The
-   old text stays in the Brain's WAL, because automatic checkpoints are
+   - (iii) What the archive view says after a drop. Today it says "deleted
+     for good" (A.5). The item is gone for good, but its bytes may remain
+     until cleanup clears.
+     - (a) Keep "deleted for good"; the cleanup notice says the rest.
+     - (b) "deleted", with the notice.
+     - Recommendation: **(b)**. Beside a notice that says cleanup is
+       pending, "for good" reads as a claim about the bytes.
+2. **Does an edit get a deletion's cleanup?** When you edit a record, its
+   old wording stays on disk for a while; the options differ in how much
+   of it Carto removes and whether you see a notice. In detail: the old
+   text stays in the Brain's WAL, because automatic checkpoints are
    passive and never truncate it (A.1): until the next deletion's pass or
    Chord's checkpoint at close. It also stays in the live store until the
    next collapse: the original entry and any earlier `carto.edit-chat`
@@ -1066,49 +1157,67 @@ Gaps in the dependencies:
    1231, 1242`), so an edited head record's old text also stays in the
    named revision until the next collapse. Today nothing says any of it is
    cleaned.
-   - (a) No. An edit is not a deletion: no row and no notice. The old Brain
-     bytes are zeroed in the database file (`secure_delete`), but their
-     frames stay in the WAL until some later TRUNCATE checkpoint.
-   - (b) The Brain only. An edit writes a `brain` row with `deletion` set:
-     the notice shows for the moment the pass takes, and the old text
-     leaves the Brain's files. The head file and the live store keep it
-     until the next collapse.
-   - (c) Like a deletion. As (b), plus a `generation` row for live: a
-     notice after every edit that lasts until the next collapse. The head
+   - (a) No. What you would notice: nothing; edits look as they do today,
+     and the old wording lingers in Carto's files until later deletions
+     and collapses clear it. An edit is not a deletion: no row and no
+     notice. The old Brain bytes are zeroed in the database file
+     (`secure_delete`), but their frames stay in the WAL until some later
+     TRUNCATE checkpoint.
+   - (b) The Brain only. What you would notice: a cleanup notice flashes
+     for a moment after each edit; the old wording leaves the Brain's
+     files at once, and the rest of Carto's files at the next collapse.
+     An edit writes a `brain` row with `deletion` set, and the pass
+     removes the old text from the Brain's files. The head file and the
+     live store keep it until the next collapse.
+   - (c) Like a deletion. What you would notice: after every edit, a
+     notice that stays until the next collapse, though nothing goes any
+     sooner than in (b). As (b), plus a `generation` row for live. The head
      still keeps the old text until then.
-   - (d) As (c), and an edit of a head record also rewrites the head and
-     names a new revision, so the old revision goes at the next pass. This
-     is a gate B change, and each such edit pays the prompt-prefix cache
-     again from the edited record on.
+   - (d) As (c), and an edited head record is cleaned at once too. What
+     you would notice: the notice of (c), and the next model request
+     after an edit is slower and, on a paid model, costs more, because the
+     model's cache of the context is rebuilt from the edited record on.
+     An edit of a head record rewrites the head and names a new revision,
+     so the old revision goes at the next pass. This is a gate B change.
    - Recommendation: **(b)**. It cleans at once the one place an edit can
      be cleaned without new costs, and its notice is brief. (c) adds an
      hours-long notice after every edit while removing nothing sooner; (d)
      makes every head edit cost a prefix rebuild.
-3. **Where does the editor's temporary file live?** Carto writes the text
-   being composed or edited to a file for the person's editor
+3. **Where does the editor's temporary file live?** When you write or edit
+   text in your own editor, Carto hands it a temporary file; the question
+   is where that file goes, which decides whether a file left by a crash
+   is ever found and removed. In detail: Carto writes the text being
+   composed or edited to a file for the person's editor
    (`compose.ts:118-140`). If Carto is killed while the editor is open, the
    file stays. Today it is in the OS temp directory, where nothing looks
    for it. Editors also write their own swap and backup files beside it,
    and the editor can outlive a killed Carto.
-   - (a) Leave it where it is. A crash-left file is one of A.7's limits.
-   - (b) `.brain/tmp/`, emptied at startup. Startup finds a crash-left file
-     and the editor's swap files with it. But the editor shows a path
-     inside the project, an editor still open from a killed session loses
-     its file, and a project on an unusual file system (FUSE, network)
-     takes the temporary writes.
+   - (a) Leave it where it is. What you would notice: nothing changes;
+     after a crash with the editor open, the text stays in the system's
+     temporary folder until the system clears it. A crash-left file is one
+     of A.7's limits.
+   - (b) `.brain/tmp/`, emptied at startup. What you would notice: your
+     editor shows a path inside your project; a file left by a crash is
+     removed the next time Carto starts. Startup finds a crash-left file
+     and the editor's swap files with it. But an editor still open from a
+     killed session loses its file, and a project on an unusual file
+     system (FUSE, network) takes the temporary writes.
    - (c) A per-project directory under the OS temp directory,
      `carto-<uid>/<hash of the project's real path>/`, emptied at that
-     project's startup. Both levels are created with mode 0700; before
-     using them Carto checks, without following links, that each is a
-     directory, not a symlink, and owned by the user, and refuses
-     otherwise, since the OS temp directory is shared. Startup finds a
-     crash-left file as in (b), and it stays out of the project. An editor
-     still open from a killed session loses its file, as in (b).
+     project's startup. What you would notice: the editor shows a path in
+     the system's temporary folder, as today; a file left by a crash is
+     removed the next time Carto starts in that project. If you move or
+     rename the project, files left under its old path are not found
+     (A.7). Both levels are created with mode 0700; before using them
+     Carto checks, without following links, that each is a directory, not
+     a symlink, and owned by the user, and refuses otherwise, since the OS
+     temp directory is shared. An editor still open from a killed session
+     loses its file, as in (b).
    - Recommendation: **(c)**. It gets (b)'s startup sweep without putting
      temporary text inside the project, where a FUSE or network file
      system, or a sync tool watching the project, would take it. Its cost
      is the ownership checks a shared directory needs, which are a few
-     `lstat` calls. Questions 5 and 7 build on the answer.
+     `lstat` calls. Questions 5 and 6 build on the answer.
 4. **What if a store's file system cannot do WAL's shared memory?
    Deferred until E4; not asked now.** The design assumes WAL (gate B,
    A.4). WAL keeps its index in a `-shm` file mapped into memory. On a FUSE
@@ -1125,17 +1234,15 @@ Gaps in the dependencies:
    - (b) Use WAL without shared memory: `locking_mode = EXCLUSIVE` set
      before the first access keeps the index in the process's memory
      (SQLite docs, WAL without shared memory). Chord's open runs `PRAGMA
-     journal_mode = WAL` as its first statement (`node.js:172-186`), so
-     this needs its own open path: Carto builds a `DatabaseSync` itself,
-     sets the pragmas in order, and wraps it in Chord's exported
-     `NodeSqliteDatabase` (`node.js:121-128`). The cost: only one
-     connection may have a store open at a time. Carto already has one
-     Brain connection; its other opens of a store must come strictly one
-     after another, which A.4's registry can enforce. Once step 8 has
-     opened the destination as the live store, step 7 cannot open it
-     again, so a step-7 retry while the journal is still `committed`
-     skips re-verifying it: the first attempt verified it before any
-     unlink. E4 would also check this mode.
+     journal_mode = WAL` as its first statement (`node.js:172-186`);
+     A.4's helper already builds its own `DatabaseSync`, so it can set
+     `locking_mode` first. The cost: only one connection may have a store
+     open at a time. Carto already has one Brain connection; its other
+     opens of a store must come strictly one after another, which A.4's
+     registry can enforce. Once step 8 has opened the destination as the
+     live store, step 7 cannot open it again, so a step-7 retry while the
+     journal is still `committed` skips re-verifying it: the first attempt
+     verified it before any unlink. E4 would also check this mode.
    - (c) Fall back to rollback-journal mode. Cleanup still holds:
      `secure_delete` zeroes pages, and the journal is unlinked at each
      commit. But gate B's reasoning about `FULL` and the WAL (B.2), the
@@ -1143,13 +1250,16 @@ Gaps in the dependencies:
    - Leaning, not a recommendation until E4: (b), since it keeps one
      design.
 5. **Whose are the files Carto writes on its own and leaves?** Two kinds
-   (A.1). The edit-recovery draft, saved when an edit fails
-   (`app.ts:2443-2446`). The scratch copy, which Carto also opens silently
-   in place of an edit it cannot make (`app.ts:2393-2395, 2463,
+   (A.1). The edit-recovery drafts, saved when an edit fails
+   (`app.ts:2443-2446, 2486-2488, 2536-2538, 2573-2575`). The scratch
+   copy (`app.ts:2639-2645`), which Carto also opens silently in place of
+   an edit it cannot make (`app.ts:2393-2395, 2404, 2463, 2518-2520,
    2546-2551`), and then reports as "Scratch copy saved at <path>; the
    original is unchanged" (`app.ts:2646-2647`). Both hold record or item
    text, both may hold what the person wrote, and neither is ever deleted.
-   If the person later deletes the record, the file still holds its text.
+   Both live today in their own `carto-edit-recovery-*` or
+   `carto-scratch-*` directory under the OS temp directory. If the person
+   later deletes the record, the file still holds its text.
    - (a) The person's: never cleaned, like the `/copy` fallback.
    - (b) Carto's: they live where question 3 puts temporary files and are
      deleted at the next start, even if the person wrote into them. Needs
@@ -1160,54 +1270,86 @@ Gaps in the dependencies:
    - (d) The draft is the person's. A scratch copy is deleted as soon as
      the editor exits, if the person left it unchanged (Carto compares it
      with the text it wrote); a changed one is the person's, and the
-     status line says so.
+     status line says so. Both stay where they are today, in their own
+     directories under the OS temp directory and never inside question 3's
+     directory, so question 3's startup sweep cannot delete a copy that has
+     become the person's. A crash while the editor is open leaves an
+     unchanged scratch copy behind, one of A.7's limits.
    - Recommendation: **(d)**. Nothing the person wrote is deleted behind
      them, and the common case, a scratch copy only looked at, leaves
      nothing behind.
-6. **What does the archive view say after a drop?** Today it says "deleted
-   for good" (A.5). The item is gone for good, but its bytes may remain
-   until cleanup clears.
-   - (a) Keep "deleted for good"; the cleanup notice says the rest.
-   - (b) "deleted", with the notice.
-   - Recommendation: **(b)**. Beside a notice that says cleanup is pending,
-     "for good" reads as a claim about the bytes.
-7. **Who removes a bash result's full output?** pi-durable's bash tool
-   writes long output to `pi-output-<uuid>.log` under the OS temp directory
-   and never deletes it (A.1). The path is in the result and in its "Full
-   output" line; nothing in Carto or pi-durable reads the file back.
+6. **Who removes a bash result's full output?** When a command prints a
+   lot, the agent's bash tool saves the whole output to a file and never
+   deletes it, so deleting the result leaves that output on disk. In
+   detail: pi-durable's bash tool writes long output to
+   `pi-output-<uuid>.log` under the OS temp directory and never deletes it
+   (A.1). The path is in the result and in its "Full output" line; nothing
+   in Carto or pi-durable reads the file back.
    - (a) Carto deletes the file when its result is deleted, and when the
-     result's generation collapses. The deletion writes a row naming the
+     result's generation collapses. What you would notice: the output
+     goes with its result; after a collapse, an archived result's "Full
+     output" path points at nothing. The deletion writes a row naming the
      file's two random path parts: content-free, but an exception to A.2
-     rule 5's "no path". After a collapse, an archived result's path
-     points at nothing.
+     rule 5's "no path".
    - (b) Carto sets its process's `TMPDIR` to a per-generation directory
-     and removes the directory with its generation and at startup.
-     pi-durable reads `tmpdir()` on every call (`env/node.js:1166-1172`),
-     so spill files move there. But so does everything else that uses
-     it: bash and `proc` children inherit `process.env`
-     (`env/node.js:227-235, 765`; `jobs.ts:348`), and so do the editor
-     (`compose.ts:123, 150`), the editor temp, the edit-recovery drafts,
-     the scratch copy and the `/copy` fallback (A.1). A `proc` job that
-     outlives a collapse, or an editor's swap file, loses its directory.
-     Needs a directory from question 3. After a collapse, an archived
-     result's path points at nothing, as in (a).
-   - (c) Carto subclasses `NodeExecutionEnv`, which it constructs
-     (`live-session.ts:254`), and overrides `createTempFile`
+     and removes the directory with its generation and at startup. What
+     you would notice: outputs go at the next collapse; so do other
+     temporary files of programs the agent starts, which can break a
+     long-running job or an editor's swap file. pi-durable reads
+     `tmpdir()` on every call (`env/node.js:1166-1172`), so spill files
+     move there. But so does everything else that uses it: bash and `proc`
+     children inherit `process.env` (`env/node.js:227-235, 765`;
+     `jobs.ts:348`), and so do the editor (`compose.ts:123, 150`), the
+     editor temp, the edit-recovery drafts, the scratch copy and the
+     `/copy` fallback (A.1). A `proc` job that outlives a collapse, or an
+     editor's swap file, loses its directory. Needs a directory from
+     question 3. After a collapse, an archived result's path points at
+     nothing, as in (a).
+   - (c) Carto redirects only these output files into a per-generation
+     folder. What you would notice: a deleted result's full output goes
+     at the next collapse, like the rest of that generation, and nothing
+     else changes; after a collapse, an archived result's path points at
+     nothing, as in (a). Carto subclasses `NodeExecutionEnv`, which it
+     constructs (`live-session.ts:254`), and overrides `createTempFile`
      (`env/node.js:1178-1190`), which in pi-durable only the bash spill
-     calls (`:737`). Spill files alone go to `<Q3 dir>/spill/<G>/`, where
+     calls (`:737`). Spill files go to `<Q3 dir>/spill/<G>/`, where
      `<Q3 dir>` is question 3's directory and G the live generation. A.4's
-     `generation` target removes it with G, and startup removes every
-     one but the live generation's (A.6). Under question 3 (b) that is
+     `generation` target removes it with G, and startup removes every one
+     but the live generation's (A.6). Under question 3 (b) that is
      `.brain/tmp/spill/<G>/`. Under question 3 (a) Carto still creates
-     (c)'s per-project directory, with its checks, for spill files only.
-     Nothing else moves. A deleted result's output waits
-     for the next collapse, like the live store's copy (§1). After a
-     collapse, an archived result's path points at nothing, as in (a).
-   - (d) Out of scope: the files stay until the OS clears its temp
-     directory, as listed in A.7.
+     question 3 (c)'s per-project directory, with its checks, for spill
+     files only.
+   - (d) Out of scope. What you would notice: nothing; the files stay
+     until the system clears its temporary folder, as listed in A.7.
    - Recommendation: **(c)**. It matches the decided live-generation delay,
      needs no path in the marker, catches spill files a crash leaves, and
      moves nothing else.
+7. **After an unclear commit, is exiting with a message acceptable?**
+   Rarely, saving a change to the Brain fails in a way that leaves it
+   unknown whether the change was saved: a failing disk or device, or a
+   full disk until E9 shows that case is clear (A.3). Carto cannot tell
+   until it restarts.
+   - (a) Exit with a message. What you would notice: Carto closes and
+     says the change's outcome is unknown and that you should restart it
+     and check the item. The answer in progress is cut off, background
+     jobs stop, and text in an open editor is lost at the next start
+     unless you save it elsewhere first. It is the ordinary exit, minus
+     the shutdown pass, so it needs no new machinery (A.3).
+   - (b) Reopen inside the session. What you would notice: Carto stays on
+     screen and reloads the project. The answer in progress is still cut
+     off, and jobs still stop, because they belong to the session being
+     closed (reset stops them too, `headless.ts:296`). An open editor's
+     text still has no session to go back to. It needs new host teardown
+     machinery: today only reset closes and reopens, by leaving `runTui`
+     with `WIPE_REQUESTED` and entering it again (`cli.ts:173-180`), or in
+     headless through `wipeSession` (`headless.ts:281-311`). A reopen
+     started from inside a failing Brain call runs while that call's
+     callers still wait on the queue being torn down: re-entrancy, with a
+     risk of deadlock or of a half-closed session writing again. It is
+     new code on a path that is rare and hard to test.
+   - Recommendation: **(a)**. In practice it loses what (b) loses, needs
+     no new machinery, and leaves the decision to startup rules that are
+     already tested.
 
 #### A.10 Acceptance checks
 
@@ -1222,7 +1364,7 @@ recursively: databases, `-wal`, `-shm`, head revisions, `.tmp-*` and
 crash-left files. It also walks question 3's temporary directory, if
 there is one, recursively, `spill/` included, and reads every
 `pi-output-*.log` file whose path a test result recorded, wherever
-question 7 puts it. It skips only `collapse-log.jsonl`, by name. A bash
+question 6 puts it. It skips only `collapse-log.jsonl`, by name. A bash
 result long enough to spill gets its own token. Scans run while the Brain
 and the live store are still open, as they are when a person looks, not
 after a close whose checkpoint would hide what a pass left.
@@ -1240,6 +1382,7 @@ after a close whose checkpoint would hide what a pass left.
   killed, and the test fails if the seam was not reached;
 - check 7's `/proc/self/fd` probe reports a file the test holds open;
 - each check below fails with the code broken on purpose:
+  - 2: a marker row written with the deleted record's id (a test seam);
   - 4: the busy timeout not bracketed to 0 around the checkpoint or the
     clearing commit (the timer shows a stall), or `busy` read from `exec`'s
     missing reply (the row clears while blocked);
@@ -1250,14 +1393,24 @@ after a close whose checkpoint would hide what a pass left.
     re-pass;
   - 14: no wait on a `committed` journal's source;
   - 15: no check for a named revision;
-  - 18 and 19: the flag not set (19 then deletes prepared files in
-    process), or set before the callback's last statement;
+  - 17: the spill-directory removal left out of the `generation` target
+    (the token stays in the spill file);
+  - 18 and 19: the flag never set, so both read as plain failures (18
+    then deletes the committed `R1` in process, and neither exits); or the
+    flag set before the callback's last statement (a callback error then
+    exits);
   - 20: the registry entry dropped before `close()` resolves, with no
     `/proc/self/fd` fallback (the pass unlinks an open store);
+  - 21: the notice ignoring `deletion` (an expiry's pending row shows,
+    or a `!d` row does not);
   - 22: the `brain` part left out of a refused start (the token stays in
     the WAL);
   - 24: the step-7 failure counted as waiting, not failed (the row never
-    clears on the clock).
+    clears on the clock);
+  - 26: reset not awaiting the pass (the spy sees the pass touch a file
+    after the wipe began);
+  - 27: one `unlinkSync` call added to a file outside the helper and the
+    allowlist.
 
 **Checks.**
 
@@ -1337,8 +1490,10 @@ after a close whose checkpoint would hide what a pass left.
 11. **Diagnostics untouched.** With `--logging`, the file-helper spy shows
     that cleanup never opens, writes or unlinks `collapse-log.jsonl`. The
     log's content is never compared or scanned.
-12. **Both targets.** E1–E4 and checks 1–4 run on EndeavourOS and on Termux
-    (with `npm test -- --no-limit`, the person's).
+12. **Both targets.** Checks 1–4 run in the suite on EndeavourOS and on
+    Termux (with `npm test -- --no-limit`, the person's). E1–E4 are
+    experiments, not suite tests: they are run by hand once on each
+    target before implementation (A.8), and are not in the time estimate.
 13. **A deletion during a pass.** At a seam between pass step 1 and the
     clear, a second deletion commits on the same target. Its row survives
     the clear with its new `epoch`, and a re-pass starts and clears it with
@@ -1359,25 +1514,31 @@ after a close whose checkpoint would hide what a pass left.
     holds the token; after the pass no file does; the result is still
     readable. Depends on gate C.
 17. **Bash spill.** A deleted bash result whose output spilled: per
-    question 7's answer, the spill file is gone after the pass or after the
+    question 6's answer, the spill file is gone after the pass or after the
     collapse.
-18. **Unclear commit, committed.** At T1, a seam throws right after a
-    successful `COMMIT`, inside the wrapper. The file-helper spy and the
-    Brain show that Carto deletes nothing and writes nothing more on that
-    connection; every later call on it rejects; the person is told the
-    outcome is unknown; Carto reopens through B.5. After the reopen `R1` is
-    named and kept, the item is deleted, and startup reports nothing
-    special. Again at T-commit: after the reopen the journal is
-    `committed`, and step 7 rolls forward.
-19. **Unclear commit, not committed.** The wrapper's seam sets the flag and
-    throws instead of committing, so Chord rolls back. Carto behaves as in
-    18. After the reopen `R1` is unnamed and deleted by the orphan rule,
-    and the item is not deleted. Again at T-commit: the journal is
-    `reserved`, and B.5 rolls back and re-runs. A callback error without
-    the flag is a plain failure: prepared files are deleted at once and
-    the connection stays usable. A seam that makes `ROLLBACK` fail too
-    (an `AggregateError`, flag unset) reopens as in 18. Only E9's real
-    failed sync stays manual.
+18. **Unclear commit, committed.** The helper's test seam supplies a
+    `DatabaseSync` subclass whose `exec("COMMIT")` runs the real `COMMIT`
+    and then throws an error with code `SQLITE_IOERR_FSYNC`. Chord's
+    `transaction` and the wrapper's classifier run unmodified. At T1: the
+    file-helper spy and the Brain show that Carto deletes nothing and
+    writes nothing more; every later call on the connection rejects; the
+    person is told the outcome is unknown and to restart; Carto exits
+    non-zero without the shutdown pass. The next start finds `R1` named and
+    kept and the item deleted, and reports nothing special. Again at
+    T-commit: at the next start the journal is `committed`, and step 7
+    rolls forward. Run in a child, since Carto exits.
+19. **Unclear commit, not committed.** As 18, but the subclass's
+    `exec("COMMIT")` throws the same error without committing; Chord's
+    `ROLLBACK` then succeeds. Carto behaves as in 18. At the next start
+    `R1` is unnamed and deleted by the orphan rule, and the item is not
+    deleted. Again at T-commit: the journal is `reserved`, and B.5 rolls
+    back and re-runs. A callback error (flag unset) is a plain failure:
+    prepared files are deleted at once and the connection stays usable.
+    A subclass whose `ROLLBACK` also throws while a transaction is still
+    open gives an `AggregateError` that exits as in 18. Once E8 and E9
+    have confirmed A.3's write-failure list, a variant throws
+    `SQLITE_IOERR_WRITE` without committing and asserts a plain failure.
+    Only E9's real failed sync stays manual.
 20. **Registry.** A store whose `close()` is made to reject: while
     `/proc/self/fd` lists it, the pass never unlinks it; once it is not
     listed, the pass does.
@@ -1393,58 +1554,97 @@ after a close whose checkpoint would hide what a pass left.
 24. **Step 7 failure.** An injected unlink failure in step 7: the row shows
     "failed, retrying", the journal moves on, and the row clears on the
     injected clock with no new removal and no restart.
-25. **A real `SQLITE_FULL` in a removal.** A child started as in check 6,
-    with `ulimit -f` just above the Brain's size, runs a large delete whose
-    callback must grow the database. The callback's statement throws
-    `SQLITE_FULL` before `COMMIT`: the flag is unset, so it is a plain
-    failure whatever the code. The deletion is reported failed, prepared
-    files are gone, no row exists, and a small Brain write that needs no
-    growth then succeeds on the same connection. If the `ROLLBACK` also
-    fails, the `AggregateError` reopens as in 18, and the check asserts
-    that instead.
+25. **A real write failure in a removal.** A child started as in check 6
+    (`trap '' XFSZ; ulimit -f`), with the limit sized against the WAL's
+    current size, not the database's. Two variants:
+    - *During the callback.* `PRAGMA cache_size` is set to a few pages and
+      the removal changes more pages than that, so the cache spills frames
+      into the WAL inside the callback and one of those writes passes the
+      limit. The statement throws before `COMMIT` (under `RLIMIT_FSIZE`
+      probably `SQLITE_IOERR_WRITE`, not `SQLITE_FULL`; E8), the flag is
+      unset, and it is a plain failure whatever the code. If SQLite rolled
+      back on its own, Chord's `ROLLBACK` throws and the `AggregateError`
+      is resolved by `isTransaction` (A.3): the connection stays usable.
+    - *At `COMMIT`.* A removal smaller than the cache, with the limit
+      just above the WAL, so the frames fail to write at `COMMIT`, with
+      the flag set. Until A.3's write-failure list is confirmed, Carto
+      exits as in 18; once it is, the check asserts a plain failure.
+
+    In either plain case: the deletion is reported failed, prepared files
+    are gone, no row exists, and a small Brain write that fits under the
+    limit then succeeds on the same connection.
 26. **Reset during a pass.** A pass is held at a seam on a failing target;
     reset is requested. The pass ends before `close`, no file under the
     wiped `.brain` is touched afterwards, and the new Brain has no row.
+    Under question 3 (c), a planted file in the project's question 3
+    directory is gone after the reset. The Brain's `close` meets a
+    checkpoint blocked by another process's reader and returns at once
+    (the timer shows no stall).
+27. **Every file removal and write goes through the helper.** The spy of
+    check 7 sees only calls made through Carto's file helper, and today's
+    removals call `fs` directly (`collapse.ts:109-112, 159-166`). So a
+    source test reads every `src/**/*.ts` file and fails on any call that
+    removes or writes a file, from `node:fs` or `node:fs/promises`
+    (`unlink`, `rm`, `rmdir`, `rename`, `truncate`, `writeFile`,
+    `appendFile`, `copyFile`, `createWriteStream`, `open` for writing,
+    and their `Sync` forms), outside the helper's module. Exceptions are an
+    explicit allowlist of call sites, each with its file, its function and
+    its reason: the editor temp (`compose.ts`), the `/copy` fallback
+    (`clipboard.ts`), the edit-recovery drafts and scratch copy
+    (`app.ts`), the collapse log (`collapse-log.ts:124`, an exempt
+    diagnostic), `~/.carto/config.json` (`config.ts`), `settings.json`
+    (`workspace.ts`), and `.brain/.gitignore` and the wipe (`paths.ts`).
+    An entry that no longer matches a call also fails the test, so the
+    list cannot go stale. Limiting the test to `.brain` paths instead is
+    not sound: paths are computed at run time, which a source test cannot
+    evaluate. Writes made inside pi-durable or SQLite are not Carto's
+    calls and are outside this check; the scans cover their results.
+
 
 **Time.** By estimate, not measured. Every retry uses an injected clock,
-so no check sleeps.
+so no check sleeps. One cost per child process is used throughout: a
+child that loads Carto's storage and session modules, about 150–300 ms on
+the desktop, from spawn to its seam.
 
-- In process, on temporary Brains, each well under a second on the
-  desktop: checks 1, 2, 5, 8, 9, 10, 11, 13–15, 18–24 and 26. Together
-  perhaps 2–3 seconds.
-- With child processes: check 3 has about fifteen seams. Each needs a
-  child that is killed; the restart is done in the test's own process by
-  reopening, not by a second child. At roughly 100–150 ms a spawn, about
-  2 seconds. Check 4 needs one helper process per variant; checks 6 and
-  25, one `ulimit -f` child each; check 17 runs a real bash command.
-  Together perhaps 1 second.
-- Check 7 rides on the others. Check 16 waits for gate C.
+- **Gate A, in process,** on temporary Brains: checks 1, 2, 5, 7–15, 20–24,
+  26 and 27. Perhaps 2–3 seconds in all.
+- **Gate A, children.** Check 3 keeps one seam per distinct durable state:
+  inside the removal commit; after it, before the pass; after the
+  checkpoint, before the clear; after a generation target's first unlink;
+  after its main file, before the directory `fsync`; after the clear; and
+  inside step 7's unlinks. Seven children; each restart reopens in the
+  test's own process. Check 4, three helper processes; check 6, one;
+  check 17, one real bash command; checks 18 and 19, four children (T1
+  and T-commit each), since Carto exits; check 25, two; check 26, one
+  helper reader. About 19 children: 3–6 seconds.
+- **Gate B (B.8).** B.8 gives no figure. A rough count from its text:
+  about 35 groups, the two collapse groups with a stop at each of steps
+  1–10 and between carry writes, for perhaps 100–150 children: 15–45
+  seconds, plus perhaps 3–5 seconds in process.
+- **Today's suite:** about 3 seconds of tests after a 1.9-second build
+  (§D, target verification).
 
-That is roughly 5–6 seconds for gate A. B.8 gives no estimate of its own.
-A rough count from its text: about 35 groups of checks, the two collapse
-groups alone with a stop at each of steps 1–10 and between carry writes,
-for perhaps 100–150 killed children, plus the HTTP fake's requests. Each
-of those children starts Carto's session code, not a bare script, so
-perhaps 200–400 ms each: 20–60 seconds. With today's suite (under 5
-seconds) the total is perhaps 30–70 seconds on the desktop, well past the
-20-second budget. AGENTS.md §5 says improve or drop, never raise the
-budget. The trims, in order:
+Run one after another, the tests would take about 26–62 seconds. The guard
+runs `node --test --test-concurrency=7` (`test/guard.mjs:68`): up to seven
+test files at once, each in its own process. Spread over at least seven
+files of similar length, on a desktop with at least seven free cores, the
+tests take about a seventh of that plus the longest file's excess:
+perhaps 6–11 seconds, after the build's 2. So **about 8–13 seconds** in
+all, within the 20-second budget, with no check dropped. The assumptions
+are unmeasured: the per-child cost, the core count, and an even spread
+over files. Check 16 waits for gate C. On Termux, where today's tests
+alone take 12.5 seconds, everything runs under the person's `--no-limit`.
+Manual: check 3's kill during a checkpoint, E9, and the real full file
+system.
 
-1. Spread the kill checks over several test files. The guard already runs
-   `node --test --test-concurrency=7` (`test/guard.mjs:68`), which runs
-   files in separate processes at once, so the desktop's cores divide the
-   wall time. Each check already uses its own temporary project.
-2. One stop per distinct durable state, not per step: stops that leave the
-   same journal state and the same files are one check. In A.10 that
-   leaves check 3 with about six seams; in B.8 it probably halves the
-   collapse groups.
-3. A pre-built child entry point that loads only the storage and collapse
-   modules, not the TUI or providers, where a check does not need them.
-
-Whether those reach 20 seconds is unknown until the checks exist and are
-timed. If they do not, the person decides what to drop; this draft does
-not. On Termux everything runs under the person's `--no-limit`. Manual:
-check 3's kill during a checkpoint, E9, and the real full file system.
+**Open item for the implementation-plan stage (§6, stage 2).** Measure
+the suite once the checks exist. If it misses 20 seconds, AGENTS.md §5
+says improve or drop, never raise the budget, and the owner decides. The
+facts they will need: the measured time per file and per child; whether
+a slimmer child entry point (storage and collapse modules only, no TUI
+or providers) closes the gap; and what coarser kill checks in B.8 would
+lose, one stop per distinct durable state instead of one per step, which
+is a change to B.8 (A.6, change 18).
 
 What these checks cannot prove is what B.8 says: process kills test
 ordering and idempotency, not power loss; and a raw scan of Carto's files
@@ -4192,9 +4392,10 @@ today's suite, leaving only its startup check to implement. Gate B has a
 drafted recovery design, revised after two reviews, that has not been
 exercised. All fifteen of its questions are decided, as is the handling of
 Brain-record bytes in the live generation. Gate A has a drafted deletion and
-cleanup design (A.1–A.10), revised after four reviews and not exercised; of
+cleanup design (A.1–A.10), revised after five reviews and not exercised; of
 the seven questions in A.9, six are open and one (question 4) waits for
-E4, and A.6 lists the sixteen changes it needs in gate B.
+E4, and A.6 lists the eighteen changes it needs in gate B, the last only
+if the measured suite needs it.
 
 ## 8. Separate future work: a lean Brain by practice
 
