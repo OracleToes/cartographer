@@ -219,6 +219,9 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     desiredMaxOutput: options.models.getModel(modelRef.provider, modelRef.modelId)?.maxTokens ?? 0,
     work: newGenerationWork(),
     rebuiltAutomatically: false,
+    plainTextPending: false,
+    chatCalledThisRun: false,
+    textNudgeGiven: false,
     toolWorkAtLastReport: 0,
     toolWorkAtLastRequest: 0,
     lastStateBlock: undefined,
@@ -369,6 +372,11 @@ export async function submitInput(session: LiveSession, text: UserInput, whenBus
   // The person has spoken: whatever the agent was caught in, this is a new
   // direction, so a collapse after it is not judged against the stall before it.
   session.state.rebuiltAutomatically = false;
+  // A person's word starts a fresh direction, so the plain-text nudge's
+  // one-shot accounting restarts with it rather than carrying a spent flag.
+  session.state.plainTextPending = false;
+  session.state.chatCalledThisRun = false;
+  session.state.textNudgeGiven = false;
   // Person Chat is the person's own message, recorded as it is sent (§2.3): it
   // is a Brain record, so it stays until someone deletes it and a collapse
   // carries it into the head instead of ending the conversation. The message

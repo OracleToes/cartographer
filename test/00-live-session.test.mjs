@@ -137,6 +137,101 @@ test("the continuation loop: a text-only answer is continued with a marker, stri
   }
 });
 
+const nudgeOf = (messages) => messages.find((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("call chat now, else sleep"));
+
+test("a leaked text-only answer gets exactly one wire-only nudge at the next boundary", async () => {
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxText("leaked answer, no tools")], {})),
+    factory(() => fauxAssistantMessage([fauxToolCall("chat", { text: "here it is properly" }, { id: "call-chat" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep" })], { stopReason: "toolUse" })),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
+  try {
+    const settled = await (await submitInput(session, "say the thing")).wait(BACKGROUND_CONTEXT);
+    assert.equal(settled.status, "done");
+    assert.equal(captured.length, 3);
+    const nudge = nudgeOf(captured[1]);
+    assert.ok(nudge, "the continuation after the plain-text answer carries the one-shot nudge");
+    assert.match(nudge.content, /OracleToes cannot see it/);
+    assert.ok(blockOf(captured[1]), "the state block is still there alongside the nudge");
+    assert.equal(nudgeOf(captured[2]), undefined, "the nudge does not repeat after the model complied");
+    // Wire-only: the nudge never reaches the store.
+    const raw = JSON.stringify((await session.conversation.context(BACKGROUND_CONTEXT)).entries);
+    assert.ok(!raw.includes("call chat now, else sleep"), "the nudge was never persisted");
+    // The compliance actually landed as a Chat record.
+    const chat = (await brain.read()).chat.find((record) => record.text === "here it is properly");
+    assert.ok(chat, "the chat call the nudge steered toward is a Brain record");
+  } finally {
+    await closeLiveSession(session);
+    await cleanup();
+  }
+});
+
+test("the nudge is one-shot: a second leaked answer in the same run is not nudged again", async () => {
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxText("first leak")], {})),
+    factory(() => fauxAssistantMessage([fauxText("second leak")], {})),
+    factory(() => fauxAssistantMessage([fauxText("third leak")], {})),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep" })], { stopReason: "toolUse" })),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
+  try {
+    const settled = await (await submitInput(session, "keep leaking")).wait(BACKGROUND_CONTEXT);
+    assert.equal(settled.status, "done");
+    assert.equal(captured.length, 4);
+    assert.ok(nudgeOf(captured[1]), "the first continuation is nudged");
+    assert.equal(nudgeOf(captured[2]), undefined, "one-shot: no second nudge");
+    assert.equal(nudgeOf(captured[3]), undefined, "one-shot: no third nudge");
+  } finally {
+    await closeLiveSession(session);
+    await cleanup();
+  }
+});
+
+test("a run that called chat is never nudged, even when its last answer was text", async () => {
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxText("thinking aloud"), fauxToolCall("chat", { text: "said it" }, { id: "call-chat" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxText("and some more text after")], {})),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep" })], { stopReason: "toolUse" })),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
+  try {
+    const settled = await (await submitInput(session, "work and speak")).wait(BACKGROUND_CONTEXT);
+    assert.equal(settled.status, "done");
+    for (const messages of captured) assert.equal(nudgeOf(messages), undefined, "chat already happened; the nudge stays out");
+  } finally {
+    await closeLiveSession(session);
+    await cleanup();
+  }
+});
+
+test("the nudge accounting resets when a settled run ends and a person speaks again", async () => {
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxText("first run leak")], {})),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep-1" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxText("second run leak")], {})),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep-2" })], { stopReason: "toolUse" })),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
+  try {
+    assert.equal((await (await submitInput(session, "first direction")).wait(BACKGROUND_CONTEXT)).status, "done");
+    assert.ok(nudgeOf(captured[1]), "the first run's leak is nudged");
+    assert.equal((await (await submitInput(session, "second direction")).wait(BACKGROUND_CONTEXT)).status, "done");
+    assert.ok(nudgeOf(captured[3]), "the fresh run gets its own one-shot nudge");
+  } finally {
+    await closeLiveSession(session);
+    await cleanup();
+  }
+});
+
 test("a turn records chat, reads, and writes Atlas with marker-free trailing state", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, captured, factory, ref } = fauxSetup();

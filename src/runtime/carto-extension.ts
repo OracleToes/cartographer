@@ -95,6 +95,16 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
    * repeat itself, so the host stops and says so instead.
    */
   rebuiltAutomatically: boolean;
+  /**
+   * The last answer carried plain text, and the run has not called `chat`.
+   * The one-shot nudge at the next request boundary turns this into a single
+   * wire-only reminder; plain text stays free for problem-solving mid-run.
+   */
+  plainTextPending: boolean;
+  /** This run called `chat` at least once; the nudge never fires alongside it. */
+  chatCalledThisRun: boolean;
+  /** The one-shot nudge has already been given this run, so a second leak cannot loop it. */
+  textNudgeGiven: boolean;
   /** Tool-work estimate as of the last provider report. */
   toolWorkAtLastReport: number;
   /** Tool-work estimate as of the last request; folds into the report at afterResponse. */
@@ -529,7 +539,21 @@ export function createCartoExtension(options: CartoExtensionOptions) {
             work.requests += 1;
           }, (handles) => { options.session.requestTreeHandles = handles; });
           options.session.lastStateBlock = block;
-          return { messages: separateFrozenHead(asPiMessages(appendStateBlock(visible, block, now()))) };
+          const messages = appendStateBlock(visible, block, now());
+          // The one-shot plain-text nudge (§2.3 enforcement): a final answer
+          // that leaked into text instead of `chat` gets exactly one reminder
+          // at the next request boundary. It is wire-only — never persisted —
+          // and one-shot per run, so it cannot loop.
+          if (options.session.plainTextPending && !options.session.chatCalledThisRun && !options.session.textNudgeGiven) {
+            options.session.textNudgeGiven = true;
+            options.session.plainTextPending = false;
+            messages.push({
+              role: "user",
+              content: `your last answer was plain text; ${options.session.person} cannot see it — if you meant to tell them something, call chat now, else sleep`,
+              timestamp: now(),
+            });
+          }
+          return { messages: separateFrozenHead(asPiMessages(messages)) };
         },
         afterResponse: (message) => {
           const usage = message.usage;
@@ -542,6 +566,8 @@ export function createCartoExtension(options: CartoExtensionOptions) {
           }
           options.session.onTelemetry?.();
           const session = options.session;
+          if (message.content.some((part) => part.type === "text" && part.text.trim().length > 0)) session.plainTextPending = true;
+          if (message.content.some((part) => part.type === "toolCall" && part.name === "chat")) session.chatCalledThisRun = true;
           const worked = (message.stopReason === "stop" || message.stopReason === "toolUse")
             && !message.content.some((part) => part.type === "toolCall" && part.name === "collapse");
           if (worked) session.work.steps += 1;
@@ -572,6 +598,11 @@ export function createCartoExtension(options: CartoExtensionOptions) {
           return { kind: "continue", continue: STATE_BLOCK_MARKER };
         },
         afterRun: async (run, api, context) => {
+          // A settled run ends its nudge accounting: whatever the reason, the
+          // next run starts with a clean slate for the one-shot.
+          options.session.plainTextPending = false;
+          options.session.chatCalledThisRun = false;
+          options.session.textNudgeGiven = false;
           if (run.reason !== "terminate") return;
           const answer = (await api.entry(run.answer, context))?.model?.[0];
           if (answer?.role !== "assistant") return;
