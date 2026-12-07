@@ -75,6 +75,9 @@ test("the block carries the confirmed contents and the delimiters", () => {
   // The mode is stated in the block's own words (§6.1).
   assert.match(block, /^<carto-state>\n\[EDIT MODE\]\n/);
   assert.match(renderStateBlock(input({ mode: "read only" })), /^<carto-state>\n\[READ ONLY MODE\]\n/);
+  // The one static steering line in the tail (§5.3), in the person's words, at
+  // the end of the block: it lands at the attention peak of every request.
+  assert.match(block, /\nchannel: all text response you want OracleToes to see must go through chat; plain text is for problem solving, metacognition, and self-steering\n<\/carto-state>$/);
 });
 
 test("the state block reports enabled, disabled, and unknown model vision", () => {

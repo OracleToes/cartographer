@@ -286,6 +286,11 @@ export function renderStateBlock(input: StateBlockInput): string {
     ...(input.hasFilePins ? [`file pins: the frozen head may differ from live pins${capabilities.has("collapse") ? "; collapse refreshes it" : ""}`] : []),
     marks,
     ...attentionLines,
+    // The one static steering line in the tail, and a deliberate rarity (§5.3):
+    // the block is re-rendered right before every generation, so the channel
+    // rule lands at the attention peak, where the trained pull to answer in
+    // plain text is strongest. A rare exception to the no-static-prompt rule.
+    `channel: all text response you want ${input.person} to see must go through chat; plain text is for problem solving, metacognition, and self-steering`,
     STATE_BLOCK_CLOSE,
   ].join("\n");
 }
