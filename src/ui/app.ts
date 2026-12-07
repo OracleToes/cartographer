@@ -1528,6 +1528,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
    * Re-renders are skipped when nothing moved.
    */
   const shownBookSig: { atlas: string; ledger: string } = { atlas: "", ledger: "" };
+  let shownTreeSig = "";
   let shownSidebarSig = "";
   let lastFrozen: { generation: string; text: string } | undefined;
   const performTranscriptRebuild = async (): Promise<void> => {
@@ -1776,6 +1777,16 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         if (state.view === "atlas") atlasView.setData(brainState, liveStaleMarks(brainState, options.root));
         else ledgerView.setData(brainState);
         tui.requestRender();
+      }
+      // Tree annotations and the agent's anchor follow the same drain, not
+      // just the slower filesystem refresh timer.
+      if (state.layer === "context" && state.view === "tree") {
+        const treeSig = `${brainSig}|${JSON.stringify(state.session.state.tree)}`;
+        if (treeSig !== shownTreeSig) {
+          treeView.setData({ root: options.root, anchor: state.session.state.tree, brain: brainState });
+          shownTreeSig = treeSig;
+          tui.requestRender();
+        }
       }
       if (brainSig !== shownSidebarSig) {
         shownSidebarSig = brainSig;

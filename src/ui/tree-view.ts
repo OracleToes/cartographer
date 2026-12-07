@@ -21,7 +21,7 @@
  * not have.
  */
 import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 
 import {
@@ -82,7 +82,11 @@ function gitStatuses(root: string, paths: readonly string[]): Map<string, string
   } catch {
     return undefined;
   }
-  const wanted = new Set(paths.map((path) => relative(top, path)));
+  // Git names paths relative to the repository, not necessarily the project.
+  // Preserve the tree's lexical paths even when the project root is a symlink.
+  let realRoot: string;
+  try { realRoot = realpathSync(root); } catch { return undefined; }
+  const wanted = new Map(paths.map((path) => [relative(top, resolve(realRoot, relative(resolve(root), path))), path]));
   const statuses = new Map<string, string>();
   try {
     // `-z`: NUL-separated, so a path with a space or a newline is not parsed wet.
@@ -93,12 +97,17 @@ function gitStatuses(root: string, paths: readonly string[]): Map<string, string
       encoding: "utf8",
     });
     if (shown.status !== 0 || typeof shown.stdout !== "string") return statuses;
-    for (const record of shown.stdout.split("\u0000")) {
+    const records = shown.stdout.split("\u0000");
+    for (let i = 0; i < records.length; i += 1) {
+      const record = records[i] ?? "";
       if (record.length < 4) continue;
-      const code = record.slice(0, 2).trim();
-      const path = record.slice(3);
-      if (!wanted.has(path)) continue;
-      statuses.set(path, code === "??" ? "new" : code);
+      const rawCode = record.slice(0, 2);
+      const code = rawCode.trim();
+      const path = wanted.get(record.slice(3));
+      // In porcelain -z, a rename/copy's source is the next NUL field, not
+      // another status record, even when the destination is outside our view.
+      if (/[RC]/.test(rawCode)) i += 1;
+      if (path !== undefined) statuses.set(path, code === "??" ? "new" : code);
     }
   } catch {
     // A repository that cannot be read is not a fact about the tree.
@@ -157,6 +166,7 @@ export class TreeView implements Component, Focusable {
     const projection = this.projection;
     if (projection === undefined || this.data === undefined) return;
     const brain = this.data.brain;
+    this.mtimes.clear();
 
     // Unpinned files first: the head is the only place a pinned file's bytes
     // live, so a pinned file's mtime is not what the agent read (§5.1).
@@ -236,7 +246,9 @@ export class TreeView implements Component, Focusable {
           count(child, level + 1);
         }
         rows.push({ entry: child, level, last: [...last, atEnd], folded, hidden });
-        if (!folded) walk(child, level + 1, [...last, atEnd]);
+        // Pinned-only is a filter over the whole page, including descendants
+        // hidden by folds. Leaving the filter preserves those folds.
+        if (!folded || this.showPinnedOnly) walk(child, level + 1, [...last, atEnd]);
       }
     };
     walk(projection.entry, 1, []);
@@ -468,17 +480,29 @@ export class TreeView implements Component, Focusable {
     if (note !== undefined) {
       marks.push(this.staleNotes.has(note) ? tokens.warn(`${note}!`) : tokens.atlas(note));
     }
-    const git = this.git?.get(relative(this.data?.root ?? "", row.entry.path));
+    const git = this.git?.get(row.entry.path);
     if (git !== undefined) marks.push(tokens.warn(git));
     if (row.folded && row.hidden > 0) marks.push(tokens.faint(`+${row.hidden}`));
 
     // The figures are right-aligned in their own column, so a column of sizes is
     // read down rather than scanned along — the sidebar's rule, applied here.
-    const size = tokens.muted(formatTreeSize(row.entry).padStart(6));
-    const left = ` ${cursor} ${tokens.faint(branch)}${tokens.faint(glyph)} ${tokens.muted(handleText)}${painted}`;
-    const head = truncateToWidth(left, Math.max(8, width - 10), "…");
-    const tail = `${marks.length > 0 ? `${marks.join(" ")} ` : ""}${size}`;
-    const gap = Math.max(1, width - visibleWidth(head) - visibleWidth(tail) - 1);
+    const sizeText = formatTreeSize(row.entry);
+    const leftWith = (treeBranch: string) => ` ${cursor} ${tokens.faint(treeBranch)}${tokens.faint(glyph)} ${tokens.muted(handleText)}${painted}`;
+    // Reserve annotations before truncating the name. Give up size padding and
+    // distant branch columns first, so short names stay readable in deep trees.
+    const markWidth = Math.max(0, width - visibleWidth(sizeText) - 3);
+    const shownMarks = truncateToWidth(marks.join(" "), markWidth, "…");
+    const markPart = visibleWidth(shownMarks) > 0 ? `${shownMarks} ` : "";
+    const fullSize = sizeText.padStart(6);
+    const size = visibleWidth(leftWith(branch)) + 1 + visibleWidth(markPart) + visibleWidth(fullSize) <= width ? fullSize : sizeText;
+    const tail = `${markPart}${tokens.muted(size)}`;
+    const headWidth = Math.max(0, width - visibleWidth(tail) - 1);
+    let compactBranch = branch;
+    while (visibleWidth(leftWith(compactBranch)) > headWidth && compactBranch.length > 3) {
+      compactBranch = compactBranch.slice(3);
+    }
+    const head = truncateToWidth(leftWith(compactBranch), headWidth, "…");
+    const gap = Math.max(1, width - visibleWidth(head) - visibleWidth(tail));
     const line = padLine(`${head}${" ".repeat(gap)}${tail}`, width);
     return [selected ? tokens.selectedBg(line) : line];
   }
@@ -492,13 +516,13 @@ export class TreeView implements Component, Focusable {
     lines.push(padLine(` ${tokens.bold(tokens.accent(`[${handle}]`))} ${tokens.bold(entry.directory ? `${rel}/` : rel)}`, width));
     lines.push(padLine(` ${tokens.faint(`${entry.directory ? "directory" : "file"} · ${formatTreeSize(entry)}${mtime === undefined ? "" : ` · ${new Date(mtime).toISOString()}`}`)}`, width));
 
-    // A pinned file is the one fact worth a sentence: the head is holding a copy
-    // of it, and that copy is what the agent reads rather than the file (§5.1).
+    // The live pin can be newer than the frozen head; it promises a reread at
+    // collapse, not that the current head already contains the file (§5.1).
     if (this.pinnedFiles.has(entry.path)) {
       const held = this.pinnedFiles.get(entry.path);
       lines.push(
         padLine(
-          ` ${tokens.pin("P")} ${tokens.text("pinned — the head holds this file, read again at every collapse")}${held?.stale === true ? ` ${tokens.warn("· stale: the file is gone or has changed")}` : ""}`,
+          ` ${tokens.pin("P")} ${tokens.text("pinned — read into the head at every collapse")}${held?.stale === true ? ` ${tokens.warn("· stale: the file is gone or has changed")}` : ""}`,
           width,
         ),
       );
@@ -520,7 +544,7 @@ export class TreeView implements Component, Focusable {
       }
     }
 
-    const git = this.git?.get(relative(this.data?.root ?? "", entry.path));
+    const git = this.git?.get(entry.path);
     if (git !== undefined) lines.push(padLine(` ${tokens.faint("git")} ${tokens.warn(git)}`, width));
 
     // What the agent can do with it, said in the tool's own terms, so the view
@@ -602,7 +626,7 @@ export class TreeView implements Component, Focusable {
           query.length > 0
             ? `Nothing here matches “${query}”.`
             : this.showPinnedOnly
-              ? "Nothing in this tree is pinned."
+              ? "No pinned files on this page at this depth."
               : this.projection.page.offset > 0
                 ? "This page is empty; use [ to go back."
                 : "This directory is empty, or everything in it is ignored.",

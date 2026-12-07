@@ -1749,6 +1749,39 @@ test("the tree view shows the harness's own facts: handles, attached notes, pins
   assert.match(shown, /(?:>=)?\d+(\.\d+)?[BKMG]?\s+src/, "directories carry a deep size");
 });
 
+test("tree retains annotations in narrow rows and pinned filtering sees folded descendants", async (t) => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { execFileSync } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { TreeView } = await import("../dist/ui/tree-view.js");
+  const repo = mkdtempSync(join(tmpdir(), "carto-tree-marks-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", repo]);
+  const root = join(repo, "project");
+  mkdirSync(join(root, "src"), { recursive: true });
+  const filename = "a-very-long-file-name-that-needs-to-be-truncated.ts";
+  const path = join(root, "src", filename);
+  writeFileSync(path, "data");
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: "a1", title: "note", text: "note", links: [], attachments: [{ kind: "file", path: `src/${filename}` }], createdAt: 1, updatedAt: 1 } }, 1);
+  brain = applyWrite(brain, { kind: "file.pin", path, pinned: "user" }, 1);
+  const view = new TreeView();
+  view.setData({ root, anchor: { anchor: root, depth: 2 }, brain });
+  const row = plain(view.render(90).find((line) => plain(line).includes("a-very")) ?? "").split("│")[0];
+  assert.match(row, /P\s+A1!?\s+new\s+4B/, "pin, note, git status and size survive a long name in a nested project");
+  view.handleInput("h"); // Fold src.
+  assert.doesNotMatch(plain(view.render(90).join("\n")), /a-very/);
+  view.handleInput("f");
+  assert.match(plain(view.render(90).join("\n")), /a-very/, "pinned-only sees past the fold");
+  assert.equal(view.selectedEntry()?.path, path);
+  view.handleInput("f");
+  assert.doesNotMatch(plain(view.render(90).join("\n")), /a-very/, "the original fold is preserved");
+  view.setData({ root, anchor: { anchor: root, depth: 2, limit: 1 }, brain });
+  view.handleInput("f");
+  assert.match(plain(view.render(90).join("\n")), /No pinned files on this page at this depth/);
+});
+
 test("the tree pins the file under the cursor with p, and a directory or a filter never does", async (t) => {
   const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
