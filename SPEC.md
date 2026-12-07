@@ -115,6 +115,10 @@ Chat is deliberate dialogue, recorded.
 Chat is not plain model output. Reasoning, plain model text, and tool calls are
 never Chat, and are never recorded as Chat.
 
+The one exception is person-initiated: the person may promote a landed plain-text
+card to Chat from the transcript. It is recorded as an Agent Chat record and is
+the one way plain text becomes Chat.
+
 A Chat record appears in the context exactly once, in exactly one place. It is
 never duplicated and never displayed twice.
 

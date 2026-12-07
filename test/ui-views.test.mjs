@@ -323,6 +323,37 @@ test("a live person entry without a Chat record targets its prompt identity", ()
   assert.deepEqual(actions, [["pin", "tool-work", "generation:1:x0"], ["tool-work", "generation:1:x0", false]]);
 });
 
+test("only a landed plain-text card can be promoted to Chat", () => {
+  const landed = new TranscriptView();
+  assert.equal(landed.promoteSelected(), undefined, "nothing promotes before selection starts");
+  landed.setEntries([{ kind: "output", id: "ctx-1-0", text: "the leaked answer" }]);
+  assert.ok(landed.startSelecting());
+  assert.equal(landed.promoteSelected(), "the leaked answer", "a landed text card promotes its text");
+
+  for (const [what, entry] of [
+    ["reasoning", { kind: "reasoning", id: "ctx-1-1", text: "thinking" }],
+    ["tool", { kind: "tool", id: "ctx-1-2", name: "read", args: "{}", output: "result" }],
+    ["still-arriving text", { kind: "output", id: "live-1-0", text: "half a sentence", live: true }],
+    ["agent chat", { kind: "agent", text: "already Chat" }],
+    ["person", { kind: "person", text: "yours" }],
+  ]) {
+    const view = new TranscriptView();
+    view.setEntries([entry]);
+    assert.ok(view.startSelecting());
+    assert.equal(view.promoteSelected(), undefined, `${what} has nothing to promote`);
+  }
+
+  const multi = new TranscriptView();
+  multi.setEntries([
+    { kind: "output", id: "ctx-1-0", text: "first answer" },
+    { kind: "output", id: "ctx-2-0", text: "second answer" },
+  ]);
+  assert.ok(multi.startSelecting());
+  assert.equal(multi.promoteSelected(), "second answer", "selection starts on the last block");
+  multi.handleInput("k");
+  assert.equal(multi.promoteSelected(), "first answer", "walking up selects the earlier card");
+});
+
 test("person identity binds both views without reassigning ambiguous legacy lines", () => {
   const records = [
     { id: "one", author: "user", text: "repeated", createdAt: 1, updatedAt: 1 },

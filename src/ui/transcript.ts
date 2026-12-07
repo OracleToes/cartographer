@@ -58,7 +58,7 @@ import { RecordControls, type RecordAction } from "./record-controls.js";
 export type BlockTarget = { part: "chat" | "tool-work" | "ephemera"; id: string };
 
 /** A block the keys can select: where it was drawn, and what it is. */
-type Selectable = { key: string; target?: BlockTarget; text: string; start: number; end: number };
+type Selectable = { key: string; target?: BlockTarget; text: string; start: number; end: number; /** A landed plain-text card can be promoted to Chat (§2.3). */ promotable?: boolean };
 
 type CardBase = {
   /** Stable across rebuilds while it lives: `ctx-<entryId>-<part>` landed, `live-<attempt>-<part>` in flight. */
@@ -403,6 +403,18 @@ export class TranscriptView implements Component, Focusable {
   /** Which kind of thing is selected: only a card (an ephemeral item) can be pinned. */
   selectedPart(): BlockTarget["part"] | undefined {
     return this.selecting ? this.selectedBlock()?.target?.part : undefined;
+  }
+
+  /**
+   * The text of the selected block when it can become Chat (§2.3): a landed
+   * plain-text card. `undefined` for everything else — reasoning, tool calls,
+   * Chat blocks, and text still arriving — so the palette command and its key
+   * are one act and cannot drift.
+   */
+  promoteSelected(): string | undefined {
+    if (!this.selecting) return undefined;
+    const block = this.selectedBlock();
+    return block?.promotable === true ? block.text : undefined;
   }
 
   /** Pin or unpin the selected card, the act `p` performs; the palette calls this. */
@@ -776,7 +788,10 @@ export class TranscriptView implements Component, Focusable {
       const id = card.live === true ? undefined : (card.resultId ?? card.sourceId);
       const target: BlockTarget | undefined = id === undefined ? undefined : { part: card.headItem === true ? "ephemera" : "tool-work", id };
       const text = card.kind === "tool" ? `tool ${card.name}\n${card.output ?? card.args}` : card.text;
-      this.selectables.push({ key: `card:${card.id}`, ...(target === undefined ? {} : { target }), text, start, end: lines.length });
+      // A landed plain-text card is the one card that can be promoted to Chat
+      // (§2.3): the person recovers a message the model leaked into text.
+      const promotable = card.kind === "output" && card.live !== true;
+      this.selectables.push({ key: `card:${card.id}`, ...(target === undefined ? {} : { target }), ...(promotable ? { promotable } : {}), text, start, end: lines.length });
     };
     for (const [index, entry] of this.items.entries()) {
       if (isCard(entry)) {

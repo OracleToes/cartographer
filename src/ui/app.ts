@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { snapshotPaths } from "../runtime/projection-files.js";
 import { WIPE_REQUESTED } from "../runtime/paths.js";
 import { assertPinnableFile } from "../runtime/workspace.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Writable } from "node:stream";
 import { basename, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1694,6 +1694,18 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         }
       }
 
+      // Person-initiated promotions (§2.3): a Chat record written from a landed
+      // plain-text card. The head shows one only once it freezes into the
+      // projection; until then it renders here as an agent line, in order.
+      const headChatIds = new Set(headChat);
+      const promoted = brainState.chat
+        .filter((record) => record.id.startsWith("chat:promote:") && !headChatIds.has(record.id))
+        .sort((left, right) => left.createdAt - right.createdAt);
+      for (const record of promoted) {
+        const handle = handleOf(brainState.handles, "chat", record.id);
+        agent.push({ key: record.createdAt, entry: { kind: "agent", text: record.text, recordId: record.id, mark: record.mark, ...(handle === undefined ? {} : { handle }) } });
+      }
+
       // Clear pending items whose placement we can now see: same text, an
       // entry placed at or after the submit. Best effort, matches oldest first.
       if (state.pending.length > 0) {
@@ -2902,6 +2914,29 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       key: "p",
       run: () => transcript.pinSelected(),
       available: () => inChat() && (transcript.selectedPart() === "tool-work" || transcript.selectedPart() === "ephemera"),
+    },
+    // The one way plain text becomes Chat (§2.3): the person recovers a landed
+    // text card by promoting it, written as an Agent Chat record the agent sees
+    // on its next read. The command and its key exist only when a promotable
+    // card is selected, so the two cannot drift apart.
+    {
+      id: "block-promote",
+      group: "the transcript",
+      label: "promote to chat",
+      hint: "writes the selected text card as a real Chat record the agent sees",
+      key: "c",
+      run: () => {
+        const text = transcript.promoteSelected();
+        if (text === undefined) return;
+        const at = Date.now();
+        void brain.apply({ kind: "chat.record", record: { id: `chat:promote:${randomUUID()}`, author: "agent", text, createdAt: at, updatedAt: at } }, at)
+          .then(() => {
+            pushStatus("promoted to Chat");
+            return rebuildTranscript();
+          })
+          .catch((error) => pushStatus(`promote failed: ${errorText(error)}`));
+      },
+      available: () => inChat() && transcript.promoteSelected() !== undefined,
     },
     {
       id: "block-mark-archive",
