@@ -104,6 +104,18 @@ problem. Updating existing Atlas and Ledger handles in place as changes happen
 keeps the Brain ready for a collapse at any moment — even mid-step — without
 losing the agent's way or piling up bookkeeping records.
 
+The Brain records judgment, not just state, and the recording habits carry no
+new record kinds. When the agent adopts, rejects, or retracts something, the
+reason folds into the record the choice affects, in the same turn — there is
+no decision log beside it. A dead end keeps a revisit condition: what was
+ruled out, why, and what would make the agent revisit it. A correction is
+recorded as the wrong assumption, what is true instead, and the reason, because
+a bare fact invites the same wrong assumption with confidence. What the person
+states, the agent records in the person's words; the agent's inference of it is
+the agent's own draft. Insight is recorded at discovery, not at collapse:
+reasoning is never recorded by itself, and a record that waits for a boundary
+is a record that dies.
+
 ### 2.3 Chat
 
 Chat is deliberate dialogue, recorded.
@@ -139,6 +151,11 @@ different action, and the two are never confused (§3.3).
 
 The prompt asks the agent to size its own entries. Under §1 there is no schema
 length limit to size them against.
+
+Recording pairs with retiring. A reason earns its place only while it governs
+a live choice; when it stops governing one, the agent folds it into a record
+that keeps it or deletes it. The habits govern what enters the Brain; this
+section governs what leaves it, and neither works without the other.
 
 ## 3. Context
 
