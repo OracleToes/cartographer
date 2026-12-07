@@ -861,7 +861,7 @@ and `create` takes a path because the file it makes has no handle yet.
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path. Never creates, never replaces a file whole. Errors in read only mode. |
 | `create` | Writes a new file, at a path. Refuses a path that already exists. Errors in read only mode. |
 | `bash` | Runs a command inside the project. |
-| `proc` | Starts, drives, reads, and stops persistent piped processes (`J` handles) that live in host memory, survive collapse, and are shared live in the `jobs` view. |
+| `proc` | Starts, drives, reads, and stops long-running commands (`J` handles): persistent processes and one-shot work that may exceed the bash limit. They live in host memory, survive collapse, and are shared live in the `jobs` view. |
 | `tree` | Sets the project tree's anchor, depth, and page offset. The tree renders in the state block. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. |
 | `sleep` | Waits: forever, or for a number of seconds. |
