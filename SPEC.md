@@ -518,6 +518,13 @@ dashboard about its Brain and the project, and it reports:
   observation, not a claim about task failure or whether it is resolved. No
   count-based Brain scoring, shell-command guessing, or static flow checklist.
   Conditions remain visible while true; rendering and previews consume nothing.
+- **The channel line** — one always-present line stating that all text the agent
+  wants the person to see must go through chat, and that plain text is for
+  problem solving, metacognition, and self-steering. It is the block's only
+  static steering and a deliberate rarity: the tail is for state, attention, and
+  ephemeral steering, and the line is re-rendered at the attention peak of every
+  request because the channel rule has to be present when the agent generates,
+  not only after a leak is seen.
 
 The block is identified by shape, not by announcement. It uses the same
 delimiters every time, and the system prompt describes that shape once. Nothing
