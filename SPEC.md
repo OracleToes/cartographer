@@ -672,13 +672,17 @@ prompt not being trusted (§1).
 ### Image reads
 
 Pi's `read` accepts image files by path or tree handle, using the same scope and
-`.brain` wall as text reads. Image input is enabled per llama-swap model by
-listing its exact model ID (not `llama-swap/` prefix) in `visionModels` in
-`~/.carto/config.json`, for example `"visionModels": ["my-vision-model"]`.
-Models not listed are treated as text-only; this is not proof they lack vision.
-The person is responsible for selecting a vision-capable model and configuring
-its server correctly. Model switches, catalog refreshes, and restarts preserve
-this mapping. The state block reports the current model's enabled/disabled
+`.brain` wall as text reads. Image input is enabled per llama-swap model from
+either of two signals: the server's `/v1/models` listing entry advertising
+`architecture.input_modalities` containing `"image"` (the OpenAI-compatible
+field; a top-level `input_modalities` also counts), or the model's exact ID
+(not `llama-swap/` prefix) listed in `visionModels` in `~/.carto/config.json`,
+for example `"visionModels": ["my-vision-model"]`. Either signal alone enables
+image input; the allowlist keeps working for servers that advertise nothing.
+Models with neither signal are treated as text-only; this is not proof they
+lack vision. The person is responsible for selecting a vision-capable model and
+configuring its server correctly. Model switches, catalog refreshes, and restarts
+preserve this mapping. The state block reports the current model's enabled/disabled
 status. A text-only model gets a clear error rather than a fake image reading.
 
 Pi handles PNG, JPEG, GIF and WebP up to its default dimension and encoded-byte

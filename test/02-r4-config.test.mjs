@@ -19,7 +19,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
-import { advertisedCapacityOf, catalogModel, configuredModels, modelsForConfig, UNKNOWN_MAX_TOKENS } from "../dist/runtime/llama-swap-model.js";
+import { advertisedCapacityOf, advertisedVisionOf, catalogModel, configuredModels, modelsForConfig, UNKNOWN_MAX_TOKENS } from "../dist/runtime/llama-swap-model.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
 import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
 import { openLiveSession, closeLiveSession, submitInput } from "../dist/runtime/live-session.js";
@@ -268,6 +268,43 @@ test("a listing entry maps to a Model: the configured pin wins, then the adverti
   assert.deepEqual([unknown.contextWindow, unknown.maxTokens], [0, UNKNOWN_MAX_TOKENS], "no pin and no advertisement: the window is unknown and generation is uncapped");
   assert.equal(catalogModel({ context_length: 65_536 }, 75_000, "http://x/v1"), undefined);
   assert.equal(catalogModel({ id: "  " }, 75_000, "http://x/v1"), undefined);
+});
+
+test("vision advertisement is read from architecture.input_modalities, with visionModels as an explicit allowlist", () => {
+  // The advertisement reader.
+  assert.equal(advertisedVisionOf({ id: "m", architecture: { input_modalities: ["text", "image"] } }), true);
+  assert.equal(advertisedVisionOf({ id: "m", architecture: { input_modalities: ["image"] } }), true);
+  assert.equal(advertisedVisionOf({ id: "m", input_modalities: ["text", "image"] }), true, "a top-level input_modalities also counts");
+  assert.equal(advertisedVisionOf({ id: "m", architecture: { input_modalities: ["text"] } }), false);
+  assert.equal(advertisedVisionOf({ id: "m", architecture: { input_modalities: "image" } }), false, "a non-array advertisement is not vision");
+  assert.equal(advertisedVisionOf({ id: "m" }), false);
+  assert.equal(advertisedVisionOf("junk"), false);
+
+  // The listing entry maps to a Model: an advertised vision model needs no config.
+  const strataLike = { id: "Qwen4-35B-A3B", context_length: 131_072, architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] } };
+  assert.deepEqual(catalogModel(strataLike, undefined, "http://x/v1").input, ["text", "image"]);
+  assert.deepEqual(catalogModel({ ...strataLike, architecture: { input_modalities: ["text"] } }, undefined, "http://x/v1").input, ["text"], "a text-only advertisement stays text-only");
+  // visionModels still enables image for a silent server that advertises nothing.
+  assert.deepEqual(catalogModel({ id: "Bonsai-2.5", context_length: 4096 }, undefined, "http://x/v1", ["Bonsai-2.5"]).input, ["text", "image"]);
+  // …and neither signal means text.
+  assert.deepEqual(catalogModel({ id: "Bonsai-2.5", context_length: 4096 }, undefined, "http://x/v1", ["other"]).input, ["text"]);
+});
+
+test("a refresh picks up vision from the listing without any visionModels config", async () => {
+  const config = { version: 1, model: "llama-swap/Qwen4-35B-A3B", llamaSwapEndpoint: "http://localhost:8888/v1" };
+  const models = configuredModels(config, { provider: "llama-swap", modelId: "Qwen4-35B-A3B" }, {
+    fetchImpl: fakeFetch({
+      data: [
+        { id: "Qwen4-35B-A3B", context_length: 131_072, architecture: { input_modalities: ["text", "image"] } },
+        { id: "TextOnly", context_length: 32_768, architecture: { input_modalities: ["text"] } },
+      ],
+    }),
+  });
+  // The baseline (pre-refresh) is text-only unless visionModels names it.
+  assert.deepEqual(models.getModel("llama-swap", "Qwen4-35B-A3B").input, ["text"]);
+  await models.refresh({ providers: ["llama-swap"] });
+  assert.deepEqual(models.getModel("llama-swap", "Qwen4-35B-A3B").input, ["text", "image"]);
+  assert.deepEqual(models.getModel("llama-swap", "TextOnly").input, ["text"]);
 });
 
 // ---------- the llama-swap provider ----------

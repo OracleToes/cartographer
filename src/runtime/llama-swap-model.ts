@@ -101,6 +101,28 @@ export function advertisedCapacityOf(entry: unknown): { capacity: number; source
   return undefined;
 }
 
+/**
+ * Vision as advertised by one listing entry. The OpenAI-compatible field is
+ * `architecture.input_modalities`; a few servers also put `input_modalities`
+ * at the top level. "image" in either array means the model accepts image
+ * input; absent or text-only means text-only.
+ */
+export function advertisedVisionOf(entry: unknown): boolean {
+  if (typeof entry !== "object" || entry === null) return false;
+  const record = entry as Record<string, unknown>;
+  const hasImage = (value: unknown): boolean =>
+    Array.isArray(value) && value.some((modality) => modality === "image");
+  const architecture = record.architecture;
+  if (
+    typeof architecture === "object" &&
+    architecture !== null &&
+    hasImage((architecture as Record<string, unknown>).input_modalities)
+  ) {
+    return true;
+  }
+  return hasImage(record.input_modalities);
+}
+
 /** Best-effort read of llama.cpp's `/props` (`default_generation_settings.n_ctx`) when `/models` omits capacity. */
 async function fetchPropsCapacity(fetchImpl: FetchLike, base: string, modelId: string, signal?: AbortSignal): Promise<number | undefined> {
   try {
@@ -130,7 +152,10 @@ async function fetchPropsCapacity(fetchImpl: FetchLike, base: string, modelId: s
 /**
  * One server-listing entry as a Model, or undefined when it names no usable
  * id. The window is the configured pin when the person set one, else the
- * advertised capacity, else 0 (unknown).
+ * advertised capacity, else 0 (unknown). Image input is enabled when the
+ * entry advertises `architecture.input_modalities` with "image", or when the
+ * id is in the explicit `visionModels` allowlist — either signal alone is
+ * enough.
  */
 export function catalogModel(entry: unknown, configured: number | undefined, endpoint: string, visionModels: readonly string[] = []): Model<"openai-completions"> | undefined {
   if (typeof entry !== "object" || entry === null) return undefined;
@@ -146,7 +171,7 @@ export function catalogModel(entry: unknown, configured: number | undefined, end
     baseUrl: endpoint,
     contextWindow,
     maxTokens: maxTokensFor(contextWindow),
-    input: visionModels.includes(record.id) ? ["text", "image"] : ["text"],
+    input: advertisedVisionOf(record) || visionModels.includes(record.id) ? ["text", "image"] : ["text"],
     reasoning: false,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     compat: { ...LLAMA_SWAP_COMPAT },
