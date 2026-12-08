@@ -40,6 +40,7 @@ import {
   setProjectModes,
   resumeSession,
   submitInput,
+  submitSkillInput,
   switchSessionModel,
   togglePause,
   waitForRunEnd,
@@ -49,6 +50,7 @@ import {
 import type { ModelRef } from "./config.js";
 import { formatModelRef, indexModels, resolveIndexedModel } from "./model-catalog.js";
 import { createJobTable, formatExit, stopAllJobs, summarizeJobs } from "./jobs.js";
+import { scanSkills, skillRoots, toggledSkills } from "./skills.js";
 
 export interface HeadlessOptions extends LiveSessionOptions {
   input: Readable;
@@ -77,6 +79,8 @@ const HELP = [
   "  /collapse  collapse the context now — the Brain rebuilds it",
   "  /pause     hold the run where it is (/pause off lets it go on)",
   "  /mode      show modes; /mode edit, read-only, strict or relaxed changes them",
+  "  /skill     list skills; /skill <name> turns one on or off for this project",
+  "  /use       /use <skill> <message> sends the message with that skill's page in front of it",
   "  /wipe      permanently delete this project’s .brain after confirmation and start fresh",
   "  /help      see this",
   "  /quit      end the session",
@@ -360,6 +364,21 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         } catch (err) { writeLine(error, `(mode not changed: ${err instanceof Error ? err.message : String(err)})`); }
         continue;
       }
+      if (line === "/skill" || line === "/skills" || line.startsWith("/skill ")) {
+        const name = line.startsWith("/skill ") ? line.slice("/skill".length).trim() : "";
+        const known = scanSkills();
+        try {
+          if (name !== "") {
+            if (!known.some((skill) => skill.name === name)) { writeLine(error, `(no skill named ${name}; /skill lists them)`); continue; }
+            const on = setProjectModes(session, { skills: toggledSkills(session.state.skills, name) }).skills.includes(name);
+            writeLine(output, `skill ${name}: ${on ? "on" : "off"}`);
+            continue;
+          }
+          if (known.length === 0) writeLine(output, `(no skills found in ${skillRoots().join(" or ")})`);
+          for (const skill of known) writeLine(output, `${session.state.skills?.includes(skill.name) === true ? "on " : "off"} ${skill.name}${skill.description === "" ? "" : ` · ${skill.description}`}`);
+        } catch (err) { writeLine(error, `(skill not changed: ${err instanceof Error ? err.message : String(err)})`); }
+        continue;
+      }
       if (line === "/pause" || line.startsWith("/pause ")) {
         const argument = line.slice("/pause".length).trim();
         const to = argument === "on" ? true : argument === "off" ? false : argument === "" ? undefined : null;
@@ -446,6 +465,18 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         });
         continue;
       }
+      // `/use <skill> <message>`: the message goes in with that skill's page in front of it.
+      let message = line;
+      let called: ReturnType<typeof scanSkills>[number] | undefined;
+      if (line === "/use" || line.startsWith("/use ")) {
+        const [, name = "", rest = ""] = /^\/use\s+(\S+)\s*([\s\S]*)$/.exec(line) ?? [];
+        called = scanSkills().find((skill) => skill.name === name);
+        if (called === undefined || rest.trim() === "") {
+          writeLine(error, called === undefined && name !== "" ? `(no skill named ${name}; /skill lists them)` : "(/use <skill> <message>)");
+          continue;
+        }
+        message = rest.trim();
+      }
 
       await exclusive(async () => {
         // A line written while the agent is held in its stream lets go of that
@@ -456,7 +487,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
           writeLine(output, "(the held reply ends here — your line is the next thing)");
         }
         try {
-          const submission = await submitInput(session, line);
+          const submission = called === undefined ? await submitInput(session, message) : await submitSkillInput(session, called, message);
           const settled = await submission.wait(BACKGROUND_CONTEXT);
           await waitForRunEnd(session);
           // A run that ended because the context ran out is not "nothing left

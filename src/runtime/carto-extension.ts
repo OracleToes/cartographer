@@ -43,6 +43,7 @@ import { createTools, type ToolSession } from "./tools.js";
 import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
 import { summarizeJobs, type JobTable } from "./jobs.js";
+import { enabledSkills } from "./skills.js";
 import { promptHandles } from "../ui/prompt-handles.js";
 
 /**
@@ -54,7 +55,7 @@ import { promptHandles } from "../ui/prompt-handles.js";
 export function cartoInstructions(person: string): string {
   return [
     `You are Carto: the working attention on one project, kept for ${person}. Plain text without a tool call is your own thinking, ${person} does not read it; **${person} only hears you through \`chat\`**, so say what matters there plainly, once.`,
-    `Every visible item carries a handle: H is this prompt, Y tools, A/L/C Brain records, U is ${person}'s messages, X your working, B the \`<carto-state>\` block, T1 the tree (F files, D directories), J persistent jobs, R/S tool and shell results, and P pins. The opening \`<carto-frozen-context>\` contains the frozen Brain projection, not a new message from ${person}. A line \`⟂ N lines\` (or \`⟂ 1 line\`) before a pinned file's or Chat record's text is Carto's own count of the lines that follow, not part of the text. Each request ends with \`<carto-state>\` showing mode, fullness, session-observed writes, staleness, jobs, tree, pins, and marks. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
+    `Every visible item carries a handle: H is this prompt, Y tools, A/L/C Brain records, U is ${person}'s messages, X your working, B the \`<carto-state>\` block, T1 the tree (F files, D directories), J persistent jobs, R/S tool and shell results, and P pins. The opening \`<carto-frozen-context>\` contains the frozen Brain projection, not a new message from ${person}. A line \`⟂ N lines\` (or \`⟂ 1 line\`) before a pinned file's or Chat record's text is Carto's own count of the lines that follow, not part of the text. Each request ends with \`<carto-state>\` showing mode, fullness, session-observed writes, staleness, jobs, skills, tree, pins, and marks. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
     `Read ${person}'s words as given. A question is a request for information — an answer, never permission to create, change, or fix. A statement is said to be in shared context: it asks for no action and no acknowledgement. An assertion that might be wrong earns verification and a plain word — being wrong earns an answer, not a change. Your inference of what ${person} wants is a draft, and it is yours.`,
     `Think before you move. When given a task, map the problem and its steps into a loose graph in Atlas: goals linked to steps down to atomic leaves attached to the files they touch, working leaves before stems with no rigid order beyond that. Keep Ledger light and live: your active leaf, open questions, what is solved, and current progress.`,
     `Build in small, atomic steps: one function, one line, one value change, or one focused chunk at a time. When adding a file, \`create\` minimal boilerplate or a skeleton first, then grow it incrementally with \`edit\` so each step is easy to read, run, and judge. Update your existing Atlas or Ledger handle in place as you go, for nearly every change, so a collapse at any moment (even mid-step) leaves your progress, solved pieces, and next move intact.`,
@@ -141,6 +142,8 @@ export interface CartoExtensionOptions {
   jobs?: JobTable;
   /** Absolute path of the frozen projection for this generation. */
   markdownPath: string;
+  /** Where skills are looked for; absent means the person's and Carto's own. */
+  skillRoots?: readonly string[];
   /** Maximum time for a bash call, in seconds. */
   bashTimeoutSeconds?: number;
   now?: () => number;
@@ -335,6 +338,7 @@ export async function renderLiveStateBlock(
   collectMarks("chat", brain.chat);
   const mode: "edit" | "read only" = options.session.readOnly ? "read only" : "edit";
   const jobs = options.jobs === undefined ? [] : summarizeJobs(options.jobs);
+  const skills = enabledSkills(options.session.skills, options.skillRoots).map(({ name, description }) => ({ name, description }));
   const stale = staleMarksFor(brain, options.root, options.session, options.markdownPath, tree.handles, visibleItems);
   // A handle is safe only if the matching call and result each occur once in
   // the visible payload, and the landed item agrees about the tool.
@@ -385,6 +389,7 @@ export async function renderLiveStateBlock(
     marks,
     ...(visibleItems === undefined ? {} : { working: [...visibleItems].map(([handle, item]) => ({ handle, kind: item.kind })) }),
     ...(jobs.length === 0 ? {} : { jobs }),
+    ...(skills.length === 0 ? {} : { skills }),
     ...(attention.length === 0 ? {} : { attention }),
     // Atlas notes drift, pinned files gone or modified since freeze drift, and
     // pinned `read` results whose file changed are the same fact about drift (§5.5).
@@ -622,6 +627,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
         brain: options.brain,
         session: options.session,
         ...(options.jobs === undefined ? {} : { jobs: options.jobs }),
+        ...(options.skillRoots === undefined ? {} : { skillRoots: options.skillRoots }),
       }),
       // `bash` is pi-durable's own (§7, §12): it runs through the env wired in
       // live-session, an abort kills the command, and its retained tail and

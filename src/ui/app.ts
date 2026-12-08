@@ -63,6 +63,7 @@ import {
   resumeSession,
   sessionTranscript,
   submitInput,
+  submitSkillInput,
   switchSessionModel,
   togglePause,
   waitForRunEnd,
@@ -86,6 +87,8 @@ import {
 import { ephemeralItemId, generationPaths, readGenerationEphemera, refreshFreshness, rewriteHeadSnapshot } from "../runtime/collapse.js";
 import { formatArchiveSummary, formatCollapseHistory, readCollapseLog } from "../runtime/collapse-log.js";
 import { restoreEphemeral } from "../runtime/live-session.js";
+import { scanSkills, skillRoots, toggledSkills } from "../runtime/skills.js";
+import { SkillsView } from "./skills-view.js";
 import { bashTool as cartoBashTool, cartoInstructions, liveStaleMarks, renderLiveStateBlock } from "../runtime/carto-extension.js";
 import { projectTreeBlock, projectTreeView, type TreeEntry } from "../runtime/project-tree.js";
 import { isMarkerMessage, splitContextMessages, stripStateBlocks, STATE_BLOCK_MARKER, type MessageLike as BlockMessageLike } from "../domain/state-block.js";
@@ -488,6 +491,23 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (line < top + 1) treeScroll.scrollTo(line - 1);
     else if (line >= top + viewport - 1) treeScroll.scrollTo(line - (viewport - 2));
   };
+  const skillsView = new SkillsView();
+  const skillsScroll = new PaneScrollView(skillsView, { primary: false, overscroll: "contain" });
+  skillsView.onCursorLine = (line) => {
+    const viewport = skillsScroll.viewportHeight;
+    if (viewport <= 0) return;
+    const top = skillsScroll.scrollTop;
+    if (line < top + 1) skillsScroll.scrollTo(line - 1);
+    else if (line >= top + viewport - 1) skillsScroll.scrollTo(line - (viewport - 2));
+  };
+  /** The skill the person armed for a one-off call: the next message carries its page. */
+  let armedSkill: string | undefined;
+  const syncSkillsView = () => {
+    const found = scanSkills();
+    if (armedSkill !== undefined && !found.some((skill) => skill.name === armedSkill)) armedSkill = undefined;
+    skillsView.setData({ skills: found, enabled: state.session.state.skills ?? [], armed: armedSkill, roots: skillRoots() });
+    return found;
+  };
   const archiveScroll = new PaneScrollView(archiveView, { primary: false, overscroll: "contain" });
   archiveView.onFocus = () => tui.setFocus(archiveView);
   archiveView.onReveal = (line) => {
@@ -506,8 +526,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const archive = await brain.readArchiveCounts().catch(() => ({ total: 0, pinned: 0 }));
     const contextTokens = barState.parts.system + barState.parts.transcript + barState.parts.toolWork;
     const jobSummaries = summarizeJobs(jobs);
-    sidebar.setCounts(
-      countSidebar(
+    const foundSkills = scanSkills();
+    const enabledSkillNames = state.session.state.skills ?? [];
+    sidebar.setCounts({
+      ...countSidebar(
         brainState,
         options.root,
         contextTokens,
@@ -520,7 +542,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           unread: jobSummaries.filter((job) => job.unreadLines > 0).length,
         },
       ),
-    );
+      skills: foundSkills.length,
+      skillsOn: foundSkills.filter((skill) => enabledSkillNames.includes(skill.name)).length,
+    });
     sidebar.setActiveBook(state.view);
     sidebar.setLayer(state.layer);
     tui.requestRender();
@@ -736,6 +760,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     else if (state.view === "atlas") tui.setFocus(atlasView);
     else if (state.view === "ledger") tui.setFocus(ledgerView);
     else if (state.view === "tree") tui.setFocus(treeView);
+    else if (state.view === "skills") tui.setFocus(skillsView);
     else tui.setFocus(contextView);
   };
 
@@ -758,6 +783,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       treeView.setData({ root: options.root, anchor: state.session.state.tree, brain: brainState });
     } else if (view === "context") {
       await syncContextView(brainState);
+    } else if (view === "skills") {
+      syncSkillsView();
     }
     await refreshSidebar();
     tui.requestRender();
@@ -1415,6 +1442,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     { component: atlasSplit, basis: 0, grow: 1, minSize: 3, visible: () => state.view === "atlas" && state.layer === "context" },
     { component: ledgerSplit, basis: 0, grow: 1, minSize: 3, visible: () => state.view === "ledger" && state.layer === "context" },
     scrolled(treeScroll, () => state.view === "tree" && state.layer === "context"),
+    scrolled(skillsScroll, () => state.view === "skills" && state.layer === "context"),
     scrolled(contextScroll, () => state.view === "context" && state.layer === "context"),
     scrolled(archiveScroll, () => state.layer === "archive"),
     { ...pane(0), grow: 1, visible: () => !inSplitBook() },
@@ -2018,7 +2046,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
   };
 
-  const runSubmission = async (message: string) => {
+  const runSubmission = async (message: string, skillName?: string) => {
     // A collapse in progress is no reason to refuse the message: it is admitted
     // as soon as the new session exists.
     const epoch = state.collapseEpoch;
@@ -2030,7 +2058,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const whenBusy = state.sendMode === "after run" ? "followUp" : "steer";
       const submission = await admitting(async () => {
         if (state.sendMode === "now") await interruptRun(state.session);
-        return submitInput(state.session, message, whenBusy);
+        if (skillName === undefined) return submitInput(state.session, message, whenBusy);
+        const skill = scanSkills().find((candidate) => candidate.name === skillName);
+        if (skill === undefined) throw new Error(`there is no skill named ${skillName}; the message was not sent`);
+        return submitSkillInput(state.session, skill, message, whenBusy);
       });
       await rebuildTranscript();
       const settled = await submission.wait(BACKGROUND_CONTEXT);
@@ -2072,6 +2103,26 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
     } catch (error) { pushStatus(`scope not changed: ${errorText(error)}`); }
   };
+  /** A skill is the person's to turn on or off; the agent sees it in its next state block. */
+  const toggleSkill = (name: string) => {
+    try {
+      const on = setProjectModes(state.session, { skills: toggledSkills(state.session.state.skills, name) }).skills.includes(name);
+      tui.flash(on ? `skill ${name} on — the agent sees it at its next step` : `skill ${name} off`, 1_800);
+      syncSkillsView();
+      void refreshSidebar();
+    } catch (error) { pushStatus(`skill not changed: ${errorText(error)}`); }
+  };
+  /** Arm a skill for one message, or let go of it: the page goes in front of the next line sent. */
+  const armSkill = (name: string) => {
+    armedSkill = armedSkill === name ? undefined : name;
+    syncSkillsView();
+    if (armedSkill === undefined) { tui.flash(`skill ${name} let go — your next message goes alone`, 1_800); tui.requestRender(); return; }
+    tui.flash(`your next message carries the ${name} page`, 2_400);
+    void switchToView("chat");
+  };
+  skillsView.onBack = () => void switchToView("chat");
+  skillsView.onToggle = (name) => toggleSkill(name);
+  skillsView.onUse = (name) => armSkill(name);
   const copyTranscript = async () => {
     const text = transcript.toPlainText();
     const result = await copyWithFallback(text, "transcript");
@@ -2186,7 +2237,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
   };
 
-  const submitMessage = (message: string) => {
+  const submitMessage = (message: string, skillName?: string) => {
     // A line written while the agent is held in its stream lets go of that
     // stream first (§9): the held reply ends here, and this line is the next
     // thing the agent reads. Sending while merely paused is not this — nothing
@@ -2201,7 +2252,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // Nothing awaits a submission: the run outlives the frame that started it
     // and settles after the person may have left, so a failure here is the
     // status line's business, never the process's.
-    void runSubmission(message).catch((error: unknown) => {
+    void runSubmission(message, skillName).catch((error: unknown) => {
       if (!shutdownRequested) pushStatus(`the run failed: ${errorText(error)}`);
     });
   };
@@ -2280,7 +2331,18 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       });
       return;
     }
-    submitMessage(message);
+    // `/use <skill> <message>` calls a skill once; so does a skill armed in the skills view.
+    if (message === "/use" || message.startsWith("/use ")) {
+      const [, name = "", rest = ""] = /^\/use\s+(\S+)\s*([\s\S]*)$/.exec(message) ?? [];
+      if (name === "" || rest.trim() === "") { pushStatus("/use <skill> <message> — sends the message with that skill's page in front of it"); return; }
+      if (!scanSkills().some((skill) => skill.name === name)) { pushStatus(`there is no skill named ${name}`); return; }
+      submitMessage(rest.trim(), name);
+      return;
+    }
+    const carried = armedSkill;
+    armedSkill = undefined;
+    if (carried !== undefined) syncSkillsView();
+    submitMessage(message, carried);
   };
 
   /**
@@ -2373,6 +2435,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       case "ledger": return ledgerView.isFiltering() ? undefined : ledgerView.selectedText();
       case "tree": return treeView.isFiltering() ? undefined : treeView.selectedText();
       case "jobs": return jobsView.isTyping() ? undefined : jobsView.selectedText();
+      case "skills": return skillsView.selectedText();
     }
   };
 
@@ -3302,6 +3365,30 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       available: () => !inView("tree"),
     },
     {
+      id: "view-skills",
+      group: "go to",
+      label: "the skills",
+      hint: "pages you turn on for the agent, or call once",
+      run: () => void switchToView("skills"),
+      available: () => !inView("skills"),
+    },
+    {
+      id: "skill-toggle",
+      group: "skills",
+      label: "turn on or off",
+      key: "space",
+      run: () => { skillsView.activate(); tui.requestRender(); },
+      available: () => inView("skills"),
+    },
+    {
+      id: "skill-use",
+      group: "skills",
+      label: "use once, with your next message",
+      key: "u",
+      run: () => skillsView.useSelected(),
+      available: () => inView("skills") && skillsView.selectedSkill() !== undefined,
+    },
+    {
       id: "view-context",
       group: "go to",
       label: "the context",
@@ -3409,6 +3496,17 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       label: state.session.state.pathScope === "relaxed" ? "File scope: strict" : "File scope: relaxed",
       run: () => togglePathScope(),
     });
+    // One entry per skill found, named for what choosing it does now.
+    for (const skill of scanSkills()) {
+      const on = state.session.state.skills?.includes(skill.name) === true;
+      list.push({
+        id: `skill-${skill.name}`,
+        group: "skills",
+        label: `Skill: turn ${skill.name} ${on ? "off" : "on"}`,
+        ...(skill.description === "" ? {} : { hint: skill.description }),
+        run: () => toggleSkill(skill.name),
+      });
+    }
     return list;
   };
 

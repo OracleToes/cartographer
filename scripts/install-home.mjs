@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cp, mkdir, rm } from "node:fs/promises";
+import { cp, mkdir, readdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,13 @@ for (const name of ["src", "dist", "bin"]) {
 }
 for (const name of ["package.json", "package-lock.json", "tsconfig.json"]) {
   await cp(join(root, name), join(home, name));
+}
+
+// The skills Carto ships with go beside the person's own, which are left alone.
+for (const entry of await readdir(join(root, "skills"), { withFileTypes: true })) {
+  if (!entry.isDirectory()) continue;
+  await rm(join(home, "skills", entry.name), { recursive: true, force: true });
+  await cp(join(root, "skills", entry.name), join(home, "skills", entry.name), { recursive: true });
 }
 
 const installed = spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", ["ci", "--omit=dev"], {

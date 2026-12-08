@@ -18,7 +18,7 @@ export interface JumpTarget {
   /** Single lowercase letter. */
   key: string;
   /** The view it lands on. */
-  view: "chat" | "jobs" | "atlas" | "ledger" | "tree" | "context";
+  view: "chat" | "jobs" | "atlas" | "ledger" | "tree" | "context" | "skills";
   label: string;
   description: string;
 }
@@ -30,6 +30,7 @@ export const JUMP_TARGETS: JumpTarget[] = [
   { key: "l", view: "ledger", label: "ledger", description: "goals, notes, questions, progress" },
   { key: "t", view: "tree", label: "tree", description: "the project, under its handles" },
   { key: "x", view: "context", label: "context", description: "what the model reads, and surgery on it" },
+  { key: "s", view: "skills", label: "skills", description: "pages you turn on, or call once" },
 ];
 
 export class JumpOverlay implements Component, Focusable {

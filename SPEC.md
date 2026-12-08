@@ -510,6 +510,8 @@ dashboard about its Brain and the project, and it reports:
 - **Persistent jobs** — when persistent piped processes exist, one compact
   status line per `J` handle (label, running/exited status, unread line count,
   quiet/active indicator); never scrollback buffers, and omitted when none exist.
+- **Skills** — when the person has turned skills on for this project (§7), one
+  line per skill with its name and description; omitted when none is on.
 - **The project tree** — as described in §6.3.
 - **Pinned entries** — every pinned entry, with its author.
 - **Marks** — every entry carrying a mark, with its action and its author (§4.1).
@@ -875,6 +877,7 @@ and `create` takes a path because the file it makes has no handle yet.
 | `create` | Writes a new file, at a path. Refuses a path that already exists. Errors in read only mode. |
 | `bash` | Runs a command inside the project. |
 | `proc` | Starts, drives, reads, and stops long-running commands (`J` handles): persistent processes and one-shot work that may exceed the bash limit. They live in host memory, survive collapse, and are shared live in the `jobs` view. |
+| `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Sets the project tree's anchor, depth, and page offset. The tree renders in the state block. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. |
 | `sleep` | Waits: forever, or for a number of seconds. |
@@ -897,6 +900,37 @@ mode; it does not write a file or command layer beside them.
   retained output. Use `proc` for work intended to run longer. The name is the
   package's, and it is what an agent that has used a coding tool before already
   knows.
+
+**Skills are pages the person turns on.** A skill is a folder holding a
+`SKILL.md` in the Agent Skills format: frontmatter with a `name` and a
+`description`, then a page that teaches the agent a tool or a way of working.
+Carto looks for them under `~/.carto/skills/` (to a depth of five folders, so a
+cloned repository of skills works as it is) and in the `skills/` folder it ships
+with; when two have the same name, the person's is used. The person turns a
+skill on or off per project, from the palette or with `/skill <name>` in
+headless; the names are kept in the project settings. A skill that is on has one
+line in the state block (§5.3), and the agent reads its page with `skill`.
+Nothing about a skill is in the frozen head, so a toggle takes effect at the
+agent's next request and rebuilds nothing. A skill's page is an ordinary tool
+result in the context. The agent cannot turn a skill on or off.
+
+**A skill can also be called once.** The person sends a message with a skill:
+`/use <skill> <message>`, or `u` on a skill in the skills view, which arms it for
+the next message sent. Carto places the skill's page in the context as an entry
+of its own, under one line saying what it is, and the person's message follows as
+a separate entry. The page is an ephemeral item like any other (§3.1): it has a
+handle, it can be pinned, archived or deleted, and a collapse sweeps it unless it
+is pinned. Nothing goes in the head and the skill is not turned on. If the page
+cannot be placed, the message is not sent.
+
+**The skills view** (§8) lists every skill found, grouped by the repository it
+came in (`owner/repo`, the first two folders under `~/.carto/skills/`), with the
+selected skill's page below the list. `space` turns the selected skill on or off
+and `u` arms it for one message. The sidebar row shows how many skills are on
+out of how many were found.
+
+Carto ships one skill, `last30days`, which describes the `last30days` research
+command; the command itself is installed by the person.
 
 **Creation is separate from editing.** `create` writes a file that must not
 exist and refuses a path that already does. The package's own `write` tool

@@ -52,14 +52,19 @@ export function lexicalProjectPath(root: string, path: string): string {
 
 /** Person-owned project settings live outside the agent's Brain projection. */
 export type PathScope = "strict" | "relaxed";
-export interface ProjectSettings { readOnly: boolean; pathScope: PathScope }
+export interface ProjectSettings {
+  readOnly: boolean;
+  pathScope: PathScope;
+  /** Names of the skills that are on for this project. */
+  skills: string[];
+}
 
 export function readProjectSettings(root: string): ProjectSettings {
   const path = join(root, ".brain", "settings.json");
   let raw: string;
   try { raw = readFileSync(path, "utf8"); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { readOnly: false, pathScope: "strict" };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { readOnly: false, pathScope: "strict", skills: [] };
     throw error;
   }
   let value: unknown;
@@ -68,21 +73,29 @@ export function readProjectSettings(root: string): ProjectSettings {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error(`Invalid project settings at ${path}.`);
   const data = value as Record<string, unknown>;
   if (data.version !== 1 || (data.readOnly !== undefined && typeof data.readOnly !== "boolean") ||
-      (data.pathScope !== undefined && data.pathScope !== "strict" && data.pathScope !== "relaxed")) {
-    throw new Error(`Invalid project settings at ${path}: expected version 1, a boolean readOnly, and strict or relaxed pathScope.`);
+      (data.pathScope !== undefined && data.pathScope !== "strict" && data.pathScope !== "relaxed") ||
+      (data.skills !== undefined && (!Array.isArray(data.skills) || data.skills.some((name) => typeof name !== "string")))) {
+    throw new Error(`Invalid project settings at ${path}: expected version 1, a boolean readOnly, strict or relaxed pathScope, and a list of skill names.`);
   }
-  return { readOnly: data.readOnly === true, pathScope: data.pathScope === "relaxed" ? "relaxed" : "strict" };
+  return {
+    readOnly: data.readOnly === true,
+    pathScope: data.pathScope === "relaxed" ? "relaxed" : "strict",
+    skills: data.skills === undefined ? [] : [...new Set(data.skills as string[])],
+  };
 }
 
 /** Merge and atomically replace the settings file before updating live state. */
 export function writeProjectSettings(root: string, update: Partial<ProjectSettings>): ProjectSettings {
-  const next = { ...readProjectSettings(root), ...update };
+  const next: ProjectSettings = { ...readProjectSettings(root), ...update };
+  // A project with no skill on keeps the file it always had.
+  const { skills, ...modes } = next;
+  const stored = skills.length === 0 ? modes : next;
   const directory = join(root, ".brain");
   const path = join(directory, "settings.json");
   mkdirSync(directory, { recursive: true });
   const temp = join(directory, `.settings-${randomUUID()}.tmp`);
   try {
-    writeFileSync(temp, `${JSON.stringify({ version: 1, ...next }, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    writeFileSync(temp, `${JSON.stringify({ version: 1, ...stored }, null, 2)}\n`, { mode: 0o600, flag: "wx" });
     renameSync(temp, path);
   } finally { rmSync(temp, { force: true }); }
   return next;

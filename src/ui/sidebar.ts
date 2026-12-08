@@ -21,7 +21,7 @@ import { truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type T
 import { contextKindInk, type NodeKind, type PromptSection } from "./context-view.js";
 import { bandLine, padLine, tokens } from "./tokens.js";
 
-export type BookKind = "chat" | "jobs" | "context" | "atlas" | "ledger" | "tree";
+export type BookKind = "chat" | "jobs" | "context" | "atlas" | "ledger" | "tree" | "skills";
 export type SidebarLayer = "context" | "archive";
 
 export interface SidebarCounts {
@@ -40,6 +40,9 @@ export interface SidebarCounts {
   /** The project tree: how many directories and files it shows at the anchor. */
   treeDirs: number;
   treeFiles: number;
+  /** Skills found, and how many are on for this project; default to 0 when omitted. */
+  skills?: number;
+  skillsOn?: number;
   staleTotal: number;
   /** Things in the archive, and how many of them are pinned. */
   archive: number;
@@ -165,7 +168,7 @@ export class Sidebar implements Component {
   }
 
   setActiveBook(item: string): void {
-    if (item === "chat" || item === "jobs" || item === "context" || item === "atlas" || item === "ledger" || item === "tree") {
+    if (item === "chat" || item === "jobs" || item === "context" || item === "atlas" || item === "ledger" || item === "tree" || item === "skills") {
       this.activeItem = item;
     }
   }
@@ -217,6 +220,7 @@ export class Sidebar implements Component {
       if (tokens <= 0) return "—";
       return tokens >= 1000 ? `${(tokens / 1000).toFixed(tokens >= 10_000 ? 0 : 1)}k` : String(Math.round(tokens));
     }
+    if (kind === "skills") return `${this.counts.skillsOn ?? 0}/${this.counts.skills ?? 0}`;
     if (kind === "tree") {
       // Two figures, because a tree is two things: the folders and the files.
       // Faint, because they are counts of what is there, not a size to judge.
@@ -285,6 +289,7 @@ export class Sidebar implements Component {
     book("chat", "transcript");
     book("jobs", "jobs");
     book("context", "context");
+    book("skills", "skills");
 
     blank();
     lines.push(fill(`   ${tokens.faint("BRAIN")}`));
