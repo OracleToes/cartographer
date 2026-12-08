@@ -927,7 +927,10 @@ runs, not when step 1 read the row: a collapse can commit in between.
 1. Read every row and its `epoch`.
 2. Do each `revision` target, then each `generation` target, then the
    `brain` target, as below. File targets come first so that the clearing
-   commit is the last Brain write of the pass.
+   commit is the last Brain write of the pass. Every target runs, whatever
+   an earlier one did: a failed or blocked `revision` or `generation`
+   target (a spill folder that fails for ever, say) never skips the
+   `brain` target, or a deleted token would stay in the WAL.
 3. If any row's work succeeded, clear those rows in one Brain transaction
    (A.3); if none did, skip the commit. Issue it as the checkpoint below
    is issued, three calls in the same tick: `exec("PRAGMA busy_timeout =
@@ -1146,8 +1149,15 @@ runs, not when step 1 read the row: a collapse can commit in between.
   main files, directory `fsync`, spill removal, parent `fsync`, clearing
   commit. Startup's removal of other generations' spill folders (A.6) is a
   second route and does not clear the row; the row's own retry does.
-  A `.scratch/` that is foreign or replaced by a symlink keeps the row
-  failing for ever: see the gaps.
+  Two cases differ. A `.scratch/` that is foreign (the scratch plan
+  manages it only when absent, empty or marked) never held a spill
+  folder: there is nothing to remove, `ENOENT` is success, and the row
+  does not fail. A `.scratch/` that changed after a folder existed
+  fails: the removal `lstat`s `.scratch` and `spill/` first and refuses
+  to follow a symlink (the plan's choice, as `.brain`'s own checks
+  refuse one, `paths.ts:25-30`), and an unwritable one fails with its
+  error code. Only that second case keeps the row failing for ever: see
+  the gaps.
 - **No overwrite before unlinking.** On btrfs (copy-on-write), writing over
   a file does not reach its old blocks; f2fs is log-structured and writes
   in place only under some of its update policies; and any SSD remaps
@@ -1162,7 +1172,7 @@ runs, not when step 1 read the row: a collapse can commit in between.
 - `revision`: after both files are gone (unlinked or `ENOENT`) and the
   directory `fsync` returned or is not supported;
 - `generation`: after all of G's files and then its spill directory
-  (question 6 (c)) are gone and the directory `fsyncs` returned or are
+  (question 6 (c)) are gone and the directory `fsync`s returned or are
   not supported, with G kept by nothing, or with G the
   source of the `committed` journal whose step 7 is doing the work.
 
@@ -1197,7 +1207,11 @@ transaction.
   doubling up to 5 minutes, while the process runs, on a clock the tests
   can inject. A new removal resets the delay. Waiting `generation` rows are
   not retried on a timer; collapse step 7 acts on them when their
-  generation ends, and a failed step 7 is retried as above.
+  generation ends, and a failed step 7 is retried as above. The retry
+  timer is `unref`'d (the plan's decision), so a headless process is
+  never kept alive by a row that cannot clear; such a row is retried at
+  the next start (A.6 step 11). Whether today's timers are `unref`'d was
+  not checked. UNVERIFIED.
 - When a journal leaves `committed`.
 - A row never expires and attempts are not capped. The notice stays until
   the row clears.
@@ -1338,7 +1352,9 @@ Against B.5's startup order:
     live generation (question 6 (c); provisional location, outside
     `.brain`). Step 4 has already rolled any `committed` source forward,
     and a `creating` generation has run no tool, so nothing else can
-    still need one. Who else empties `.scratch/` at startup is the
+    still need one. A failed removal here writes no row (no deletion
+    names that folder) and is reported once; nothing retries it until
+    the next start. Who else empties `.scratch/` at startup is the
     scratch plan's (a gap below);
   - never touches the OS temp directory: edit-recovery drafts and scratch
     copies live there (question 5) and are not Carto's to sweep;
@@ -2126,12 +2142,13 @@ fill them):
    keeps that folder, whose lifecycle is the scratch plan's
    (`origin/plan/scratch`, `docs/scratch-plan.md`, not reviewed or
    decided). Not decided here; each of these follows:
-   - *A.4 `generation` target.* The removal of `spill/<G>/` now comes
-     after the store's own files and never fails the row (A.4); it uses a
-     path outside `.brain`. Whether it goes through the file helper,
-     which today covers Brain-state files, and how the scratch space's
-     own writers coexist with it, is open. A replaced `.scratch/` (a
-     symlink, say) is reported and left.
+   - *A.4 `generation` target.* The removal of `spill/<G>/` comes after
+     the store's own files, never blocks their removal, but does keep
+     the row, with "failed, retrying", if it fails (A.4); it uses a path
+     outside `.brain`. Whether it goes through the file helper, which
+     today covers Brain-state files, and how the scratch space's own
+     writers coexist with it, is open. A `.scratch/` replaced by a
+     symlink is refused (not followed) and fails the row, as A.4 says.
    - *A foreign `.scratch/`.* The scratch plan manages `.scratch` only
      when it is absent, empty or marked, and gives the agent no scratch
      directory otherwise (`origin/plan/scratch`, `docs/scratch-plan.md`,
@@ -2139,10 +2156,12 @@ fill them):
      What the override does then (spill to the OS temp directory as
      today, refuse to spill, or truncate) is not decided; the first
      leaves spill files outside every cleanup, as before the answer.
-     Likewise, a `.scratch/` replaced by a symlink or made unwritable
-     after a spill folder exists keeps the `generation` row failing for
-     ever (A.4, "a row never expires"). What then (give up after a bound,
-     tell the person, leave it) is not decided.
+     A foreign `.scratch/` never held a folder, so removal is `ENOENT`
+     and no row fails (A.4). Only a `.scratch/` that changed after a
+     folder existed (replaced by a symlink, or made unwritable) keeps
+     the `generation` row failing for ever (A.4, "a row never expires").
+     What then (give up after a bound, tell the person, leave it) is not
+     decided.
    - *A.6 startup removal.* The removal of other generations' spill
      folders now runs against `.scratch/`; who creates and empties
      `.scratch/` at startup (the scratch plan recommends emptying it)
@@ -2281,7 +2300,8 @@ after a close whose checkpoint would hide what a pass left.
   - 23: the `journal_mode` readback skipped on a generation store (a
     rollback-journal store opens silently);
   - 24: the step-7 failure counted as waiting, not failed (the row never
-    clears on the clock);
+    clears on the clock); the pass stopping at the first failed target
+    (the `brain` row's token stays in the WAL);
   - 25: a failure inside the callback classified as unclear (the
     connection is lost where it should stay usable), and a `COMMIT` that
     throws a listed write-failure code still classified unclear once the
@@ -2351,8 +2371,11 @@ after a close whose checkpoint would hide what a pass left.
      restart the row is present, the main store is gone, and the next
      pass removes the spill folder and its token, then clears the row;
      the spill removal and its parent `fsync` come before the clearing
-     commit (A.4). Made to fail on purpose: the clear issued before the
-     spill removal (the kill leaves the folder and no row).
+     commit (A.4). The restart for this seam runs with startup's spill
+     sweep (A.6 step 5) switched off by a test seam, so the row's own
+     retry is what is tested. Made to fail on purpose: the clear issued
+     before the spill removal (with the sweep off, the kill leaves the
+     folder and no row).
    - After the clear: on restart the item is still deleted, there is no
      row, and the token is gone.
    - At each stop of B.4 e step 7: the same.
@@ -2450,10 +2473,15 @@ after a close whose checkpoint would hide what a pass left.
     left behind (a before-and-after listing of the shared `tmpdir()`
     would be racy under `--test-concurrency=7`). The files and the
     folder have the explicit modes of gap 7. A failing removal of the
-    spill folder (a planted unwritable parent) leaves the main store
+    spill folder (a planted unwritable parent; permissions do not bind
+    root, so under root the test plants a symlinked `.scratch/` instead,
+    which A.4 refuses) leaves the main store
     already gone, keeps the `generation` row, shows "failed, retrying"
     and the notice, and clears the row on the injected clock once the
-    cause is removed, with no new removal and no restart. After the
+    cause is removed, with no new removal and no restart. While that row
+    fails, a `brain` row from the same pass still clears and its token
+    leaves the WAL: a failed target does not skip the later ones (A.4
+    step 2). After the
     result is deleted the file is
     still there (the
     live generation's copies wait), and it is gone after the collapse's
@@ -2531,7 +2559,10 @@ after a close whose checkpoint would hide what a pass left.
     question 4 decides, never silently.
 24. **Step 7 failure.** An injected unlink failure in step 7: the row shows
     "failed, retrying", the journal moves on, and the row clears on the
-    injected clock with no new removal and no restart.
+    injected clock with no new removal and no restart. The same pass's
+    `brain` row clears meanwhile, and its token leaves the WAL, though
+    the step-7 row keeps failing. Made to fail on purpose: the pass
+    stopping at the first failed target (the token stays in the WAL).
 25. **A real write failure in a removal.** A child started as in check 6
     (`trap '' XFSZ; ulimit -f`), with the limit sized against the WAL's
     current size, not the database's. Two variants:
@@ -2696,20 +2727,18 @@ after a close whose checkpoint would hide what a pass left.
     `-wal`, `-shm`); the live store and the head revision are not part
     of it, and a separate assertion shows they still hold the old token
     (SPEC §5.6). Control: right after the edit's commit and before its
-    pass, the Brain's files hold the old token, in `brain.sqlite` or in
-    its WAL. Either place counts: a collapse's step 7 in the setup has
-    truncated the WAL, so the seeded text may sit in `brain.sqlite`, and
-    the edit's commit then zeroes it there while the WAL holds only new
-    page images. To keep the control meaningful the test seeds the token
-    again after that step with a Brain write that leaves its page image
-    in the WAL, and runs no pass before the edit. The scanner is trusted
-    only once it has found the token there. The edit's commit writes
-    one `brain` row, `deletion` unset,
+    pass, the old token is in `brain.sqlite` or in its WAL. Either place
+    counts: in WAL mode a commit writes frames to the WAL and not to
+    `brain.sqlite`, so the old text sits in the database file until a
+    checkpoint copies the zeroed pages over it, and which of the two
+    holds it depends on earlier checkpoints, which the test does not
+    control. The scanner is trusted only once it has found the token
+    there. The edit's commit writes one `brain` row, `deletion` unset,
     no `generation` and no `revision` row, holding no token and no id.
     After the pass the Brain's files hold no old token. No notice appears
     while the row is pending (check 21). Made to fail on purpose: the
-    edit writing no row
-    (the token stays in the WAL); the row written with `deletion` set (the
+    edit writing no row (the token stays in the Brain's files); the row
+    written with `deletion` set (the
     notice shows); the edit also writing a `generation` or `revision`
     row (the test counts rows by kind); the edit rewriting the head (the
     head's revision id changes).
@@ -2757,7 +2786,8 @@ the desktop, from spawn to its seam.
   processes; check 6, one; check 17, one real bash command; check 25,
   two; check 26, one helper reader; check 32, two fake-editor children
   (one leaves the file alone, one changes it) and one killed while the
-  editor runs; check 33, one. Twenty children: about 3–6 seconds.
+  editor runs; check 33, one. Twenty children: about 3–7 seconds, at the
+  per-child cost of the original fifteen (2–5 seconds).
 - **Gate A, check 29's host children,** costed apart because they load
   the TUI and a pty: a TUI child with a fake editor and a headless
   child, each perhaps 0.5–1 second, so 1–2 seconds (question 7 (a); the
@@ -2770,7 +2800,7 @@ the desktop, from spawn to its seam.
   (§D, target verification).
 
 Run one after another, the tests would take
-(2–3) + (3–6) + (1–2) + (15–45) + (3–5) + 3, about 27–64 seconds. Every
+(2–3) + (3–7) + (1–2) + (15–45) + (3–5) + 3, about 27–65 seconds. Every
 child has a hard timeout and is killed and failed when it is reached,
 so a hang fails its check instead of the
 budget. The guard runs `node --test --test-concurrency=7`
