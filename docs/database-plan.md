@@ -1769,7 +1769,8 @@ the end of this section list what an answer left undecided.
      question:** if its cleanup is blocked or fails, the same header
      indicator and status line show as for any stuck cleanup, so a
      routine row (an edit, an expiry, a carry retire) shows a notice only
-     when blocked or failed. The old text in the live store and the head stays until the next
+     when blocked or failed. The old text in the live store and the
+     head stays until the next
      collapse, as SPEC §5.6 requires; (c) and (d) are rejected. This
      fits the SPEC and does not override it. The edit's marker row is one
      `brain` row with `deletion` unset (A.3), the shape a carry retire
@@ -2426,7 +2427,8 @@ after a close whose checkpoint would hide what a pass left.
     would be racy under `--test-concurrency=7`). The files and the
     folder have the explicit modes of gap 7. A failing removal of the
     spill folder (a planted unwritable parent) is reported and does not
-    keep the `generation` row. After the result is deleted the file is still there (the
+    keep the `generation` row. After the result is deleted the file is
+    still there (the
     live generation's copies wait), and it is gone after the collapse's
     step 7; a planted file in another generation's spill folder is gone
     after startup; the live generation's folder survives a restart. Made
