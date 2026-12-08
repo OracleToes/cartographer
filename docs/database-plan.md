@@ -763,9 +763,9 @@ pi-durable, which latches its own storage failures (`session/session.js`,
       with a synchronous `child.kill("SIGHUP")`, no await, and does not
       wait for it. Carto spawns an editor at two sites, both with
       inherited stdio and without `detached`, so the editor is in Carto's
-      own process group: `composeInEditor` (`compose.ts:123`) and `editSourceFile`
-      (`compose.ts:150`), which `editScratch` and the open-source-file
-      dialog use (`app.ts:2613, 2646`). The host keeps the child of each
+      own process group: `composeInEditor` (`compose.ts:123`) and
+      `editSourceFile` (`compose.ts:150`), which `editScratch` and the
+      open-source-file dialog use (`app.ts:2613, 2646`). The host keeps the child of each
       where the hook can read it. SIGHUP is the editor's emergency-save
       path (vim's swap file, nano's `.save`), and an earlier reason for
       not signalling the editor does not apply to it (E10).
