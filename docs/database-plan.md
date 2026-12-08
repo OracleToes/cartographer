@@ -401,7 +401,9 @@ its own id, gate C's retained output of a deleted call (with its path, per
     It rewrites the whole database through the WAL and needs free space up
     to the database's size (SQLite docs, `VACUUM`), which would put
     disk-full on the cleanup path. `auto_vacuum` stays off: zeroed freelist
-    pages stay in the file. Today's `compact()` is dropped or kept test-only.
+    pages stay in the file. Today's `compact()` is dropped, with its test
+    (`test/brain-store.test.mjs:152`): it runs `exec("VACUUM")`
+    (`brain-store.ts:624`), which the Brain's allowlist refuses.
 
 #### A.3 Durable state
 
@@ -505,8 +507,9 @@ pi-durable, which latches its own storage failures (`session/session.js`,
   wrapper's `transaction(callback)` hands it a handle with `run`,
   `runCounted`, `get` and `all`, and an `exec` that always throws. Chord's
   own `BEGIN IMMEDIATE`, `COMMIT` and `ROLLBACK` never pass through that
-  handle. `brain-store.ts` uses `tx.run` only and no `tx.exec` today (a
-  grep that stage 2 repeats). A statement that carries a second
+  handle. `brain-store.ts` uses `tx.run` and `tx.get` and no `tx.exec`
+  today (`brain-store.ts:496, 585, 606`; a grep that stage 2 repeats).
+  The throwing `exec` is the Brain variant's alone (see Scope). A statement that carries a second
   statement is refused in `prepare` by the same rule; whether `node:sqlite`
   ignores or rejects such a tail is not verified (E8), and either is
   harmless. A write outside a transaction commits by itself, with no
@@ -516,24 +519,41 @@ pi-durable, which latches its own storage failures (`session/session.js`,
   `get("DELETE … RETURNING")` and `all("WITH … INSERT …")` are
   autocommit writes, and `exec` accepts any `PRAGMA`, including the
   writing `user_version = …` and `journal_mode = …`.
-  - *When it is armed.* From the wrapper's first call; there is no
-    unarmed moment. The helper runs its own open statements (WAL,
-    `synchronous`, `secure_delete`, busy timeout, auto-checkpoint and the
-    readbacks of A.2 rule 6) on the raw `DatabaseSync` it built, before it
-    builds the gate and the wrapper, so none is matched by equality.
+  - *When it is armed.* The helper builds the handle as `new
+    (gate(Base))(path, …)`. The gate starts disarmed: it passes every
+    statement straight to `Base` and classifies nothing. The helper runs
+    its own open statements through it (WAL, `synchronous`,
+    `secure_delete`, busy timeout, auto-checkpoint and the readbacks of
+    A.2 rule 6), arms it, and only then builds the wrapper around it.
+    The allowlist lives in the wrapper, so it is in force from the
+    wrapper's first call, with no unarmed moment and no equality list.
     `openBrain` then runs everything else it needs in one `transaction()`
     before any operation: its DDL and `INSERT OR IGNORE`
     (`brain-store.ts:255-261`; the `secure_delete` pragma there is the
     helper's now), each as one `tx.run`, and, in the new format, gate E's
     marker table, the per-record schema and every migration, including a
-    `user_version` write. The gate sees that commit. If it fails, the open
-    fails and nothing was decided; an unclear commit there fires the gate,
-    and the replay below reaches the host.
+    `user_version` write. Migrations are Carto's own statements, each one
+    `tx.run`, inside that one transaction. Chord's
+    `applySqliteMigrations` is not used for the Brain: it calls
+    `transaction.exec` (`migrations.js:12, 28`), which throws here, and
+    opens a `database.transaction` of its own, which would queue behind
+    the outer one and never settle. The gate sees that commit. If it
+    fails, the open fails and nothing was decided. If the failure is an
+    unclear commit, the gate fires, `openBrain` rejects with a
+    `BrainUnusableError` carrying the kind, and no handle is returned;
+    `cli.ts` (`cli.ts:132`) has no host subscribed yet, so it prints that
+    the outcome is unknown and exits non-zero, and the next open's
+    idempotent DDL settles it. The replay below applies only to a gate
+    that fires after the open has returned.
   - *Scope.* The Brain's variant only. A generation store's wrapper (A.4)
-    has no allowlist and no gate: pi-durable writes there, and Carto's own
-    statements on it, `PRAGMA secure_delete = ON` (`live-session.ts:194`)
-    and `PRAGMA quick_check` on a read-only open (`collapse.ts:150`), pass
-    as today.
+    has no allowlist, no gate and no throwing `exec`: its `transaction()`
+    hands the callback a normal handle with a working `exec`. That is
+    needed: pi-durable's `SqliteStorage.open` (`storage.js:72`) runs
+    Chord's `applySqliteMigrations`, which calls `transaction.exec` with
+    multi-line `CREATE TABLE … STRICT` text (`migrations.js:12, 28`).
+    Carto's own statements on a generation store, `PRAGMA secure_delete =
+    ON` (`live-session.ts:194`) and `PRAGMA quick_check` on a read-only
+    open (`collapse.ts:150`), pass as today.
   - *Where.* In the wrapper, on every top-level call of `exec`, `run`,
     `runCounted`, `get` and `all`, by the text of that call. Chord caches
     prepared statements, and a statement first prepared inside a
@@ -664,8 +684,8 @@ pi-durable, which latches its own storage failures (`session/session.js`,
   backstop off is not a flag in `src/`: the helper takes its latch check
   as an injected function, production binds the real one, and only
   a test builds the helper with one that always allows. A source test, as
-  check 27's, fails if the seam's name appears under `src/`, so it is
-  compiled out of production by construction. A process-wide latch would
+  check 27's, fails if the seam's name appears under `src/`. That is a
+  name match, not proof that production cannot disable the backstop. A process-wide latch would
   stop all cleanup for the rest of the
   process and strand rows; a latch the helper reads as "the current
   Brain's" would let a stale caller, still holding the old handle, through
@@ -703,16 +723,20 @@ pi-durable, which latches its own storage failures (`session/session.js`,
       `unhandledRejection` handler.
   - *Under an immediate exit (question 7 (a)).*
     - **X1.** The hook, inside its microtask and with no `await`, does
-      the following in order, and calls `process.exit` with a non-zero
-      status in a `finally`, so that a throw in any step, a terminal
-      restore included, still exits (the core catches a throwing handler,
-      so without the `finally` Carto would live on gated with none of S):
+      the following steps in order. Each step runs in its own `try` and
+      `catch`, which swallows its error (a best-effort line to stderr at
+      most), so a throw in one step, the unverified terminal restore
+      included, never skips a later step: the in-flight text, the agent's
+      bash children and the editor's emergency save depend on them. A
+      `finally` calls `process.exit` with a non-zero status as the last
+      resort, since the core catches a throwing handler and without it
+      Carto would live on gated with none of S:
       1. restores the terminal;
-      2. writes the message to stderr, then the text of the operation in
-         flight (the edit or message that triggered the gate: the hook's
-         microtask runs before any caller sees the rejection, so the text
-         would be lost unless X3 registered it), and the text typed in the
-         input box;
+      2. writes the message to stderr, then the text of every operation
+         in flight (each edit or message registered under X3, which may be
+         several: the hook's microtask runs before any caller sees the
+         rejection, so a text would be lost unless X3 registered it), and
+         the text typed in the input box;
       3. kills each `proc` job's process group (jobs are spawned
          detached, `jobs.ts:351`);
       4. kills the active child process groups of every execution
@@ -729,12 +753,13 @@ pi-durable, which latches its own storage failures (`session/session.js`,
          instance would grow without bound. The factory therefore returns
          one instance per session (the cwd is fixed at the project root),
          which the host keeps; the hook calls its `cleanup` with an empty
-         context, which `cleanup(_context)` ignores (`env/node.js:1191`).
+         context, which `cleanup(_context)` ignores (`env/node.js:1191`);
+      5. signals every open editor (X2), after the message of step 2.
       Gap: whether pi-tui's terminal restore can run synchronously is not
       verified.
-    - **X2.** The hook sends every open editor `SIGHUP` with a
-      synchronous `child.kill("SIGHUP")`, no await, and does not wait for
-      it. Carto spawns an editor at two sites, both with inherited stdio
+    - **X2.** Step 5 of X1: the hook sends every open editor `SIGHUP`
+      with a synchronous `child.kill("SIGHUP")`, no await, and does not
+      wait for it. Carto spawns an editor at two sites, both with inherited stdio
       and without `detached`, so the editor is in Carto's own process
       group: `composeInEditor` (`compose.ts:123`) and `editSourceFile`
       (`compose.ts:150`), which `editScratch` and the open-source-file
@@ -745,9 +770,10 @@ pi-durable, which latches its own storage failures (`session/session.js`,
     - **X3.** Each user-originated Brain call (an edit, a message, a
       record action) registers its text with the host, synchronously,
       before it makes the call, and clears it when the call settles
-      without a `BrainUnusableError`. The hook runs before any caller
-      sees the rejection, so this registration is the only way it can
-      know the text X1.2 prints.
+      without a `BrainUnusableError`. Several registrations can be live
+      at once, and X1.2 prints all of them. The hook runs before any
+      caller sees the rejection, so this registration is the only way it
+      can know the texts.
   - *Under stopping in place (question 7 (b)).*
     - **S1.** The standing message is never overwritten, and the cut-off
       answer stays on screen. Gap: when the run ends, the live watch sets
@@ -951,7 +977,10 @@ runs, not when step 1 read the row: a collapse can commit in between.
     (`node.js:183`), with `synchronous` and `journal_mode` read back as
     A.2 rule 6 says, and no gate and no statement allowlist: pi-durable
     latches its own failures (A.3), and `live-session.ts:194` and
-    `collapse.ts:150` run statements the allowlist would refuse. B.5
+    `collapse.ts:150` run statements the allowlist would refuse. Its
+    `transaction()` hands the callback a handle with a working `exec`,
+    which Chord's migrations need (A.3, Scope); it must not share the
+    Brain wrapper's throwing one. B.5
     step 7 opens the live Pi store with FULL, and question 7 (a)'s
     "durable at each of its commits" depends on it.
 
@@ -1113,7 +1142,9 @@ the generation a collapse ends.
 - **Ephemeral archive-now** (B.4 b). Not a deletion. Targets: `brain`, and
   `revision` for `R0` if the head was rewritten, without `deletion`.
 - **Record delete mark, archive delete mark, archive expiry.** Done at the
-  collapse's T-commit. Target: `brain`.
+  collapse's T-commit. Target: `brain`, and the source's `generation`
+  row, which every collapse writes (below). A delete mark sets `deletion`
+  on both (A.3); expiry's `deletion` is question 1 (ii).
 - **Archive drop** (`applyArchive({ kind: "drop" })`). Done at its commit.
   Target: `brain`. Also `generation` for live when the dropped item was
   archived in the live generation and its entries are still in the live
@@ -1127,8 +1158,9 @@ the generation a collapse ends.
   it if it is still live. Today the archive view says "deleted for good";
   whether that changes is question 1 (iii).
 - **Every collapse.** T-commit writes `generation` for source (B.4 e step 6)
-  and `brain` if anything left the Brain or the archive. Step 7 does the
-  source's work, which also clears every deletion that waited for it.
+  and `brain` if anything left the Brain or the archive. When the collapse
+  applies any delete mark, both rows carry `deletion` (A.3). Step 7 does
+  the source's work, which also clears every deletion that waited for it.
 - **Carry retire** (B.4 e step 9) and **the delete of a content-bearing
   journal row** (B.2 rule 6). Target: `brain`, without `deletion`.
 - **Edits.** Question 2.
@@ -1911,8 +1943,9 @@ after a close whose checkpoint would hide what a pass left.
     environment's children (the agent's bash child is still alive), and
     the factory returning a fresh instance per call (the bash child is
     not found); X2 without the `SIGHUP`, and with it for one of the two
-    editor sites only (the other fake editor's marker is missing); X3
-    left out (the stderr output lacks the in-flight text); and, under
+    editor sites only (the other fake editor's marker is missing); one
+    `try` around all of X1's steps (the throwing step's successors do not
+    run); X3 left out (the stderr output lacks the in-flight text); and, under
     (b) and (c), a `void` navigation
     call left without `.catch` (an unhandled rejection is reported);
   - 30: the allowlist replaced by a check on the API name (the `RETURNING`
@@ -2052,6 +2085,9 @@ after a close whose checkpoint would hide what a pass left.
     at T-commit: no file is touched; on reopening, the journal is
     `committed`, and step 7 rolls forward. A gate at start-up, before any
     host subscribed, reaches a host that subscribes afterwards (replay).
+    A gate during `openBrain`'s own startup transaction makes `openBrain`
+    reject with a `BrainUnusableError` of that kind and return no handle;
+    the next open succeeds.
     A native `close()` made to throw inside the gate changes none of this.
 19. **Unclear commit, not committed.** As 18, but the base's
     `exec("COMMIT")` throws the same error without committing. The caller
@@ -2106,7 +2142,11 @@ after a close whose checkpoint would hide what a pass left.
     Under question 3 (c), a planted file in the project's question 3
     directory is gone after the reset; so, under question 6 (c) with
     question 3 (a), is a planted spill file in the per-project directory
-    that question 6 (c) creates. The Brain's `close` meets a
+    that question 6 (c) creates. After the reset's `close`, and again
+    after a clean close with no reset, a removal, a pass step and a
+    Brain-state write that carry the closed handle's epoch token are all
+    refused by the file helper (the latch set at `close`, A.3), while the
+    new Brain's token works. The Brain's `close` meets a
     checkpoint blocked by another process's reader and returns at once
     (the timer shows no stall).
 27. **Every file removal and write goes through the file helper.** The
@@ -2174,12 +2214,16 @@ after a close whose checkpoint would hide what a pass left.
       an agent bash command started through the real execution
       environment (a `sleep` child), a submission in flight and text in
       the input box, and a headless child with a turn paused on the
-      freeze gate. Each exits non-zero within 500 ms of the gate, even
-      with the terminal restore made to throw; leaves the terminal out of
-      raw mode; leaves no job process group and no bash child alive; the
-      fake editor's marker file shows it received `SIGHUP`; and the
-      stderr output holds the in-flight submission's text and the input
-      box's. The terminal assertion needs a pty, and `package.json` has no
+      freeze gate, with two submissions in flight in one run. Each
+      exits non-zero within 500 ms of the gate; leaves the terminal out
+      of raw mode; leaves no job process group and no bash child alive;
+      the fake editor's marker file shows it received `SIGHUP`; and the
+      stderr output holds every in-flight submission's text and the input
+      box's. Then X1's steps 1 to 5 are each made to throw in turn, one
+      run per step: every run still exits non-zero within 500 ms and
+      every other step's assertion above still holds (only the terminal
+      assertion is dropped when step 1 throws). The terminal assertion
+      needs a pty, and `package.json` has no
       pty library: the child runs under util-linux `script(1)` (`script
       -qec '<child>; stty -a' <log>`), the test reads the typescript for
       the restore sequence and for `icanon` in the `stty` output. Whether
@@ -2201,7 +2245,10 @@ after a close whose checkpoint would hide what a pass left.
     writing `PRAGMA user_version = 7` and `PRAGMA journal_mode = DELETE`;
     a statement with a leading comment, odd case and leading whitespace
     in front of a write; `"SELECT 1; DELETE …"` and `"…; COMMIT"` as one
-    call; `END TRANSACTION`; a write whose text was first prepared
+    call; `END TRANSACTION`; bare top-level `BEGIN`, `COMMIT`,
+    `ROLLBACK`, `SAVEPOINT x` and `RELEASE x`; `ATTACH`, `VACUUM`,
+    `PRAGMA writable_schema = ON` and `EXPLAIN SELECT 1`; a write whose
+    text was first prepared
     inside a transaction and is now called at the top level (the cached
     statement); `"-- x\rSELECT 1\nDELETE FROM t"`, with `\r`, and again
     with `\v`, U+2028 and U+2029 in place of `\r`; a leading `\v` or
@@ -2218,12 +2265,15 @@ after a close whose checkpoint would hide what a pass left.
     **A differential test:** every text the normaliser accepts, from
     the cases above and from a fixed-seed generator that mixes the
     whitespace and comment characters, quotes and `;` into `SELECT`
-    texts, runs against a scratch database. It must leave `total_changes()`
-    unchanged, and a second connection's `data_version`, `schema_version`
-    and `user_version` unchanged. A generation store's wrapper (A.4) is
-    not tested for any of this: it has no allowlist, and a test that
-    `PRAGMA secure_delete = ON` and `PRAGMA quick_check` pass through it
-    keeps that so.
+    texts, runs against a scratch database, each text through `exec`,
+    `run`, `get` and `all`. It must leave `total_changes()` unchanged,
+    and a second connection's `data_version`, `schema_version` and
+    `user_version` unchanged. A generation store's wrapper (A.4) is not
+    tested for the allowlist: it has none. A test that `PRAGMA
+    secure_delete = ON` and `PRAGMA quick_check` pass through it keeps
+    that so, and another that `SqliteStorage.open` succeeds through it,
+    its migrations running through `tx.exec` on a working handle, keeps
+    the generation stores openable.
 
 **Time.** By estimate, not measured. Every retry uses an injected clock,
 so no check sleeps. One cost per child process is used throughout: a
