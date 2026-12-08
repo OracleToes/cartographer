@@ -212,6 +212,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     collapseTrigger: null,
     readOnly: projectSettings.readOnly,
     pathScope: projectSettings.pathScope,
+    skills: projectSettings.skills,
     generation,
     headEphemeraCount,
     headEphemera,
@@ -886,6 +887,7 @@ export function setProjectModes(session: LiveSession, update: Partial<ProjectSet
   const settings = writeProjectSettings(session.root, update);
   session.state.readOnly = settings.readOnly;
   session.state.pathScope = settings.pathScope;
+  session.state.skills = settings.skills;
   return settings;
 }
 

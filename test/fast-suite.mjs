@@ -12,4 +12,5 @@ import "./state-block.test.mjs";
 import "./ui-views.test.mjs";
 import "./compose.test.mjs";
 import "./person.test.mjs";
+import "./skills.test.mjs";
 import "./guard-reminder.test.mjs";

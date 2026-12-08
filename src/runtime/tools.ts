@@ -26,6 +26,7 @@ import type { BrainStore } from "./brain-store.js";
 import { assertFileScope, assertPinnableFile, lexicalProjectPath, type PathScope } from "./workspace.js";
 import { RestCallDoc, RestDoc, SleepTask } from "./sleep-task.js";
 import type { PendingWrite } from "../domain/state-block.js";
+import { enabledSkills } from "./skills.js";
 import {
   createJobTable,
   formatExit,
@@ -60,6 +61,8 @@ export interface ToolSession {
   readOnly: boolean;
   /** Strict keeps file tools in the project; relaxed lets read/edit use outside paths. */
   pathScope?: PathScope;
+  /** Names of the skills the person has turned on for this project. */
+  skills?: string[];
   /** The generation this context belongs to; recorded on context-sourced pins. */
   generation: string;
   /** The frozen head's X namespace, and the items exposed in the last request. */
@@ -75,6 +78,8 @@ export interface ToolDeps {
   brain: BrainStore;
   session: ToolSession;
   jobs?: JobTable;
+  /** Where skills are looked for; absent means the person's and Carto's own. */
+  skillRoots?: readonly string[];
 }
 
 function formatJobResult(verb: string, result: JobActionResult): string {
@@ -577,6 +582,26 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           ],
           control: { terminate: true },
         };
+      },
+    }),
+
+    defineTool({
+      name: "skill",
+      description:
+        `Read the page of a skill ${them} has turned on for this project. The state block lists those skills by name with one line on what each is for; the page says how to use it. Reading it changes nothing.`,
+      parameters: obj({ name: str({ minLength: 1, description: "A skill's name from the state block's `skills` list." }) }),
+      replay: "safe",
+      execute: async (args) => {
+        const on = enabledSkills(session.skills, deps.skillRoots);
+        const skill = on.find((candidate) => candidate.name === args.name.trim());
+        if (skill === undefined) {
+          return errorOutput(
+            on.length === 0
+              ? `No skill is turned on for this project, so there is no page to read. ${them} turns skills on and off.`
+              : `No skill named ${args.name.trim()} is turned on. The ones that are: ${on.map((candidate) => candidate.name).join(", ")}.`,
+          );
+        }
+        return textOutput(`${skill.name} — ${skill.path}\n\n${skill.body}`);
       },
     }),
 

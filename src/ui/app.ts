@@ -86,6 +86,7 @@ import {
 import { ephemeralItemId, generationPaths, readGenerationEphemera, refreshFreshness, rewriteHeadSnapshot } from "../runtime/collapse.js";
 import { formatArchiveSummary, formatCollapseHistory, readCollapseLog } from "../runtime/collapse-log.js";
 import { restoreEphemeral } from "../runtime/live-session.js";
+import { scanSkills, toggledSkills } from "../runtime/skills.js";
 import { bashTool as cartoBashTool, cartoInstructions, liveStaleMarks, renderLiveStateBlock } from "../runtime/carto-extension.js";
 import { projectTreeBlock, projectTreeView, type TreeEntry } from "../runtime/project-tree.js";
 import { isMarkerMessage, splitContextMessages, stripStateBlocks, STATE_BLOCK_MARKER, type MessageLike as BlockMessageLike } from "../domain/state-block.js";
@@ -2072,6 +2073,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
     } catch (error) { pushStatus(`scope not changed: ${errorText(error)}`); }
   };
+  /** A skill is the person's to turn on or off; the agent sees it in its next state block. */
+  const toggleSkill = (name: string) => {
+    try {
+      const on = setProjectModes(state.session, { skills: toggledSkills(state.session.state.skills, name) }).skills.includes(name);
+      tui.flash(on ? `skill ${name} on — the agent sees it at its next step` : `skill ${name} off`, 1_800);
+      tui.requestRender();
+    } catch (error) { pushStatus(`skill not changed: ${errorText(error)}`); }
+  };
   const copyTranscript = async () => {
     const text = transcript.toPlainText();
     const result = await copyWithFallback(text, "transcript");
@@ -3409,6 +3418,17 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       label: state.session.state.pathScope === "relaxed" ? "File scope: strict" : "File scope: relaxed",
       run: () => togglePathScope(),
     });
+    // One entry per skill found, named for what choosing it does now.
+    for (const skill of scanSkills()) {
+      const on = state.session.state.skills?.includes(skill.name) === true;
+      list.push({
+        id: `skill-${skill.name}`,
+        group: "skills",
+        label: `Skill: turn ${skill.name} ${on ? "off" : "on"}`,
+        ...(skill.description === "" ? {} : { hint: skill.description }),
+        run: () => toggleSkill(skill.name),
+      });
+    }
     return list;
   };
 

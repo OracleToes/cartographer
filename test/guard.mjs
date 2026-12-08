@@ -26,7 +26,7 @@ const unlimited = process.argv.includes("--no-limit");
 const grouped = new Set([
   "brain.test.mjs", "brain-store.test.mjs", "freshness.test.mjs", "gitignore.test.mjs",
   "handles.test.mjs", "project-tree.test.mjs", "projection.test.mjs", "state-block.test.mjs", "ui-views.test.mjs",
-  "compose.test.mjs", "person.test.mjs", "guard-reminder.test.mjs",
+  "compose.test.mjs", "person.test.mjs", "skills.test.mjs", "guard-reminder.test.mjs",
 ]);
 const files = readdirSync("test")
   .filter((name) => name.endsWith(".test.mjs") && !grouped.has(name))

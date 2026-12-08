@@ -23,6 +23,8 @@
  *     C1 · declared to the person
  *   stale:
  *     A5 · the file changed after this note
+ *   skills (read a page with `skill`):
+ *     last30days · Research what people said about a topic in the last 30 days
  *   tree: . (depth 2)
  *     src/  4K
  *       cli.ts  3K  A1
@@ -127,6 +129,8 @@ export interface StateBlockInput {
   marks: MarkLine[];
   /** Persistent piped jobs currently held in host RAM; omitted from the block when empty. */
   jobs?: readonly JobSummaryLine[];
+  /** Skills the person turned on for this project; omitted from the block when none is on. */
+  skills?: ReadonlyArray<{ name: string; description: string }>;
   /** State-reactive cues triggered by live observations right now; omitted when empty. */
   attention?: readonly string[];
   /** The project root, so the tree's anchor reads `.` where the agent stands rather than an absolute path. */
@@ -261,6 +265,10 @@ export function renderStateBlock(input: StateBlockInput): string {
     input.jobs !== undefined && input.jobs.length > 0
       ? ["jobs:", ...input.jobs.map((job) => formatJobSummary(job, capabilities.has("proc")))]
       : [];
+  const skillLines: string[] =
+    input.skills !== undefined && input.skills.length > 0
+      ? ["skills (read a page with `skill`):", ...input.skills.map((skill) => `  ${skill.name}${skill.description === "" ? "" : ` · ${skill.description}`}`)]
+      : [];
   const attentionLines: string[] =
     input.attention !== undefined && input.attention.length > 0
       ? ["attention:", ...input.attention.map((line) => `  - ${line}`)]
@@ -280,6 +288,7 @@ export function renderStateBlock(input: StateBlockInput): string {
     pending,
     stale,
     ...jobsLines,
+    ...skillLines,
     ...treeLines,
     ...working,
     pinned,

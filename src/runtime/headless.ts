@@ -49,6 +49,7 @@ import {
 import type { ModelRef } from "./config.js";
 import { formatModelRef, indexModels, resolveIndexedModel } from "./model-catalog.js";
 import { createJobTable, formatExit, stopAllJobs, summarizeJobs } from "./jobs.js";
+import { scanSkills, skillRoots, toggledSkills } from "./skills.js";
 
 export interface HeadlessOptions extends LiveSessionOptions {
   input: Readable;
@@ -77,6 +78,7 @@ const HELP = [
   "  /collapse  collapse the context now — the Brain rebuilds it",
   "  /pause     hold the run where it is (/pause off lets it go on)",
   "  /mode      show modes; /mode edit, read-only, strict or relaxed changes them",
+  "  /skill     list skills; /skill <name> turns one on or off for this project",
   "  /wipe      permanently delete this project’s .brain after confirmation and start fresh",
   "  /help      see this",
   "  /quit      end the session",
@@ -358,6 +360,21 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
           else if (argument !== "") { writeLine(error, "(/mode edit, read-only, strict, or relaxed)"); continue; }
           writeLine(output, `mode: ${session.state.readOnly ? "read-only" : "edit"} · file scope: ${session.state.pathScope ?? "strict"}`);
         } catch (err) { writeLine(error, `(mode not changed: ${err instanceof Error ? err.message : String(err)})`); }
+        continue;
+      }
+      if (line === "/skill" || line === "/skills" || line.startsWith("/skill ")) {
+        const name = line.startsWith("/skill ") ? line.slice("/skill".length).trim() : "";
+        const known = scanSkills();
+        try {
+          if (name !== "") {
+            if (!known.some((skill) => skill.name === name)) { writeLine(error, `(no skill named ${name}; /skill lists them)`); continue; }
+            const on = setProjectModes(session, { skills: toggledSkills(session.state.skills, name) }).skills.includes(name);
+            writeLine(output, `skill ${name}: ${on ? "on" : "off"}`);
+            continue;
+          }
+          if (known.length === 0) writeLine(output, `(no skills found in ${skillRoots().join(" or ")})`);
+          for (const skill of known) writeLine(output, `${session.state.skills?.includes(skill.name) === true ? "on " : "off"} ${skill.name}${skill.description === "" ? "" : ` · ${skill.description}`}`);
+        } catch (err) { writeLine(error, `(skill not changed: ${err instanceof Error ? err.message : String(err)})`); }
         continue;
       }
       if (line === "/pause" || line.startsWith("/pause ")) {
