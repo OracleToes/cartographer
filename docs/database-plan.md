@@ -479,7 +479,7 @@ pi-durable, which latches its own storage failures (`session/session.js`,
   real one does (checks 18, 19 and 28). Every statement Chord runs reaches
   the gate, including the ones a transaction's callback runs through
   Chord's transaction handle, which calls the `DatabaseSync` directly
-  (`node.js:108-118, 137`). While the gate is open it classifies a
+  (`node.js:108-118, 137`). While the gate is armed it classifies a
   failure synchronously, inside the failing call:
   - `exec("COMMIT")` throws: **unclear**, unless the error is on the
     write-failure list below.
@@ -539,7 +539,8 @@ pi-durable, which latches its own storage failures (`session/session.js`,
     `transaction.exec` (`migrations.js:12, 28`), which throws here, and
     opens a `database.transaction` of its own, which would queue behind
     the outer one and never settle. The gate sees that commit. If it
-    fails, the open fails and nothing was decided. If the failure is an
+    fails plainly, the open fails, `openBrain` closes the native handle
+    before it rejects, and nothing was decided. If the failure is an
     unclear commit, the gate fires, `openBrain` rejects with a
     `BrainUnusableError` carrying the kind, and no handle is returned;
     `cli.ts` (`cli.ts:132`) has no host subscribed yet, so it prints that
@@ -639,9 +640,14 @@ pi-durable, which latches its own storage failures (`session/session.js`,
   a handler's error is caught and written to stderr, never thrown into
   SQLite's call. A handler that subscribes after the gate fired is
   called at once, in its own microtask, with the kind (replay). That
-  matters: `cli.ts` opens the Brain (`cli.ts:132`) before the hosts
-  subscribe, so a gate at startup would otherwise never reach the host,
-  and under question 7 (a) the process would hang.
+  matters for the start-up commits that run after `openBrain` has
+  returned and before a host can subscribe: B.5's recovery and A.6's
+  leftover-row commits, which today run inside the session open
+  (`reconcileGenerations`, `collapse.ts:173-175`, called at
+  `live-session.ts:162`). A gate there would otherwise never reach the
+  host, and under question 7 (a) the process would hang. A gate inside
+  `openBrain`'s own startup transaction has no handle to replay on; it
+  rejects the open (above).
 - **What callers see.** Chord rejects the triggering transaction with an
   `AggregateError` of two errors: the `COMMIT` error (or, for `notSaved`,
   the callback's error) and the `ROLLBACK` error from the closed handle
@@ -726,9 +732,10 @@ pi-durable, which latches its own storage failures (`session/session.js`,
   - *Under an immediate exit (question 7 (a)).*
     - **X1.** The hook, inside its microtask and with no `await`, does
       the following steps in order. Each step runs in its own `try` and
-      `catch`, which swallows its error (a best-effort line to stderr at
-      most), so a throw in one step, the unverified terminal restore
-      included, never skips a later step: the in-flight text, the agent's
+      `catch` with an empty catch body (it writes nothing, since stderr
+      may be what failed), so a throw in one step, the unverified
+      terminal restore or a broken stderr included, never skips a later
+      step: the in-flight text, the agent's
       bash children and the editor's emergency save depend on them. A
       `finally` calls `process.exit` with a non-zero status as the last
       resort, since the core catches a throwing handler and without it
@@ -738,7 +745,9 @@ pi-durable, which latches its own storage failures (`session/session.js`,
          in flight (each edit or message registered under X3, which may be
          several: the hook's microtask runs before any caller sees the
          rejection, so a text would be lost unless X3 registered it), and
-         the text typed in the input box;
+         the text typed in the input box. Each of these writes has its own
+         `try` with an empty catch, so a failed write does not drop the
+         ones after it;
       3. kills each `proc` job's process group (jobs are spawned
          detached, `jobs.ts:351`);
       4. kills the active child process groups of every execution
@@ -1941,8 +1950,10 @@ after a close whose checkpoint would hide what a pass left.
   - 29: per option, the hook awaiting a promise that never settles, for
     example headless's `queue` or the freeze gate (the child misses its
     deadline; an await of something that settles would not fail it); X1
-    without the `finally` around `process.exit`, with a restore made to
-    throw (the child lives on); X1 without the kill of the execution
+    without the `finally` around `process.exit`, with an error thrown
+    outside the steps (the child lives on); an X1 whose catch writes to
+    stderr, with stderr broken (the later steps are skipped); X1 without
+    the kill of the execution
     environment's children (the agent's bash child is still alive), and
     the factory returning a fresh instance per call (the bash child is
     not found); X2 without the `SIGHUP`, and with it for one of the two
@@ -2086,8 +2097,10 @@ after a close whose checkpoint would hide what a pass left.
     its orphan rule and a pass runs and clears a planted row, in this same
     process, while a call carrying the old token is still refused. Again
     at T-commit: no file is touched; on reopening, the journal is
-    `committed`, and step 7 rolls forward. A gate at start-up, before any
-    host subscribed, reaches a host that subscribes afterwards (replay).
+    `committed`, and step 7 rolls forward. A gate in a start-up commit
+    that runs after `openBrain` returned (B.5's collapse-journal recovery,
+    or A.6's leftover-row commit), before any host subscribed, reaches a
+    host that subscribes afterwards (replay).
     A gate during `openBrain`'s own startup transaction makes `openBrain`
     reject with a `BrainUnusableError` of that kind and return no handle;
     the next open succeeds.
@@ -2225,7 +2238,10 @@ after a close whose checkpoint would hide what a pass left.
       box's. Then X1's steps 1 to 5 are each made to throw in turn, one
       run per step: every run still exits non-zero within 500 ms and
       every other step's assertion above still holds (only the terminal
-      assertion is dropped when step 1 throws). The terminal assertion
+      assertion is dropped when step 1 throws). One more run has stderr
+      closed or broken (EPIPE): the jobs and the execution environment's
+      children are still killed, the editors still get `SIGHUP`, and the
+      exit comes within 500 ms. The terminal assertion
       needs a pty, and `package.json` has no
       pty library: the child runs under util-linux `script(1)` (`script
       -qec '<child>; stty -a' <log>`), the test reads the typescript for
