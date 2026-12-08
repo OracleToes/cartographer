@@ -4,7 +4,7 @@ Carto is an agent for one person and one project.
 
 It works in small, atomic steps, and it treats its own working context as an
 explicit object it maintains: what the context holds can be written, pinned,
-swept, rebuilt, and deleted for good.
+swept, rebuilt, and deleted.
 
 It is lightweight, and what it shows the person is information rather than
 chrome. What makes it different is that the context is maintained as a real
@@ -217,7 +217,7 @@ immediately (§4.1).
 
 - It holds swept ephemeral items and Brain records marked for archive.
 - It holds unpinned items for one collapse period. An item archived during a
-  collapse or between collapses is deleted for good at the next collapse, unless
+  collapse or between collapses is deleted at the next collapse, unless
   it is pinned or restored.
 - A pinned item in the archive remains until it is unpinned or restored.
 
@@ -275,8 +275,16 @@ false. The only two ways text goes are a store deleted whole at a collapse, and 
 delete applied at a collapse.
 
 Inside a generation, text leaves the context by being swept into the archive,
-which is a move, not a deletion. It is deleted for good when the archive drops
-it.
+which is a move, not a deletion. It is deleted when the archive drops it.
+
+A deletion is complete when its removal commits: the item is then gone from
+the Brain, every view and the model's context. Carto's own files are cleaned
+right after, and until that is done they may still hold the bytes. While the
+cleanup of a deletion you or the agent asked for is pending, Carto shows a
+persistent indicator in the header and a status-line message each time its
+state changes; headless prints one line on stderr per change. The archive
+expiring an item is routine: it shows nothing unless its cleanup is blocked
+or fails. An edit shows nothing.
 
 ## 4. Collapse
 
