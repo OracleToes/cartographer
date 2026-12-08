@@ -509,7 +509,8 @@ pi-durable, which latches its own storage failures (`session/session.js`,
   own `BEGIN IMMEDIATE`, `COMMIT` and `ROLLBACK` never pass through that
   handle. `brain-store.ts` uses `tx.run` and `tx.get` and no `tx.exec`
   today (`brain-store.ts:496, 585, 606`; a grep that stage 2 repeats).
-  The throwing `exec` is the Brain variant's alone (see Scope). A statement that carries a second
+  The throwing `exec` is the Brain variant's alone (see Scope). A
+  statement that carries a second
   statement is refused in `prepare` by the same rule; whether `node:sqlite`
   ignores or rejects such a tail is not verified (E8), and either is
   harmless. A write outside a transaction commits by itself, with no
@@ -685,7 +686,8 @@ pi-durable, which latches its own storage failures (`session/session.js`,
   as an injected function, production binds the real one, and only
   a test builds the helper with one that always allows. A source test, as
   check 27's, fails if the seam's name appears under `src/`. That is a
-  name match, not proof that production cannot disable the backstop. A process-wide latch would
+  name match, not proof that production cannot disable the backstop. A
+  process-wide latch would
   stop all cleanup for the rest of the
   process and strand rows; a latch the helper reads as "the current
   Brain's" would let a stale caller, still holding the old handle, through
@@ -759,8 +761,8 @@ pi-durable, which latches its own storage failures (`session/session.js`,
       verified.
     - **X2.** Step 5 of X1: the hook sends every open editor `SIGHUP`
       with a synchronous `child.kill("SIGHUP")`, no await, and does not
-      wait for it. Carto spawns an editor at two sites, both with inherited stdio
-      and without `detached`, so the editor is in Carto's own process
+      wait for it. Carto spawns an editor at two sites, both with
+      inherited stdio and without `detached`, so the editor is in Carto's own process
       group: `composeInEditor` (`compose.ts:123`) and `editSourceFile`
       (`compose.ts:150`), which `editScratch` and the open-source-file
       dialog use (`app.ts:2613, 2646`). The host keeps the child of each
