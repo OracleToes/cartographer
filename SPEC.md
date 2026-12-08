@@ -278,13 +278,14 @@ Inside a generation, text leaves the context by being swept into the archive,
 which is a move, not a deletion. It is deleted when the archive drops it.
 
 A deletion is complete when its removal commits: the item is then gone from
-the Brain, every view and the model's context. Carto's own files are cleaned
-right after, and until that is done they may still hold the bytes. While the
-cleanup of a deletion you or the agent asked for is pending, Carto shows a
+the Brain, every view and the model's context. The cleanup of Carto's own
+files follows; a copy in the live generation goes with that generation, at
+its collapse. While the cleanup of a deletion you or the agent asked for is
+pending, Carto shows a
 persistent indicator in the header and a status-line message each time its
 state changes; headless prints one line on stderr per change. The archive
-expiring an item is routine: it shows nothing unless its cleanup is blocked
-or fails. An edit shows nothing.
+expiring an item, and an edit, are routine: they show nothing unless their
+cleanup is blocked or fails.
 
 ## 4. Collapse
 
