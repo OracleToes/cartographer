@@ -277,15 +277,12 @@ delete applied at a collapse.
 Inside a generation, text leaves the context by being swept into the archive,
 which is a move, not a deletion. It is deleted when the archive drops it.
 
-When a deletion commits, the item is removed from the Brain, every view and
-the model's context. Its text leaves Carto's own files as the cleanup of them
-finishes; a copy in the live generation goes with that generation, at its
-collapse. While the cleanup of a deletion you or the agent asked for is
-pending, Carto shows a persistent indicator in the header and a status-line
-message each time its state changes; headless prints one line on stderr per
-change. Archive expiry and an edit of a record are routine: they show nothing
-unless their cleanup is blocked or fails. A collapse that applies a delete
-mark shows the notice for the mark, even if an expiry shares it.
+While the cleanup of a deletion you or the agent asked for is pending, Carto
+shows a persistent indicator in the header and a status-line message each time
+its state changes; headless prints one line on stderr per change. Archive
+expiry and an edit of a record are routine: they show nothing unless their
+cleanup is blocked or fails. A collapse that applies a delete mark shows the
+notice for the mark, even if an expiry shares it.
 
 ## 4. Collapse
 
