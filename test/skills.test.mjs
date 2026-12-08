@@ -91,3 +91,36 @@ test("Carto ships a last30days page the scanner can read", () => {
   assert.match(skill.description, /last 30 days/);
   assert.match(skill.body, /last30days "<topic>"/);
 });
+
+test("the skills view groups by repository, toggles, arms and folds", async () => {
+  const { SkillsView } = await import("../dist/ui/skills-view.js");
+  const { base, roots } = fixture();
+  try {
+    const skills = scanSkills(roots);
+    assert.deepEqual(skills.map((skill) => [skill.name, skill.group]), [["alpha", "owner/repo"], ["beta", ""], ["gamma", ""]]);
+    const view = new SkillsView();
+    const toggled = [];
+    const used = [];
+    view.onToggle = (name) => toggled.push(name);
+    view.onUse = (name) => used.push(name);
+    view.setData({ skills, enabled: ["beta"], armed: "alpha", roots });
+    const plain = (lines) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
+    const drawn = plain(view.render(100));
+    assert.match(drawn, /SKILLS · 3 found · 1 on · next message carries alpha/);
+    assert.match(drawn, /▾ on their own\n\s+● beta\s+on\s+mine\n\s+○ gamma\s+off/);
+    assert.match(drawn, /▾ owner\/repo\n\s+○ alpha\s+off · next message/);
+    // The view opens on the first skill, not on its heading.
+    assert.equal(view.selectedSkill()?.name, "beta");
+    assert.match(drawn, /my beta/);
+    view.handleInput(" ");
+    view.handleInput("u");
+    assert.deepEqual([toggled, used], [["beta"], ["beta"]]);
+    view.handleInput("h");
+    assert.equal(view.selectedSkill(), undefined);
+    assert.doesNotMatch(plain(view.render(100)), /beta/);
+    view.handleInput(" ");
+    assert.match(plain(view.render(100)), /beta/);
+    view.setData({ skills: [], enabled: [], roots });
+    assert.match(plain(view.render(100)), /No skills found\./);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});

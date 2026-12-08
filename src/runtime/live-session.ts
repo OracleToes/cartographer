@@ -72,6 +72,7 @@ import { createJobTable, type JobTable } from "./jobs.js";
 import { headEphemeraHandles } from "../ui/context-view.js";
 import { promptItemsOf } from "../ui/prompt-handles.js";
 import { readProjectSettings, writeProjectSettings, type ProjectSettings } from "./workspace.js";
+import { skillPageMessage, type Skill } from "./skills.js";
 import { ensureBrainDirectory } from "./paths.js";
 
 export interface LiveSessionOptions {
@@ -396,6 +397,36 @@ export async function submitInput(session: LiveSession, text: UserInput, whenBus
   return admitInput(session, text, whenBusy, recordId);
 }
 
+/**
+ * A one-off skill call: place the skill's page in the context as an entry of
+ * its own, then submit the person's message after it.
+ *
+ * The page is an ordinary ephemeral item: it has a handle, it can be pinned,
+ * archived or deleted like any other, and a collapse sweeps it unless it is
+ * pinned. It is not a Chat record and nothing goes in the head. If the page
+ * cannot be placed the message is not sent, so the agent is never asked to use
+ * a page it does not have.
+ */
+export async function submitSkillInput(session: LiveSession, skill: Skill, text: UserInput, whenBusy: "steer" | "followUp" = "followUp") {
+  await recoverContextEdit(session);
+  const submission = await session.conversation.submit(
+    {
+      type: "write",
+      requestId: `carto.skill:${randomUUID()}`,
+      entry: {
+        kind: "carto.skill",
+        data: { skill: skill.name },
+        model: [{ role: "user", content: skillPageMessage(skill, session.state.person), timestamp: session.now() }],
+      },
+    },
+    BACKGROUND_CONTEXT,
+  );
+  if ((await submission.wait(BACKGROUND_CONTEXT)).status !== "done") {
+    throw new Error(`The page of skill ${skill.name} could not be placed in the context, so the message was not sent.`);
+  }
+  return submitInput(session, text, whenBusy);
+}
+
 /** Admit an input without treating it as the person's new word; the one path every input takes. */
 async function admitInput(session: LiveSession, text: UserInput, whenBusy: "steer" | "followUp", recordId?: string) {
   // Admit the message and invalidate the rest in one commit. Whichever of a
@@ -490,7 +521,7 @@ export async function readLiveWorkEdit(session: LiveSession, itemId: string): Pr
       const text = message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
       return withPin({ ...base, kind: "result", text }, pin?.kind === "readResult" ? "readResult" : "toolResult", text);
     }
-    if (key === "x0" && entry.kind === "carto.restored" && message.role === "user") {
+    if (key === "x0" && (entry.kind === "carto.restored" || entry.kind === "carto.skill") && message.role === "user") {
       const text = userText(message.content);
       return withPin({ ...base, kind: "person", text }, "personMessage", text);
     }

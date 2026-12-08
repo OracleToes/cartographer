@@ -32,6 +32,7 @@ import {
   restoreEphemeral,
   sessionTranscript,
   submitInput,
+  submitSkillInput,
   togglePause,
   waitForRunEnd,
 } from "../dist/runtime/live-session.js";
@@ -85,6 +86,30 @@ test("the bash tool runs through the conversation's environment: a real command,
     assert.equal(settled.status, "done");
     const flat = flatten(captured.at(-1));
     assert.match(flat, /carto-bash-ok/, "the tool result carries the command's stdout");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("a one-off skill call places the page as its own entry, ahead of the person's message", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-skill-sleep" })], { stopReason: "toolUse" }))]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
+  try {
+    const skill = { name: "demo", description: "A demo.", path: "/nowhere/demo/SKILL.md", body: "Run `demo --now`.", group: "" };
+    const submission = await submitSkillInput(session, skill, "use it on this");
+    assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
+    const said = captured.at(-1).filter((message) => message.role === "user").map((message) => flatten(message.content));
+    const page = said.findIndex((text) => text.includes("Skill page: demo") && text.includes("Run `demo --now`."));
+    const word = said.findIndex((text) => text.includes("use it on this"));
+    assert.ok(page >= 0 && word > page, "the page is its own user entry and the message follows it");
+    assert.ok(!said[word].includes("demo --now"), "the message does not contain the page");
+    // Only the person's own words are a Chat record; the page is ephemeral.
+    assert.deepEqual((await brain.read()).chat.filter((record) => record.author === "user").map((record) => record.text), ["use it on this"]);
+    assert.equal(session.state.skills?.includes("demo") ?? false, false, "calling a skill once does not turn it on");
+    assert.ok((await sessionTranscript(session)).some((entry) => entry.kind === "carto.skill"));
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();

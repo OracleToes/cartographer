@@ -11,9 +11,13 @@
  * description). The agent reads the page with the `skill` tool when it wants
  * it. Nothing is in the frozen head, so a toggle takes effect at the next
  * request and costs no rebuild.
+ *
+ * The person can also call a skill once, with a message: Carto places the page
+ * in the context as an entry of its own, and the message follows it. The skill
+ * is not turned on by that.
  */
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { cartoHome } from "./paths.js";
@@ -25,6 +29,11 @@ export interface Skill {
   path: string;
   /** The page after its frontmatter. */
   body: string;
+  /**
+   * What the skill is listed under: the repository it came in (`owner/repo`,
+   * the first two folders below the root), or empty for a skill of its own.
+   */
+  group: string;
 }
 
 /** How far below a root a `SKILL.md` may sit: `<owner>/<repo>/skills/<name>/SKILL.md` and one to spare. */
@@ -44,7 +53,7 @@ const unquote = (value: string): string => {
 };
 
 /** Read a `SKILL.md`. The name falls back to the folder's when the page gives none. */
-export function parseSkill(text: string, path: string): Skill {
+export function parseSkill(text: string, path: string, group = ""): Skill {
   const lines = text.replace(/^﻿/, "").split(/\r?\n/);
   const fields = new Map<string, string>();
   let bodyStart = 0;
@@ -74,30 +83,32 @@ export function parseSkill(text: string, path: string): Skill {
     description: (fields.get("description") ?? "").replace(/\s+/g, " ").trim(),
     path,
     body: lines.slice(bodyStart).join("\n").trim(),
+    group,
   };
 }
 
 /** Every skill under the roots, sorted by name. A folder with a `SKILL.md` is one skill and is not searched further. */
 export function scanSkills(roots: readonly string[] = skillRoots()): Skill[] {
   const found = new Map<string, Skill>();
-  const visit = (directory: string, depth: number): void => {
+  const visit = (root: string, directory: string, depth: number): void => {
     let entries;
     try { entries = readdirSync(directory, { withFileTypes: true }); }
     catch { return; }
     if (entries.some((entry) => entry.name === "SKILL.md" && entry.isFile())) {
       const path = join(directory, "SKILL.md");
       try {
-        const skill = parseSkill(readFileSync(path, "utf8"), path);
+        const above = relative(root, dirname(directory)).split(sep).filter((part) => part !== "" && part !== ".");
+        const skill = parseSkill(readFileSync(path, "utf8"), path, above.slice(0, 2).join("/"));
         if (!found.has(skill.name)) found.set(skill.name, skill);
       } catch { /* an unreadable page is not a skill */ }
       return;
     }
     if (depth >= SCAN_DEPTH) return;
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-      if (entry.isDirectory() && !SKIPPED.has(entry.name)) visit(join(directory, entry.name), depth + 1);
+      if (entry.isDirectory() && !SKIPPED.has(entry.name)) visit(root, join(directory, entry.name), depth + 1);
     }
   };
-  for (const root of roots) visit(root, 0);
+  for (const root of roots) visit(root, root, 0);
   return [...found.values()].sort((left, right) => left.name.localeCompare(right.name));
 }
 
@@ -112,4 +123,13 @@ export function enabledSkills(names: readonly string[] | undefined, roots?: read
 export function toggledSkills(names: readonly string[] | undefined, name: string): string[] {
   const current = names ?? [];
   return current.includes(name) ? current.filter((existing) => existing !== name) : [...current, name].sort();
+}
+
+/**
+ * A skill's page as it is placed in the context for a one-off call: the page,
+ * under one line saying what it is and why it is there, so the agent does not
+ * read it as something the person typed.
+ */
+export function skillPageMessage(skill: Skill, person: string): string {
+  return `Skill page: ${skill.name} — placed by Carto because ${person} called this skill for the message that follows.\n\n${skill.body}`;
 }

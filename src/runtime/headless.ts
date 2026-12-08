@@ -40,6 +40,7 @@ import {
   setProjectModes,
   resumeSession,
   submitInput,
+  submitSkillInput,
   switchSessionModel,
   togglePause,
   waitForRunEnd,
@@ -79,6 +80,7 @@ const HELP = [
   "  /pause     hold the run where it is (/pause off lets it go on)",
   "  /mode      show modes; /mode edit, read-only, strict or relaxed changes them",
   "  /skill     list skills; /skill <name> turns one on or off for this project",
+  "  /use       /use <skill> <message> sends the message with that skill's page in front of it",
   "  /wipe      permanently delete this project’s .brain after confirmation and start fresh",
   "  /help      see this",
   "  /quit      end the session",
@@ -463,6 +465,18 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         });
         continue;
       }
+      // `/use <skill> <message>`: the message goes in with that skill's page in front of it.
+      let message = line;
+      let called: ReturnType<typeof scanSkills>[number] | undefined;
+      if (line === "/use" || line.startsWith("/use ")) {
+        const [, name = "", rest = ""] = /^\/use\s+(\S+)\s*([\s\S]*)$/.exec(line) ?? [];
+        called = scanSkills().find((skill) => skill.name === name);
+        if (called === undefined || rest.trim() === "") {
+          writeLine(error, called === undefined && name !== "" ? `(no skill named ${name}; /skill lists them)` : "(/use <skill> <message>)");
+          continue;
+        }
+        message = rest.trim();
+      }
 
       await exclusive(async () => {
         // A line written while the agent is held in its stream lets go of that
@@ -473,7 +487,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
           writeLine(output, "(the held reply ends here — your line is the next thing)");
         }
         try {
-          const submission = await submitInput(session, line);
+          const submission = called === undefined ? await submitInput(session, message) : await submitSkillInput(session, called, message);
           const settled = await submission.wait(BACKGROUND_CONTEXT);
           await waitForRunEnd(session);
           // A run that ended because the context ran out is not "nothing left

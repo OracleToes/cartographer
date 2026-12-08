@@ -914,6 +914,21 @@ Nothing about a skill is in the frozen head, so a toggle takes effect at the
 agent's next request and rebuilds nothing. A skill's page is an ordinary tool
 result in the context. The agent cannot turn a skill on or off.
 
+**A skill can also be called once.** The person sends a message with a skill:
+`/use <skill> <message>`, or `u` on a skill in the skills view, which arms it for
+the next message sent. Carto places the skill's page in the context as an entry
+of its own, under one line saying what it is, and the person's message follows as
+a separate entry. The page is an ephemeral item like any other (§3.1): it has a
+handle, it can be pinned, archived or deleted, and a collapse sweeps it unless it
+is pinned. Nothing goes in the head and the skill is not turned on. If the page
+cannot be placed, the message is not sent.
+
+**The skills view** (§8) lists every skill found, grouped by the repository it
+came in (`owner/repo`, the first two folders under `~/.carto/skills/`), with the
+selected skill's page below the list. `space` turns the selected skill on or off
+and `u` arms it for one message. The sidebar row shows how many skills are on
+out of how many were found.
+
 Carto ships one skill, `last30days`, which describes the `last30days` research
 command; the command itself is installed by the person.
 
