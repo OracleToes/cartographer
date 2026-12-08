@@ -765,8 +765,8 @@ pi-durable, which latches its own storage failures (`session/session.js`,
       inherited stdio and without `detached`, so the editor is in Carto's
       own process group: `composeInEditor` (`compose.ts:123`) and
       `editSourceFile` (`compose.ts:150`), which `editScratch` and the
-      open-source-file dialog use (`app.ts:2613, 2646`). The host keeps the child of each
-      where the hook can read it. SIGHUP is the editor's emergency-save
+      open-source-file dialog use (`app.ts:2613, 2646`). The host keeps
+      the child of each where the hook can read it. SIGHUP is the editor's emergency-save
       path (vim's swap file, nano's `.save`), and an earlier reason for
       not signalling the editor does not apply to it (E10).
     - **X3.** Each user-originated Brain call (an edit, a message, a
