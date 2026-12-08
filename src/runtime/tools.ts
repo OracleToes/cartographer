@@ -589,7 +589,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       name: "skill",
       description:
         `Read the page of a skill ${them} has turned on for this project. The state block lists those skills by name with one line on what each is for; the page says how to use it. Reading it changes nothing.`,
-      parameters: obj({ name: str({ minLength: 1, description: "A skill's name from the state block's `skills` list." }) }),
+      parameters: obj({ name: str({ description: "A skill's name from the state block's `skills` list." }) }),
       replay: "safe",
       execute: async (args) => {
         const on = enabledSkills(session.skills, deps.skillRoots);
