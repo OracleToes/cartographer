@@ -168,8 +168,9 @@ collapse removes the old generation.
 nine independent reviews (the ninth on 2026-12-08). Not implemented and
 not exercised. Of the seven questions in A.9, six were answered by the
 person on 2026-12-08 and one (question 4) waits for E4. The answers were
-written into A.1-A.10 the same day; that revision has had no independent
-review.**
+written into A.1-A.10 the same day and have had two skeptical reviews
+(a first and a delta review of the follow-up commits); the revisions
+made in answer to the second are not yet reviewed.**
 Claims about today's code and the dependencies cite file and line. Claims
 about SQLite behaviour that the installed source cannot show are marked
 "SQLite docs" and are listed as experiments in A.8; none of them has been
@@ -1132,13 +1133,21 @@ runs, not when step 1 read the row: a collapse can commit in between.
   directory, `.scratch/spill/<G>/` (question 6 (c); provisional, outside
   `.brain`, see "Gaps left by the answers"), recursively, with every
   file and directory in it, and `fsync` its parent; `ENOENT` is success.
-  The store's removal does not depend on it. A failure here (a foreign
-  `.scratch/`, a permission or symlink problem) is reported once and
-  never fails the `generation` row, which clears on G's own files: a
-  spill folder that cannot be removed must not keep the deleted
-  generation's main store for ever. What retries it is startup's removal
-  of other generations' spill folders (A.6); between those, the copy
-  stays (A.7).
+  The store's removal does not depend on it: the main files are unlinked,
+  and their directory `fsync` returned, before the spill is touched, and
+  a spill failure never undoes or blocks that. By A.2 rule 8 a spill
+  failure is a cleanup failure, not a silent one: the `generation` row
+  stays (it is the marker, content-free like every row), the target
+  shows "failed, retrying" and the notice, and the timer retries. A retry
+  repeats the whole target: the main files are already gone, so each
+  unlink is `ENOENT`, which is success, and only the spill removal
+  can still fail. The row clears in the usual clearing commit, after
+  the spill folder and its parent's `fsync` are done, so the order is:
+  main files, directory `fsync`, spill removal, parent `fsync`, clearing
+  commit. Startup's removal of other generations' spill folders (A.6) is a
+  second route and does not clear the row; the row's own retry does.
+  A `.scratch/` that is foreign or replaced by a symlink keeps the row
+  failing for ever: see the gaps.
 - **No overwrite before unlinking.** On btrfs (copy-on-write), writing over
   a file does not reach its old blocks; f2fs is log-structured and writes
   in place only under some of its update policies; and any SSD remaps
@@ -1152,10 +1161,9 @@ runs, not when step 1 read the row: a collapse can commit in between.
   set the row's current `epoch` returned `busy = 0` without an error;
 - `revision`: after both files are gone (unlinked or `ENOENT`) and the
   directory `fsync` returned or is not supported;
-- `generation`: after all of G's files are gone (its spill directory
-  is not a condition, question 6 (c)) and the directory `fsync` returned
-  or is not
-  supported, with G kept by nothing, or with G the
+- `generation`: after all of G's files and then its spill directory
+  (question 6 (c)) are gone and the directory `fsyncs` returned or are
+  not supported, with G kept by nothing, or with G the
   source of the `committed` journal whose step 7 is doing the work.
 
 The clear is always its own commit after the work, never the removal's
@@ -1432,8 +1440,8 @@ B; each change below is needed before both gates are consistent.
 16. *Every D of a generation's files.* Wherever gate B deletes a
     generation's files, it uses A.4's `generation` order: WAL, SHM,
     journal, head files, the main file last, then the directory `fsync`,
-    and only then the spill folder (question 6 (c)), whose failure never
-    fails the row. So a stop
+    and only then the spill folder (question 6 (c)), which the row also
+    waits for but which never stops the store's removal. So a stop
     part-way never leaves a lone `-wal`. The callers: B.4 e step 7
     (the source); the recovery table's row "3–5" and "Re-running"
     (the destination a rollback deletes); and B.4 g, with B.5 step 5,
@@ -1477,8 +1485,8 @@ on question 4, which is still open.
   left in `.brain/tmp/` by a crash stays until the next start's sweep
   (A.6). The spill folder is outside `.brain`, so this bullet's "under
   `.brain`" does not cover it; see the gaps below. A spill folder whose
-  removal failed stays, though its generation's row has cleared, until
-  startup's removal of other generations' folders (A.4, A.6).
+  removal fails keeps its generation's row, with the notice and the
+  retry, so the guarantee holds only once the folder is gone too (A.4).
 - Both need two other gates. Gate C, for a deleted call's arguments inside
   a kept result (A.1). Gate F, so that the collapse log is written only
   under `--logging` (A.1); until then it copies context at every collapse.
@@ -1741,7 +1749,8 @@ the end of this section list what an answer left undecided.
      TRUNCATE checkpoint.
    - (b) **CHOSEN, without its notice.** The Brain only. What you would
      notice: a cleanup notice flashes for a moment after each edit (not
-     chosen: the person chose (b) with no notice at all); the old wording
+     chosen: the notice shows only if the edit's cleanup is blocked or
+     fails, see the answer below); the old wording
      leaves the Brain's files at once, and the rest of Carto's files at
      the next collapse. An edit writes a `brain` row with `deletion` set
      (as chosen it is left unset, so the row cannot raise the notice;
@@ -1965,14 +1974,14 @@ the end of this section list what an answer left undecided.
      constructs (`live-session.ts:254`), and overrides `createTempFile`
      (`env/node.js:1178-1190`), which in pi-durable only the bash spill
      calls (`:737`). Spill files go to `.scratch/spill/<G>/`, G the live
-     generation (provisional location, see the answer below). A.4's
+     generation (the location is conditional on the scratch plan keeping
+     `.scratch/`; see the answer below). A.4's
      `generation` target removes it with G, and startup removes every one
      but the live generation's (A.6). The correction above applies:
      `createTempFile` makes a `tmp-XXXX` directory first, so the override
      must not call `super`; A.1 says what it does. (The option as first
-     offered put the folder at `<Q3 dir>/spill/<G>/`, that is
-     `.brain/tmp/spill/<G>/` under question 3 (b), with a branch for
-     question 3 (a); that wording is superseded by the amendment.)
+     offered put the folder under `.brain/tmp/`; the amendment below
+     supersedes that.)
    - (d) **REJECTED.** Out of scope. What you would notice: nothing; the
      files stay until the system clears its temporary folder, as listed
      in A.7.
@@ -2130,6 +2139,10 @@ fill them):
      What the override does then (spill to the OS temp directory as
      today, refuse to spill, or truncate) is not decided; the first
      leaves spill files outside every cleanup, as before the answer.
+     Likewise, a `.scratch/` replaced by a symlink or made unwritable
+     after a spill folder exists keeps the `generation` row failing for
+     ever (A.4, "a row never expires"). What then (give up after a bound,
+     tell the person, leave it) is not decided.
    - *A.6 startup removal.* The removal of other generations' spill
      folders now runs against `.scratch/`; who creates and empties
      `.scratch/` at startup (the scratch plan recommends emptying it)
@@ -2159,15 +2172,19 @@ fill them):
    return its `Result` shape, is module-local (`env/node.js:72`; the
    only export of that file is `NodeExecutionEnv`, so it cannot be
    imported), so the override needs its own error mapping into
-   `Result<string, FileError>`. `FileError` itself is exported from
-   `env/index.d.ts`; whether it can be constructed from outside was not
-   checked. UNVERIFIED.
-8. *A second Carto on the same project.* Startup's sweep of
-   `.brain/tmp/` would delete a live editor temp of another running
-   instance. SPEC §6's wipe text asks the person to close other
-   instances, and B.2 rule 9's lock keeps out a second new Carto.
-   Whether a second instance can reach A.6 step 5 was not checked.
-   UNVERIFIED.
+   `Result<string, FileError>`. That mapping is possible from outside:
+   `pi-durable/env` is in the package's exports map, and its
+   `dist/env/index.d.ts` declares `export declare class FileError` with
+   a public constructor `(code, message, path?, cause?)`, and exports
+   `ok`, `err` and `toError` (VERIFIED by reading the d.ts).
+8. *An older Carto on the same project.* A new Carto takes the project
+   lock before anything under `.brain` is read (B.5 step 1, before step
+   5's sweep; B.2 rule 9), so a second new Carto never reaches A.6 step 5
+   (VERIFIED by reading B.5). An older Carto does not take the lock and
+   keeps its editor temp in the OS temp directory; it does not sweep
+   `.brain/tmp/`, and the new Carto's sweep does not reach the older
+   one's temp. What remains: an older Carto's own live files under
+   `.brain` are outside this design (gate D keeps old versions out).
 9. *UI strings and the factory.* Two UI strings say "deleted for good"
    (`app.ts:905, 1937`) and `live-session.ts:254` builds a new
    environment per factory call. These are implementation, not
@@ -2223,7 +2240,9 @@ after a close whose checkpoint would hide what a pass left.
     checkpoint run as `PASSIVE` (the WAL is not zero bytes at the seam);
   - 8: the waiting rule removed (the live store is unlinked);
   - 9: the lone-sidecar rule replaced by "delete" (the planted `-wal` is
-    gone) and by "keep" (the planted `-shm` stays);
+    gone) and by "keep" (the planted `-shm` stays); the editor-temp sweep
+    left out (the planted editor temp survives), and widened to the OS
+    temp directory (the planted draft is gone);
   - 10: the readback skipped (a wrong setting opens);
   - 11: cleanup made to append a line to `collapse-log.jsonl` (the spy
     sees it);
@@ -2234,7 +2253,10 @@ after a close whose checkpoint would hide what a pass left.
   - 16: the call's payload left unrewritten (the token stays in the
     archive row);
   - 17: the spill-directory removal left out of the `generation` target
-    (the token stays in the spill file);
+    (the token stays in the spill file); the override left out; the
+    override calling `super`; startup removing the live generation's
+    folder; the removal not recursive; the spill removal before the
+    store's files; the row cleared although the spill removal failed;
   - 18 and 19: the gate not closing the handle on a throwing `COMMIT`
     (28's queued transaction then commits); the wrapper not converting to
     `BrainUnusableError`, with the backstop switched off by its test seam
@@ -2254,18 +2276,6 @@ after a close whose checkpoint would hide what a pass left.
     `/proc/self/fd` fallback (the pass unlinks an open store);
   - 21: the notice ignoring `deletion` (an expiry's or an edit's pending
     row shows, or a `!d` row does not);
-  - 9: the sweep left out (the planted editor temp survives), and the
-    sweep widened to the OS temp directory (the planted draft is gone);
-  - 17: the override left out; the override calling `super`; startup
-    removing the live generation's folder; the removal not recursive;
-    the spill removal before the store's files and failing the row;
-  - 31: the edit writing no row; the row with `deletion` set; a
-    `generation` or `revision` row written; the head rewritten;
-  - 32: the compare left out; the compare against the wrong text; the
-    copy created under `.brain/tmp/`; a reset or pass removing a changed
-    copy;
-  - 33: the editor temp left in `tmpdir()`; a draft under `.brain/tmp/`;
-    a reset, pass or sweep removing a draft;
   - 22: the `brain` part left out of a refused start (the token stays in
     the WAL);
   - 23: the `journal_mode` readback skipped on a generation store (a
@@ -2310,7 +2320,14 @@ after a close whose checkpoint would hide what a pass left.
     `prepare` (the cached write commits); `tx.exec` left working (the
     mid-transaction `COMMIT` case commits); and the `pragma_` refusal
     removed (the `pragma_*` case is accepted and the differential test
-    fails).
+    fails);
+  - 31: the edit writing no row; the row with `deletion` set; a
+    `generation` or `revision` row written; the head rewritten;
+  - 32: the compare left out; the compare against the wrong text; the
+    copy created under `.brain/tmp/`; a reset or pass removing a changed
+    copy;
+  - 33: the editor temp left in `tmpdir()`; a draft under `.brain/tmp/`;
+    a reset, pass or sweep removing a draft.
 
 **Checks.**
 
@@ -2329,6 +2346,13 @@ after a close whose checkpoint would hide what a pass left.
      before the clear; between each unlink of a `generation` target; before
      the directory `fsync`: on restart the item is still deleted and the
      row is present, and the next pass removes the token and the row.
+   - After the main files' directory `fsync` and before the spill
+     removal (a `generation` target whose result's output spilled): on
+     restart the row is present, the main store is gone, and the next
+     pass removes the spill folder and its token, then clears the row;
+     the spill removal and its parent `fsync` come before the clearing
+     commit (A.4). Made to fail on purpose: the clear issued before the
+     spill removal (the kill leaves the folder and no row).
    - After the clear: on restart the item is still deleted, there is no
      row, and the token is gone.
    - At each stop of B.4 e step 7: the same.
@@ -2426,8 +2450,11 @@ after a close whose checkpoint would hide what a pass left.
     left behind (a before-and-after listing of the shared `tmpdir()`
     would be racy under `--test-concurrency=7`). The files and the
     folder have the explicit modes of gap 7. A failing removal of the
-    spill folder (a planted unwritable parent) is reported and does not
-    keep the `generation` row. After the result is deleted the file is
+    spill folder (a planted unwritable parent) leaves the main store
+    already gone, keeps the `generation` row, shows "failed, retrying"
+    and the notice, and clears the row on the injected clock once the
+    cause is removed, with no new removal and no restart. After the
+    result is deleted the file is
     still there (the
     live generation's copies wait), and it is gone after the collapse's
     step 7; a planted file in another generation's spill folder is gone
@@ -2438,8 +2465,9 @@ after a close whose checkpoint would hide what a pass left.
     left in the OS temp directory); startup removing the live
     generation's folder (the file is gone while G is live); the removal
     not recursive (a planted inner directory survives); the spill
-    removal placed before the store's files and failing the row (the
-    planted failure keeps the main store).
+    removal placed before the store's files (a planted spill failure
+    keeps the main store); the row cleared although the spill removal
+    failed (the folder stays and nothing retries).
 18. **Unclear commit, committed.** Core protocol only, in process, with
     no host loaded. The Brain's `Base` is a fault-injecting subclass of
     `DatabaseSync`, below `gate(Base)`: its `exec("COMMIT")` runs the real
@@ -2664,15 +2692,23 @@ after a close whose checkpoint would hide what a pass left.
     already in the live store and in the head revision (the test puts it
     there first, by a collapse that makes the record a head record, then
     adds a live-store entry for it). Edit the record to other text.
-    Control: right after the edit's commit and before the pass, the old
-    token is in `brain.sqlite-wal` (the scanner is trusted only then).
-    The edit's commit writes one `brain` row, `deletion` unset, no
-    `generation` and no `revision` row, holding no token and no id. After
-    the pass the scan covers the Brain's files only (`brain.sqlite`,
-    `-wal`, `-shm`) and finds no old token. The scan of the live store
-    and of the head revision still finds it (SPEC §5.6): the exception
-    list is those two, as check 1's is. No notice appears while the row
-    is pending (check 21). Made to fail on purpose: the edit writing no row
+    The scan of this check covers the Brain's files only (`brain.sqlite`,
+    `-wal`, `-shm`); the live store and the head revision are not part
+    of it, and a separate assertion shows they still hold the old token
+    (SPEC §5.6). Control: right after the edit's commit and before its
+    pass, the Brain's files hold the old token, in `brain.sqlite` or in
+    its WAL. Either place counts: a collapse's step 7 in the setup has
+    truncated the WAL, so the seeded text may sit in `brain.sqlite`, and
+    the edit's commit then zeroes it there while the WAL holds only new
+    page images. To keep the control meaningful the test seeds the token
+    again after that step with a Brain write that leaves its page image
+    in the WAL, and runs no pass before the edit. The scanner is trusted
+    only once it has found the token there. The edit's commit writes
+    one `brain` row, `deletion` unset,
+    no `generation` and no `revision` row, holding no token and no id.
+    After the pass the Brain's files hold no old token. No notice appears
+    while the row is pending (check 21). Made to fail on purpose: the
+    edit writing no row
     (the token stays in the WAL); the row written with `deletion` set (the
     notice shows); the edit also writing a `generation` or `revision`
     row (the test counts rows by kind); the edit rewriting the head (the
@@ -2680,9 +2716,12 @@ after a close whose checkpoint would hide what a pass left.
 32. **Scratch copy** (question 5 (ii) (d)). With a fake editor script
     that leaves the file alone, the copy and its `carto-scratch-*`
     directory are gone after the editor exits. With one that changes it,
-    the copy stays, and the status line says it is the person's. A
-    planted file in the OS temp directory outside `.brain/tmp/` survives
-    startup's sweep (check 9). With the child killed while the fake editor
+    the copy stays, and the status line says it is the person's. With
+    that changed copy left in place, the test then restarts Carto
+    (startup's sweep), runs a pass, and runs a reset: the changed copy
+    is still there after each. The copy is created under `tmpdir()`, and
+    the test asserts that no scratch copy is ever under `.brain/`. With
+    the child killed while the fake editor
     runs, an unchanged copy remains (the A.7 limit). Made to fail on
     purpose: the compare left out (an unchanged copy stays, or a changed
     one is deleted); the comparison against the wrong text (a changed copy
@@ -2712,12 +2751,13 @@ the desktop, from spawn to its seam.
   distinct durable state: inside the removal commit; after it, before
   the pass; after the checkpoint, before the clear; after a generation
   target's first unlink; after its main file, before the directory
-  `fsync`; after the clear; and inside step 7's unlinks. Seven children;
+  `fsync`; after that `fsync`, before the spill removal; after the clear;
+  and inside step 7's unlinks. Eight children;
   each restart reopens in the test's own process. Check 4, three helper
   processes; check 6, one; check 17, one real bash command; check 25,
   two; check 26, one helper reader; check 32, two fake-editor children
   (one leaves the file alone, one changes it) and one killed while the
-  editor runs; check 33, one. Twenty children: about 3–7 seconds.
+  editor runs; check 33, one. Twenty children: about 3–6 seconds.
 - **Gate A, check 29's host children,** costed apart because they load
   the TUI and a pty: a TUI child with a fake editor and a headless
   child, each perhaps 0.5–1 second, so 1–2 seconds (question 7 (a); the
@@ -2730,8 +2770,9 @@ the desktop, from spawn to its seam.
   (§D, target verification).
 
 Run one after another, the tests would take
-(2–3) + (2–5) + (1–2) + (15–45) + (3–5) + 3, about 26–63 seconds. Every child has a hard timeout and is
-killed and failed when it is reached, so a hang fails its check instead of the
+(2–3) + (3–6) + (1–2) + (15–45) + (3–5) + 3, about 27–64 seconds. Every
+child has a hard timeout and is killed and failed when it is reached,
+so a hang fails its check instead of the
 budget. The guard runs `node --test --test-concurrency=7`
 (`test/guard.mjs:68`): up to seven test files at once, each in its own
 process. It runs only the top-level `test/*.test.mjs` files not in its
