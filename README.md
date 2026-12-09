@@ -1,6 +1,6 @@
 # Carto
 
-Carto is a terminal-based AI agent for one person working on one project. You give it a task in plain language; it can explore files, run commands, make changes, and keep notes about the work. Its workspace lets you see and manage what the model is working with instead of letting a conversation grow indefinitely.
+Carto is a terminal-based AI agent for one person working on one project. The project and the harness around it are called Cartographer; Carto is the agent within the harness. You give it a task in plain language; it can explore files, run commands, make changes, and keep notes about the work. Its workspace lets you see and manage what the model is working with instead of letting a conversation grow indefinitely.
 
 Carto needs a model to talk to. It does not download or run a model for you. This build supports two providers: the keyless `llama-swap` provider (or a compatible llama.cpp `llama-server` endpoint) for local models, and `anthropic` for Claude models through the Anthropic API. Other providers are not wired in.
 

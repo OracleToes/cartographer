@@ -2,6 +2,10 @@
 
 Carto is an agent for one person and one project.
 
+Cartographer is the name of the project and the harness. Carto is the agent
+within it. This spec says Cartographer for the harness and the product, and
+Carto for the agent.
+
 It works in small, atomic steps, and it treats its own working context as an
 explicit object it maintains: what the context holds can be written, pinned,
 swept, rebuilt, and deleted.
@@ -26,7 +30,7 @@ The governing idea is that a model only needs what it needs to act now. Carto
 curates the context to be exactly that, which is why it is short and why what is
 in it carries so much weight.
 
-**Permissive first, and the prompt is trusted.** Carto places no limit on the
+**Permissive first, and the prompt is trusted.** Cartographer places no limit on the
 agent that the person has not defined: no turn limit, no maximum length on a name
 or an entry, no read limit on a file, and no defensive gate that exists because a
 limit seemed prudent. A limit the person has not asked for slows the agent down
@@ -43,7 +47,7 @@ Where a bound is part of how a tool works, it is said so in that tool's own
 description and nowhere else. This rule governs every place a limit could be
 added later: it is not there unless the person put it there.
 
-Carto is built on the `pi` packages and adds only what they do not provide
+Cartographer is built on the `pi` packages and adds only what they do not provide
 (§12).
 
 ## 2. The Brain
@@ -52,7 +56,7 @@ The Brain is the persistent record. It survives restarts and collapses, and a
 live context can always be rebuilt from it alone — after a crash as well as at a
 collapse, and a crash during a collapse cannot lose Brain state.
 
-On initialization Carto creates `.brain/.gitignore` with a rule ignoring all
+On initialization Cartographer creates `.brain/.gitignore` with a rule ignoring all
 contents of `.brain`, including the ignore file itself, without changing the
 project's `.gitignore`. Existing rules are preserved and the ignore-all rule is
 appended when needed. A symlink or non-directory `.brain`, or a symlink or
@@ -66,7 +70,7 @@ It holds three kinds of record: **Atlas**, **Ledger**, and **Chat**.
 An Atlas node is a name and a text entry.
 
 - A node may link to other nodes.
-- A node may attach to any other reference in Carto.
+- A node may attach to any other reference in Cartographer.
 - There are no typed edges, no source requirement, and no evidence
   requirement.
 - Nothing requires a node to connect to anything. A node, or a whole
@@ -232,7 +236,7 @@ The state block lists every pinned entry and its author.
 
 ### 3.3 The archive
 
-The archive is Carto's own database under `.brain/`. It is the destination for
+The archive is Cartographer's own database under `.brain/`. It is the destination for
 everything a collapse sweeps and for ephemeral entries the person archives
 immediately (§4.1).
 
@@ -287,7 +291,7 @@ the first difference may need to be read again. A marker-only start or resume
 keeps the frozen projection before the body even when no persistent user message
 precedes the agent's work. Ordinary tool rounds and later messages must not move
 it or rewrite the already-landed body; the fresh state block remains the tail.
-Cache retention is the server's, not a promise Carto can make.
+Cache retention is the server's, not a promise Cartographer can make.
 
 **Nothing outside a collapse removes text.** A deletion is not carried out in
 place, and no mechanism that hides an entry from the context is a substitute for
@@ -298,7 +302,7 @@ delete applied at a collapse.
 Inside a generation, text leaves the context by being swept into the archive,
 which is a move, not a deletion. It is deleted when the archive drops it.
 
-While the cleanup of a deletion you or the agent asked for is pending, Carto
+While the cleanup of a deletion you or the agent asked for is pending, Cartographer
 shows a persistent indicator in the header and a status-line message each time
 its state changes; headless prints one line on stderr per change. Archive
 expiry and an edit of a record are routine: they show nothing unless their
@@ -364,7 +368,7 @@ such as a timed rest waking.
   `[COLLAPSE NEEDED]` on every request until the context is rebuilt: write what
   you need to continue to the Brain, mark what is obsolete, then collapse. An
   unknown window is reported as unknown; no percentage is invented.
-- **Limits are the other trigger.** Carto uses the signals pi already provides
+- **Limits are the other trigger.** Cartographer uses the signals pi already provides
   and adds no threshold of its own. A recognised provider overflow error, and a
   `length` stop that pi's own check calls recoverable — the response ended below
   the output limit that was intended, so the cause may be the context — ask for
@@ -379,7 +383,7 @@ such as a timed rest waking.
   carried into the new generation and are what it starts on. A message sent while
   the rebuild is under way waits for the new session. A paused agent is not
   restarted, but the person's own messages are still delivered.
-- **Collapse communication.** When the agent calls `collapse`, it passes a required `message` recorded into Chat so the person and the rebuilt agent know why it collapsed and what comes next. When a forced automatic collapse happens (overflow, declined compaction, or recoverable length limit), Carto records a System Chat notice before freezing the new head so both sides see that an automatic collapse occurred.
+- **Collapse communication.** When the agent calls `collapse`, it passes a required `message` recorded into Chat so the person and the rebuilt agent know why it collapsed and what comes next. When a forced automatic collapse happens (overflow, declined compaction, or recoverable length limit), Cartographer records a System Chat notice before freezing the new head so both sides see that an automatic collapse occurred.
 - **The cost is accepted.** A collapse forced by a limit loses whatever the agent
   had not written to the Brain. Nothing removes unmarked Brain records.
 
@@ -676,7 +680,7 @@ delivered as the next turn, and the agent reads the current state and acts.
 - It guides rather than coerces: condition-triggered guidance reflects
   observed live state without blocking tool calls or imposing rigid phases (§1).
   Available actions are capability-aware; future task roles must supply their
-  own context and warning lifecycle rather than inherit direct Carto's collapse.
+  own context and warning lifecycle rather than inherit direct Cartographer's collapse.
 
 ## 6. Project files
 
@@ -733,14 +737,14 @@ not decoded as text into a future head.
 
 ### Wiping a project session
 
-The person may permanently wipe all Carto state for this project using the
+The person may permanently wipe all Cartographer state for this project using the
 workspace palette or `/wipe`, or `/wipe` in headless mode. The workspace asks
 them to type `WIPE`; headless asks for `/wipe confirm` as the next nonempty
 line. Cancelling or an unarmed confirmation does nothing. The warning names
-`.brain`, the scope of deletion, and asks the person to close any other Carto
+`.brain`, the scope of deletion, and asks the person to close any other Cartographer
 instances on the same project first. The live run, jobs, generation store and
 Brain are closed before the host removes the project's entire `.brain` directory,
-including the Brain, archive, all generations and project settings. Carto stays
+including the Brain, archive, all generations and project settings. Cartographer stays
 open and starts a fresh session with default project modes. No old conversation,
 archive, queued input, job or transient UI state is carried across. Project files and
 global configuration outside `.brain` are not touched. A symlink or non-directory
@@ -749,7 +753,7 @@ Deletion is not a guarantee of secure erasure from backups or storage media.
 
 ### 6.1 Read only mode and edit mode
 
-Carto is always in one of two modes. A toggle in the workspace switches between
+Cartographer is always in one of two modes. A toggle in the workspace switches between
 them; headless `/mode read-only` and `/mode edit` set them. The person sets it;
 nothing else does. Read-only/edit and strict/relaxed are independent and are
 stored in that project's `.brain/settings.json`, surviving restart and collapse.
@@ -882,7 +886,7 @@ and `create` takes a path because the file it makes has no handle yet.
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. |
 | `sleep` | Waits: forever, or for a number of seconds. |
 
-`read`, `edit`, and `bash` are taken from the durable package. Carto supplies
+`read`, `edit`, and `bash` are taken from the durable package. Cartographer supplies
 their descriptions and scopes file access according to the person’s selected
 mode; it does not write a file or command layer beside them.
 
@@ -891,7 +895,7 @@ mode; it does not write a file or command layer beside them.
 - **`edit`** takes a file's handle, or its path, and a list of `oldText`/`newText`
   replacements, each matched against the original file, not against the result of
   the one before. The package applies them all or nothing and refuses a file that
-  does not exist. Editing an existing file is the only thing it does. Carto adds
+  does not exist. Editing an existing file is the only thing it does. Cartographer adds
   the handle: it resolves the handle to the path before the package sees it.
 - **`bash`** runs a command through the project's environment. Its maximum runtime
   is 10 seconds by default, configurable with `bashTimeoutSeconds` in the global
@@ -904,7 +908,7 @@ mode; it does not write a file or command layer beside them.
 **Skills are pages the person turns on.** A skill is a folder holding a
 `SKILL.md` in the Agent Skills format: frontmatter with a `name` and a
 `description`, then a page that teaches the agent a tool or a way of working.
-Carto looks for them under `~/.carto/skills/` (to a depth of five folders, so a
+Cartographer looks for them under `~/.carto/skills/` (to a depth of five folders, so a
 cloned repository of skills works as it is) and in the `skills/` folder it ships
 with; when two have the same name, the person's is used. The person turns a
 skill on or off per project, from the palette or with `/skill <name>` in
@@ -916,7 +920,7 @@ result in the context. The agent cannot turn a skill on or off.
 
 **A skill can also be called once.** The person sends a message with a skill:
 `/use <skill> <message>`, or `u` on a skill in the skills view, which arms it for
-the next message sent. Carto places the skill's page in the context as an entry
+the next message sent. Cartographer places the skill's page in the context as an entry
 of its own, under one line saying what it is, and the person's message follows as
 a separate entry. The page is an ephemeral item like any other (§3.1): it has a
 handle, it can be pinned, archived or deleted, and a collapse sweeps it unless it
@@ -929,12 +933,12 @@ selected skill's page below the list. `space` turns the selected skill on or off
 and `u` arms it for one message. The sidebar row shows how many skills are on
 out of how many were found.
 
-Carto ships one skill, `last30days`, which describes the `last30days` research
+Cartographer ships one skill, `last30days`, which describes the `last30days` research
 command; the command itself is installed by the person.
 
 **Creation is separate from editing.** `create` writes a file that must not
 exist and refuses a path that already does. The package's own `write` tool
-creates *or* overwrites, and overwriting is the capability Carto does not offer.
+creates *or* overwrites, and overwriting is the capability Cartographer does not offer.
 A whole-file replacement is a rewrite, not a step toward a goal, and it discards
 text the agent never read. Because `create` refuses an existing path, editing
 again means `edit`, whose replacements must match the file exactly — so a file's
@@ -1001,7 +1005,7 @@ the Ledger, the transcript and the Tree are where a pending record or pin is
 read and changed. The body holds every message the model receives, the agent's `chat`
 calls and its plain text included; the tail is the state block as sent. The
 head lists the instructions and registered tools first, followed by the frozen
-projection in its actual order; `bash` includes Carto's sentence. The model's
+projection in its actual order; `bash` includes Cartographer's sentence. The model's
 chat template may place tool definitions before the instructions on the wire.
 The token count covers what is shown.
 
@@ -1051,9 +1055,9 @@ selected record as JSON. Archived Brain records are edited the same way. The id,
 creation time, pending mark and Chat author stay unchanged; invalid JSON and
 concurrent edits are rejected and the draft is saved in a private temporary file.
 The frozen head is not rewritten; Brain changes appear there on collapse.
-On project files (Tree or a Context file row), and on Carto's system prompt or
-Carto-defined tool descriptions, it confirms before opening their source file.
-Editing Carto source may require a rebuild or reinstall and restart. The state
+On project files (Tree or a Context file row), and on Cartographer's system prompt or
+Cartographer-defined tool descriptions, it confirms before opening their source file.
+Editing Cartographer source may require a rebuild or reinstall and restart. The state
 block, job output and directory selections open as scratch files; the path is
 reported and the original is unchanged. Archived ephemeral items can be edited:
 text edits update the saved restore payload too, including preserving images;
@@ -1263,7 +1267,7 @@ explicit value; behaviour is functions over that value.
 
 ## 12. Dependencies
 
-Carto is built on three `pi` packages and does not rebuild them:
+Cartographer is built on three `pi` packages and does not rebuild them:
 
 - `@earendil-works/pi-tui` — rendering, layout, focus, editors, scrolling,
   overlays, key parsing.
@@ -1272,12 +1276,12 @@ Carto is built on three `pi` packages and does not rebuild them:
 - `@earendil-works/pi-ai` — models, providers, tool validation, streams, usage,
   provider errors.
 
-Carto adds only the Brain and its records, the prefill and its handles, the
+Cartographer adds only the Brain and its records, the prefill and its handles, the
 product tools (including `create`, whose existence check the package's write tool
 does not offer), and the workspace. It does not implement a provider layer, a
 stream parser, a tool validator, a scheduler, a timer queue, a SQLite adapter, a
 terminal editor, or a transcript compactor.
 
-The model is always given the whole context. Carto does not rely on a provider
+The model is always given the whole context. Cartographer does not rely on a provider
 keeping conversation state on its own side, and no swept text is presumed to be
 retained there.
