@@ -395,12 +395,12 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "ledger",
       description:
-        `Create or update a lightweight Ledger record (goal, note, question, instruction, or progress) holding your active working state: current leaf, what is solved, open questions, and live progress. Pass \`handle\` to update an existing record in place as you go so a collapse at any moment preserves where you are; omit \`handle\` for a new record. A question takes \`answer\` and \`status\` so answering one ${them} asked uses the same call.`,
+        `Create or update a lightweight Ledger record (goal, note, question, instruction, or progress) holding your active working state: current leaf, what is solved, open questions, and live progress. Every call requires \`kind\`, \`text\`, and \`status\`, including updates; for example: {"kind":"progress","text":"What is being worked on.","status":"open"}. Pass \`handle\` to update an existing record in place as you go so a collapse at any moment preserves where you are; omit \`handle\` for a new record. A question takes \`answer\` and \`status\` so answering one ${them} asked uses the same call.`,
       parameters: obj({
         handle: opt(HandleRef),
-        kind: oneOf(["goal", "note", "question", "instruction", "progress"] as const),
-        text: Text,
-        status: oneOf(["open", "answered", "closed"] as const),
+        kind: oneOf(["goal", "note", "question", "instruction", "progress"] as const, { description: "Required on every call, including updates: what the record is — a goal, note, question, instruction, or progress." }),
+        text: str({ description: "Required on every call, including updates: the complete record text." }),
+        status: oneOf(["open", "answered", "closed"] as const, { description: "Required on every call: whether the record is open, answered, or closed." }),
         answer: opt(Text),
       }),
       replay: "safe",
