@@ -518,6 +518,93 @@ test("a message ends a rest early, and the rest does not then start a second tur
   }
 });
 
+test("chat and sleep in one round: the run ends honestly and the rest stays pending", async () => {
+  const { root, brain, cleanup } = await fixture();
+  // The every-call terminate rule used to let a non-terminating call in the
+  // same round hand over immediately, so a `sleep` alongside `chat` never
+  // rested even though its output said it was. The afterTools hook now ends
+  // the mixed round; this pins that contract.
+  let clock = 1_700_000_000_000;
+  const timers = [];
+  let notifyRest;
+  const restArmed = new Promise((resolve) => { notifyRest = resolve; });
+  const setTimer = (callback, delayMs) => {
+    const timer = { due: clock + delayMs, callback };
+    timers.push(timer);
+    if (delayMs === 600_000) notifyRest();
+    return () => {
+      const at = timers.indexOf(timer);
+      if (at >= 0) timers.splice(at, 1);
+    };
+  };
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([
+      fauxToolCall("chat", { text: "checking in, then resting" }, { id: "call-chat-sleep" }),
+      fauxToolCall("sleep", { seconds: 600 }, { id: "call-rest" }),
+    ], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-done" })], { stopReason: "toolUse" })),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, now: () => clock, setTimer });
+  try {
+    const submission = await submitInput(session, "say something and rest");
+    assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done", "the mixed round ends the run");
+    await restArmed;
+
+    // The run ends for good: no immediate successor generation while it rests.
+    assert.equal(captured.length, 1, "the agent did not act again while it rested");
+    const inspection = await session.harness.inspect(BACKGROUND_CONTEXT);
+    const rest = inspection.tasks.find((task) => task.record.kind === "carto.sleep");
+    assert.ok(rest, "the rest committed alongside the chat");
+    assert.equal(rest.state.kind, "sleeping", "and is a sleep in the store");
+    assert.equal(rest.state.until, clock + 600_000, "for as long as the call asked");
+
+    // Fire the scheduler timer; the wake continues from the state block.
+    const restTimer = timers.find((timer) => timer.due === clock + 600_000);
+    assert.ok(restTimer, "the scheduler armed the rest");
+    clock = restTimer.due;
+    restTimer.callback();
+    await session.harness.waitForTask(rest.record.id, BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    assert.equal(captured.length, 2, "the wake continued once");
+    assert.match(blockOf(captured[1]).content, /<carto-state>/, "the wake's turn starts from the state block");
+    assert.ok(!(await session.harness.inspect(BACKGROUND_CONTEXT)).tasks.some((task) => task.record.kind === "carto.sleep"), "the rest is over");
+  } finally {
+    await closeLiveSession(session);
+    await cleanup();
+  }
+});
+
+test("tree and chat in one round: the run ends and the tree's block still arrives", async () => {
+  const { root, brain, cleanup } = await fixture();
+  let notifyContinuation;
+  const continued = new Promise((resolve) => { notifyContinuation = resolve; });
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([
+      fauxToolCall("chat", { text: "noting while looking" }, { id: "call-chat-tree" }),
+      fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "call-tree" }),
+    ], { stopReason: "toolUse" })),
+    factory(() => { notifyContinuation(); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-done" })], { stopReason: "toolUse" }); }),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref });
+  try {
+    const submission = await submitInput(session, "look around");
+    assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done", "the mixed round ends the run");
+    assert.equal(captured.length, 1, "no immediate successor generation");
+    // The widened afterRun condition queues the tree read for a mixed round
+    // that called tree, so the continuation still starts from a fresh block.
+    await continued;
+    await waitForRunEnd(session);
+    assert.equal(captured.length, 2, "the tree's continuation started the next turn");
+    assert.match(blockOf(captured[1]).content, /<carto-state>/, "from the state block the tree promised");
+    assert.match(blockOf(captured[1]).content, /T1 tree: src \(depth 1\)/, "and the tree is in it");
+  } finally {
+    await closeLiveSession(session);
+    await cleanup();
+  }
+});
+
 test("applying a deletion now rebuilds the context in place: no collapse, no sweep, no rotation", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, captured, factory, ref } = fauxSetup();

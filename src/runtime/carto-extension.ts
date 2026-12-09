@@ -37,6 +37,7 @@ import {
 } from "../domain/state-block.js";
 import { projectTreeBlock, type TreeHandles } from "./project-tree.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
+import { RoundTerminateTask } from "./round-terminate-task.js";
 import { SleepTask } from "./sleep-task.js";
 import { TreeReadTask } from "./tree-read-task.js";
 import { createTools, type ToolSession } from "./tools.js";
@@ -469,7 +470,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
     name: "carto",
     // A rest is durable, so its task is part of what this extension installs;
     // `sleep` creates one and the harness runs it (§10).
-    tasks: [SleepTask, TreeReadTask],
+    tasks: [SleepTask, TreeReadTask, RoundTerminateTask],
     sections: [
       /**
        * The instructions, first: §5.1 puts the system prompt ahead of the tools
@@ -604,6 +605,23 @@ export function createCartoExtension(options: CartoExtensionOptions) {
           }
           return { kind: "continue", continue: STATE_BLOCK_MARKER };
         },
+        afterTools: async (assistant, _results, api, context) => {
+          // pi ends a run only when every call of the round asked to terminate,
+          // so a round mixing `sleep`, `collapse`, or `tree` with any other tool
+          // continues immediately even though the terminating call promised a
+          // stop. The every-call rule already covers rounds where everything
+          // terminates and correctly keeps going when nothing does; this hook
+          // asks for the terminate task only for the mixed case, and the task
+          // completing with `{ terminate: true }` ends the run as a round whose
+          // calls all asked to.
+          const entry = await api.entry(assistant, context);
+          const answer = entry?.model?.[0];
+          if (answer?.role !== "assistant") return undefined;
+          const calls = answer.content.filter((part) => part.type === "toolCall").map((part) => part.name);
+          const terminating = (name: string): boolean => name === "sleep" || name === "collapse" || name === "tree";
+          if (!calls.some(terminating) || calls.every(terminating)) return undefined;
+          return { tasks: [hookTask(RoundTerminateTask, {})] };
+        },
         afterRun: async (run, api, context) => {
           // A settled run ends its nudge accounting: whatever the reason, the
           // next run starts with a clean slate for the one-shot.
@@ -614,9 +632,14 @@ export function createCartoExtension(options: CartoExtensionOptions) {
           const answer = (await api.entry(run.answer, context))?.model?.[0];
           if (answer?.role !== "assistant") return;
           const calls = answer.content.filter((part) => part.type === "toolCall");
-          // A tree-only terminal round asks for the new block. Sleep and
-          // collapse deliberately stop, even if the model called tree alongside.
-          if (calls.length === 0 || !calls.every((call) => call.name === "tree")) return;
+          // A terminal round that called `tree` asks for the new block, even
+          // alongside other tools — the every-call rule no longer keeps such a
+          // round going (the afterTools hook ends it), so without this the tree
+          // call would end the run silently. `sleep` and `collapse` carry their
+          // own next turn (their wake admits the state block), so a round that
+          // also called them stays as it was.
+          const names = calls.map((call) => call.name);
+          if (names.length === 0 || !names.includes("tree") || names.includes("sleep") || names.includes("collapse")) return;
           return { tasks: [hookTask(TreeReadTask, {})] };
         },
       }),
