@@ -1,4 +1,4 @@
-- **Read _ALL LINES_ of `AGENTS.md` first at the start of every single turn.**
+- **Read _ALL LINES_ of `AGENTS.md` first at the start of every single turn.** This is for agents without persistent memory (non-Carto agents); a Carto agent does not read this file, per the section below.
 - `git fetch` and check whether `origin` has moved ahead.
 - If the workspace has reset, your local commits may be gone while `origin`
   still holds them. Replay your work onto `origin`, push, and say in the same
@@ -7,12 +7,32 @@
 # AGENTS.md
 
 This file tells an agent how to work in this repository. It is written for the
-agent, not for the person: **you must read this file at the start of every single turn**,
-before reading other files or touching any code, and follow it over any habit you
-brought with you.
+agent, not for the person: **you must read this file at the start of every single
+turn**, before reading other files or touching any code, and follow it over any
+habit you brought with you. That instruction is for agents without persistent
+memory — non-Carto agents fill their context with this file, need to compact,
+and quietly forget everything in it, so they re-read it every turn and the test
+harness reminds them (§5). A Carto agent, which carries a Brain across collapses,
+instead follows the section below.
 
 The person is `OracleToes`. They own this project. When their word and this file
 disagree, their word wins and this file is wrong until it is fixed.
+
+## The Carto agent does not read this file
+
+The Carto agent — the agent running inside Carto, with its own Brain and
+working context — is not supposed to read this file. Its context is short by
+design, and this file's process instructions do not belong in it.
+
+If a Carto agent does read this file — because a harness or test reminder
+sent it here, or for any other reason — it does two things in that same turn:
+it records in its Atlas that this file is not to be read, so the rule
+survives the collapse, and it collapses, so the sweep removes the read
+result from its context.
+
+The test harness's read-reminder (§5) exists for the non-Carto agents whose
+memory does not survive compaction. It is not addressed to Carto agents, and a
+Carto agent receiving it follows this section, not the reminder.
 
 ## 1. Authority
 
@@ -216,7 +236,9 @@ substitute for reading the code.
   `test/guard.mjs` and every `test/*.test.mjs` suite (via `test/agent-reminder.mjs`)
   print instructions to read `AGENTS.md` immediately and inform `OracleToes` if
   the session was compacted on that turn. An agent must **never** remove, shorten,
-  or silence this reminder from the test harness or any test suite.
+  or silence this reminder from the test harness or any test suite. The reminder
+  is for non-Carto agents, which compact and quietly forget everything they read
+  from this file; a Carto agent follows the section above instead.
 - **A probe is allowed** when you genuinely need to check something before
   you rely on it. Run probes only at the end of the stage, after the push, and
   never keep them. A probe is not a test and cannot be used to dodge the budget.
@@ -247,7 +269,8 @@ The remote tip is the source of truth. Expect it, and repair it when found:
 
 - Treat the local branch as possibly stale. At the START of every turn —
   before any edit, build, or test, not only when git misbehaves:
-  - **Read `AGENTS.md` first.** This is mandatory on every single turn.
+  - **Read `AGENTS.md` first.** This is mandatory on every single turn for agents
+    without persistent memory; a Carto agent does not read it (section above).
   - `git fetch origin <current-branch>`; compare `git rev-parse HEAD` with
     `origin/<branch>`. A commit onto a swept pointer lands as a stray commit
     on the base; it happened once and cost one misplaced commit.
