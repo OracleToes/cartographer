@@ -240,7 +240,13 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   // Opened before the harness, so the first request it makes is already gated.
   const freeze = createStreamFreeze();
   const gatedModels = freeze.gate(options.models, createModelTelemetry(state), () => state.activeModel);
-  const jobs = options.jobs ?? createJobTable({ root, now });
+  const jobs = options.jobs ?? createJobTable({
+    root,
+    now,
+    ...(options.scratch?.on === true && options.scratch.scratchDir !== undefined
+      ? { scratchDir: options.scratch.scratchDir }
+      : {}),
+  });
 
   let harness: Harness | undefined;
   try {

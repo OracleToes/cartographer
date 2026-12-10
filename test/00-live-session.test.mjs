@@ -688,6 +688,82 @@ test("read only mode refuses create and edit, and the block says so", async () =
   await cleanup();
 });
 
+test("the scratch folder is writable in read only mode and nothing outside it is", async () => {
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const scratch = join(root, ".scratch", "carto");
+  mkdirSync(join(scratch, "spills"), { recursive: true });
+  writeFileSync(join(scratch, ".gitignore"), "*\n");
+  writeFileSync(join(scratch, "probe.txt"), "old\n");
+  const mkTools = (readOnly) => Object.fromEntries(
+    createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly } })
+      .map((tool) => [tool.name, tool]),
+  );
+  const rw = mkTools(false);
+  const ro = mkTools(true);
+  const api = { callId: "call-scratch", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
+  const edit = (byName, path, edits) => byName.edit.execute({ path, edits }, api, {});
+  try {
+    // Strict scope (edit mode): read, edit and create reach scratch and spills by path.
+    assert.match(JSON.stringify(await rw.read.execute({ path: ".scratch/carto/probe.txt" }, api, {})), /old/);
+    await edit(rw, ".scratch/carto/probe.txt", [{ oldText: "old", newText: "new" }]);
+    assert.equal(readFileSync(join(scratch, "probe.txt"), "utf8"), "new\n");
+    await rw.create.execute({ path: ".scratch/carto/spills/probe.log", content: "x\n" }, api, {});
+    assert.ok(existsSync(join(scratch, "spills", "probe.log")));
+
+    // Read only: writes inside the scratch folder go through.
+    await ro.create.execute({ path: ".scratch/carto/ro-made.ts", content: "export const y = 1;\n" }, api, {});
+    await edit(ro, ".scratch/carto/ro-made.ts", [{ oldText: "y = 1", newText: "y = 2" }]);
+    assert.match(readFileSync(join(scratch, "ro-made.ts"), "utf8"), /y = 2/);
+    // The file:// form of a scratch path reaches the same place.
+    await ro.create.execute({ path: pathToFileURL(join(scratch, "ro-url.ts")).href, content: "u\n" }, api, {});
+    assert.ok(existsSync(join(scratch, "ro-url.ts")));
+
+    // Read only: every project path still refuses, including lookalikes and escapes.
+    for (const path of ["src/verify-me.ts", ".scratch/other.txt", ".scratch/carto/../other.txt", ".scratch/carto-backup/x.ts", "@src/verify-me.ts"]) {
+      await assert.rejects(ro.create.execute({ path, content: "no" }, api, {}), /read only mode/);
+    }
+    await assert.rejects(edit(ro, "src/verify-me.ts", [{ oldText: "42", newText: "43" }]), /read only mode/);
+
+    // A symlink inside scratch pointing at a project file stays refused.
+    const projectDir = join(root, "src");
+    symlinkSync(projectDir, join(scratch, "lnk"));
+    await assert.rejects(ro.create.execute({ path: ".scratch/carto/lnk/through.ts", content: "no" }, api, {}), /read only mode|unresolved symlink/);
+    assert.ok(!existsSync(join(projectDir, "through.ts")), "nothing was written through the link");
+
+    // A project symlink pointing at an existing scratch file is a scratch file: allowed.
+    await rw.create.execute({ path: ".scratch/carto/original.txt", content: "before\n" }, api, {});
+    symlinkSync(join(scratch, "original.txt"), join(root, "via-project.txt"));
+    await edit(ro, "via-project.txt", [{ oldText: "before", newText: "after" }]);
+    assert.equal(readFileSync(join(scratch, "original.txt"), "utf8"), "after\n");
+
+    // A dangling symlink fails closed even inside scratch, and writes nothing.
+    symlinkSync(join(root, "never-made.ts"), join(scratch, "dangle"));
+    await assert.rejects(ro.create.execute({ path: ".scratch/carto/dangle", content: "no" }, api, {}), /read only mode|unresolved symlink/);
+    assert.ok(!existsSync(join(root, "never-made.ts")));
+
+    // Unicode-space normalization cannot smuggle a write through a trailing-space link.
+    symlinkSync(projectDir, join(scratch, "lnk "));
+    await assert.rejects(ro.create.execute({ path: `.scratch/carto/lnk\u00a0/smuggled.ts`, content: "no" }, api, {}), /read only mode|unresolved symlink/);
+    assert.ok(!existsSync(join(projectDir, "smuggled.ts")));
+
+    // The .brain wall holds through a scratch symlink, in both modes. The
+    // target must exist, or the refusal is the unresolved-symlink error
+    // raised before the wall is reached; with it, the realpath carries the
+    // .brain component and the wall's own refusal names it.
+    mkdirSync(join(root, ".brain"), { recursive: true });
+    writeFileSync(join(root, ".brain", "brain.sqlite"), "");
+    symlinkSync(join(root, ".brain", "brain.sqlite"), join(scratch, "to-brain"));
+    for (const byName of [ro, rw]) {
+      await assert.rejects(byName.read.execute({ path: ".scratch/carto/to-brain" }, api, {}), /\.brain/);
+    }
+
+    // The folder must exist for the exception: if the agent removed it, create refuses and makes no folder.
+    rmSync(scratch, { recursive: true, force: true });
+    await assert.rejects(ro.create.execute({ path: ".scratch/carto/reborn.ts", content: "no" }, api, {}), /read only mode/);
+    assert.ok(!existsSync(scratch), "the exception never recreates the folder");
+  } finally { await cleanup(); }
+});
+
 test("unknown handles are explicit errors, never guesses", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const tools = createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } });

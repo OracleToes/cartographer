@@ -10,6 +10,7 @@
  */
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
+import { ensureScratchForCommand } from "./paths.js";
 
 export const DEFAULT_WAIT_MS = 1_000;
 export const QUIET_SETTLE_MS = 150;
@@ -76,6 +77,8 @@ interface JobRecord {
 export interface JobTable {
   readonly root: string;
   readonly now: () => number;
+  /** The agent's scratch folder for this host, when scratch is on (SPEC 6.4). */
+  readonly scratchDir?: string;
   nextNumber: number;
   readonly entries: Map<string, JobRecord>;
   readonly listeners: Set<() => void>;
@@ -102,6 +105,7 @@ function registerExitHook(): void {
 export interface JobTableOptions {
   root: string;
   now?: () => number;
+  scratchDir?: string;
 }
 
 export interface JobActionResult {
@@ -320,6 +324,7 @@ export function createJobTable(options: JobTableOptions): JobTable {
   return {
     root: options.root,
     now: options.now ?? Date.now,
+    ...(options.scratchDir === undefined ? {} : { scratchDir: options.scratchDir }),
     nextNumber: 1,
     entries: new Map(),
     listeners: new Set(),
@@ -345,11 +350,16 @@ export async function startJob(
   table.nextNumber += 1;
   const label = options.label?.trim() ? options.label.trim() : defaultLabel(command);
   const startedAt = table.now();
+  // The scratch redirect (plan 5.1): TMPDIR, TMP and TEMP point at the agent's
+  // scratch folder for this job only. A failed check leaves the job on the
+  // host's own environment; nothing throws.
+  const ensured = table.scratchDir === undefined ? null : ensureScratchForCommand(table.scratchDir);
   const child = spawn(command, {
     cwd: table.root,
     shell: true,
     detached: true,
     stdio: ["pipe", "pipe", "pipe"],
+    ...(ensured === null ? {} : { env: { ...process.env, TMPDIR: ensured, TMP: ensured, TEMP: ensured } }),
   });
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");

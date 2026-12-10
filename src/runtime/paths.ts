@@ -10,7 +10,7 @@
 import { appendFileSync, lstatSync, mkdirSync, opendirSync, readFileSync, writeFileSync } from "node:fs";
 import { lstat, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export function resolveProjectRoot(path?: string): string {
   return resolve(path ?? process.cwd());
@@ -99,6 +99,39 @@ export function prepareScratch(root: string): ScratchDecision {
     return { on: true, scratchDir };
   } catch (error) {
     return off(error instanceof Error ? error.message : String(error));
+  }
+}
+
+/**
+ * The per-command check before every `bash` and `proc` command (plan 5.1):
+ * `.scratch` and `.scratch/carto/` must both be real directories; a missing
+ * `carto/` is recreated with a plain non-recursive `mkdir` and its
+ * `.gitignore` written with `wx` if missing. Never throws and never follows a
+ * symlink. Returns the scratch directory when it is usable for this command,
+ * or `null` when the command must run with Carto's own environment instead.
+ */
+export function ensureScratchForCommand(scratchDir: string): string | null {
+  const scratchRoot = dirname(scratchDir);
+  try {
+    for (const directory of [scratchRoot, scratchDir]) {
+      let stat;
+      try { stat = lstatSync(directory); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || directory !== scratchDir) throw error;
+        // A missing `.scratch/carto/` is made; a missing `.scratch` fails the check.
+        mkdirSync(directory);
+        stat = lstatSync(directory);
+      }
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+    }
+    try {
+      writeFileSync(join(scratchDir, ".gitignore"), SCRATCH_IGNORE_RULE, { encoding: "utf8", flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    return scratchDir;
+  } catch {
+    return null;
   }
 }
 

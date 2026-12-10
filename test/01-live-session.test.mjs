@@ -1,6 +1,6 @@
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -131,6 +131,71 @@ test("bash applies the configured hard limit even when the model asks for longer
   assert.deepEqual(timeouts, [10, 20, 5, 20]);
   assert.match(tool.description, /at most 20 seconds/);
   assert.match(tool.parameters.properties.timeout.description, /at most 20/);
+});
+
+test("bash runs with TMPDIR pointed at the scratch folder and falls back when it is not usable", async () => {
+  // The break this catches: the scratch redirect missing, leaking into the
+  // Carto process's own environment, or a failed check throwing or following
+  // a symlink. Cases: redirect while scratch is on; a folder the agent
+  // removed is recreated with its .gitignore; a symlinked folder falls back
+  // to the host's own environment; scratch off falls back the same way.
+  const root = mkdtempSync(join(tmpdir(), "carto-bash-tmp-"));
+  // The host's own value the fallback must preserve. The test never mutates
+  // process.env: its commands write no temp files, and a mutated TMPDIR has
+  // been seen landing in a neighboring test's fixture mid-run.
+  const hostTmp = process.env.TMPDIR ?? "";
+  const scratchDir = join(root, ".scratch", "carto");
+  mkdirSync(scratchDir, { recursive: true });
+  const runBash = async (scratch) => {
+    const chunks = [];
+    const api = {
+      env: new NodeExecutionEnv({ cwd: root }),
+      output: (text) => chunks.push(typeof text === "string" ? text : Buffer.from(text).toString("utf8")),
+      diagnostic: () => {},
+      retainedOutput: () => ({ text: chunks.join(""), truncated: false }),
+    };
+    await bashTool(10, scratch).execute(
+      { command: 'echo "$TMPDIR|$TMP|$TEMP"; test -d "$TMPDIR" && echo dir-ok' },
+      api,
+      BACKGROUND_CONTEXT,
+    );
+    return chunks.join("");
+  };
+  try {
+    // Scratch on: all three variables point at the folder, which exists.
+    const redirected = await runBash({ on: true, scratchDir });
+    assert.ok(redirected.includes(`${scratchDir}|${scratchDir}|${scratchDir}`), redirected);
+    assert.ok(redirected.includes("dir-ok"), redirected);
+    assert.equal(process.env.TMPDIR ?? "", hostTmp, "the Carto process's own environment is unchanged");
+
+    // The agent removed the folder: the command recreates it with its
+    // .gitignore, and the redirect still applies.
+    rmSync(scratchDir, { recursive: true, force: true });
+    const recreated = await runBash({ on: true, scratchDir });
+    assert.ok(recreated.includes(`${scratchDir}|${scratchDir}|${scratchDir}`), recreated);
+    assert.equal(readFileSync(join(scratchDir, ".gitignore"), "utf8"), "*\n");
+
+    // A symlink where the folder must be: the check fails, the command still
+    // runs with the host's own environment (inheritEnv), and nothing is
+    // written at the link's target. The recreated folder from the case above
+    // must go first, or the link collides with it.
+    rmSync(scratchDir, { recursive: true, force: true });
+    const target = join(root, "target");
+    mkdirSync(target);
+    symlinkSync(target, scratchDir);
+    const symlinked = await runBash({ on: true, scratchDir });
+    assert.ok(symlinked.split("\n")[0].startsWith(`${hostTmp}|`), symlinked);
+    assert.ok(!symlinked.includes(scratchDir), symlinked);
+    assert.equal(existsSync(join(target, ".gitignore")), false, "the symlink's target gets no .gitignore");
+
+    // Scratch off: the same fallback, with nothing thrown.
+    rmSync(scratchDir, { recursive: true, force: true });
+    const off = await runBash({ on: false, reason: "test" });
+    assert.ok(off.split("\n")[0].startsWith(`${hostTmp}|`), off);
+    assert.ok(!off.includes(scratchDir), off);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a timed out bash call returns its output and lets the agent continue", async () => {

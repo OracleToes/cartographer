@@ -106,6 +106,42 @@ test("jobs runtime shares input and output, handles aborts, and stops the proces
   }
 });
 
+test("proc jobs run with TMPDIR pointed at the scratch folder and fall back without one", async () => {
+  // The break this catches: the job redirect missing from the spawn, or
+  // leaking into the host's own environment. The check itself is shared with
+  // bash (tested in 01-live-session); here both doors of the job table matter:
+  // with a scratch folder the job sees it, without one the job keeps the
+  // host's environment.
+  const root = tempDir();
+  // The host's own value the fallback must preserve. The test never mutates
+  // process.env: its commands write no temp files, and a mutated TMPDIR has
+  // been seen landing in a neighboring test's fixture mid-run.
+  const hostTmp = process.env.TMPDIR ?? "";
+  const scratchDir = join(root, ".scratch", "carto");
+  mkdirSync(scratchDir, { recursive: true });
+  const command = 'echo "$TMPDIR|$TMP|$TEMP"; test -d "$TMPDIR" && echo dir-ok';
+  let table;
+  let plain;
+  try {
+    table = createJobTable({ root, scratchDir });
+    const started = await startJob(table, { command, label: "scratch probe", waitMs: 2000 });
+    assert.ok(started.output.includes(`${scratchDir}|${scratchDir}|${scratchDir}`), started.output);
+    assert.ok(started.output.includes("dir-ok"), started.output);
+    assert.equal(process.env.TMPDIR ?? "", hostTmp, "the host's own environment is unchanged");
+    await stopJob(table, started.handle);
+
+    plain = createJobTable({ root });
+    const plainStarted = await startJob(plain, { command, label: "plain probe", waitMs: 2000 });
+    assert.ok(plainStarted.output.split("\n")[0].startsWith(`${hostTmp}|`), plainStarted.output);
+    assert.ok(!plainStarted.output.includes(scratchDir), plainStarted.output);
+    await stopJob(plain, plainStarted.handle);
+  } finally {
+    if (table) await stopAllJobs(table);
+    if (plain) await stopAllJobs(plain);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("state block renders compact jobs summary only when jobs exist", () => {
   const base = {
     person: "OracleToes",

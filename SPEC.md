@@ -789,14 +789,15 @@ mode unchanged; malformed settings are reported rather than silently discarded.
 - **Edit mode** is the default. The harness enforces nothing, and the agent edits
   as it works.
 - **Read only mode** means the agent makes no destructive change to the project.
-  The harness enforces this at `create` and `edit`, and nowhere else.
+  The harness enforces this at `create` and `edit`, except for paths inside
+  the scratch folder (§6.4), and nowhere else.
 
 **The tools stay offered in both modes.** Withholding them would mean
 re-defining the schema between collapses, and the head is frozen (§5.1, §5.6):
 the schema changing is a head byte changing, which forces the whole prefill to be
 paid again. So `create` and `edit` remain in the tool set, and in read only mode
 they return an error telling the agent not to make edits or any other destructive
-change while the mode is on.
+change while the mode is on, unless the path is inside the scratch folder.
 
 **The mode is stated in the state block**, as `[READ ONLY MODE]` or
 `[EDIT MODE]`. The state block is the tail, which is rebuilt every request
@@ -918,8 +919,8 @@ and `create` takes a path because the file it makes has no handle yet.
 | `pin` | Sets or clears the pin on one file from the tree or one live ephemeral item by handle; the agent cannot remove the person's pin. |
 | `mark` | Marks one Brain record for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. |
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines. |
-| `edit` | Applies ordered text replacements to an existing file, named by handle or by path. Never creates, never replaces a file whole. Errors in read only mode. |
-| `create` | Writes a new file, at a path. Refuses a path that already exists. Errors in read only mode. |
+| `edit` | Applies ordered text replacements to an existing file, named by handle or by path. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
+| `create` | Writes a new file, at a path. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
 | `bash` | Runs a command inside the project. |
 | `proc` | Starts, drives, reads, and stops long-running commands (`J` handles): persistent processes and one-shot work that may exceed the bash limit. They live in host memory, survive collapse, and are shared live in the `jobs` view. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |

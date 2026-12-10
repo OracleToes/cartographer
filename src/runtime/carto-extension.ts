@@ -36,7 +36,7 @@ import {
   type StateBlockInput,
 } from "../domain/state-block.js";
 import { projectTreeBlock, type TreeHandles } from "./project-tree.js";
-import { scratchHolds, type ScratchDecision } from "./paths.js";
+import { scratchHolds, ensureScratchForCommand, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
 import { RoundTerminateTask } from "./round-terminate-task.js";
 import { SleepTask } from "./sleep-task.js";
@@ -424,9 +424,22 @@ export async function renderLiveStateBlock(
  * package keeps its own bounds and says them (§1); the shell is trusted in both
  * modes and is not a sandbox (§6.1).
  */
-export function bashTool(configuredTimeout?: number): ToolRegistration {
+export function bashTool(configuredTimeout?: number, scratch?: ScratchDecision): ToolRegistration {
   const limit = parseBashTimeoutSeconds(configuredTimeout, "bash") ?? DEFAULT_BASH_TIMEOUT_SECONDS;
-  const base = createBashTool();
+  // The scratch redirect (plan 5.1): `TMPDIR`, `TMP` and `TEMP` point at the
+  // agent's scratch folder for this command only; the Carto process's own
+  // environment is untouched. A failed check leaves the command on Carto's
+  // own environment — the hook never throws, which would fail the call.
+  const scratchDir = scratch?.on === true ? scratch.scratchDir : undefined;
+  const base = createBashTool(scratchDir === undefined ? undefined : {
+    prepare: (execution) => {
+      const dir = ensureScratchForCommand(scratchDir);
+      if (dir === null) return;
+      execution.env.TMPDIR = dir;
+      execution.env.TMP = dir;
+      execution.env.TEMP = dir;
+    },
+  });
   const properties = base.parameters.properties as { command: object; timeout: object };
   return defineTool({
     ...base,
@@ -668,7 +681,7 @@ export function createCartoExtension(options: CartoExtensionOptions) {
       // `bash` is pi-durable's own (§7, §12): it runs through the env wired in
       // live-session, an abort kills the command, and its retained tail and
       // spill file are the package's bounds, stated in its description (§1).
-      bashTool(options.bashTimeoutSeconds),
+      bashTool(options.bashTimeoutSeconds, options.session.scratch),
     ],
   });
 }
