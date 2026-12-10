@@ -73,7 +73,7 @@ import { headEphemeraHandles } from "../ui/context-view.js";
 import { promptItemsOf } from "../ui/prompt-handles.js";
 import { readProjectSettings, writeProjectSettings, type ProjectSettings } from "./workspace.js";
 import { skillPageMessage, type Skill } from "./skills.js";
-import { ensureBrainDirectory } from "./paths.js";
+import { ensureBrainDirectory, type ScratchDecision } from "./paths.js";
 
 export interface LiveSessionOptions {
   /**
@@ -104,6 +104,12 @@ export interface LiveSessionOptions {
   treePageSize?: number;
   /** Maximum runtime of a bash call, in seconds. */
   bashTimeoutSeconds?: number;
+  /**
+   * The host's scratch decision for this process (SPEC 6.4), made once at
+   * startup and replaced after a wipe. The state block reports it; the shell
+   * tools consume it.
+   */
+  scratch?: ScratchDecision;
   /** Persistent piped jobs owned by the host; preserved across context collapses. */
   jobs?: JobTable;
   now?: () => number;

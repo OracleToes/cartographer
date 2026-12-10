@@ -6,10 +6,12 @@
  * agent's `chat` tool calls. `--headless` forces the line driver.
  */
 
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { lstat } from "node:fs/promises";
 import { parseArgs } from "node:util";
 
-import { brainDatabasePath, resolveProjectRoot, wipeProjectBrain, WIPE_REQUESTED } from "./runtime/paths.js";
+import { brainDatabasePath, prepareScratch, resolveProjectRoot, wipeProjectBrain, WIPE_REQUESTED } from "./runtime/paths.js";
+import { walk } from "./runtime/scratch.js";
 import { ConfigError, loadGlobalConfig, parseModelRef, updateConfigModel, type ModelRef } from "./runtime/config.js";
 import { personName } from "./domain/person.js";
 import { COLLAPSE_WARNING_PERCENT } from "./domain/state-block.js";
@@ -130,6 +132,9 @@ try {
   const { openBrain } = await import("./runtime/brain-store.js");
   const root = resolveProjectRoot(values.root);
   let brain = await openBrain(brainDatabasePath(root));
+  // Scratch is prepared once per process, here, never inside openLiveSession,
+  // which also runs at every collapse (plan 5.1).
+  let scratch = prepareScratch(root);
   if (created) {
     process.stderr.write(`carto: wrote ${configPath} (model ${config.model})\n`);
   }
@@ -148,14 +153,36 @@ try {
   // Keep the active Brain owned here, replacing it before any new session opens.
   const resetProjectBrain = async () => {
     await brain.close();
-    let error: string | undefined;
+    // Precheck .brain before touching scratch: a .brain the wipe would refuse
+    // (symlink, file, unreadable) leaves scratch untouched too.
+    let brainRefusable = false;
+    try {
+      const stat = await lstat(join(root, ".brain"));
+      if (!stat.isDirectory() || stat.isSymbolicLink()) brainRefusable = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") brainRefusable = true;
+    }
+    const errors: string[] = [];
+    // The two removals are independent; the order is not atomic and that is
+    // stated (plan 3.5). Entries that cannot be removed are left and listed.
+    if (!brainRefusable) {
+      try {
+        const result = await walk(join(root, ".scratch", "carto"));
+        if (result.left.length > 0) {
+          errors.push(`scratch entries could not be removed: ${result.left.map((entry) => entry.path).join(", ")}`);
+        }
+      } catch (err) { errors.push(err instanceof Error ? err.message : String(err)); }
+    }
     try { await wipeProjectBrain(root); }
-    catch (err) { error = err instanceof Error ? err.message : String(err); }
+    catch (err) { errors.push(err instanceof Error ? err.message : String(err)); }
     brain = await openBrain(brainDatabasePath(root));
+    // The new session needs a fresh scratch folder; creation only, no sweep.
+    scratch = prepareScratch(root);
+    const error = errors.length > 0 ? errors.join("; ") : undefined;
     return { brain, ...(error === undefined ? {} : { error }) };
   };
   const common = () => ({
-    root, brain, models, model: activeModel, person, onModelChange,
+    root, brain, scratch, models, model: activeModel, person, onModelChange,
     ...(config.collapseWarningPercent === undefined ? {} : { collapseWarningPercent: config.collapseWarningPercent }),
     ...(config.treePageSize === undefined ? {} : { treePageSize: config.treePageSize }),
     ...(config.bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds: config.bashTimeoutSeconds }),

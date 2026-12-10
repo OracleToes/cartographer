@@ -63,6 +63,20 @@ appended when needed. A symlink or non-directory `.brain`, or a symlink or
 non-file `.brain/.gitignore`, is refused rather than followed. Git ignore rules
 do not remove files already tracked, and forced adds can bypass them.
 
+When Cartographer starts it also prepares a working folder for the agent's throwaway
+files (§6.4). If `.scratch/` at the project root is absent Cartographer creates it;
+if it is a real directory it is left as it is, since it may be the project's own.
+Inside it Cartographer creates the fixed-named folder `.scratch/carto/`, holding a
+`.gitignore` whose rule is `*`, which ignores everything inside it; the project's
+`.gitignore` is not changed, and no ignore file is written at the `.scratch/` root.
+The fixed names are what make the folder Carto's: Cartographer writes only inside
+`.scratch/carto/`, never decides ownership from a folder's contents, never follows a
+symlink when deleting, and touches nothing else in `.scratch/`; `.scratch/` itself is
+never removed. A person's own folder of that name becomes Carto's and is removed by a
+wipe, the accepted cost of fixed names. If `.scratch` is a symlink or not a directory,
+or `.scratch/carto/` cannot be made, the session runs without scratch; a failure to
+prepare scratch never prevents a session from opening.
+
 It holds three kinds of record: **Atlas**, **Ledger**, and **Chat**.
 
 ### 2.1 Atlas
@@ -741,13 +755,24 @@ The person may permanently wipe all Cartographer state for this project using th
 workspace palette or `/wipe`, or `/wipe` in headless mode. The workspace asks
 them to type `WIPE`; headless asks for `/wipe confirm` as the next nonempty
 line. Cancelling or an unarmed confirmation does nothing. The warning names
-`.brain`, the scope of deletion, and asks the person to close any other Cartographer
-instances on the same project first. The live run, jobs, generation store and
-Brain are closed before the host removes the project's entire `.brain` directory,
-including the Brain, archive, all generations and project settings. Cartographer stays
-open and starts a fresh session with default project modes. No old conversation,
-archive, queued input, job or transient UI state is carried across. Project files and
-global configuration outside `.brain` are not touched. A symlink or non-directory
+`.brain` and the scratch folder `.scratch/carto/`, the scope of deletion, and asks
+the person to close any other Cartographer instances on the same project first. The
+live run, jobs, generation store and Brain are closed before the host removes the
+project's entire `.brain` directory,
+including the Brain, archive, all generations and project settings, and removes the
+scratch folder `.scratch/carto/` (its `spills/` subtree included; `.scratch/` itself
+stays, possibly empty). The two removals are independent — neither needs the other
+to succeed first — and the order is not atomic: a failed removal of `.brain` leaves
+the scratch folder already gone. Scratch entries that cannot be removed are left in
+place and their paths are reported in the wipe's error; nothing is thrown for them,
+and `.brain` is removed anyway. A missing scratch folder counts as success. A
+`.brain` the wipe would refuse — a symlink or non-directory — leaves the scratch
+folder untouched too. Cartographer stays
+open and starts a fresh session with default project modes and a fresh scratch
+folder. No old conversation, archive, queued input, job or transient UI state is
+carried across. Project files and
+global configuration outside `.brain` and the folder Carto made at `.scratch/carto/`
+are not touched. A symlink or non-directory
 `.brain` is refused, and failures are reported rather than reported as success.
 Deletion is not a guarantee of secure erasure from backups or storage media.
 
@@ -842,6 +867,21 @@ handles used by agent tools resolve against the last block sent to the agent,
 not a later scan that might have renumbered them.
 
 The anchor stays inside the project.
+
+### 6.4 Scratch
+
+The scratch folder, `.scratch/carto/`, is inside the project and outside the `.brain`
+wall: the agent's `read`, `edit` and `create` reach it like any project path, in
+either file scope. A read result of one of its files can be pinned. It is for what
+the agent makes to find something out and does not keep: probes, one-off scripts,
+captured output. Everything in it is the agent's, and survives collapses, restarts,
+crashes and power loss; it is removed only by a wipe. Wipe removes the whole folder;
+`.scratch/` itself stays, possibly empty. Nothing of the Brain lives in it. The
+scratch folder's own `.gitignore` of `*` hides its contents from git; the project's
+`.gitignore` is not changed. Cartographer does not track copies of deleted text the
+agent makes in scratch or the project; scratch's own bound is a wipe. In this
+section "scratch" is the agent's folder; the person's temporary edit files are
+"scratch copies" (§8).
 
 ## 7. Tools
 

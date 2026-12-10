@@ -698,6 +698,7 @@ const runCli = (args, { home, input } = {}) => new Promise((resolve, reject) => 
   });
   child.stdin.end(input ?? "");
 });
+const cartoDirOf = (root) => join(root, ".scratch", "carto");
 const projectRoot = () => {
   const root = tempDir();
   mkdirSync(join(root, "src"), { recursive: true });
@@ -865,12 +866,19 @@ finally:
     await brain.apply({ kind: "chat.record", record: { id: "old-chat", author: "user", text: "old session", createdAt: 1, updatedAt: 1 } }, 1);
     await brain.archiveEphemeral({ id: "old-archive", layer: "ephemeral", ephemeral: { kind: "plainText", text: "old archive" } }, "gen-old", 1);
     await brain.close();
+    // Scratch: the agent's folder with planted files, and the project's own
+    // .scratch content beside it. The first run's start prepares the ignore file.
+    mkdirSync(join(root, ".scratch", "carto", "spills", "gen-1"), { recursive: true });
+    writeFileSync(join(root, ".scratch", "carto", "probe.txt"), "probe");
+    writeFileSync(join(root, ".scratch", "carto", "spills", "gen-1", "spill.log"), "long output");
+    writeFileSync(join(root, ".scratch", "own.txt"), "mine");
     const args = ["--model", "llama-swap/ByteShape", "--endpoint", "http://127.0.0.1:9/v1", "--root", root, "--headless"];
     try {
       const cancelled = await runCli(args, { home, input: "/wipe confirm\n/wipe\n/help\n/wipe confirm\n/quit\n" });
       assert.match(cancelled, /wipe cancelled/);
       assert.ok(existsSync(join(brainDir, "brain.sqlite")));
       assert.ok(existsSync(join(brainDir, "settings.json")));
+      assert.equal(readFileSync(join(root, ".scratch", "carto", "probe.txt"), "utf8"), "probe", "a cancelled wipe touches nothing");
       const done = await runCli(args, { home, input: "/wipe\n/wipe confirm\n/mode\n/mode read-only\n/quit\n" });
       assert.match(done, /wiped .*\.brain; fresh session ready/);
       assert.match(done, /mode: edit · file scope: strict/);
@@ -878,12 +886,42 @@ finally:
       assert.equal(existsSync(brainDir), true, "a fresh session is open before quit");
       assert.match(readFileSync(join(brainDir, ".gitignore"), "utf8"), /\n\*\n$/);
       assert.equal(readFileSync(join(root, "src", "keep"), "utf8"), "project file");
+      // The wipe removed the scratch folder and the fresh session recreated it.
+      assert.equal(existsSync(cartoDirOf(root)), true, "the fresh session recreates .scratch/carto");
+      assert.equal(readFileSync(join(cartoDirOf(root), ".gitignore"), "utf8"), "*\n");
+      assert.equal(existsSync(join(cartoDirOf(root), "probe.txt")), false, "the wipe removed the agent's files");
+      assert.equal(existsSync(join(cartoDirOf(root), "spills")), false);
+      assert.equal(readFileSync(join(root, ".scratch", "own.txt"), "utf8"), "mine", "the project's own .scratch content stays");
+      assert.equal(existsSync(join(root, ".scratch")), true, ".scratch itself is never removed");
       assert.ok(existsSync(join(home, "config.json")));
       const fresh = await openBrain(join(brainDir, "brain.sqlite"));
       try {
         assert.equal((await fresh.read()).chat.length, 0);
         assert.equal((await fresh.readArchive()).items.length, 0);
       } finally { await fresh.close(); }
+    } finally { rmSync(home, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("the scratch hook runs once at start: nothing sweeps at restart, a wipe recreates", async () => {
+    // The break this catches: the preparation hook misplaced (never run, run
+    // only by the wipe), or a start sweep added beside it.
+    const home = tempDir(), root = projectRoot();
+    const args = ["--model", "llama-swap/ByteShape", "--endpoint", "http://127.0.0.1:9/v1", "--root", root, "--headless"];
+    try {
+      // Run A: the first start creates the folder.
+      await runCli(args, { home, input: "/quit\n" });
+      assert.equal(existsSync(cartoDirOf(root)), true, "start prepares .scratch/carto");
+      assert.equal(readFileSync(join(cartoDirOf(root), ".gitignore"), "utf8"), "*\n");
+      // Plant an agent file, then restart: it must survive (no start sweep).
+      writeFileSync(join(cartoDirOf(root), "probe.txt"), "probe");
+      await runCli(args, { home, input: "/quit\n" });
+      assert.equal(readFileSync(join(cartoDirOf(root), "probe.txt"), "utf8"), "probe", "a restart removes nothing");
+      assert.equal(readFileSync(join(cartoDirOf(root), ".gitignore"), "utf8"), "*\n");
+      // A wipe removes it; the reopened session recreates the folder.
+      await runCli(args, { home, input: "/wipe\n/wipe confirm\n/quit\n" });
+      assert.equal(existsSync(join(cartoDirOf(root), "probe.txt")), false);
+      assert.equal(readFileSync(join(cartoDirOf(root), ".gitignore"), "utf8"), "*\n");
+      assert.equal(existsSync(join(root, ".scratch")), true);
     } finally { rmSync(home, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }
   });
 

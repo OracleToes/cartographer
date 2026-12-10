@@ -322,7 +322,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       if (line === "") continue;
       if (line === "/wipe") {
         wipeArmed = true;
-        writeLine(output, `Wipe ${options.root}/.brain? This permanently deletes the Brain, archive, history and project settings; project files and global config remain. Close other Carto instances for this project first. Type /wipe confirm to delete and start fresh; any other line cancels.`);
+        writeLine(output, `Wipe ${options.root}/.brain? This permanently deletes the Brain, archive, history and project settings, and removes the scratch folder .scratch/carto; project files and global config remain. Close other Carto instances for this project first. Type /wipe confirm to delete and start fresh; any other line cancels.`);
         continue;
       }
       if (line === "/wipe confirm") {

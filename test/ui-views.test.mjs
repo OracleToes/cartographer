@@ -2491,7 +2491,8 @@ test("wipe confirmation requires WIPE and can be cancelled", async () => {
   dialog.focused = true;
   const lines = dialog.render(78);
   assert.ok(lines.every((line) => visibleWidth(line) === 78));
-  assert.match(plain(lines.join("\n")), /Brain, archive, history and project settings/);
+  assert.match(plain(lines.join("\n")), /Brain, archive, history, project settings and/);
+  assert.match(plain(lines.join("\n")), /the scratch folder \.scratch\/carto/);
   assert.match(plain(lines.join("\n")), /fresh session opens/);
   assert.doesNotMatch(plain(lines.join("\n")), /Carto exits/);
   dialog.handleInput("\r");

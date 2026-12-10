@@ -48,6 +48,60 @@ export function brainDatabasePath(root: string): string {
   return join(ensureBrainDirectory(root), "brain.sqlite");
 }
 
+/** The host's scratch decision for this process (SPEC 6.4). Never blocks a session. */
+export interface ScratchDecision {
+  on: boolean;
+  /** `.scratch/carto/` when scratch is on. */
+  scratchDir?: string;
+  /** Why scratch is off, when it is. */
+  reason?: string;
+}
+
+const SCRATCH_IGNORE_RULE = "*\n";
+
+/**
+ * Prepare the agent's scratch folder at the process start (plan 5.1). Creates
+ * `.scratch/` and `.scratch/carto/` with a `.gitignore` of `*` if missing;
+ * never removes anything, never follows a symlink, and never throws — any
+ * failure becomes `{ on: false, reason }` and the session runs without scratch.
+ */
+export function prepareScratch(root: string): ScratchDecision {
+  const scratchRoot = resolve(root, ".scratch");
+  const scratchDir = join(scratchRoot, "carto");
+  const off = (reason: string): ScratchDecision => ({ on: false, reason });
+  try {
+    let stat;
+    try { stat = lstatSync(scratchRoot); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // Absent: create it. EEXIST means someone else made it first; the
+      // re-lstat below decides whether it is usable.
+      mkdirSync(scratchRoot);
+    }
+    stat = lstatSync(scratchRoot);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      return off(`.scratch must be a real directory, not a symlink or file (found at ${scratchRoot}).`);
+    }
+    try { mkdirSync(scratchDir); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    stat = lstatSync(scratchDir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      return off(`.scratch/carto must be a real directory, not a symlink or file (found at ${scratchDir}).`);
+    }
+    try {
+      // Exclusive: an existing .gitignore is left exactly as it is.
+      writeFileSync(join(scratchDir, ".gitignore"), SCRATCH_IGNORE_RULE, { encoding: "utf8", flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    return { on: true, scratchDir };
+  } catch (error) {
+    return off(error instanceof Error ? error.message : String(error));
+  }
+}
+
 export function cartoHome(environment: NodeJS.ProcessEnv = process.env): string {
   const override = environment.CARTO_HOME;
   return override !== undefined && override.trim() !== "" ? override : join(homedir(), ".carto");

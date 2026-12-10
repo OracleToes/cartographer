@@ -204,9 +204,9 @@ export class WipeConfirmation implements Component, Focusable {
     return [
       paint(tokens.danger("Permanently wipe this project's Carto session?")),
       paint(`Project: ${this.project}`),
-      paint("Deletes all .brain data: Brain, archive, history and project settings."),
-      paint("Project files and global config stay. A fresh session opens."),
-      paint("Close other Carto instances for this project first."),
+      paint("Deletes all .brain data: Brain, archive, history, project settings and"),
+      paint("the scratch folder .scratch/carto. Project files and global config stay."),
+      paint("A fresh session opens. Close other Carto instances for this project first."),
       paint("Cannot be undone. Type WIPE and press enter; esc cancels."),
       paint(this.input.render(Math.max(1, width - 4)).join("")),
       ...(this.invalid ? [paint(tokens.danger("Type WIPE exactly, or press esc to cancel."))] : []),
