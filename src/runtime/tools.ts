@@ -270,7 +270,7 @@ function scopedEdit(root: string, session: ToolSession, readOnly: () => boolean)
     ...base,
     // The package's sentence states the tool's own bounds (§1) and stays; what
     // Carto adds is how the file is named, atomic pacing, and read-only mode.
-    description: `${base.description ?? ""} Name the file by its tree handle or a path; strict scope stays in the project, relaxed scope permits outside paths (must already exist; use \`create\` for a new file). Aim for one atomic change per step (a function, a value, or a small block) after reading the part you are changing. All replacements match the current file and apply all-or-nothing. Refused in read only mode.`,
+    description: `${base.description ?? ""} Name the file by its tree handle or a path; strict scope stays in the project, relaxed scope permits outside paths (must already exist; use \`create\` for a new file). Aim for one atomic change per step (a function, a value, or a small block) after reading the part you are changing. All replacements match the current file and apply all-or-nothing. Errors in read only mode, except in the scratch folder.`,
     async execute(args, api, context) {
       const scoped = fileToolApi(api, root, session.pathScope ?? "strict");
       const path = fileToolPath(pathOf(args), session);
@@ -298,7 +298,7 @@ function createFile(envRoot: string, readOnly: () => boolean): ToolRegistration 
     ...write,
     name: "create",
     description:
-      "Create a new file at a path that is free, starting with minimal boilerplate or a clean skeleton (types, signatures, stubs) so you can grow it incrementally with `edit`. Never overwrites an existing path; parent directories are made as needed. Refused in read only mode.",
+      "Create a new file at a path that is free, starting with minimal boilerplate or a clean skeleton (types, signatures, stubs) so you can grow it incrementally with `edit`. Never overwrites an existing path; parent directories are made as needed. Errors in read only mode, except in the scratch folder.",
     async execute(args, api, context) {
       const path = pathOf(args);
       const scoped = fileToolApi(api, envRoot, "strict");
@@ -750,7 +750,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "proc",
       description:
-        `Run and drive long-running commands in the project root: persistent processes (REPLs, dev servers, interactive testing harnesses) and one-shot work that may exceed the bash time limit (builds, installs, big test runs). Jobs stay alive across turns and context collapse until stopped or Carto exits. Actions: "start" spawns \`command\` (optional \`label\`, \`waitMs\` default 1000, max 30000, pass 0 to return immediately) and returns a J handle; "send" writes \`input\` to stdin (newline appended unless \`raw\` is true) or sends \`signal\` ("SIGINT" or "SIGTERM") to \`handle\`; "read" returns unread output since the last read (or the last \`tailLines\` lines, from 1 up to 2000, optional \`waitMs\` default 0, max 30000); "stop" terminates \`handle\` and removes it. \`start\` and \`send\` settle after 150ms of quiet output (capped at \`waitMs\`) and return without killing the process if it stays active. Output is buffered up to 2000 lines per job and shared live with ${them} in the jobs view. Not sandboxed in read only mode, where what stops a command that writes is you.`,
+        `Run and drive long-running commands in the project root: persistent processes (REPLs, dev servers, interactive testing harnesses) and one-shot work that may exceed the bash time limit (builds, installs, big test runs). Jobs stay alive across turns and context collapse until stopped or Carto exits. Actions: "start" spawns \`command\` (optional \`label\`, \`waitMs\` default 1000, max 30000, pass 0 to return immediately) and returns a J handle; "send" writes \`input\` to stdin (newline appended unless \`raw\` is true) or sends \`signal\` ("SIGINT" or "SIGTERM") to \`handle\`; "read" returns unread output since the last read (or the last \`tailLines\` lines, from 1 up to 2000, optional \`waitMs\` default 0, max 30000); "stop" terminates \`handle\` and removes it. \`start\` and \`send\` settle after 150ms of quiet output (capped at \`waitMs\`) and return without killing the process if it stays active. Output is buffered up to 2000 lines per job and shared live with ${them} in the jobs view. Not sandboxed in read only mode, where what stops a command that writes is you. It runs in the same environment as \`bash\`: \`TMPDIR\` points at the scratch folder when this project has one, and the file tools may write there even in read-only mode.`,
       parameters: obj({
         action: oneOf(["start", "send", "read", "stop"], {
           description: 'Operation to perform: "start", "send", "read", or "stop".',
