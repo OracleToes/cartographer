@@ -13,11 +13,11 @@ import { personChatBindings, userText } from "../domain/chat-identity.js";
  * the last provider report); the Brain carries the durable past.
  */
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { SpillExecutionEnv, removeStaleSpillFolders } from "./spill.js";
 import {
   createRegistry,
   Harness,
@@ -182,6 +182,13 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     writeSnapshot(root, generation, projection, stamp.getTime());
   }
   const paths = generationPaths(root, generation);
+  // Spill removal (slice 4): every generation's spill folder except the live
+  // one is removed — at startup for older generations, and at every collapse,
+  // since openLiveSession reruns with the new generation. Failures are left
+  // in place and never thrown; scratch never blocks a session.
+  if (options.scratch?.on === true && options.scratch.scratchDir !== undefined) {
+    await removeStaleSpillFolders(join(options.scratch.scratchDir, "spills"), generation);
+  }
   const frozenText = await readFile(paths.markdown, "utf8");
   // The frozen head's ephemeral handles. The sidecar records them when it can;
   // otherwise they are read from the head's own Pinned part (never from a scan of
@@ -268,8 +275,15 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
       now,
       ...(options.setTimer === undefined ? {} : { setTimer: options.setTimer }),
       // The environment the built-in bash runs through: one per conversation,
-      // cwd at the project root. No policy of ours is attached to it.
-      env: () => new NodeExecutionEnv({ cwd: root }),
+      // cwd at the project root, long-output spills into the scratch folder
+      // per generation. No other policy of ours is attached to it.
+      env: () => new SpillExecutionEnv({
+        cwd: root,
+        generation,
+        ...(options.scratch?.on === true && options.scratch.scratchDir !== undefined
+          ? { scratchDir: options.scratch.scratchDir }
+          : {}),
+      }),
       // The person's delivery call (2026-11-20): queued messages land as ONE
       // batch at the next boundary, not one-at-a-time (pi's default). Read at
       // each use by pi, so this applies everywhere including follow-ups.
