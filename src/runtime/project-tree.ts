@@ -66,7 +66,9 @@ export function containedAnchor(root: string, anchor: string): string {
 const entryOrder = (a: TreeEntry, b: TreeEntry): number =>
   Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name, "en", { sensitivity: "base" });
 
-/** Every encountered directory entry counts, including ignored entries. */
+/** Every entry the walk keeps counts against the budget; skipped `.brain`/`.git`
+ * names and git-ignored entries cost nothing, so a large ignored directory
+ * cannot starve the rest of the tree. */
 export const TREE_ENTRY_BUDGET = 2000;
 /** Maximum entries rendered per page unless the person configures another limit. */
 export const DEFAULT_TREE_PAGE_SIZE = 100;
@@ -94,10 +96,10 @@ function scan(absolute: string, name: string, chain: IgnoreChain, levels: number
         const child = dir.readSync();
         if (child === null) break;
         if (budget.left === 0) { listingIncomplete = incomplete = true; break; }
-        budget.left--;
         if (child.name === ".brain" || child.name === ".git") continue;
         const childPath = join(absolute, child.name);
         if (isIgnored(childChain, childPath, child.name, child.isDirectory())) continue;
+        budget.left--;
         try {
           const scanned = scan(childPath, child.name, childChain, levels - 1, budget);
           children.push(scanned);

@@ -857,8 +857,9 @@ entries on the page receive handles; agent tools continue to resolve against the
 last state block sent. Counts do not claim to include entries the scan never saw.
 
 The scan itself stops at the requested display depth (at most 64 levels) and
-a budget of 2,000 encountered entries, including ignored entries. Directories
-at the depth boundary are not opened. A directory size prefixed `>=` is the
+a budget of 2,000 encountered entries. Skipped and ignored entries cost no
+budget, so a large ignored directory cannot starve the rest of the tree.
+Directories at the depth boundary are not opened. A directory size prefixed `>=` is the
 exact count of bytes found, a lower bound rather than a full subtree size;
 ancestors inherit incompleteness. A listing cut short by the budget or an
 unreadable entry says entries were omitted. The tree view signals partial data

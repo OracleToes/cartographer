@@ -342,3 +342,38 @@ test("the scratch folder renders like any directory; the tree carries no scratch
     assert.equal(anchored.directory, true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("the tree budget is not spent on skipped or ignored entries", () => {
+  const root = mkdtempSync(join(tmpdir(), "carto-budget-ignore-"));
+  try {
+    // A git-ignored directory of 2,100 entries: more than the 2,000-entry budget.
+    writeFileSync(join(root, ".gitignore"), "noise/\n");
+    mkdirSync(join(root, "noise"));
+    for (let i = 0; i < 2100; i++) writeFileSync(join(root, "noise", `f${i}`), "");
+    // The scratch folder's own ignore-all hides its entries too.
+    mkdirSync(join(root, ".scratch/carto"), { recursive: true });
+    writeFileSync(join(root, ".scratch/carto/.gitignore"), "*\n");
+    for (let i = 0; i < 5; i++) writeFileSync(join(root, ".scratch/carto", `p${i}`), "");
+    // Visible entries that a starving budget would drop.
+    mkdirSync(join(root, "src"));
+    for (let i = 0; i < 10; i++) writeFileSync(join(root, "src", `m${i}.ts`), `export const ${i} = 1;\n`);
+    writeFileSync(join(root, "README.md"), "# project\n");
+    // Depth 3: the default depth 2 stops at the boundary without reading, so
+    // the case would be vacuous there; the sidebar preview uses 3.
+    const tree = scanTree(root, root, 3);
+    assert.equal(tree.incomplete, undefined, "a large ignored directory costs no budget");
+    assert.equal(tree.listingIncomplete, undefined);
+    const names = tree.children.map((child) => child.name);
+    assert.ok(!names.includes("noise"), "the ignored directory is not listed");
+    const src = tree.children.find((child) => child.name === "src");
+    assert.ok(src !== undefined, "the rest of the project lists in full");
+    assert.equal(src.children.length, 10);
+    assert.ok(names.includes("README.md"));
+    const scratch = tree.children.find((child) => child.name === ".scratch");
+    const carto = scratch?.children.find((child) => child.name === "carto");
+    assert.ok(carto !== undefined, ".scratch/carto/ renders");
+    assert.equal(carto.children.length, 0, "its ignore-all hides the entries and costs no budget");
+    const lines = renderTreeLines(tree, 3, new Map());
+    assert.ok(!lines.some((line) => line.includes("entries omitted")), "nothing says entries were omitted");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
