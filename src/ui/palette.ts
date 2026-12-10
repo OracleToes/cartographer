@@ -213,3 +213,40 @@ export class WipeConfirmation implements Component, Focusable {
     ];
   }
 }
+
+/** Clearing the agent's scratch folder is destructive too: typed word, not a default. */
+export class ClearScratchConfirmation implements Component, Focusable {
+  focused = false;
+  onClose?: () => void;
+  onConfirm?: () => void;
+  private readonly input = new Input({ prompt: "> ", placeholder: "type CLEAR to confirm" });
+  private invalid = false;
+
+  constructor(private readonly project: string) {
+    this.input.onEscape = () => this.onClose?.();
+    this.input.onSubmit = (value) => {
+      if (value === "CLEAR") this.onConfirm?.();
+      else this.invalid = true;
+    };
+  }
+
+  handleInput(data: string): void {
+    if (matchesKey(data, "ctrl+c")) { this.onClose?.(); return; }
+    this.input.focused = this.focused;
+    this.input.handleInput(data);
+  }
+  invalidate(): void { this.input.invalidate(); }
+  render(width: number): string[] {
+    this.input.focused = this.focused;
+    const paint = (line: string) => tokens.panel(padLine(`  ${line}`, width));
+    return [
+      paint(tokens.danger("Clear the agent's scratch folder?")),
+      paint(`Project: ${this.project}`),
+      paint("Deletes everything in .scratch/carto — the agent's probes, captured"),
+      paint("output and spill files — and recreates the folder empty. Project files stay."),
+      paint("Type CLEAR and press enter; esc cancels."),
+      paint(this.input.render(Math.max(1, width - 4)).join("")),
+      ...(this.invalid ? [paint(tokens.danger("Type CLEAR exactly, or press esc to cancel."))] : []),
+    ];
+  }
+}

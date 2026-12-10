@@ -2505,6 +2505,28 @@ test("wipe confirmation requires WIPE and can be cancelled", async () => {
   assert.equal(closed, 1);
 });
 
+test("clear scratch confirmation requires CLEAR and can be cancelled", async () => {
+  const { ClearScratchConfirmation } = await import("../dist/ui/palette.js");
+  const dialog = new ClearScratchConfirmation("/my/project");
+  let confirmed = 0, closed = 0;
+  dialog.onConfirm = () => { confirmed += 1; };
+  dialog.onClose = () => { closed += 1; };
+  dialog.focused = true;
+  const lines = dialog.render(78);
+  assert.ok(lines.every((line) => visibleWidth(line) === 78));
+  assert.match(plain(lines.join("\n")), /Clear the agent's scratch folder\?/);
+  assert.match(plain(lines.join("\n")), /recreates the folder empty/);
+  assert.match(plain(lines.join("\n")), /Project files stay/);
+  dialog.handleInput("\r");
+  assert.equal(confirmed, 0);
+  assert.match(plain(dialog.render(78).join("\n")), /Type CLEAR exactly/);
+  for (const ch of "CLEAR") dialog.handleInput(ch);
+  dialog.handleInput("\r");
+  assert.equal(confirmed, 1);
+  dialog.handleInput("\x1b");
+  assert.equal(closed, 1);
+});
+
 test("TranscriptView renders agent Chat blocks with pi-tui Markdown and exact width", async () => {
   const transcript = new TranscriptView();
   const entries = [

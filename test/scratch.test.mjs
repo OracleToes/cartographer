@@ -10,7 +10,7 @@ import { createModels } from "@earendil-works/pi-ai";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
-import { prepareScratch } from "../dist/runtime/paths.js";
+import { clearScratch, prepareScratch } from "../dist/runtime/paths.js";
 import { walk } from "../dist/runtime/scratch.js";
 import { closeLiveSession, openLiveSession } from "../dist/runtime/live-session.js";
 
@@ -180,6 +180,41 @@ test("openLiveSession neither prepares nor sweeps scratch", async () => {
       assert.equal(readFileSync(join(cartoDir(root2), ".gitignore"), "utf8"), "*\n");
     } finally { rmSync(root2, { recursive: true, force: true }); }
   } finally { await brain.close(); }
+});
+
+test("clearScratch empties the agent's folder, recreates it, and touches nothing else", async () => {
+  // The break these cases catch: clear touching the project's own .scratch
+  // content, leaving the folder gone or without its .gitignore, or throwing
+  // when scratch is off.
+  const root = tempRoot();
+  try {
+    const decision = prepareScratch(root);
+    assert.equal(decision.on, true);
+    mkdirSync(join(root, ".scratch"), { recursive: true });
+    writeFileSync(join(root, ".scratch", "own.txt"), "mine");
+    writeFileSync(join(cartoDir(root), "probe.txt"), "probe");
+    mkdirSync(join(cartoDir(root), "spills", "gen-1"), { recursive: true });
+    writeFileSync(join(cartoDir(root), "spills", "gen-1", "spill.log"), "long output");
+
+    const result = await clearScratch(root, decision);
+    assert.equal(result.error, undefined);
+    assert.equal(existsSync(join(cartoDir(root), "probe.txt")), false, "the agent's probe is gone");
+    assert.equal(existsSync(join(cartoDir(root), "spills")), false, "the spill subtree is gone");
+    assert.equal(existsSync(cartoDir(root)), true, "the folder itself is recreated");
+    assert.equal(readFileSync(join(cartoDir(root), ".gitignore"), "utf8"), "*\n");
+    assert.equal(readFileSync(join(root, ".scratch", "own.txt"), "utf8"), "mine", "the project's own .scratch content stays");
+
+    // A missing scratch folder is success: the walk counts ENOENT as success
+    // and preparation recreates the folder.
+    rmSync(cartoDir(root), { recursive: true, force: true });
+    const recreated = await clearScratch(root, decision);
+    assert.equal(recreated.error, undefined);
+    assert.equal(readFileSync(join(cartoDir(root), ".gitignore"), "utf8"), "*\n");
+
+    // Scratch off: an error with the reason, and nothing touched.
+    const off = await clearScratch(root, { on: false, reason: "planted" });
+    assert.match(off.error, /scratch is off: planted/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a second prepareScratch removes nothing: agent files survive", () => {

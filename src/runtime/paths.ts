@@ -11,6 +11,7 @@ import { appendFileSync, lstatSync, mkdirSync, opendirSync, readFileSync, writeF
 import { lstat, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { walk } from "./scratch.js";
 
 export function resolveProjectRoot(path?: string): string {
   return resolve(path ?? process.cwd());
@@ -133,6 +134,33 @@ export function ensureScratchForCommand(scratchDir: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The person's clear (SPEC 6.4, 8): remove everything in the agent's scratch
+ * folder through the one deletion mechanism, then recreate the folder empty
+ * with its `.gitignore`. The running session is unaffected: the decision stays
+ * on and the same path is live again. Never throws; entries that cannot be
+ * removed are left and listed, as in a wipe. Scratch off is a no-op with the
+ * reason reported.
+ */
+export async function clearScratch(root: string, scratch: ScratchDecision | undefined): Promise<{ error?: string }> {
+  if (scratch?.on !== true || scratch.scratchDir === undefined) {
+    return { error: `scratch is off${scratch?.reason === undefined ? "" : `: ${scratch.reason}`}` };
+  }
+  const errors: string[] = [];
+  try {
+    const result = await walk(scratch.scratchDir);
+    for (const left of result.left) errors.push(`scratch entry could not be removed (${left.path}): ${left.reason}`);
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : String(error));
+  }
+  const fresh = prepareScratch(root);
+  if (fresh.on !== true) {
+    errors.push(`the scratch folder could not be recreated${fresh.reason === undefined ? "" : `: ${fresh.reason}`}`);
+  }
+  const error = errors.length > 0 ? errors.join("; ") : undefined;
+  return error === undefined ? {} : { error };
 }
 
 /**

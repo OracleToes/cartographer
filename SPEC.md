@@ -777,6 +777,11 @@ are not touched. A symlink or non-directory
 `.brain` is refused, and failures are reported rather than reported as success.
 Deletion is not a guarantee of secure erasure from backups or storage media.
 
+The person may also clear only the agent's scratch folder — a workspace palette
+entry, or `/scratch clear` in headless mode, confirmed like a wipe: everything
+in `.scratch/carto/` is removed and the folder is recreated empty, and the
+running session is unaffected.
+
 ### 6.1 Read only mode and edit mode
 
 Cartographer is always in one of two modes. A toggle in the workspace switches between

@@ -47,6 +47,7 @@ import {
   type LiveSession,
   type LiveSessionOptions,
 } from "./live-session.js";
+import { clearScratch } from "./paths.js";
 import type { ModelRef } from "./config.js";
 import { formatModelRef, indexModels, resolveIndexedModel } from "./model-catalog.js";
 import { createJobTable, formatExit, stopAllJobs, summarizeJobs } from "./jobs.js";
@@ -82,6 +83,7 @@ const HELP = [
   "  /skill     list skills; /skill <name> turns one on or off for this project",
   "  /use       /use <skill> <message> sends the message with that skill's page in front of it",
   "  /wipe      permanently delete this project’s .brain after confirmation and start fresh",
+  "  /scratch clear  clear the agent's scratch folder after confirmation",
   "  /help      see this",
   "  /quit      end the session",
 ].join("\n");
@@ -206,6 +208,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   const rl = createInterface({ input: options.input, terminal: inputIsTTY });
   let linesSeen = 0;
   let wipeArmed = false;
+  let scratchClearArmed = false;
   let closing = false;
   let sessionClosed = false;
 
@@ -331,7 +334,21 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         await wipeSession();
         continue;
       }
+      if (line === "/scratch clear") {
+        scratchClearArmed = true;
+        writeLine(output, `Clear ${options.root}/.scratch/carto? This deletes everything in the agent's scratch folder — probes, captured output and spill files — and recreates the folder empty. Project files stay. Type /scratch confirm to delete; any other line cancels.`);
+        continue;
+      }
+      if (line === "/scratch confirm") {
+        if (!scratchClearArmed) { writeLine(error, "(run /scratch clear first; confirmation was not armed)"); continue; }
+        scratchClearArmed = false;
+        const result = await clearScratch(options.root, options.scratch);
+        if (result.error !== undefined) writeLine(error, `(clear scratch: ${result.error})`);
+        else writeLine(output, `carto: cleared ${options.root}/.scratch/carto; the folder is empty again.`);
+        continue;
+      }
       if (wipeArmed) { wipeArmed = false; writeLine(output, "(wipe cancelled)"); }
+      if (scratchClearArmed) { scratchClearArmed = false; writeLine(output, "(scratch clear cancelled)"); }
       if (line === "/quit" || line === "/exit") break;
       if (line === "/help") {
         writeLine(output, HELP);

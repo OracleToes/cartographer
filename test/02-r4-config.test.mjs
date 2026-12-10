@@ -925,6 +925,40 @@ finally:
     } finally { rmSync(home, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }
   });
 
+  test("/scratch clear requires its own confirmation and empties only the agent's folder", async () => {
+    // The break this catches: the clear command unconfirmed, or removing more
+    // than the agent's folder (the project's own .scratch content, .scratch
+    // itself, or the session).
+    const home = tempDir(), root = projectRoot();
+    const args = ["--model", "llama-swap/ByteShape", "--endpoint", "http://127.0.0.1:9/v1", "--root", root, "--headless"];
+    try {
+      // First start prepares the folder; plant agent files beside the
+      // project's own .scratch content.
+      await runCli(args, { home, input: "/quit\n" });
+      writeFileSync(join(cartoDirOf(root), "probe.txt"), "probe");
+      mkdirSync(join(cartoDirOf(root), "spills", "gen-1"), { recursive: true });
+      writeFileSync(join(cartoDirOf(root), "spills", "gen-1", "spill.log"), "long output");
+      writeFileSync(join(root, ".scratch", "own.txt"), "mine");
+      const out = await runCli(args, {
+        home,
+        input: "/scratch confirm\n/scratch clear\n/quit\n",
+      });
+      // The unarmed confirm's error goes to stderr; what stdout proves is that
+      // the confirm changed nothing and the next line cancels the clear.
+      assert.match(out, /Clear .*\.scratch\/carto\?/, "the clear warning names the folder");
+      assert.match(out, /scratch clear cancelled/, "the next line cancels the clear");
+      assert.equal(readFileSync(join(cartoDirOf(root), "probe.txt"), "utf8"), "probe", "a cancelled clear touches nothing");
+      const done = await runCli(args, { home, input: "/scratch clear\n/scratch confirm\n/mode\n/quit\n" });
+      assert.match(done, /cleared .*\.scratch\/carto; the folder is empty again/);
+      assert.equal(existsSync(join(cartoDirOf(root), "probe.txt")), false, "the agent's probe is gone");
+      assert.equal(existsSync(join(cartoDirOf(root), "spills")), false, "the spill subtree is gone");
+      assert.equal(readFileSync(join(cartoDirOf(root), ".gitignore"), "utf8"), "*\n", "the folder is recreated with its ignore file");
+      assert.equal(readFileSync(join(root, ".scratch", "own.txt"), "utf8"), "mine", "the project's own .scratch content stays");
+      assert.equal(existsSync(join(root, ".scratch")), true, ".scratch itself is never removed");
+      assert.match(done, /mode: edit · file scope: strict/, "the session is unaffected");
+    } finally { rmSync(home, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }
+  });
+
   test("wipe refuses a symlinked .brain without touching its target", async () => {
     const root = tempDir(), elsewhere = tempDir();
     try {

@@ -26,7 +26,7 @@ import { personChatBindings, userText } from "../domain/chat-identity.js";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { snapshotPaths } from "../runtime/projection-files.js";
-import { WIPE_REQUESTED } from "../runtime/paths.js";
+import { WIPE_REQUESTED, clearScratch } from "../runtime/paths.js";
 import { assertPinnableFile } from "../runtime/workspace.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Writable } from "node:stream";
@@ -105,7 +105,7 @@ import { flattenEntry } from "./dump.js";
 import { HelpPanel, keyText, type HelpExtra } from "./help-panel.js";
 import { JumpOverlay, JUMP_TARGETS } from "./jump.js";
 import { ModelPicker } from "./model-picker.js";
-import { Palette, SourceEditConfirmation, WipeConfirmation, selectTheme, type PaletteCommand } from "./palette.js";
+import { Palette, SourceEditConfirmation, WipeConfirmation, ClearScratchConfirmation, selectTheme, type PaletteCommand } from "./palette.js";
 import { Sidebar, sidebarWidth, type BookKind, type SidebarCounts } from "./sidebar.js";
 import { TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, isCard, orderTranscript, type CardEntry, type TranscriptEntry } from "./transcript.js";
 import { AtlasView } from "./atlas-view.js";
@@ -2874,6 +2874,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       run: () => showWipeConfirmation(),
       available: () => true,
     },
+    {
+      id: "clear-scratch",
+      group: "the workspace",
+      label: "clear the agent's scratch folder",
+      hint: "delete everything in .scratch/carto; confirmation required",
+      run: () => showClearScratchConfirmation(),
+      available: () => true,
+    },
     stopCommand(() => {
       // Admissions also serialize collapse: a stop pressed during replacement
       // targets the newly opened session rather than a closing harness.
@@ -3526,6 +3534,26 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const dialog = new WipeConfirmation(options.root);
     dialog.onClose = closeOverlay;
     dialog.onConfirm = () => { closeOverlay(); void shutdown(WIPE_REQUESTED); };
+    state.overlayHandle = tui.showOverlay(dialog, { width: 78, anchor: "center" });
+    tui.setFocus(dialog);
+    tui.requestRender();
+  };
+
+  const showClearScratchConfirmation = () => {
+    if (state.overlayOpen || shutdownRequested) return;
+    state.overlayOpen = true;
+    const dialog = new ClearScratchConfirmation(options.root);
+    dialog.onClose = closeOverlay;
+    dialog.onConfirm = () => {
+      closeOverlay();
+      void clearScratch(options.root, options.scratch).then((result) => {
+        if (shutdownRequested) return;
+        pushStatus(result.error === undefined
+          ? "scratch cleared — the folder is empty again"
+          : `clear scratch: ${result.error}`);
+        tui.requestRender();
+      });
+    };
     state.overlayHandle = tui.showOverlay(dialog, { width: 78, anchor: "center" });
     tui.setFocus(dialog);
     tui.requestRender();
