@@ -7,7 +7,7 @@
  * `~/.carto/config.json`. `CARTO_HOME` overrides the directory (tests,
  * scripts, side-by-side installs); nothing else is configurable globally.
  */
-import { appendFileSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, lstatSync, mkdirSync, opendirSync, readFileSync, writeFileSync } from "node:fs";
 import { lstat, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -100,6 +100,27 @@ export function prepareScratch(root: string): ScratchDecision {
   } catch (error) {
     return off(error instanceof Error ? error.message : String(error));
   }
+}
+
+/**
+ * Whether the scratch folder holds anything beyond Carto's own `.gitignore`
+ * and `spills/` (both Carto's; plan 4 item 6). One directory read that stops
+ * at the first entry that is neither: no scan, no cap. A folder that cannot
+ * be read — gone, or replaced by a symlink — holds nothing as far as the
+ * state block is concerned, and this never throws.
+ */
+export function scratchHolds(scratchDir: string): boolean {
+  let dir;
+  try { dir = opendirSync(scratchDir); }
+  catch { return false; }
+  try {
+    while (true) {
+      const entry = dir.readSync();
+      if (entry === null) break;
+      if (entry.name !== ".gitignore" && entry.name !== "spills") return true;
+    }
+    return false;
+  } finally { dir.closeSync(); }
 }
 
 export function cartoHome(environment: NodeJS.ProcessEnv = process.env): string {

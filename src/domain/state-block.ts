@@ -28,6 +28,7 @@
  *   tree: . (depth 2)
  *     src/  4K
  *       cli.ts  3K  A1
+ *   scratch: /project/.scratch/carto
  *   pins:
  *     A1 · you
  *   marks:
@@ -136,6 +137,13 @@ export interface StateBlockInput {
   /** The project root, so the tree's anchor reads `.` where the agent stands rather than an absolute path. */
   projectRoot?: string;
   tree: { root: string; depth: number; lines: string[] };
+  /**
+   * The host's scratch decision (§6.4), made once at process start. `holds`
+   * comes from one directory read that stops at the first entry other than
+   * Carto's own `.gitignore` and `spills/`, so the block never carries a
+   * count or a size; omitted entirely while no decision exists.
+   */
+  scratch?: { on: false; reason: string } | { on: true; dir: string; holds: boolean };
 }
 
 function formatJobSummary(job: JobSummaryLine, canRead: boolean): string {
@@ -276,6 +284,15 @@ export function renderStateBlock(input: StateBlockInput): string {
   // `T1` names the tree itself (§5.4): the block carries a handle for the
   // thing the block renders, so the agent can point at what it is looking at.
   const treeLines = [`T1 tree: ${treeLabel(input.tree.root, input.projectRoot)} (depth ${input.tree.depth})`, ...input.tree.lines.map((line) => `  ${line}`)];
+  // Scratch (§6.4): one line when it is off, with the reason; one with the
+  // path when the folder holds anything beyond Carto's own files; omitted
+  // when it is on and empty. The line carries only the path — no count,
+  // no size, and no scan behind it.
+  const scratchLines: string[] =
+    input.scratch === undefined ? []
+    : !input.scratch.on ? [`scratch: off — ${input.scratch.reason}`]
+    : input.scratch.holds ? [`scratch: ${input.scratch.dir}`]
+    : [];
   const mode = input.mode === "read only" ? "[READ ONLY MODE]" : "[EDIT MODE]";
   return [
     STATE_BLOCK_OPEN,
@@ -290,6 +307,7 @@ export function renderStateBlock(input: StateBlockInput): string {
     ...jobsLines,
     ...skillLines,
     ...treeLines,
+    ...scratchLines,
     ...working,
     pinned,
     ...(input.hasFilePins ? [`file pins: the frozen head may differ from live pins${capabilities.has("collapse") ? "; collapse refreshes it" : ""}`] : []),

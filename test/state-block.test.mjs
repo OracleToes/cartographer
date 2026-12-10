@@ -1,6 +1,6 @@
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -310,5 +310,68 @@ test("live drift guidance stays visible and does not guess from shell commands o
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("the scratch line shows off with its reason, the path when the folder holds, and nothing otherwise", () => {
+  const off = renderStateBlock(input({ scratch: { on: false, reason: ".scratch is a symlink." } }));
+  assert.match(off, /^scratch: off — \.scratch is a symlink\.$/m);
+  const holds = renderStateBlock(input({ scratch: { on: true, dir: "/project/.scratch/carto", holds: true } }));
+  assert.match(holds, /^scratch: \/project\/\.scratch\/carto$/m);
+  // The line carries only the path: never a count or a size, because a count
+  // would need a scan with its own bound, and that is a limit nobody asked for (§5.3).
+  assert.doesNotMatch(holds, /scratch:.*\d/);
+  const empty = renderStateBlock(input({ scratch: { on: true, dir: "/project/.scratch/carto", holds: false } }));
+  assert.doesNotMatch(empty, /scratch:/);
+  assert.doesNotMatch(renderStateBlock(input()), /scratch:/, "no scratch decision carried, no line");
+});
+
+test("the live state block reports the session's scratch decision from disk", async () => {
+  const root = mkdtempSync(join(tmpdir(), "carto-scratch-block-"));
+  const snapPath = join(root, "snapshot.md");
+  writeFileSync(snapPath, "# frozen\n");
+  const scratchDir = join(root, ".scratch", "carto");
+  try {
+    const brain = emptyBrain();
+    const session = () => ({
+      person: "OracleToes",
+      contextWindow: 40_960,
+      collapseWarningPercent: 75,
+      paused: false,
+      pending: [],
+      tree: { anchor: root, depth: 2 },
+      collapseRequested: null,
+      readOnly: false,
+      generation: "gen-scratch",
+      lastReportedInput: undefined,
+      desiredMaxOutput: 4000,
+      work: newGenerationWork(),
+      rebuiltAutomatically: false,
+      toolWorkAtLastReport: 0,
+      toolWorkAtLastRequest: 0,
+      liveEphemera: new Map(),
+    });
+    const render = async (scratch) => renderLiveStateBlock(
+      { root, brain: { read: async () => brain }, session: { ...session(), scratch }, markdownPath: snapPath },
+      [],
+    );
+    assert.doesNotMatch(await render(undefined), /scratch:/);
+    const off = await render({ on: false, reason: ".scratch must be a real directory." });
+    assert.match(off, /^scratch: off — \.scratch must be a real directory\.$/m);
+    // An on decision without a folder is the off shape with the default reason.
+    assert.match(await render({ on: true }), /^scratch: off — scratch could not be prepared\.$/m);
+    mkdirSync(scratchDir, { recursive: true });
+    writeFileSync(join(scratchDir, ".gitignore"), "*\n");
+    // On and empty: the folder's own ignore file is Carto's, so no line at all.
+    assert.doesNotMatch(await render({ on: true, scratchDir }), /scratch:/);
+    // One directory read is enough: the first entry that is not Carto's shows the path.
+    writeFileSync(join(scratchDir, "probe.js"), "const x = 1;\n");
+    // The line is exactly the path and nothing else: the anchored match below
+    // proves no count and no size follow it (the unit test above pins the rule
+    // against a digit-free path).
+    const holds = await render({ on: true, scratchDir });
+    assert.match(holds, new RegExp(`^scratch: ${scratchDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

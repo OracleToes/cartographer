@@ -219,6 +219,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     collapseTrigger: null,
     readOnly: projectSettings.readOnly,
     pathScope: projectSettings.pathScope,
+    ...(options.scratch === undefined ? {} : { scratch: options.scratch }),
     skills: projectSettings.skills,
     generation,
     headEphemeraCount,

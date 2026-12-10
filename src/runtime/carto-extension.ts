@@ -36,6 +36,7 @@ import {
   type StateBlockInput,
 } from "../domain/state-block.js";
 import { projectTreeBlock, type TreeHandles } from "./project-tree.js";
+import { scratchHolds, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
 import { RoundTerminateTask } from "./round-terminate-task.js";
 import { SleepTask } from "./sleep-task.js";
@@ -115,6 +116,8 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
   toolWorkAtLastRequest: number;
   /** The most recent `<carto-state>` block appended on the wire (RAM-only, for diagnostic dumps). */
   lastStateBlock?: string | undefined;
+  /** The host's scratch decision (§6.4), made once at process start; the state block reports it. */
+  scratch?: ScratchDecision;
 }
 
 /** What one generation has done, counted from the hooks, for the bound on automatic collapse. */
@@ -340,6 +343,15 @@ export async function renderLiveStateBlock(
   const mode: "edit" | "read only" = options.session.readOnly ? "read only" : "edit";
   const jobs = options.jobs === undefined ? [] : summarizeJobs(options.jobs);
   const skills = enabledSkills(options.session.skills, options.skillRoots).map(({ name, description }) => ({ name, description }));
+  // The scratch decision is made once at process start (paths.ts); the block
+  // reports it. The holds-check is one directory read that stops at the first
+  // entry other than Carto's own `.gitignore` and `spills/` (plan 4 item 6).
+  const decision = options.session.scratch;
+  const scratch = decision === undefined
+    ? undefined
+    : decision.on && decision.scratchDir !== undefined
+      ? { on: true as const, dir: decision.scratchDir, holds: scratchHolds(decision.scratchDir) }
+      : { on: false as const, reason: decision.reason ?? "scratch could not be prepared." };
   const stale = staleMarksFor(brain, options.root, options.session, options.markdownPath, tree.handles, visibleItems);
   // A handle is safe only if the matching call and result each occur once in
   // the visible payload, and the landed item agrees about the tool.
@@ -398,6 +410,7 @@ export async function renderLiveStateBlock(
     resolveHandle: (kind, id) => handleOf(brain.handles, kind, id),
     mode,
     pathScope: options.session.pathScope ?? "strict",
+    ...(scratch === undefined ? {} : { scratch }),
     projectRoot: options.root,
     tree,
   };

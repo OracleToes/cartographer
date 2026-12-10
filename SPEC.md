@@ -531,6 +531,7 @@ dashboard about its Brain and the project, and it reports:
 - **Skills** — when the person has turned skills on for this project (§7), one
   line per skill with its name and description; omitted when none is on.
 - **The project tree** — as described in §6.3.
+- **Scratch** — one line when it is off (`scratch: off`, with the reason), and one line when the folder holds anything: its path. Omitted when it is on and empty. Whether the folder holds anything is one directory read that stops at the first entry other than Carto's own `.gitignore` and `spills/`, so there is no scan and no cap; the line never carries a count or a size.
 - **Pinned entries** — every pinned entry, with its author.
 - **Marks** — every entry carrying a mark, with its action and its author (§4.1).
 - **The mode** — `[READ ONLY MODE]` or `[EDIT MODE]` (§6.1).

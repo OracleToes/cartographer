@@ -302,3 +302,43 @@ test("the default page caps a wide directory independently of the scan budget", 
     assert.equal(tail.page.end, 125);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("the scratch folder renders like any directory; the tree carries no scratch-specific rule", () => {
+  const root = mkdtempSync(join(tmpdir(), "carto-scratch-tree-"));
+  try {
+    const brain = emptyBrain();
+    mkdirSync(join(root, ".scratch/carto"), { recursive: true });
+    writeFileSync(join(root, ".scratch/carto/.gitignore"), "*\n");
+    writeFileSync(join(root, ".scratch/carto/probe.js"), "const x = 1;\n");
+    writeFileSync(join(root, ".scratch/own.txt"), "the project's own\n");
+    mkdirSync(join(root, ".scratch/CARTO"), { recursive: true });
+    mkdirSync(join(root, ".scratch/scratch"), { recursive: true });
+    writeFileSync(join(root, ".scratch/scratch/x"), "x");
+    mkdirSync(join(root, "pkg/.scratch"), { recursive: true });
+    writeFileSync(join(root, "pkg/.scratch/keep.txt"), "keep");
+    // Depth 2: `.scratch/` and its `carto/` child render as ordinary directories;
+    // the boundary stops before reading the folder, so the size is the partial >=0B.
+    const atTwo = projectTreeBlock(root, root, 2, brain);
+    const scratchLine = atTwo.lines.find((line) => line.trim().startsWith(".scratch/"));
+    assert.ok(scratchLine !== undefined, ".scratch/ renders");
+    // `.scratch/` is opened at depth 2, so it carries the partial size of what
+    // was read below it; its incomplete `carto/` child keeps the >= mark.
+    assert.match(scratchLine, />=\d+B/);
+    const cartoLine = atTwo.lines.find((line) => line.trim().startsWith("carto/"));
+    assert.ok(cartoLine !== undefined, ".scratch/carto/ renders as a directory");
+    assert.match(cartoLine, />=0B/);
+    assert.ok(atTwo.lines.some((line) => line.includes("own.txt")), "the project's own .scratch/ children are untouched");
+    assert.ok(atTwo.lines.some((line) => line.includes("CARTO/")), "an uppercase CARTO/ is not special");
+    assert.ok(atTwo.lines.filter((line) => line.trim().startsWith(".scratch/")).length >= 2, "pkg/.scratch/ renders too");
+    // Depth 3 opens `.scratch/carto/`: its own ignore-all `.gitignore` hides the
+    // agent's files and the ignore file itself, so the folder lists as empty.
+    const atThree = projectTreeBlock(root, root, 3, brain);
+    assert.ok(!atThree.lines.some((line) => line.includes("probe.js")), "the ignore-all .gitignore hides the agent's probe");
+    const deepCarto = atThree.lines.find((line) => line.trim().startsWith("carto/"));
+    assert.ok(deepCarto !== undefined, "the folder itself still renders");
+    assert.match(deepCarto, /  0B  /, "the ignored contents add no bytes");
+    // An anchor inside the scratch folder is not refused: only `.brain` and `.git` are.
+    const anchored = scanTree(root, join(root, ".scratch/carto"), 1);
+    assert.equal(anchored.directory, true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
