@@ -37,7 +37,7 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 
 import type { ArchivedItem } from "../domain/archive.js";
 import { projectContext } from "../domain/projection.js";
-import { createCartoExtension, generationProgressed, newGenerationWork, type LiveSessionState } from "./carto-extension.js";
+import { createCartoExtension, footerSnapshotOf, generationProgressed, newGenerationWork, type LiveSessionState } from "./carto-extension.js";
 import { personName } from "../domain/person.js";
 import type { BrainStore, ContextEditJournal } from "./brain-store.js";
 import type { ChatRecord, PinnedEphemeral } from "../domain/records.js";
@@ -310,6 +310,14 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         }
       }
     }
+    // The newest footer-carrying result of this generation is the baseline the
+    // next footer diffs against; a new generation has none.
+    for (let index = prior.length - 1; index >= 0; index -= 1) {
+      const message = prior[index];
+      const snapshot = message?.role === "toolResult" ? footerSnapshotOf(message.details) : undefined;
+      if (snapshot !== undefined) { state.footerBaseline = snapshot; break; }
+    }
+    state.readContextMessages = async () => (await conversation.context(BACKGROUND_CONTEXT)).messages;
     const session: LiveSession = {
       root,
       generation,

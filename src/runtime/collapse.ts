@@ -534,6 +534,34 @@ export function pinnedFileTexts(root: string, brain: CartoBrain): Map<string, st
   return new Map(brain.files.map((file) => [file.path, readPinnedFile(root, file.path)]));
 }
 
+/** A pinned file's text with the stat it was read under. */
+export type PinnedTextCache = Map<string, { mtimeMs: number; size: number; text: string | undefined }>;
+
+/**
+ * `pinnedFileTexts` for a caller that asks every round: a file whose path,
+ * mtime and size are unchanged is not read again, only stat'd. Same texts as
+ * `pinnedFileTexts` (a file that cannot be resolved or read maps to undefined).
+ */
+export function pinnedFileTextsCached(root: string, brain: CartoBrain, cache: PinnedTextCache): Map<string, string | undefined> {
+  const result = new Map<string, string | undefined>();
+  const seen = new Set<string>();
+  for (const file of brain.files) {
+    let real: string | null = null;
+    try { real = resolvePinnedFile(root, file.path); } catch { real = null; }
+    let stat: import("node:fs").Stats | undefined;
+    if (real !== null) { try { stat = statSync(real); } catch { stat = undefined; } }
+    if (real === null || stat === undefined) { result.set(file.path, undefined); continue; }
+    seen.add(real);
+    const held = cache.get(real);
+    if (held !== undefined && held.mtimeMs === stat.mtimeMs && held.size === stat.size) { result.set(file.path, held.text); continue; }
+    const text = readPinnedFile(root, file.path);
+    cache.set(real, { mtimeMs: stat.mtimeMs, size: stat.size, text });
+    result.set(file.path, text);
+  }
+  for (const key of cache.keys()) if (!seen.has(key)) cache.delete(key);
+  return result;
+}
+
 function mtimeOf(root: string, path: string): number | null {
   const real = safeResolve(root, path);
   if (real === null) return null;

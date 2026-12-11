@@ -11,9 +11,10 @@
  * store at collapse. Blocks never accumulate.
  */
 import { readFile } from "node:fs/promises";
+import { boundOutput } from "@earendil-works/chord/output";
 import { statSync } from "node:fs";
 
-import { CompactionTask, GenerationTask, defineExtension, defineTool, hook, hookTask, section, type ToolRegistration } from "@earendil-works/pi-durable";
+import { CompactionTask, GenerationTask, ToolTask, defineExtension, defineTool, hook, hookTask, section, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import type { Message } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
@@ -37,7 +38,8 @@ import {
 } from "../domain/state-block.js";
 import { projectContext } from "../domain/projection.js";
 import { estimateTokens } from "../domain/estimate.js";
-import { pinnedFileTexts } from "./collapse.js";
+import { pinnedFileTexts, pinnedFileTextsCached, type PinnedTextCache } from "./collapse.js";
+import { parseSnapshot, renderFooter, type StateSnapshot } from "../domain/state-footer.js";
 import { projectTreeBlock, type TreeHandles } from "./project-tree.js";
 import { scratchHolds, ensureScratchForCommand, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
@@ -120,6 +122,13 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
   /** The most recent `<carto-state>` block appended on the wire (RAM-only, for diagnostic dumps). */
   lastStateBlock?: string | undefined;
   scratch?: ScratchDecision;
+  /**
+   * The snapshot of the newest state footer committed in this generation: the
+   * baseline the next footer diffs against. Undefined at a new generation.
+   */
+  footerBaseline?: StateSnapshot | undefined;
+  /** The conversation's committed model context, for the footer's size estimates; set by the host. */
+  readContextMessages?: () => Promise<readonly import("../domain/state-block.js").MessageLike[]>;
 }
 
 /** What one generation has done, counted from the hooks, for the bound on automatic collapse. */
@@ -153,6 +162,8 @@ export interface CartoExtensionOptions {
   /** Maximum time for a bash call, in seconds. */
   bashTimeoutSeconds?: number;
   now?: () => number;
+  /** Pinned-file texts by stat, so the after-collapse estimate does not re-read unchanged files every round. */
+  pinnedCache?: PinnedTextCache;
 }
 
 const estimatePart = estimateSerialized;
@@ -429,7 +440,8 @@ export async function gatherStateInput(
   // a first pass without the line; the line itself costs a few tokens more,
   // smaller than any error in the estimate.
   if (options.session.contextWindow > 0) {
-    const projection = projectContext(brain, pinnedFileTexts(options.root, brain), options.session.person);
+    const fileTexts = options.pinnedCache === undefined ? pinnedFileTexts(options.root, brain) : pinnedFileTextsCached(options.root, brain, options.pinnedCache);
+    const projection = projectContext(brain, fileTexts, options.session.person);
     input.afterCollapseTokens =
       input.systemTokens - (input.frozenHeadTokens ?? 0) + projection.total + estimateTokens(renderStateBlock(input));
   }
@@ -525,7 +537,61 @@ function separateFrozenHead(messages: readonly Message[]): Message[] {
   return result;
 }
 
-export function createCartoExtension(options: CartoExtensionOptions) {
+/** pi-durable's default bounds on a result's text; a footer that would push a result over them is skipped. */
+const RESULT_MAX_BYTES = 50 * 1024;
+const RESULT_MAX_LINES = 2000;
+const FOOTER_DETAILS_KEY = "cartoFooter";
+
+type ResultContent = ReadonlyArray<{ type: string; text?: string }>;
+
+/**
+ * The result's content with the footer on the end of its text: appended to a
+ * last text part, else a trailing text part. pi-durable bounds a result's
+ * text after the hook (default 50 KB / 2000 lines, keeping the head), which
+ * would cut the footer off a near-limit result; so when the footer does not
+ * fit, the body is first cut here by the same rule (`boundOutput`, head,
+ * leaving room for the footer) and the same `truncated` warning is reported.
+ * `retain: "tail"` (bash) cuts the front of the body instead.
+ * The limits are the defaults: a hook sees the call, not the tool definition,
+ * so a tool's own `outputLimits` are not readable here (none of ours sets any
+ * but bash's `retain: "tail"`).
+ */
+export function withFooterText(
+  content: ResultContent,
+  footer: string,
+  retain: "head" | "tail" = "head",
+): { content: ResultContent; diagnostic?: { severity: "warn"; code: "truncated"; message: string } } {
+  const append = (parts: ResultContent): ResultContent => {
+    const last = parts.at(-1);
+    return last?.type === "text" ? [...parts.slice(0, -1), { ...last, text: `${last.text ?? ""}\n${footer}` }] : [...parts, { type: "text", text: footer }];
+  };
+  const joined = content.map((part) => (part.type === "text" ? part.text ?? "" : "")).join("");
+  const footerBytes = Buffer.byteLength(footer) + 1;
+  const footerLines = footer.split("\n").length;
+  const newlines = (joined.match(/\n/g) ?? []).length;
+  if (Buffer.byteLength(joined) + footerBytes <= RESULT_MAX_BYTES && newlines + footerLines < RESULT_MAX_LINES) return { content: append(content) };
+  const bounded = boundOutput(joined, { maxBytes: Math.max(0, RESULT_MAX_BYTES - footerBytes), maxLines: Math.max(1, RESULT_MAX_LINES - footerLines - 1), retain });
+  // pi-durable keeps the head's first text part or the tail's last, and drops the others.
+  const firstText = retain === "head" ? content.findIndex((part) => part.type === "text") : content.findLastIndex((part) => part.type === "text");
+  const rebuilt: Array<{ type: string; text?: string }> = [];
+  content.forEach((part, index) => {
+    if (part.type !== "text") rebuilt.push(part);
+    else if (index === firstText) rebuilt.push({ ...part, text: bounded.text });
+  });
+  return {
+    content: append(rebuilt),
+    diagnostic: { severity: "warn", code: "truncated", message: `Output truncated to its ${retain === "head" ? "beginning" : "end"}: ${bounded.droppedLines} lines, ${bounded.droppedBytes} bytes dropped` },
+  };
+}
+
+/** The snapshot a footer-carrying result stored in its details, if it holds one. */
+export function footerSnapshotOf(details: unknown): StateSnapshot | undefined {
+  if (details === null || typeof details !== "object" || Array.isArray(details)) return undefined;
+  return parseSnapshot((details as Record<string, unknown>)[FOOTER_DETAILS_KEY]);
+}
+
+export function createCartoExtension(given: CartoExtensionOptions) {
+  const options: CartoExtensionOptions = given.pinnedCache === undefined ? { ...given, pinnedCache: new Map() } : given;
   // pi rebuilds the provider body from whatever `beforeRequest` returns; the
   // block message is a plain user message by construction, so the cast only
   // widens what the compiler can prove, never what is sent.
@@ -574,6 +640,77 @@ export function createCartoExtension(options: CartoExtensionOptions) {
             options.session.collapseTrigger = "automatic";
           }
           return { kind: "decline" };
+        },
+      }),
+      hook(ToolTask, {
+        /**
+         * The round's footer: on the result of the LAST call in call order, so
+         * one per round. Calls run in parallel, so siblings may still be
+         * running when the last call settles: what they change shows in the
+         * next footer. A nested call or a call a task made is no
+         * model tool call and gets none; neither do an abort or the restart
+         * limit, where the hook must stay quick.
+         */
+        afterTool: async (call, result, api, context) => {
+          if (call.parent !== undefined) return undefined;
+          if (result.diagnostics?.some((d) => d.code === "aborted" || d.code === "abandoned" || d.code === "restart_limit")) return undefined;
+          const read = options.session.readContextMessages;
+          if (read === undefined) return undefined;
+          // The round's assistant entry is the newest one: its results are the
+          // only entries after it.
+          let cursor: import("@earendil-works/pi-durable").Cursor | undefined;
+          let calls: string[] | undefined;
+          do {
+            const page = await api.entries({}, 50, cursor, context);
+            for (const entry of page.items) {
+              const message = entry.model?.[0];
+              if (message?.role !== "assistant") continue;
+              calls = message.content.filter((part) => part.type === "toolCall").map((part) => part.id);
+              break;
+            }
+            cursor = calls === undefined ? page.next : undefined;
+          } while (calls === undefined && cursor !== undefined);
+          if (calls === undefined || calls.at(-1) !== call.id) return undefined;
+          // The committed context holds this round's assistant message and, for
+          // the calls not yet committed, placeholder results ("history ends before
+          // this call completed", isError). Neither is real: gather sees the
+          // context before this round, so attention names the previous round.
+          const committed = stripStateBlocks(await read());
+          const own = committed.findLastIndex((message) => message.role === "assistant" && Array.isArray(message.content)
+            && (message.content as ReadonlyArray<{ type?: unknown; id?: unknown }>).some((part) => part?.type === "toolCall" && part.id === call.id));
+          const messages = own < 0 ? committed : committed.slice(0, own);
+          let live: Map<string, import("../domain/records.js").PinnedEphemeral> | undefined;
+          if (options.session.loadPromptItems !== undefined) {
+            const items = await options.session.loadPromptItems();
+            const handles = promptHandles(items, options.session.headEphemeraCount ?? 0);
+            live = new Map();
+            for (const item of items) {
+              if (item.item === undefined) continue;
+              const handle = item.kind === "person" ? handles.person(item.key) : item.kind === "result" ? handles.result(item.key) : handles.ephemeral(item.key);
+              if (handle !== undefined) live.set(handle, item.item);
+            }
+          }
+          // The map goes to gather directly; the session's own is left to `beforeRequest`.
+          const input = await gatherStateInput(options, messages, live);
+          const footer = renderFooter(input, options.session.footerBaseline);
+          const bounded = withFooterText((result.output ?? []) as ResultContent, footer.text, call.name === "bash" ? "tail" : "head");
+          const output = bounded.content;
+          // pi-durable adds the retained-output truncation notice only when a hook
+          // leaves `output` untouched, and a hook sees neither the dropped counts
+          // nor the buffer (`retainedOutput()` is not on HookApi), only bash's
+          // `structuredOutput.truncated`. So the notice is restated without counts.
+          const dropped = (result.structuredOutput as { truncated?: unknown } | undefined)?.truncated === true;
+          const extra = [
+            ...(dropped ? [{ severity: "warn" as const, code: "truncated", message: "Output truncated to its end: earlier output was dropped (see the full output path above)" }] : []),
+            ...(bounded.diagnostic === undefined ? [] : [bounded.diagnostic]),
+          ];
+          const old = result.details;
+          const details = old === undefined || old === null
+            ? { [FOOTER_DETAILS_KEY]: footer.snapshot }
+            : typeof old === "object" && !Array.isArray(old)
+              ? { ...old, [FOOTER_DETAILS_KEY]: footer.snapshot }
+              : { value: old, [FOOTER_DETAILS_KEY]: footer.snapshot };
+          return { ...result, output: output as NonNullable<typeof result.output>, ...(extra.length === 0 ? {} : { diagnostics: [...(result.diagnostics ?? []), ...extra] }), details: details as unknown as NonNullable<typeof result.details> };
         },
       }),
       hook(GenerationTask, {
@@ -670,7 +807,17 @@ export function createCartoExtension(options: CartoExtensionOptions) {
           }
           return { kind: "continue", continue: STATE_BLOCK_MARKER };
         },
-        afterTools: async (assistant, _results, api, context) => {
+        afterTools: async (assistant, results, api, context) => {
+          // The baseline is what was committed: the round's last result, when
+          // it carries a footer, holds that footer's snapshot. A round whose
+          // footer was skipped leaves the baseline where it was.
+          // Results are in call order and all committed by now, whichever call
+          // finished first; the footer is on the last call's, but any is read.
+          for (const id of [...results].reverse()) {
+            const stored = (await api.entry(id, context))?.model?.[0];
+            const snapshot = stored?.role === "toolResult" ? footerSnapshotOf(stored.details) : undefined;
+            if (snapshot !== undefined) { options.session.footerBaseline = snapshot; break; }
+          }
           // pi ends a run only when every call of the round asked to terminate,
           // so a round mixing `sleep`, `collapse`, or `tree` with any other tool
           // continues immediately even though the terminating call promised a
