@@ -49,23 +49,14 @@ export function brainDatabasePath(root: string): string {
   return join(ensureBrainDirectory(root), "brain.sqlite");
 }
 
-/** The host's scratch decision for this process (SPEC 6.4). Never blocks a session. */
 export interface ScratchDecision {
   on: boolean;
-  /** `.scratch/carto/` when scratch is on. */
   scratchDir?: string;
-  /** Why scratch is off, when it is. */
   reason?: string;
 }
 
 const SCRATCH_IGNORE_RULE = "*\n";
 
-/**
- * Prepare the agent's scratch folder at the process start (plan 5.1). Creates
- * `.scratch/` and `.scratch/carto/` with a `.gitignore` of `*` if missing;
- * never removes anything, never follows a symlink, and never throws — any
- * failure becomes `{ on: false, reason }` and the session runs without scratch.
- */
 export function prepareScratch(root: string): ScratchDecision {
   const scratchRoot = resolve(root, ".scratch");
   const scratchDir = join(scratchRoot, "carto");
@@ -75,8 +66,6 @@ export function prepareScratch(root: string): ScratchDecision {
     try { stat = lstatSync(scratchRoot); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      // Absent: create it. EEXIST means someone else made it first; the
-      // re-lstat below decides whether it is usable.
       mkdirSync(scratchRoot);
     }
     stat = lstatSync(scratchRoot);
@@ -92,7 +81,6 @@ export function prepareScratch(root: string): ScratchDecision {
       return off(`.scratch/carto must be a real directory, not a symlink or file (found at ${scratchDir}).`);
     }
     try {
-      // Exclusive: an existing .gitignore is left exactly as it is.
       writeFileSync(join(scratchDir, ".gitignore"), SCRATCH_IGNORE_RULE, { encoding: "utf8", flag: "wx" });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -103,14 +91,6 @@ export function prepareScratch(root: string): ScratchDecision {
   }
 }
 
-/**
- * The per-command check before every `bash` and `proc` command (plan 5.1):
- * `.scratch` and `.scratch/carto/` must both be real directories; a missing
- * `carto/` is recreated with a plain non-recursive `mkdir` and its
- * `.gitignore` written with `wx` if missing. Never throws and never follows a
- * symlink. Returns the scratch directory when it is usable for this command,
- * or `null` when the command must run with Carto's own environment instead.
- */
 export function ensureScratchForCommand(scratchDir: string): string | null {
   const scratchRoot = dirname(scratchDir);
   try {
@@ -119,7 +99,6 @@ export function ensureScratchForCommand(scratchDir: string): string | null {
       try { stat = lstatSync(directory); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT" || directory !== scratchDir) throw error;
-        // A missing `.scratch/carto/` is made; a missing `.scratch` fails the check.
         mkdirSync(directory);
         stat = lstatSync(directory);
       }
@@ -136,14 +115,6 @@ export function ensureScratchForCommand(scratchDir: string): string | null {
   }
 }
 
-/**
- * The person's clear (SPEC 6.4, 8): remove everything in the agent's scratch
- * folder through the one deletion mechanism, then recreate the folder empty
- * with its `.gitignore`. The running session is unaffected: the decision stays
- * on and the same path is live again. Never throws; entries that cannot be
- * removed are left and listed, as in a wipe. Scratch off is a no-op with the
- * reason reported.
- */
 export async function clearScratch(root: string, scratch: ScratchDecision | undefined): Promise<{ error?: string }> {
   if (scratch?.on !== true || scratch.scratchDir === undefined) {
     return { error: `scratch is off${scratch?.reason === undefined ? "" : `: ${scratch.reason}`}` };
@@ -163,13 +134,6 @@ export async function clearScratch(root: string, scratch: ScratchDecision | unde
   return error === undefined ? {} : { error };
 }
 
-/**
- * Whether the scratch folder holds anything beyond Carto's own `.gitignore`
- * and `spills/` (both Carto's; plan 4 item 6). One directory read that stops
- * at the first entry that is neither: no scan, no cap. A folder that cannot
- * be read — gone, or replaced by a symlink — holds nothing as far as the
- * state block is concerned, and this never throws.
- */
 export function scratchHolds(scratchDir: string): boolean {
   let dir;
   try { dir = opendirSync(scratchDir); }

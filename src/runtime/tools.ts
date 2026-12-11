@@ -275,9 +275,6 @@ function scopedEdit(root: string, session: ToolSession, readOnly: () => boolean)
       const scoped = fileToolApi(api, root, session.pathScope ?? "strict");
       const path = fileToolPath(pathOf(args), session);
       if (!readOnly()) return base.execute({ ...args, path }, scoped, context);
-      // Read-only exception (§6.4): a write inside the scratch folder goes
-      // through even in read only mode. The check runs on the same absolute
-      // path the write will use, so check and write cannot disagree.
       const env = scoped.env;
       if (env === undefined) throw new Error("edit needs the project environment");
       const normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
@@ -307,8 +304,6 @@ function createFile(envRoot: string, readOnly: () => boolean): ToolRegistration 
       // Match the package's path normalization before checking for overwrite.
       const normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
       const absolute = getOrThrow(await env.absolutePath(normalized, context));
-      // Read-only exception (§6.4): the check runs on the same absolute path
-      // the write below uses, so check and write cannot disagree.
       if (readOnly() && !scratchWriteAllowed(envRoot, absolute)) refuseWhenReadOnly(true);
       if (getOrThrow(await env.exists(absolute, context))) {
         throw new Error(`${path} already exists, and creating a file never overwrites one. Change it with \`edit\`, or choose a path that is free.`);
@@ -321,16 +316,8 @@ function createFile(envRoot: string, readOnly: () => boolean): ToolRegistration 
 /** The `path` argument of a file tool, as a string. */
 const pathOf = (args: object): string => String((args as { path?: unknown }).path ?? "");
 
-/**
- * Resolve an absolute path component by component, following symlinks — the
- * real location the write will use. A dangling symlink fails closed
- * (`undefined`); once a component does not exist the rest is appended
- * lexically.
- */
 function resolveRealPath(absolute: string): string | undefined {
   const parts = absolute.split(sep);
-  // An absolute path splits to a leading empty component; anchor the walk at
-  // the root so every candidate below it is absolute, not cwd-relative.
   let current = parts[0] === "" ? sep : parts[0] ?? "";
   for (let i = 1; i < parts.length; i++) {
     const part = parts[i];
@@ -340,14 +327,13 @@ function resolveRealPath(absolute: string): string | undefined {
     try {
       stats = lstatSync(candidate);
     } catch {
-      // Does not exist: append the rest lexically and stop walking.
       return join(candidate, ...parts.slice(i + 1).filter((p) => p !== "" && p !== "."));
     }
     if (stats.isSymbolicLink()) {
       try {
         current = realpathSync(candidate);
       } catch {
-        return undefined; // Dangling symlink: fail closed.
+        return undefined;
       }
       continue;
     }
@@ -356,13 +342,6 @@ function resolveRealPath(absolute: string): string | undefined {
   return current;
 }
 
-/**
- * The read-only exception (§6.1, §6.4): may a write to this absolute path go
- * through in read only mode — that is, does its real location sit inside the
- * scratch folder? The folder itself must exist and be a real directory: if
- * the agent removed it the exception does not apply, and nothing here
- * recreates it. Symlinks are resolved; a dangling symlink fails closed.
- */
 function scratchWriteAllowed(root: string, absolute: string): boolean {
   try {
     const scratchDir = join(resolve(root, ".scratch"), "carto");

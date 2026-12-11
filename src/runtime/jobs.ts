@@ -77,7 +77,6 @@ interface JobRecord {
 export interface JobTable {
   readonly root: string;
   readonly now: () => number;
-  /** The agent's scratch folder for this host, when scratch is on (SPEC 6.4). */
   readonly scratchDir?: string;
   nextNumber: number;
   readonly entries: Map<string, JobRecord>;
@@ -350,9 +349,6 @@ export async function startJob(
   table.nextNumber += 1;
   const label = options.label?.trim() ? options.label.trim() : defaultLabel(command);
   const startedAt = table.now();
-  // The scratch redirect (plan 5.1): TMPDIR, TMP and TEMP point at the agent's
-  // scratch folder for this job only. A failed check leaves the job on the
-  // host's own environment; nothing throws.
   const ensured = table.scratchDir === undefined ? null : ensureScratchForCommand(table.scratchDir);
   const child = spawn(command, {
     cwd: table.root,

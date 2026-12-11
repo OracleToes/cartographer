@@ -214,7 +214,6 @@ export class WipeConfirmation implements Component, Focusable {
   }
 }
 
-/** Clearing the agent's scratch folder is destructive too: typed word, not a default. */
 export class ClearScratchConfirmation implements Component, Focusable {
   focused = false;
   onClose?: () => void;

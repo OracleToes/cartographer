@@ -116,7 +116,6 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
   toolWorkAtLastRequest: number;
   /** The most recent `<carto-state>` block appended on the wire (RAM-only, for diagnostic dumps). */
   lastStateBlock?: string | undefined;
-  /** The host's scratch decision (§6.4), made once at process start; the state block reports it. */
   scratch?: ScratchDecision;
 }
 
@@ -343,9 +342,6 @@ export async function renderLiveStateBlock(
   const mode: "edit" | "read only" = options.session.readOnly ? "read only" : "edit";
   const jobs = options.jobs === undefined ? [] : summarizeJobs(options.jobs);
   const skills = enabledSkills(options.session.skills, options.skillRoots).map(({ name, description }) => ({ name, description }));
-  // The scratch decision is made once at process start (paths.ts); the block
-  // reports it. The holds-check is one directory read that stops at the first
-  // entry other than Carto's own `.gitignore` and `spills/` (plan 4 item 6).
   const decision = options.session.scratch;
   const scratch = decision === undefined
     ? undefined
@@ -426,10 +422,6 @@ export async function renderLiveStateBlock(
  */
 export function bashTool(configuredTimeout?: number, scratch?: ScratchDecision): ToolRegistration {
   const limit = parseBashTimeoutSeconds(configuredTimeout, "bash") ?? DEFAULT_BASH_TIMEOUT_SECONDS;
-  // The scratch redirect (plan 5.1): `TMPDIR`, `TMP` and `TEMP` point at the
-  // agent's scratch folder for this command only; the Carto process's own
-  // environment is untouched. A failed check leaves the command on Carto's
-  // own environment — the hook never throws, which would fail the call.
   const scratchDir = scratch?.on === true ? scratch.scratchDir : undefined;
   const base = createBashTool(scratchDir === undefined ? undefined : {
     prepare: (execution) => {

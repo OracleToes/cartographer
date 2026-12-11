@@ -66,9 +66,6 @@ export function containedAnchor(root: string, anchor: string): string {
 const entryOrder = (a: TreeEntry, b: TreeEntry): number =>
   Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name, "en", { sensitivity: "base" });
 
-/** Every entry the walk keeps counts against the budget; skipped `.brain`/`.git`
- * names and git-ignored entries cost nothing, so a large ignored directory
- * cannot starve the rest of the tree. */
 export const TREE_ENTRY_BUDGET = 2000;
 /** Maximum entries rendered per page unless the person configures another limit. */
 export const DEFAULT_TREE_PAGE_SIZE = 100;

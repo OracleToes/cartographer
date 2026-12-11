@@ -1,0 +1,15 @@
+{
+  "src/runtime/scratch.ts": 0,
+  "src/runtime/spill.ts": 0,
+  "src/runtime/paths.ts": 15,
+  "src/runtime/tools.ts": 107,
+  "src/runtime/carto-extension.ts": 175,
+  "src/runtime/live-session.ts": 273,
+  "src/runtime/jobs.ts": 31,
+  "src/runtime/project-tree.ts": 74,
+  "src/runtime/headless.ts": 71,
+  "src/domain/state-block.ts": 114,
+  "src/cli.ts": 14,
+  "src/ui/palette.ts": 14,
+  "src/ui/app.ts": 409
+}

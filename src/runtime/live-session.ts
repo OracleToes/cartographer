@@ -104,11 +104,6 @@ export interface LiveSessionOptions {
   treePageSize?: number;
   /** Maximum runtime of a bash call, in seconds. */
   bashTimeoutSeconds?: number;
-  /**
-   * The host's scratch decision for this process (SPEC 6.4), made once at
-   * startup and replaced after a wipe. The state block reports it; the shell
-   * tools consume it.
-   */
   scratch?: ScratchDecision;
   /** Persistent piped jobs owned by the host; preserved across context collapses. */
   jobs?: JobTable;
@@ -182,10 +177,6 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     writeSnapshot(root, generation, projection, stamp.getTime());
   }
   const paths = generationPaths(root, generation);
-  // Spill removal (slice 4): every generation's spill folder except the live
-  // one is removed — at startup for older generations, and at every collapse,
-  // since openLiveSession reruns with the new generation. Failures are left
-  // in place and never thrown; scratch never blocks a session.
   if (options.scratch?.on === true && options.scratch.scratchDir !== undefined) {
     await removeStaleSpillFolders(join(options.scratch.scratchDir, "spills"), generation);
   }
@@ -274,9 +265,6 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
       registry,
       now,
       ...(options.setTimer === undefined ? {} : { setTimer: options.setTimer }),
-      // The environment the built-in bash runs through: one per conversation,
-      // cwd at the project root, long-output spills into the scratch folder
-      // per generation. No other policy of ours is attached to it.
       env: () => new SpillExecutionEnv({
         cwd: root,
         generation,
