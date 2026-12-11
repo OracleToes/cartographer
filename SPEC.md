@@ -1178,9 +1178,11 @@ reasoning, plain model text, and tool calls render as foldable cards: dimmer tha
 Chat, in their own hues, never mistaken for Chat. A card streams while the run is
 in flight inside a limited-height window, and folds to a one-line header at the
 boundary. Consecutive work of one model round folds into a **turn card**: its
-tool calls on the top row, its results counted below, a spacer between, and any
-Chat it wrote between them, open by default and foldable like a card. A header
-click folds or opens a card; a click on a long card's body or
+three rows — tool calls, a spacer, results counted — are the whole card, one
+object on the card surface, with exactly one blank row between cards; any Chat
+it wrote fills the spacer row, open by default and foldable like a card. A
+click anywhere on a folded turn card opens it; a header click folds or opens a
+card; a click on a long card's body or
 hidden-lines indicator toggles between the preview and full content. A toggle
 folds or opens every card in view, and the wheel scrolls the transcript. Chat remains the only channel
 that addresses the person. The transcript shows the Chat and ephemera the model

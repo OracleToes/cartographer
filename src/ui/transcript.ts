@@ -18,9 +18,11 @@
  *   watching is the end of it — and the moment the round lands it folds to its
  *   header.
  * - A **turn card** groups one completed model round: its tool calls, results,
- *   and any Chat it wrote, folded into a compact card — calls on the top row,
- *   results counted below, a spacer between. Chat inside the round is the
- *   burger: visible at full weight, open by default, foldable like a card.
+ *   and any Chat it wrote, folded into a compact card. The card's three rows —
+ *   calls on top, a spacer, results counted — are the whole card, one object on
+ *   the card surface, and a click anywhere on it opens it. Chat inside the round
+ *   fills the spacer row: visible at full weight, open by default, foldable
+ *   like a card.
  * - **Stop-reason lines** are a faint middot and a sentence attached to the
  *   current model work. UI notifications use pi's transient flash instead.
  *
@@ -194,7 +196,7 @@ interface CardRange {
   id: string;
   start: number;
   end: number;
-  /** The header row: a click here folds or opens the card. */
+  /** The header row: a click here folds or opens the card; a folded turn card opens from any of its rows. */
   header: number;
   /** The `⋯ n earlier lines` row, when the window is hiding some: a click here shows them. */
   more?: number;
@@ -798,9 +800,10 @@ export class TranscriptView implements Component, Focusable {
   }
 
   /**
-   * The header folds or opens a card. The body (including the hidden-lines
-   * rule) toggles a long card between preview and full. A click never pins or
-   * marks: those are keys, on a selected block. The wheel stays the page's.
+   * The header folds or opens a card. A folded turn card is one object: a click
+   * on any of its rows opens it. The body (including the hidden-lines rule)
+   * toggles a long card between preview and full. A click never pins or marks:
+   * those are keys, on a selected block. The wheel stays the page's.
    */
   handleMouse(event: import("@earendil-works/pi-tui").TuiMouseEvent): import("@earendil-works/pi-tui").TuiMouseEventResult | undefined {
     const cardRange = this.rangeAt(event.y);
@@ -808,13 +811,20 @@ export class TranscriptView implements Component, Focusable {
 
     if (event.type === "press") return { handled: true };
     if (event.type === "click") {
-      if (cardRange.kind === "turn" || cardRange.kind === "chat") {
+      if (cardRange.kind === "turn") {
+        // A folded turn card is one object: a click anywhere on it opens it.
+        // Once open it is a container of cards, so only its header folds it again.
+        const turn = Number(cardRange.id.slice("turn:".length));
+        const folded = (this.turnViews.get(turn) ?? "folded") === "folded";
+        if (folded || event.y === cardRange.header) {
+          this.toggleTurn(turn);
+          this.cacheWidth = -1;
+        }
+        return { handled: true, render: true };
+      }
+      if (cardRange.kind === "chat") {
         if (event.y === cardRange.header) {
-          if (cardRange.kind === "turn") {
-            this.toggleTurn(Number(cardRange.id.slice("turn:".length)));
-          } else {
-            this.chatFolds.set(cardRange.id, this.chatFolds.get(cardRange.id) !== true);
-          }
+          this.chatFolds.set(cardRange.id, this.chatFolds.get(cardRange.id) !== true);
           this.cacheWidth = -1;
         }
         return { handled: true, render: true };
@@ -939,8 +949,10 @@ export class TranscriptView implements Component, Focusable {
       if (labels.length === 0) lines.push(`${head}${tail}`);
       else lines.push(`${head} ${tokens.muted(`· ${truncateToWidth(labels, Math.max(1, width - 12), "…")}`)}${tail}`);
       if (folded) {
-        // Chat fills the burger slot even while the turn is folded: the card
-        // keeps its rhythm, and its height follows the Chat it carries.
+        // The folded card is one object: its rows — calls, spacer, results —
+        // are the whole card, painted together on the card surface. Stop-reason
+        // lines are not part of it; they arrive when the turn opens. Chat fills
+        // the spacer slot, so the card's height follows the Chat it carries.
         const burgers = segment.filter((entry): entry is Extract<TranscriptEntry, { kind: "agent" }> => entry.kind === "agent");
         if (burgers.length === 0) lines.push("");
         for (const burger of burgers) pushChatBurger(burger, width);
@@ -949,11 +961,7 @@ export class TranscriptView implements Component, Focusable {
           ? "no results"
           : `${results.length} result${results.length === 1 ? "" : "s"} · ${resultLines} line${resultLines === 1 ? "" : "s"}`;
         lines.push(`  ${tokens.faint(summary)}`);
-        for (const entry of segment) {
-          if (entry.kind !== "status") continue;
-          const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
-          for (const line of wrapTextWithAnsi(text, width - 3)) lines.push(`  ${line}`);
-        }
+        for (let row = start; row < lines.length; row++) headers.add(row);
       } else {
         for (const entry of segment) {
           if (isCard(entry)) pushCard(entry);
@@ -1052,10 +1060,10 @@ export class TranscriptView implements Component, Focusable {
   private inset(lines: string[], width: number, selected?: { start: number; end: number }, headers?: ReadonlySet<number>): string[] {
     const armed = selected !== undefined && this.archiveConfirmation === this.cursorKey;
     return lines.map((line, index) => {
-      if (line.length === 0) return canvasLine("", width);
       // The cursor is a bar in the margin, red when the next key archives.
       const inside = selected !== undefined && index >= selected.start && index < selected.end;
       const margin = inside ? `${armed ? tokens.danger("▌") : tokens.accent("▌")} ` : "  ";
+      if (line.length === 0) return headers?.has(index) ? surfaceLine(margin, width) : canvasLine("", width);
       const paint = headers?.has(index) ? surfaceLine : canvasLine;
       return paint(`${margin}${line}`, width);
     });
