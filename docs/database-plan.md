@@ -4,10 +4,9 @@
 requested by the person. It records confirmed requirements, source-derived
 constraints, and the work needed to establish a complete implementation plan.
 It does not authorize application changes or resolve unverified mechanisms by
-assigning them to an implementer. The investigation and its source references
-are in [`database-proposal.md`](database-proposal.md); general recovery findings
-are tracked in [`planned-fixes.md`](planned-fixes.md). The person's decisions
-below supersede conflicting recommendations in those documents. `SPEC.md`
+assigning them to an implementer. Earlier investigation documents
+(`database-proposal.md`, `planned-fixes.md`) were deleted after the person's
+decisions below superseded their recommendations. `SPEC.md`
 remains the specification except where the person's later instructions override
 it; this draft is not a specification.
 

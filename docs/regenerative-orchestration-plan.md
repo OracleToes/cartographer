@@ -1,9 +1,9 @@
 # Regenerative orchestration: proposed revision
 
 **Status: proposal for discussion, not an implementation decision or a change to
-`SPEC.md`.** This is a full proposed revision of the approach in
-[orchestration-plan.md](orchestration-plan.md), which remains as a record of the
-original decisions. It does not itself authorize implementation. Confirm the
+`SPEC.md`.** This is a full proposed revision of the approach in the original
+orchestration plan (document deleted; this file supersedes it). It does not
+itself authorize implementation. Confirm the
 unresolved decisions below, then update `SPEC.md` before implementing agreed
 behavior.
 
