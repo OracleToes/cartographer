@@ -9,6 +9,7 @@ import "./handles.test.mjs";
 import "./project-tree.test.mjs";
 import "./projection.test.mjs";
 import "./state-block.test.mjs";
+import "./state-footer.test.mjs";
 import "./ui-views.test.mjs";
 import "./compose.test.mjs";
 import "./person.test.mjs";

@@ -155,7 +155,7 @@ export interface StateBlockInput {
   scratch?: { on: false; reason: string } | { on: true; dir: string; holds: boolean };
 }
 
-function formatJobSummary(job: JobSummaryLine, canRead: boolean): string {
+export function formatJobSummary(job: JobSummaryLine, canRead: boolean): string {
   const unread =
     job.unreadLines > 0
       ? `${job.unreadLines} unread line${job.unreadLines === 1 ? "" : "s"}`
@@ -172,16 +172,16 @@ function formatJobSummary(job: JobSummaryLine, canRead: boolean): string {
   return `  ${job.handle} "${job.label}" · running · idle`;
 }
 
-const thousands = (value: number): string => Math.round(value).toLocaleString("en-US");
+export const thousands = (value: number): string => Math.round(value).toLocaleString("en-US");
 
 /** Who placed a pin or a mark, in the block's own voice: the person by name, or the agent reading it. */
-const authorName = (author: "user" | "agent", person: string): string => (author === "user" ? person : "you");
+export const authorName = (author: "user" | "agent", person: string): string => (author === "user" ? person : "you");
 
 /**
  * What a pending line adds beyond the handle: the write, in words a reader
  * understands without decoding a kind it can already read off the letter.
  */
-const pendingWord = (write: PendingWrite, person: string): string => {
+export const pendingWord = (write: PendingWrite, person: string): string => {
   switch (`${write.kind} ${write.action}`) {
     case "atlas create":
     case "atlas upsert":
@@ -203,7 +203,7 @@ const pendingWord = (write: PendingWrite, person: string): string => {
 };
 
 /** The project root as the agent thinks of it: `.` at the root, else the path inside it. */
-const treeLabel = (root: string, projectRoot: string | undefined): string => {
+export const treeLabel = (root: string, projectRoot: string | undefined): string => {
   if (projectRoot === undefined) return root;
   const inside = root.startsWith(projectRoot);
   if (!inside) return root;
@@ -226,7 +226,12 @@ export function contextFillPercent(input: StateBlockInput): number | undefined {
 /** The default fill at which the block asks the agent to collapse. */
 export const COLLAPSE_WARNING_PERCENT = 75;
 
-export function renderStateBlock(input: StateBlockInput): string {
+/**
+ * The three fill lines the block and the footer share: the context line, the
+ * percentage (with its warning while it holds) and the after-collapse
+ * prediction. One computation, so the two surfaces cannot drift.
+ */
+export function contextFillLines(input: StateBlockInput): { fullness: string; percentageLine: string[]; afterCollapseLine: string[] } {
   const reported = input.lastReportedInput;
   const output = input.lastReportedOutput ?? 0;
   const estimated = estimatedContextTokens(input);
@@ -255,6 +260,12 @@ export function renderStateBlock(input: StateBlockInput): string {
       ? []
       : [`after collapse: ~${Math.floor(afterCollapsePercent)}% · what the context would hold if you collapsed now${afterCollapsePercent >= 100 ? " · the head alone would exceed the window" : ""}`];
   const percentageLine = percentage === undefined ? [] : [`context fill: ~${Math.floor(percentage)}%${percentage >= warningPercent ? (capabilities.has("collapse") ? " · [COLLAPSE NEEDED] Write down what you need to continue, mark obsolete records, then collapse." : " · [CONTEXT WARNING] The context is approaching its limit.") : ""}`];
+  return { fullness, percentageLine, afterCollapseLine };
+}
+
+export function renderStateBlock(input: StateBlockInput): string {
+  const capabilities = new Set<StateCapability>(input.capabilities ?? ["read", "collapse", "proc"]);
+  const { fullness, percentageLine, afterCollapseLine } = contextFillLines(input);
   // The frozen head rides in the system message, so it is split out and named
   // rather than hiding inside "system and tools" (§5.1).
   const frozenHeadTokens = input.frozenHeadTokens ?? 0;
