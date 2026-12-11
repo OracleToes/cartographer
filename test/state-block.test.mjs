@@ -15,7 +15,7 @@ import {
   stripStateBlocks,
 } from "../dist/domain/state-block.js";
 import { latestToolFailures } from "../dist/domain/state-engine.js";
-import { newGenerationWork, renderLiveStateBlock } from "../dist/runtime/carto-extension.js";
+import { gatherStateInput, newGenerationWork, renderLiveStateBlock, treeHandlesOf } from "../dist/runtime/carto-extension.js";
 
 const input = (overrides = {}) => ({
   // The name the agent reads for the person at the keyboard: a name, never a role.
@@ -408,6 +408,42 @@ test("the live state block reports the session's scratch decision from disk", as
     // against a digit-free path).
     const holds = await render({ on: true, scratchDir });
     assert.match(holds, new RegExp(`^scratch: ${scratchDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("renderLiveStateBlock fires observe then the tree callback once each; gatherStateInput fires nothing and writes no session state", async () => {
+  const root = mkdtempSync(join(tmpdir(), "carto-gather-"));
+  try {
+    writeFileSync(join(root, "a.txt"), "a\n");
+    const session = {
+      person: "OracleToes", contextWindow: 40_960, collapseWarningPercent: 75, paused: false, pending: [],
+      tree: { anchor: root, depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-cb",
+      lastReportedInput: undefined, desiredMaxOutput: 4000, work: newGenerationWork(), rebuiltAutomatically: false,
+      toolWorkAtLastReport: 0, toolWorkAtLastRequest: 5, requestTreeHandles: undefined, lastStateBlock: undefined,
+    };
+    const options = { root, brain: { read: async () => emptyBrain() }, session, markdownPath: join(root, "snap.md") };
+    const before = { handles: session.requestTreeHandles, last: session.lastStateBlock, work: structuredClone(session.work), base: session.toolWorkAtLastRequest };
+
+    const gathered = await gatherStateInput(options, []);
+    assert.equal(session.requestTreeHandles, before.handles);
+    assert.equal(session.lastStateBlock, before.last);
+    assert.deepEqual(session.work, before.work);
+    assert.equal(session.toolWorkAtLastRequest, before.base);
+    const handles = treeHandlesOf(gathered);
+    assert.ok(handles !== undefined && handles.size > 0, "tree has entries, so handles are non-empty");
+    assert.equal(treeHandlesOf({ ...gathered }), undefined, "a copied input carries no handles");
+
+    const calls = [];
+    const block = await renderLiveStateBlock(
+      options, [],
+      (seen) => { calls.push("observe"); assert.ok(seen.afterCollapseTokens !== undefined, "estimate is set before observe"); },
+      (seen) => { calls.push("tree"); assert.ok(seen.size > 0); },
+    );
+    assert.deepEqual(calls, ["observe", "tree"]);
+    assert.match(block, /after-collapse|collapse/);
+    assert.equal(session.toolWorkAtLastRequest, 5);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

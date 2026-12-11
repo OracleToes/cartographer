@@ -287,14 +287,20 @@ export function staleHandles(brain: CartoBrain, root: string): string[] {
   return liveStaleMarks(brain, root).map((mark) => mark.label);
 }
 
-/** Everything the block reports, from the Brain and the session, for one request. Exported for the tests. */
-export async function renderLiveStateBlock(
+const gatheredTreeHandles = new WeakMap<StateBlockInput, TreeHandles>();
+
+/**
+ * Everything the block reports, gathered from the Brain and the session into a
+ * `StateBlockInput`, including the after-collapse estimate. It fires no
+ * callbacks and does not write session state; it only reads the Brain, the
+ * session, the project tree and the pinned files. The tree handles it computed
+ * are available through `treeHandlesOf(input)`; publishing them is the caller's job.
+ */
+export async function gatherStateInput(
   options: CartoExtensionOptions,
   visibleMessages: readonly import("../domain/state-block.js").MessageLike[],
-  observe?: (input: StateBlockInput) => void,
-  observeTree?: (handles: TreeHandles) => void,
   liveItems?: ReadonlyMap<string, import("../domain/records.js").PinnedEphemeral>,
-): Promise<string> {
+): Promise<StateBlockInput> {
   const brain = await options.brain.read();
   const { transcriptTokens, toolWorkTokens, systemTokens, frozenHeadTokens } = splitContextMessages(visibleMessages);
   let tree: { root: string; depth: number; lines: string[]; handles: TreeHandles };
@@ -427,8 +433,32 @@ export async function renderLiveStateBlock(
     input.afterCollapseTokens =
       input.systemTokens - (input.frozenHeadTokens ?? 0) + projection.total + estimateTokens(renderStateBlock(input));
   }
+  gatheredTreeHandles.set(input, tree.handles);
+  return input;
+}
+
+/**
+ * The tree handles `gatherStateInput` computed for an input it returned (the
+ * input type does not carry them). `undefined` for any other input, such as a
+ * copy, so a caller cannot publish an empty map by mistake.
+ */
+export function treeHandlesOf(input: StateBlockInput): TreeHandles | undefined {
+  return gatheredTreeHandles.get(input);
+}
+
+/** Everything the block reports, from the Brain and the session, for one request. Exported for the tests. */
+export async function renderLiveStateBlock(
+  options: CartoExtensionOptions,
+  visibleMessages: readonly import("../domain/state-block.js").MessageLike[],
+  observe?: (input: StateBlockInput) => void,
+  observeTree?: (handles: TreeHandles) => void,
+  liveItems?: ReadonlyMap<string, import("../domain/records.js").PinnedEphemeral>,
+): Promise<string> {
+  const input = await gatherStateInput(options, visibleMessages, liveItems);
   observe?.(input);
-  observeTree?.(tree.handles);
+  const handles = treeHandlesOf(input);
+  if (handles === undefined) throw new Error("gatherStateInput returned an input without tree handles");
+  observeTree?.(handles);
   return renderStateBlock(input);
 }
 
