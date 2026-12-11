@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { estimateTokens } from "../dist/domain/estimate.js";
 import { emptyBrain } from "../dist/domain/records.js";
 import {
   STATE_BLOCK_MARKER,
@@ -183,6 +184,27 @@ test("splitContextMessages attributes system, tool work and transcript additivel
   const toolOnly = splitContextMessages([{ role: "toolResult", toolCallId: "t", toolName: "x", content: [{ type: "text", text: "result" }], isError: false }]);
   assert.deepEqual([toolOnly.systemTokens, toolOnly.transcriptTokens], [0, 0]);
   assert.ok(toolOnly.toolWorkTokens > 0);
+});
+
+test("splitContextMessages splits the frozen head out of systemTokens, and the space line names it", () => {
+  const head = "Atlas — what you understand about the project\n  A1 a note\n\nLedger — what you are working on\n  L1 doing work\n";
+  const messages = [
+    { role: "system", content: "You are Carto.", sections: { "carto-context": head }, toolsAdded: [{ name: "chat" }], timestamp: 1 },
+    { role: "user", content: "hello", timestamp: 2 },
+  ];
+  const { systemTokens, frozenHeadTokens, transcriptTokens } = splitContextMessages(messages);
+  assert.equal(frozenHeadTokens, estimateTokens(head));
+  assert.ok(systemTokens > frozenHeadTokens, "the stable prompt and tools still cost something on top of the head");
+  assert.equal(transcriptTokens, estimateTokens("hello"));
+  const bare = splitContextMessages([{ role: "system", content: "You are Carto.", timestamp: 1 }]);
+  assert.equal(bare.frozenHeadTokens, 0, "no carto-context section, no frozen head");
+  assert.ok(bare.systemTokens > 0);
+  // The block names the head instead of hiding it inside "system and tools",
+  // and subtracts it from that figure rather than counting it twice.
+  const block = renderStateBlock(input({ systemTokens: 28_452, frozenHeadTokens: 23_300 }));
+  assert.match(block, /space: system and tools ~5,152 · frozen head ~23,300 · transcript ~3,800 ·/);
+  // Without a split figure the line is unchanged.
+  assert.match(renderStateBlock(input()), /space: system and tools ~5,900 · transcript/);
 });
 
 test("appendStateBlock strips markers and leaves the block last", () => {

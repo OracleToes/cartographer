@@ -296,7 +296,7 @@ export async function renderLiveStateBlock(
   liveItems?: ReadonlyMap<string, import("../domain/records.js").PinnedEphemeral>,
 ): Promise<string> {
   const brain = await options.brain.read();
-  const { transcriptTokens, toolWorkTokens, systemTokens } = splitContextMessages(visibleMessages);
+  const { transcriptTokens, toolWorkTokens, systemTokens, frozenHeadTokens } = splitContextMessages(visibleMessages);
   let tree: { root: string; depth: number; lines: string[]; handles: TreeHandles };
   try {
     tree = projectTreeBlock(options.root, options.session.tree.anchor, options.session.tree.depth, brain, options.session.tree);
@@ -386,6 +386,7 @@ export async function renderLiveStateBlock(
     lastReportedInput: options.session.lastReportedInput,
     lastReportedOutput: options.session.lastReportedOutput,
     systemTokens,
+    frozenHeadTokens,
     transcriptTokens,
     toolWorkTokens,
     toolWorkSince: Math.max(0, toolWorkTokens - options.session.toolWorkAtLastReport),
@@ -414,13 +415,17 @@ export async function renderLiveStateBlock(
     tree,
   };
   // The after-collapse estimate (§5.3): what the context would hold if a
-  // collapse ran now — system and tools, the projection with pinned files read
-  // the way the collapse reads them, and a fresh block. The block's own size
-  // comes from a first pass without the line; the line itself costs a few
-  // tokens more, smaller than any error in the estimate.
+  // collapse ran now — the stable system and tools, the projection with pinned
+  // files read the way the collapse reads them, and a fresh block. The frozen
+  // head rides inside systemTokens as its `carto-context` section, so that
+  // part is subtracted first: adding the fresh projection on top of the whole
+  // systemTokens would count the head twice. The block's own size comes from
+  // a first pass without the line; the line itself costs a few tokens more,
+  // smaller than any error in the estimate.
   if (options.session.contextWindow > 0) {
     const projection = projectContext(brain, pinnedFileTexts(options.root, brain), options.session.person);
-    input.afterCollapseTokens = input.systemTokens + projection.total + estimateTokens(renderStateBlock(input));
+    input.afterCollapseTokens =
+      input.systemTokens - (input.frozenHeadTokens ?? 0) + projection.total + estimateTokens(renderStateBlock(input));
   }
   observe?.(input);
   observeTree?.(tree.handles);

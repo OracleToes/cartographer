@@ -41,7 +41,7 @@
  * Empty sections say `none` rather than lying by omission, and nothing is
  * omitted. Guidance is attached only to observations that call for it.
  */
-import { estimateSerialized } from "./estimate.js";
+import { estimateSerialized, estimateTokens } from "./estimate.js";
 import { staleGuidance, type StaleKind, type StateCapability } from "./state-engine.js";
 
 export const STATE_BLOCK_OPEN = "<carto-state>";
@@ -101,6 +101,13 @@ export interface StateBlockInput {
   lastReportedOutput?: number | undefined;
   /** Estimated tokens the system message and tool declarations occupy. */
   systemTokens: number;
+  /**
+   * The part of systemTokens the frozen head occupies: the `carto-context`
+   * system section carrying the Brain projection and the pinned files' text
+   * (§5.1). A subset of systemTokens, split out so the space line and the
+   * after-collapse prediction count the head once instead of twice.
+   */
+  frozenHeadTokens?: number | undefined;
   /** Estimated transcript tokens in the payload. */
   transcriptTokens: number;
   /** Estimated tool-work tokens in the payload in total. */
@@ -248,8 +255,13 @@ export function renderStateBlock(input: StateBlockInput): string {
       ? []
       : [`after collapse: ~${Math.floor(afterCollapsePercent)}% · what the context would hold if you collapsed now${afterCollapsePercent >= 100 ? " · the head alone would exceed the window" : ""}`];
   const percentageLine = percentage === undefined ? [] : [`context fill: ~${Math.floor(percentage)}%${percentage >= warningPercent ? (capabilities.has("collapse") ? " · [COLLAPSE NEEDED] Write down what you need to continue, mark obsolete records, then collapse." : " · [CONTEXT WARNING] The context is approaching its limit.") : ""}`];
+  // The frozen head rides in the system message, so it is split out and named
+  // rather than hiding inside "system and tools" (§5.1).
+  const frozenHeadTokens = input.frozenHeadTokens ?? 0;
   const space =
-    `space: system and tools ~${thousands(input.systemTokens)} · transcript ~${thousands(input.transcriptTokens)} · ` +
+    `space: system and tools ~${thousands(input.systemTokens - frozenHeadTokens)}` +
+    (frozenHeadTokens === 0 ? "" : ` · frozen head ~${thousands(frozenHeadTokens)}`) +
+    ` · transcript ~${thousands(input.transcriptTokens)} · ` +
     `tool work ~${thousands(input.toolWorkTokens)} · atlas ~${thousands(input.sizes.atlas)} · ledger ~${thousands(input.sizes.ledger)} · ` +
     `chat ~${thousands(input.sizes.chat)}` +
     // Only when something is pinned: a cost of zero is not worth a clause, and
@@ -345,9 +357,12 @@ export interface MessageLike {
 }
 
 /**
- * Split the payload into the three estimates the block reports. The system
+ * Split the payload into the estimates the block reports. The system
  * message is read as the flattened prompt the model sees: content, named
- * sections, and tool declarations. An assistant message carrying a tool
+ * sections, and tool declarations — and the frozen head's `carto-context`
+ * section is split out of it as `frozenHeadTokens`, a subset of systemTokens,
+ * so callers that add a fresh projection (the after-collapse prediction) do
+ * not count the head twice. An assistant message carrying a tool
  * call counts as tool work, as does every tool-result message; everything
  * else is transcript. Whole-message attribution keeps the parts additive.
  */
@@ -355,13 +370,17 @@ export function splitContextMessages(messages: readonly MessageLike[]): {
   systemTokens: number;
   transcriptTokens: number;
   toolWorkTokens: number;
+  frozenHeadTokens: number;
 } {
   let systemTokens = 0;
   let transcriptTokens = 0;
   let toolWorkTokens = 0;
+  let frozenHeadTokens = 0;
   for (const message of messages) {
     if (message.role === "system") {
       systemTokens += estimateSerialized(message);
+      const head = message.sections?.["carto-context"];
+      if (typeof head === "string") frozenHeadTokens += estimateTokens(head);
       continue;
     }
     const toolWork =
@@ -375,7 +394,7 @@ export function splitContextMessages(messages: readonly MessageLike[]): {
     if (toolWork) toolWorkTokens += estimateSerialized(message);
     else transcriptTokens += estimateSerialized(message);
   }
-  return { systemTokens, transcriptTokens, toolWorkTokens };
+  return { systemTokens, transcriptTokens, toolWorkTokens, frozenHeadTokens };
 }
 
 export function isMarkerMessage(message: MessageLike): boolean {

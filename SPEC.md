@@ -521,7 +521,9 @@ dashboard about its Brain and the project, and it reports:
   window is known and collapse is available; an unknown window gets no invented
   percentage.
 - **Space breakdown** — by Brain part (Ledger, Atlas, Chat), separately from
-  tool work and from the stable system and tool prompts.
+  tool work, from the stable system and tool prompts, and from the frozen head
+  (the Brain projection and the pinned files' text), which is named rather than
+  folded into the system figure.
 - **Session-observed writes** — selected agent tool writes held in memory, named
   by handle where possible. This is not an exhaustive history: it resets on
   collapse or reopening, and does not capture every person action or file change.
