@@ -17,6 +17,7 @@
  *   [EDIT MODE]
  *   context: ~12,410 / 32,768 tokens · the provider counted 9,841 input, tool work since +2,569
  *   context fill: ~37%
+ *   after collapse: ~12% · what the context would hold if you collapsed now
  *   space: system and tools ~5,900 · transcript ~3,800 · tool work ~2,700 · atlas ~1,200 · ledger ~640 · chat ~980
  *   session-observed writes (not exhaustive):
  *     A3 · created
@@ -87,6 +88,13 @@ export interface StateBlockInput {
   contextWindow: number;
   /** Fill percentage (1–100) that triggers `[COLLAPSE NEEDED]`; defaults to COLLAPSE_WARNING_PERCENT (75). */
   collapseWarningPercent?: number;
+  /**
+   * Estimated tokens the context would hold immediately after a collapse run
+   * now: system and tools, the Brain projection with pinned files re-read, and
+   * a fresh block. Undefined when the host has not estimated it; the line is
+   * shown only when the window is known and collapse is available.
+   */
+  afterCollapseTokens?: number | undefined;
   /** Provider's own count for the last response, if one has arrived. */
   lastReportedInput?: number | undefined;
   /** Output of that response also occupies the context. */
@@ -228,6 +236,17 @@ export function renderStateBlock(input: StateBlockInput): string {
       : reported === undefined
         ? `context: ~${thousands(estimated)} / ${thousands(input.contextWindow)} tokens · no provider count yet`
         : `context: ~${thousands(estimated)} / ${thousands(input.contextWindow)} tokens · the provider counted ${thousands(reported)} input${output > 0 ? `, ${thousands(output)} output` : ""}, tool work since +${thousands(input.toolWorkSince)}`;
+  // The prediction: what the context would carry if a collapse ran now (§5.3).
+  // Shown beside the fill it predicts, and only where a collapse is possible;
+  // an unknown window gets no invented percentage, like every other figure.
+  const afterCollapsePercent =
+    input.afterCollapseTokens === undefined || input.contextWindow <= 0 || !capabilities.has("collapse")
+      ? undefined
+      : (input.afterCollapseTokens / input.contextWindow) * 100;
+  const afterCollapseLine =
+    afterCollapsePercent === undefined
+      ? []
+      : [`after collapse: ~${Math.floor(afterCollapsePercent)}% · what the context would hold if you collapsed now${afterCollapsePercent >= 100 ? " · the head alone would exceed the window" : ""}`];
   const percentageLine = percentage === undefined ? [] : [`context fill: ~${Math.floor(percentage)}%${percentage >= warningPercent ? (capabilities.has("collapse") ? " · [COLLAPSE NEEDED] Write down what you need to continue, mark obsolete records, then collapse." : " · [CONTEXT WARNING] The context is approaching its limit.") : ""}`];
   const space =
     `space: system and tools ~${thousands(input.systemTokens)} · transcript ~${thousands(input.transcriptTokens)} · ` +
@@ -291,6 +310,7 @@ export function renderStateBlock(input: StateBlockInput): string {
     input.pathScope === "relaxed" ? "file scope: relaxed (read/edit may access outside the project; create stays inside)" : "file scope: strict (read/edit/create stay inside the project)",
     fullness,
     ...percentageLine,
+    ...afterCollapseLine,
     space,
     pending,
     stale,

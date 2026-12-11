@@ -35,6 +35,9 @@ import {
   type MarkLine,
   type StateBlockInput,
 } from "../domain/state-block.js";
+import { projectContext } from "../domain/projection.js";
+import { estimateTokens } from "../domain/estimate.js";
+import { pinnedFileTexts } from "./collapse.js";
 import { projectTreeBlock, type TreeHandles } from "./project-tree.js";
 import { scratchHolds, ensureScratchForCommand, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
@@ -410,6 +413,15 @@ export async function renderLiveStateBlock(
     projectRoot: options.root,
     tree,
   };
+  // The after-collapse estimate (§5.3): what the context would hold if a
+  // collapse ran now — system and tools, the projection with pinned files read
+  // the way the collapse reads them, and a fresh block. The block's own size
+  // comes from a first pass without the line; the line itself costs a few
+  // tokens more, smaller than any error in the estimate.
+  if (options.session.contextWindow > 0) {
+    const projection = projectContext(brain, pinnedFileTexts(options.root, brain), options.session.person);
+    input.afterCollapseTokens = input.systemTokens + projection.total + estimateTokens(renderStateBlock(input));
+  }
   observe?.(input);
   observeTree?.(tree.handles);
   return renderStateBlock(input);

@@ -515,6 +515,11 @@ dashboard about its Brain and the project, and it reports:
   report estimated percentage and warn `[COLLAPSE NEEDED]` at the configured
   collapse warning percentage (default 75%); when it is unknown, do not invent
   a percentage.
+- **After-collapse fill** — the percentage the context would occupy if a
+  collapse ran now: system and tools, the Brain projection with pinned files
+  re-read, and a fresh block. Shown beside the fill it predicts, only when the
+  window is known and collapse is available; an unknown window gets no invented
+  percentage.
 - **Space breakdown** — by Brain part (Ledger, Atlas, Chat), separately from
   tool work and from the stable system and tool prompts.
 - **Session-observed writes** — selected agent tool writes held in memory, named

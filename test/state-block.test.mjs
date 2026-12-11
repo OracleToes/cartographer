@@ -138,6 +138,21 @@ test("fullness warns at the configured threshold (default 75 percent), including
   assert.doesNotMatch(raised, /\[COLLAPSE NEEDED\]/);
 });
 
+test("the after-collapse line predicts the fill a collapse now would leave", () => {
+  // 4,000 of 32,768 tokens: ~12%, beside the fill it predicts (§5.3).
+  const block = renderStateBlock(input({ afterCollapseTokens: 4_000 }));
+  assert.match(block, /context fill: ~37%\nafter collapse: ~12% · what the context would hold if you collapsed now\n/);
+  // No estimate, an unknown window, or no collapse capability: no invented percentage.
+  assert.doesNotMatch(renderStateBlock(input()), /after collapse:/);
+  assert.doesNotMatch(renderStateBlock(input({ contextWindow: 0, afterCollapseTokens: 4_000 })), /after collapse:/);
+  assert.doesNotMatch(renderStateBlock(input({ afterCollapseTokens: 4_000, capabilities: ["read"] })), /after collapse:/);
+  // A head that alone exceeds the window says so rather than hiding behind a number.
+  assert.match(
+    renderStateBlock(input({ afterCollapseTokens: 32_768 })),
+    /after collapse: ~100% · what the context would hold if you collapsed now · the head alone would exceed the window/,
+  );
+});
+
 test("marker messages are dropped from payloads; everything else survives", () => {
   const messages = [
     { role: "user", content: "a real person message" },
