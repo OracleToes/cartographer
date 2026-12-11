@@ -1099,8 +1099,9 @@ In Chat, `escape` leaves the prompt and selects a block (the last one); `j`/`k`
 `g` and `G` go to the first and last; and `a`, `d`, `u` and `!` (and `p`, on a
 card) do what they do everywhere else, through the same handlers as the Context view's rows: a Chat block
 is its Brain record, a card is the ephemeral item it renders (a tool row is its
-result), and an ephemeral card asks before it archives. `escape` or `enter` returns
-to the prompt. A streaming card or a message without a durable identity may be
+result), and an ephemeral card asks before it archives. `escape` (or `ctrl+c`)
+returns to the prompt; `enter` or `space` opens or folds the selected block — a
+turn, a Chat block, or a card. A streaming card or a message without a durable identity may be
 selected for copying, but cannot be pinned or marked until it has a target. A
 click folds a card; it never pins or marks.
 
@@ -1176,7 +1177,10 @@ where the context places them. The agent's Chat words render as Chat. Its
 reasoning, plain model text, and tool calls render as foldable cards: dimmer than
 Chat, in their own hues, never mistaken for Chat. A card streams while the run is
 in flight inside a limited-height window, and folds to a one-line header at the
-boundary. A header click folds or opens a card; a click on a long card's body or
+boundary. Consecutive work of one model round folds into a **turn card**: its
+tool calls on the top row, its results counted below, a spacer between, and any
+Chat it wrote between them, open by default and foldable like a card. A header
+click folds or opens a card; a click on a long card's body or
 hidden-lines indicator toggles between the preview and full content. A toggle
 folds or opens every card in view, and the wheel scrolls the transcript. Chat remains the only channel
 that addresses the person. The transcript shows the Chat and ephemera the model

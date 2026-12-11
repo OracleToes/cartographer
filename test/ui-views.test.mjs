@@ -491,6 +491,75 @@ test("TranscriptView mouse click folds and unfolds cards", () => {
   assert.match(plain(transcript.render(80).join("\n")), /16 lines more/, "bulk fold also resets the full view");
 });
 
+test("a completed turn folds into a compact card; enter opens and folds it", () => {
+  const transcript = new TranscriptView();
+  transcript.setEntries([
+    { kind: "person", text: "do the thing", handle: "U1" },
+    { kind: "tool", id: "ctx-7-0", name: "bash", args: "echo hi", turn: 7 },
+    { kind: "tool", id: "result-7", name: "bash", args: "", output: "hi\nthere", resultId: "r-7", turn: 7 },
+  ]);
+  let shown = plain(transcript.render(80).join("\n"));
+  assert.match(shown, /turn · bash/, "the folded turn names its calls");
+  assert.match(shown, /1 result · 2 lines/, "the results row counts them");
+  assert.doesNotMatch(shown, /echo hi/, "a folded turn shows no call preview");
+
+  assert.ok(transcript.startSelecting());
+  transcript.handleInput("\r");
+  shown = plain(transcript.render(80).join("\n"));
+  assert.match(shown, /echo hi/, "enter opens the turn");
+  assert.match(shown, /there/, "and shows the results");
+  transcript.handleInput("\r");
+  shown = plain(transcript.render(80).join("\n"));
+  assert.doesNotMatch(shown, /echo hi/, "enter folds it again");
+});
+
+test("a turn with Chat keeps the Chat in the burger slot, open by default", () => {
+  const transcript = new TranscriptView();
+  transcript.setEntries([
+    { kind: "tool", id: "ctx-9-0", name: "chat", args: "say hello", turn: 9 },
+    { kind: "agent", text: "hello there", recordId: "chat:9", handle: "C4", turn: 9 },
+    { kind: "tool", id: "result-9", name: "chat", args: "", output: "ok", resultId: "r-9", turn: 9 },
+  ]);
+  let shown = plain(transcript.render(80).join("\n"));
+  assert.match(shown, /turn · chat/);
+  assert.match(shown, /hello there/, "the Chat is visible while the turn is folded");
+  assert.match(shown, /1 result · 1 line/);
+
+  // Selection starts on the burger, the last block; enter folds it to a line.
+  assert.ok(transcript.startSelecting());
+  transcript.handleInput("\r");
+  shown = plain(transcript.render(80).join("\n"));
+  assert.match(shown, /▸ carto C4 · hello there/, "the folded burger previews the Chat");
+  // ▌ is both an open block's spine and the selection cursor's margin, and the
+  // cursor sits on the folded burger, so the check is the fold itself: the Chat
+  // text lands on exactly one line. An open block would carry a body row too.
+  assert.equal(
+    shown.split("\n").filter((line) => line.includes("hello there")).length,
+    1,
+    "the folded burger is a single line, not an open block",
+  );
+
+  // Walk up to the turn and open it: the call cards join the walk.
+  transcript.handleInput("k");
+  transcript.handleInput("\r");
+  shown = plain(transcript.render(80).join("\n"));
+  assert.match(shown, /say hello/, "opening the turn shows the call cards");
+});
+
+test("ctrl+e opens and folds turns and cards together", () => {
+  const transcript = new TranscriptView();
+  transcript.setEntries([
+    { kind: "tool", id: "ctx-3-0", name: "read", args: "a file", turn: 3 },
+    { kind: "tool", id: "result-3", name: "read", args: "", output: "body", resultId: "r-3", turn: 3 },
+  ]);
+  transcript.toggleAllCards();
+  let shown = plain(transcript.render(80).join("\n"));
+  assert.match(shown, /a file/, "one press opens turns and their cards");
+  transcript.toggleAllCards();
+  shown = plain(transcript.render(80).join("\n"));
+  assert.doesNotMatch(shown, /a file/, "the next press folds everything again");
+});
+
 test("a streaming card keeps its tail, and the rule that counts the hidden lines shows them", () => {
   const transcript = new TranscriptView();
   const body = Array.from({ length: 40 }, (_, index) => `line ${index + 1}`);

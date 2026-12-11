@@ -17,6 +17,10 @@
  *   streaming stays open on the last lines of what is arriving — a card you are
  *   watching is the end of it — and the moment the round lands it folds to its
  *   header.
+ * - A **turn card** groups one completed model round: its tool calls, results,
+ *   and any Chat it wrote, folded into a compact card — calls on the top row,
+ *   results counted below, a spacer between. Chat inside the round is the
+ *   burger: visible at full weight, open by default, foldable like a card.
  * - **Stop-reason lines** are a faint middot and a sentence attached to the
  *   current model work. UI notifications use pi's transient flash instead.
  *
@@ -78,6 +82,8 @@ type CardBase = {
   headItem?: boolean;
   /** A deferred deletion mark on this exact item. */
   deleteMarked?: boolean;
+  /** The model round this card belongs to; consecutive cards of one round fold into a turn card. */
+  turn?: number;
 };
 export type CardEntry =
   | (CardBase & { kind: "reasoning"; text: string })
@@ -86,13 +92,26 @@ export type CardEntry =
 
 export type TranscriptEntry =
   | { kind: "person"; text: string; /** The prompt's `U` or frozen `C` handle. */ handle?: string; /** The Brain Chat record this line is, once it has one (§2.3). */ recordId?: string; /** Restored person messages without a Chat record are ephemeral. */ sourceId?: string; mark?: Mark | undefined }
-  | { kind: "agent"; text: string; /** The Brain chat record this block is a rendering of; omitted for boot-burst text. */ recordId?: string; /** The live call when no record can be found. */ sourceId?: string; /** The record's handle (§5.4). A Chat record survives a collapse, so its handle is the Brain's own. */ handle?: string; /** A pending Brain action, not historical transcript content. */ mark?: Mark | undefined }
+  | { kind: "agent"; text: string; /** The Brain chat record this block is a rendering of; omitted for boot-burst text. */ recordId?: string; /** The live call when no record can be found. */ sourceId?: string; /** The record's handle (§5.4). A Chat record survives a collapse, so its handle is the Brain's own. */ handle?: string; /** A pending Brain action, not historical transcript content. */ mark?: Mark | undefined; /** The model round this Chat was written in; it renders inside that round's turn card. */ turn?: number }
   | { kind: "system"; text: string; /** The Brain chat record this system notice is (e.g. automatic collapse). */ recordId?: string; handle?: string; mark?: Mark | undefined }
-  | { kind: "status"; text: string; tone?: "warn" }
+  | { kind: "status"; text: string; tone?: "warn"; turn?: number }
   | CardEntry;
 
 export const isCard = (entry: TranscriptEntry): entry is CardEntry =>
   entry.kind === "reasoning" || entry.kind === "output" || entry.kind === "tool";
+
+/** The model round an entry belongs to, if any: cards, Chat, and stop lines carry it. */
+const turnOf = (entry: TranscriptEntry): number | undefined => {
+  if (isCard(entry)) return entry.turn;
+  if (entry.kind === "agent" || entry.kind === "status") return entry.turn;
+  return undefined;
+};
+
+/** The plain text of an entry, for copying a whole folded turn. */
+const entryText = (entry: TranscriptEntry): string => {
+  if (entry.kind === "tool") return `tool ${entry.name}\n${entry.output ?? entry.args}`;
+  return entry.text;
+};
 
 /** Render the actual frozen Chat and pinned ephemera, in projection order. */
 export function frozenTranscript(
@@ -179,6 +198,8 @@ interface CardRange {
   header: number;
   /** The `⋯ n earlier lines` row, when the window is hiding some: a click here shows them. */
   more?: number;
+  /** What the range covers: a card by default, a turn card, or a Chat burger. */
+  kind?: "card" | "turn" | "chat";
 }
 
 /**
@@ -301,6 +322,10 @@ export class TranscriptView implements Component, Focusable {
   private queued: Array<{ text: string; mode: string }> = [];
   private liveCards: CardEntry[] = [];
   private views = new Map<string, CardView>();
+  /** Turn fold state, keyed by model round id; a round the person opens stays open. */
+  private turnViews = new Map<number, "folded" | "open">();
+  /** Chat-burger fold state, keyed by record/source id; a burger lands open. */
+  private chatFolds = new Map<string, boolean>();
   private wrapMemo = new Map<string, WrapMemo>();
   private ranges: CardRange[] = [];
   private selectables: Selectable[] = [];
@@ -464,14 +489,50 @@ export class TranscriptView implements Component, Focusable {
    * same keys the Context view uses.
    */
   handleInput(data: string): void {
-    if (matchesKey(data, "escape") || matchesKey(data, "enter")) {
+    if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
       this.onLeave?.();
       return;
     }
-    if (matchesKey(data, "k") || matchesKey(data, "up")) this.moveCursor(this.cursorIndex - 1);
+    if (matchesKey(data, "enter") || matchesKey(data, "space")) this.toggleSelected();
+    else if (matchesKey(data, "k") || matchesKey(data, "up")) this.moveCursor(this.cursorIndex - 1);
     else if (matchesKey(data, "j") || matchesKey(data, "down")) this.moveCursor(this.cursorIndex + 1);
     else if (matchesKey(data, "g")) this.moveCursor(0);
     else if (data === "G") this.moveCursor(this.selectables.length - 1);
+  }
+
+  /** `enter`/`space`: open or fold the selected block — a turn, a Chat burger, or a card. */
+  private toggleSelected(): void {
+    const block = this.selectedBlock();
+    if (block === undefined) return;
+    if (block.key.startsWith("turn:")) {
+      this.toggleTurn(Number(block.key.slice("turn:".length)));
+    } else if (block.key.startsWith("chatblock:")) {
+      const key = block.key.slice("chatblock:".length);
+      this.chatFolds.set(key, this.chatFolds.get(key) !== true);
+    } else if (block.key.startsWith("card:")) {
+      const card = this.cardById(block.key.slice("card:".length));
+      if (card === undefined) return;
+      this.views.set(card.id, this.viewOf(card) === "folded" ? "open" : "folded");
+    } else return;
+    this.cacheWidth = -1;
+    this.render(this.lastWidth);
+    this.reveal();
+  }
+
+  /**
+   * Open or fold a round. Opening shows its work: the round's cards join it
+   * open, unless the person has already chosen a state for one of them — a
+   * manual fold survives the round being folded and reopened.
+   */
+  private toggleTurn(turn: number): void {
+    const opens = (this.turnViews.get(turn) ?? "folded") === "folded";
+    this.turnViews.set(turn, opens ? "open" : "folded");
+    if (!opens) return;
+    for (const entry of this.items) {
+      if (isCard(entry) && turnOf(entry) === turn && this.views.get(entry.id) === undefined) {
+        this.views.set(entry.id, "open");
+      }
+    }
   }
 
   /** Replace the landed list (already in final order) and the queued list (rendered after it). */
@@ -499,6 +560,8 @@ export class TranscriptView implements Component, Focusable {
     this.queued = [];
     this.liveCards = [];
     this.views.clear();
+    this.turnViews.clear();
+    this.chatFolds.clear();
     this.wrapMemo.clear();
     this.cacheWidth = -1;
   }
@@ -518,13 +581,30 @@ export class TranscriptView implements Component, Focusable {
    */
   toggleAllCards(): void {
     const ids = this.cardIds();
-    if (ids.length === 0) return;
-    const anyOpen = ids.some((id) => {
-      const card = this.cardById(id);
-      return card !== undefined && this.viewOf(card) !== "folded";
-    });
+    const turns = this.turnIds();
+    if (ids.length === 0 && turns.length === 0) return;
+    const anyOpen =
+      ids.some((id) => {
+        const card = this.cardById(id);
+        return card !== undefined && this.viewOf(card) !== "folded";
+      }) ||
+      turns.some((turn) => (this.turnViews.get(turn) ?? "folded") !== "folded");
     for (const id of ids) this.views.set(id, anyOpen ? "folded" : "open");
+    for (const turn of turns) this.turnViews.set(turn, anyOpen ? "folded" : "open");
     this.cacheWidth = -1;
+  }
+
+  private turnIds(): number[] {
+    const ids: number[] = [];
+    const seen = new Set<number>();
+    for (const entry of this.items) {
+      const turn = turnOf(entry);
+      if (turn !== undefined && !seen.has(turn)) {
+        seen.add(turn);
+        ids.push(turn);
+      }
+    }
+    return ids;
   }
 
   private cardIds(): string[] {
@@ -552,6 +632,15 @@ export class TranscriptView implements Component, Focusable {
     const present = new Set(this.cardIds());
     for (const id of [...this.views.keys()]) if (!present.has(id)) this.views.delete(id);
     for (const id of [...this.wrapMemo.keys()]) if (!present.has(id)) this.wrapMemo.delete(id);
+    const turns = new Set(this.turnIds());
+    for (const turn of [...this.turnViews.keys()]) if (!turns.has(turn)) this.turnViews.delete(turn);
+    const burgers = new Set<string>();
+    for (const entry of this.items) {
+      if (entry.kind !== "agent" || turnOf(entry) === undefined) continue;
+      const key = entry.recordId ?? entry.sourceId;
+      if (key !== undefined) burgers.add(key);
+    }
+    for (const key of [...this.chatFolds.keys()]) if (!burgers.has(key)) this.chatFolds.delete(key);
   }
 
   /** Plain text of everything currently rendered, for `/copy` — cards in full, never folded. */
@@ -719,6 +808,17 @@ export class TranscriptView implements Component, Focusable {
 
     if (event.type === "press") return { handled: true };
     if (event.type === "click") {
+      if (cardRange.kind === "turn" || cardRange.kind === "chat") {
+        if (event.y === cardRange.header) {
+          if (cardRange.kind === "turn") {
+            this.toggleTurn(Number(cardRange.id.slice("turn:".length)));
+          } else {
+            this.chatFolds.set(cardRange.id, this.chatFolds.get(cardRange.id) !== true);
+          }
+          this.cacheWidth = -1;
+        }
+        return { handled: true, render: true };
+      }
       const card = this.cardById(cardRange.id);
       if (card === undefined) return undefined;
       const view = this.viewOf(card);
@@ -793,7 +893,98 @@ export class TranscriptView implements Component, Focusable {
       const promotable = card.kind === "output" && card.live !== true;
       this.selectables.push({ key: `card:${card.id}`, ...(target === undefined ? {} : { target }), ...(promotable ? { promotable } : {}), text, start, end: lines.length });
     };
+    const pushMarkLines = (mark: Mark) => {
+      const text = `◆ ${mark.action} on collapse · ${mark.author === "user" ? "you" : "agent"}`;
+      for (const line of wrapTextWithAnsi(text, Math.max(1, width - INSET - 2))) lines.push(`  ${tokens.warn(line)}`);
+    };
+    /** Chat inside a round: the burger. Open by default, folded by its header — click or `enter`. */
+    const pushChatBurger = (entry: Extract<TranscriptEntry, { kind: "agent" }>, width: number) => {
+      gap();
+      const start = lines.length;
+      headers.add(start);
+      const key = entry.recordId ?? entry.sourceId ?? `chatblock:${start}`;
+      const target: BlockTarget | undefined = entry.recordId !== undefined
+        ? { part: "chat", id: entry.recordId }
+        : entry.sourceId !== undefined ? { part: "tool-work", id: entry.sourceId } : undefined;
+      if (this.chatFolds.get(key) === true) {
+        const handle = entry.handle === undefined ? "" : ` ${tokens.faint(entry.handle)}`;
+        const preview = truncateToWidth(oneLine(entry.text), Math.max(1, width - 16), "…");
+        lines.push(`  ${tokens.tool("▸")} ${tokens.agent(tokens.bold("carto"))}${handle} ${tokens.muted(`· ${preview}`)}`);
+      } else {
+        lines.push(...this.block("carto", entry.text, width, entry.handle));
+        if (entry.mark !== undefined) pushMarkLines(entry.mark);
+      }
+      this.ranges.push({ id: key, start, end: lines.length, header: start, kind: "chat" });
+      this.selectables.push({ key: `chatblock:${key}`, ...(target === undefined ? {} : { target }), text: entry.text, start, end: lines.length });
+    };
+    /** One completed model round: its calls, results and Chat, folded into a compact card. */
+    const pushTurn = (segment: TranscriptEntry[]) => {
+      const first = segment[0];
+      if (first === undefined) return;
+      const turn = turnOf(first) ?? 0;
+      const folded = (this.turnViews.get(turn) ?? "folded") === "folded";
+      gap();
+      const start = lines.length;
+      headers.add(start);
+      const selectAt = this.selectables.length;
+      const results = segment.filter((entry): entry is CardEntry => isCard(entry) && entry.resultId !== undefined);
+      const calls = segment.filter((entry): entry is CardEntry => isCard(entry) && entry.resultId === undefined);
+      const labels = calls.map(kindLabel).join(", ");
+      const marks: string[] = [];
+      if (segment.some((entry) => isCard(entry) && entry.deleteMarked === true)) marks.push(tokens.danger("· delete on collapse"));
+      else if (results.some((entry) => entry.failed === true)) marks.push(tokens.danger("· failed"));
+      const glyph = folded ? "▸" : "▾";
+      const head = `  ${tokens.tool(glyph)} ${tokens.tool(tokens.bold("turn"))}`;
+      const tail = marks.length > 0 ? ` ${tokens.muted(marks.join(" "))}` : "";
+      if (labels.length === 0) lines.push(`${head}${tail}`);
+      else lines.push(`${head} ${tokens.muted(`· ${truncateToWidth(labels, Math.max(1, width - 12), "…")}`)}${tail}`);
+      if (folded) {
+        // Chat fills the burger slot even while the turn is folded: the card
+        // keeps its rhythm, and its height follows the Chat it carries.
+        const burgers = segment.filter((entry): entry is Extract<TranscriptEntry, { kind: "agent" }> => entry.kind === "agent");
+        if (burgers.length === 0) lines.push("");
+        for (const burger of burgers) pushChatBurger(burger, width);
+        const resultLines = results.reduce((total, card) => total + (card.kind === "tool" ? card.output ?? card.args : card.text).split("\n").length, 0);
+        const summary = results.length === 0
+          ? "no results"
+          : `${results.length} result${results.length === 1 ? "" : "s"} · ${resultLines} line${resultLines === 1 ? "" : "s"}`;
+        lines.push(`  ${tokens.faint(summary)}`);
+        for (const entry of segment) {
+          if (entry.kind !== "status") continue;
+          const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
+          for (const line of wrapTextWithAnsi(text, width - 3)) lines.push(`  ${line}`);
+        }
+      } else {
+        for (const entry of segment) {
+          if (isCard(entry)) pushCard(entry);
+          else if (entry.kind === "agent") pushChatBurger(entry, width);
+          else if (entry.kind === "status") {
+            const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
+            for (const line of wrapTextWithAnsi(text, width - 3)) lines.push(`  ${line}`);
+          }
+        }
+      }
+      // The turn is walked before its children, and copies whole, folded or not.
+      this.selectables.splice(selectAt, 0, { key: `turn:${turn}`, text: segment.map(entryText).join("\n\n"), start, end: lines.length });
+      // The range goes last, so a click on a child finds the child's range first.
+      this.ranges.push({ id: `turn:${turn}`, start, end: lines.length, header: start, kind: "turn" });
+    };
+    let runTurn: TranscriptEntry[] = [];
+    let runTurnId: number | undefined;
+    const flushTurnRun = () => {
+      if (runTurn.length > 0) pushTurn(runTurn);
+      runTurn = [];
+      runTurnId = undefined;
+    };
     for (const [index, entry] of this.items.entries()) {
+      const turn = turnOf(entry);
+      if (turn !== undefined) {
+        if (runTurnId !== undefined && runTurnId !== turn) flushTurnRun();
+        runTurnId = turn;
+        runTurn.push(entry);
+        continue;
+      }
+      flushTurnRun();
       if (isCard(entry)) {
         pushCard(entry);
         continue;
@@ -804,12 +995,7 @@ export class TranscriptView implements Component, Focusable {
         headers.add(start);
         const speaker = entry.kind === "person" ? "you" : entry.kind === "system" ? "system" : "carto";
         lines.push(...this.block(speaker, entry.text, width, entry.handle));
-        if (entry.mark !== undefined) {
-          const mark = `◆ ${entry.mark.action} on collapse · ${entry.mark.author === "user" ? "you" : "agent"}`;
-          for (const line of wrapTextWithAnsi(mark, Math.max(1, width - INSET - 2))) {
-            lines.push(`  ${tokens.warn(line)}`);
-          }
-        }
+        if (entry.mark !== undefined) pushMarkLines(entry.mark);
         const target: BlockTarget | undefined = entry.recordId !== undefined
           ? { part: "chat", id: entry.recordId }
           : (entry.kind === "person" || entry.kind === "agent") && entry.sourceId !== undefined
@@ -823,6 +1009,7 @@ export class TranscriptView implements Component, Focusable {
         for (const line of wrapTextWithAnsi(`${text}`, width - 3)) lines.push(`  ${line}`);
       }
     }
+    flushTurnRun();
     for (const card of this.liveCards) pushCard(card);
     for (const [index, item] of this.queued.entries()) {
       gap();

@@ -1640,7 +1640,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           const warn = stopReason === "length" || stopReason === "error" || stopReason === "aborted";
           stops.push({
             key: entryId + (parts.length + 1) * 0.0001,
-            entry: { kind: "status", text: `stopped: ${stopReason}`, ...(warn ? { tone: "warn" as const } : {}) },
+            entry: { kind: "status", text: `stopped: ${stopReason}`, turn: entryId, ...(warn ? { tone: "warn" as const } : {}) },
           });
         }
         parts.forEach((part, partIndex) => {
@@ -1650,16 +1650,16 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           const partKey = partKeys?.[partIndex];
           const source = partKey === undefined ? {} : { sourceId: ephemeralItemId(state.session.generation, entryId, partKey) };
           if (part.type === "thinking" && typeof part.thinking === "string" && part.thinking.trim().length > 0) {
-            cards.push({ key, entry: { kind: "reasoning", id: `ctx-${entryId}-${partIndex}`, text: part.thinking, ...itemHandle, ...source } });
+            cards.push({ key, entry: { kind: "reasoning", id: `ctx-${entryId}-${partIndex}`, text: part.thinking, turn: entryId, ...itemHandle, ...source } });
           } else if (part.type === "text" && typeof part.text === "string" && part.text.trim().length > 0) {
-            cards.push({ key, entry: { kind: "output", id: `ctx-${entryId}-${partIndex}`, text: part.text, ...itemHandle, ...source } });
+            cards.push({ key, entry: { kind: "output", id: `ctx-${entryId}-${partIndex}`, text: part.text, turn: entryId, ...itemHandle, ...source } });
           } else if (part.type === "toolCall" && typeof part.name === "string") {
             const callId = typeof part.id === "string" ? part.id : undefined;
             const output = callId !== undefined ? toolOutputs.get(callId) : undefined;
             if (part.name === "chat" && callId !== undefined && output !== undefined && toolErrors.get(callId) !== true && isRecord(part.arguments) && typeof part.arguments.text === "string") {
               const record = brainState.chat.find((candidate) => candidate.id === `chat:${callId}`);
               const chatHandle = record === undefined ? undefined : handleOf(brainState.handles, "chat", record.id);
-              agent.push({ key: key + 0.00001, entry: { kind: "agent", text: part.arguments.text, ...(record === undefined ? source : { recordId: record.id, mark: record.mark }), ...(chatHandle === undefined ? {} : { handle: chatHandle }) } });
+              agent.push({ key: key + 0.00001, entry: { kind: "agent", text: part.arguments.text, turn: entryId, ...(record === undefined ? source : { recordId: record.id, mark: record.mark }), ...(chatHandle === undefined ? {} : { handle: chatHandle }) } });
             }
             cards.push({
               key,
@@ -1668,6 +1668,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
                 id: `ctx-${entryId}-${partIndex}`,
                 name: part.name,
                 args: formatToolArgs(part.arguments, part.name),
+                turn: entryId,
                 ...itemHandle,
                 ...source,
               },
@@ -1678,7 +1679,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
                 key: output.order,
                 entry: {
                   kind: "tool", id: `result-${output.entryKey}`, name: part.name, args: "",
-                  output: output.text, resultId: output.resultId,
+                  output: output.text, resultId: output.resultId, turn: entryId,
                   ...(handle === undefined ? {} : { handle }),
                   ...(callId !== undefined && toolErrors.get(callId) === true ? { failed: true } : {}),
                 },
@@ -2974,7 +2975,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       id: "block-select",
       group: "the transcript",
       label: "select a block",
-      hint: "walk the Chat and cards with j/k; y copies, and eligible items can be pinned or marked",
+      hint: "walk with j/k; enter or space folds or opens the selection; y copies; escape leaves",
       key: "escape",
       run: () => enterBlockSelection(),
       // Escape closes the prompt's completion list first.
