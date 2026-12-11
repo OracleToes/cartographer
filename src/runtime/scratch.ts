@@ -1,4 +1,4 @@
-import { lstatSync, openSync, closeSync, fsyncSync, readdirSync, unlinkSync, rmdirSync } from "node:fs";
+import { lstatSync, readdirSync, unlinkSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 
 export interface WalkResult {
@@ -68,10 +68,4 @@ export async function walk(path: string, options: WalkOptions = {}): Promise<Wal
     for (const directory of directories) stack.push(directory);
   }
   return { removed, left };
-}
-
-export function fsyncDir(path: string): void {
-  const handle = openSync(path, "r");
-  try { fsyncSync(handle); }
-  finally { closeSync(handle); }
 }
