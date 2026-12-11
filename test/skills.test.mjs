@@ -80,7 +80,7 @@ test("the state block lists the skills that are on, and nothing when none is", (
   };
   assert.doesNotMatch(renderStateBlock(input), /skills/);
   const block = renderStateBlock({ ...input, skills: [{ name: "alpha", description: "Does alpha things." }, { name: "gamma", description: "" }] });
-  assert.match(block, /\nskills \(read a page with `skill`\):\n  alpha · Does alpha things\.\n  gamma\nT1 tree:/);
+  assert.match(block, /\nskills \(read a page with `skill`\):\n  alpha · Does alpha things\.\n  gamma\npins:/);
 });
 
 test("Carto ships a last30days page the scanner can read", () => {

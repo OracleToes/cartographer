@@ -1839,10 +1839,35 @@ test("the tree view shows the harness's own facts: handles, attached notes, pins
   // The detail pane teaches the interface rather than only describing the row,
   // and a file's pane names the move from one file to what holds it.
   assert.match(shown, /read F\d/, "the pane names the call the file's handle is for");
-  assert.match(shown, /tree D\d+ depth \d+/, "and the call that moves the anchor");
+  assert.match(shown, /tree D\d+/, "and the call that shows its directory");
 
   // A directory shows its scanned size, with a lower-bound marker when partial.
   assert.match(shown, /(?:>=)?\d+(\.\d+)?[BKMG]?\s+src/, "directories carry a deep size");
+});
+
+test("the tree view shows a handle only where the agent's latest tree result gave one, and names the rest by path", async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { TreeView } = await import("../dist/ui/tree-view.js");
+  const root = mkdtempSync(join(tmpdir(), "carto-tree-agent-handles-"));
+  try {
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "alpha.ts"), "a");
+    writeFileSync(join(root, "src", "beta.ts"), "b");
+    const view = new TreeView();
+    const base = { root, anchor: { anchor: root, depth: 2 }, brain: emptyBrain() };
+    view.setData(base);
+    const none = plain(view.render(120).join("\n"));
+    assert.doesNotMatch(none, /\b[FD]\d+\b/, "no agent map, no handles");
+    assert.match(none, /read src\/alpha\.ts|read src\/beta\.ts|tree src/, "the pane names things by path");
+    view.setData({ ...base, agentHandles: new Map([[join(root, "src", "beta.ts"), "F7"]]) });
+    const some = plain(view.render(120).join("\n"));
+    assert.match(some, /beta\.ts/);
+    assert.match(some, /F7/);
+    assert.equal((some.match(/\bF\d+\b/g) ?? []).length >= 1, true);
+    assert.doesNotMatch(some, /\bD\d+\b|\bF1\b/, "entries outside the map have none");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("tree retains annotations in narrow rows and pinned filtering sees folded descendants", async (t) => {
@@ -1924,7 +1949,9 @@ test("tree page controls track the same page and never mint a handle for context
     view.setData({ root, anchor: { anchor: root, depth: 2, limit: 1 }, brain: emptyBrain() });
     view.handleInput("]");
     assert.deepEqual(offsets, [1]);
-    view.setData({ root, anchor: { anchor: root, depth: 2, limit: 1, offset: 1 }, brain: emptyBrain() });
+    const { projectTreeView } = await import("../dist/runtime/project-tree.js");
+    const agentHandles = projectTreeView(root, root, 2, emptyBrain(), { limit: 1, offset: 1 }).handles;
+    view.setData({ root, anchor: { anchor: root, depth: 2, limit: 1, offset: 1 }, brain: emptyBrain(), agentHandles });
     const shown = plain(view.render(120).join("\n"));
     assert.match(shown, /ancestor shown for context; no handle on this page/);
     assert.match(shown, /F1/);

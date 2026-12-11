@@ -1,4 +1,9 @@
-/** Queue the state block after a tree-terminated run, using Pi's durable task. */
+/**
+ * Retired: `tree` returns its page as a result and no longer ends the turn, so
+ * nothing starts this task. The definition stays installed because a stored
+ * session may hold an unfinished instance, and pi-durable blocks a task whose
+ * definition is missing. It can go once no such session is expected.
+ */
 import { defineTask } from "@earendil-works/pi-durable";
 
 import { STATE_BLOCK_MARKER } from "../domain/state-block.js";

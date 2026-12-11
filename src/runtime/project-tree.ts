@@ -1,8 +1,8 @@
 /**
  * The project tree (§6.3).
  *
- * Anchored at a directory inside the project root, to a depth, rendered for
- * the state block: files, directories, sizes, and which files an Atlas node
+ * Anchored at a directory inside the project root, to a depth, rendered as the
+ * `tree` tool's result and in the person's Tree view: files, directories, sizes, and which files an Atlas node
  * links to — a map of what the agent understands, not a listing. The agent
  * moves the anchor and the depth; the anchor stays inside the project.
  *
@@ -15,8 +15,9 @@
  * directories are pruned, not merely hidden. Depth and an entry budget bound
  * the walk; incomplete aggregates and omitted listings are marked explicitly.
  *
- * The `tree` tool sets anchor and depth in session state for the state block;
- * the state block renders the tree at the tail of every request.
+ * The `tree` tool returns the rendered page as its result and records the
+ * anchor and depth it used in session state so the person's Tree view follows
+ * the agent; the state block carries no tree.
  */
 import { lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -209,6 +210,22 @@ export function atlasAttachedPaths(brain: CartoBrain, root: string): Map<string,
  */
 export type TreeHandles = ReadonlyMap<string, string>;
 
+/** Where a `tree` result keeps its path-to-handle pairs in its `details`, so a reopened session can restore them. */
+export const TREE_DETAILS_KEY = "cartoTree";
+
+/** The handle map a `tree` result stored in its details; undefined for any other shape. */
+export function treeHandlesOf(details: unknown): TreeHandles | undefined {
+  if (details === null || typeof details !== "object" || Array.isArray(details)) return undefined;
+  const pairs = (details as Record<string, unknown>)[TREE_DETAILS_KEY];
+  if (!Array.isArray(pairs)) return undefined;
+  const map = new Map<string, string>();
+  for (const pair of pairs) {
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string") return undefined;
+    map.set(pair[0], pair[1]);
+  }
+  return map;
+}
+
 export function treeHandles(entry: TreeEntry, depth: number): TreeHandles {
   const handles = new Map<string, string>();
   let files = 0;
@@ -312,9 +329,9 @@ function pageTree(entry: TreeEntry, depth: number, options: TreePageOptions): {
 
 /**
  * The tree a view shows: the scanned entry, its handles, its aggregate sizes,
- * and the Atlas nodes attached to its files. The block renders lines from the
- * same pieces, so a handle in the view is the handle in the block (§5.4) —
- * one numbering, computed once.
+ * and the Atlas nodes attached to its files. The tool renders lines from the
+ * same pieces. A view computes its own numbering; only the handles of the
+ * agent's latest `tree` result are the agent's.
  */
 export interface TreeProjection {
   /** Where the anchor landed, absolute. */
@@ -347,7 +364,7 @@ export function projectTreeView(root: string, anchor: string, depth: number, bra
   };
 }
 
-/** The `tree` state as the block carries it: anchor (absolute), depth, lines, and the handles it minted. */
+/** The `tree` as the tool renders it: anchor (absolute), depth, lines, and the handles it minted. */
 export function projectTreeBlock(
   root: string,
   anchor: string,

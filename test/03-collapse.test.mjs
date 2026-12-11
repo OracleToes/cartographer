@@ -968,6 +968,7 @@ test("pins follow project symlinks outside the project and refresh at collapse, 
     const pin = createTools({ root: alias, brain: store, session: state }).find((tool) => tool.name === "pin");
     const { projectTreeBlock } = await import("../dist/runtime/project-tree.js");
     const handles = projectTreeBlock(alias, alias, 1, await store.read()).handles;
+    state.treeHandles = handles;
     const api = { now: Date.now };
     await pin.execute({ action: "pin", handle: handles.get(join(alias, "notes.md")) }, api, {});
     await pin.execute({ action: "pin", handle: handles.get(join(alias, "inside.md")) }, api, {});

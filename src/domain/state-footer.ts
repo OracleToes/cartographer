@@ -21,17 +21,13 @@ import {
   contextFillLines,
   formatJobSummary,
   pendingWord,
-  treeLabel,
   type StateBlockInput,
 } from "./state-block.js";
 
 export const STATE_FOOTER_OPEN = "<carto-state-delta>";
 export const STATE_FOOTER_CLOSE = "</carto-state-delta>";
 
-export const SNAPSHOT_VERSION = 2;
-
-/** One tree entry by full relative path (directories end in `/`); `handle` is the D/F handle the line carried. */
-export interface TreeEntryKey { path: string; handle: string | null }
+export const SNAPSHOT_VERSION = 3;
 
 /** What the footer diffs. Plain JSON: no functions, no Maps; key order is fixed by `buildSnapshot`. */
 export interface StateSnapshot {
@@ -55,43 +51,8 @@ export interface StateSnapshot {
   pathScope: "strict" | "relaxed";
   vision: boolean | null;
   skills: Array<{ name: string; description: string }>;
-  /** `page` is the visible range of a paged tree (`1-5`), null when the tree is whole. */
-  tree: { root: string; depth: number; page: string | null; entries: TreeEntryKey[] };
   scratch: { state: "off"; reason: string } | { state: "on"; dir: string } | null;
 }
-
-/** An entry line's trailing columns, as the renderer writes them: size, `(context)`, D/F handle, Atlas marks. */
-const TREE_ENTRY = /^(.*?)  (?:>=\d+B|\d+[BKMG])(?:  \(context\))?(?:  ([DF]\d+))?(?:  (?:A\d+|\?)(?: (?:A\d+|\?))*)?$/;
-const TREE_PAGE = /^\(page (.+?) of \d+ scanned entries;/;
-
-/**
- * Rebuild each tree line's full relative path from its indentation (two
- * spaces per level, the first level at two; `name/` for directories), parsing
- * the known trailing columns off the right so any name survives. Sizes and
- * marks are dropped: only entries appearing or vanishing count. Lines with no
- * size column are the renderer's notes; the `(page …)` note yields `page`.
- */
-export function parseTree(lines: readonly string[]): { entries: TreeEntryKey[]; page: string | null } {
-  const entries: TreeEntryKey[] = [];
-  const dirs: string[] = [];
-  let page: string | null = null;
-  for (const line of lines) {
-    const trimmed = line.trimStart();
-    const match = TREE_ENTRY.exec(trimmed);
-    if (match === null) {
-      const note = TREE_PAGE.exec(trimmed);
-      if (note !== null) page = note[1] ?? null;
-      continue;
-    }
-    const level = Math.max(1, Math.floor((line.length - trimmed.length) / 2));
-    const name = match[1] ?? "";
-    entries.push({ path: `${dirs.slice(0, level - 1).join("")}${name}`, handle: match[2] ?? null });
-    if (name.endsWith("/")) { dirs.length = level - 1; dirs[level - 1] = name; }
-  }
-  return { entries, page };
-}
-
-export const treeEntries = (lines: readonly string[]): TreeEntryKey[] => parseTree(lines).entries;
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === "string";
@@ -102,7 +63,6 @@ const listOf = (v: unknown, ok: (item: Record<string, unknown>) => boolean): boo
 export function parseSnapshot(value: unknown): StateSnapshot | undefined {
   if (!isObj(value) || value.version !== SNAPSHOT_VERSION) return undefined;
   const v = value;
-  const tree = v.tree;
   const scratch = v.scratch;
   const ok =
     listOf(v.stale, (i) => isStr(i.handle) && isStr(i.why)) &&
@@ -115,8 +75,6 @@ export function parseSnapshot(value: unknown): StateSnapshot | undefined {
     (v.pathScope === "strict" || v.pathScope === "relaxed") &&
     (v.vision === null || typeof v.vision === "boolean") &&
     listOf(v.skills, (i) => isStr(i.name) && isStr(i.description)) &&
-    isObj(tree) && isStr(tree.root) && Number.isFinite(tree.depth) && (tree.page === null || isStr(tree.page)) &&
-    listOf(tree.entries, (i) => isStr(i.path) && (i.handle === null || isStr(i.handle))) &&
     (scratch === null || (isObj(scratch) && ((scratch.state === "off" && isStr(scratch.reason)) || (scratch.state === "on" && isStr(scratch.dir)))));
   return ok ? (value as unknown as StateSnapshot) : undefined;
 }
@@ -147,7 +105,6 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
     pathScope: input.pathScope === "relaxed" ? "relaxed" : "strict",
     vision: input.vision ?? null,
     skills: (input.skills ?? []).map((skill) => ({ name: skill.name, description: skill.description })),
-    tree: { root: treeLabel(input.tree.root, input.projectRoot), depth: input.tree.depth, ...parseTree(input.tree.lines) },
     scratch:
       input.scratch === undefined ? null
       : !input.scratch.on ? { state: "off", reason: input.scratch.reason }
@@ -157,8 +114,6 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
 }
 
 export const FOOTER_BASELINE_RESET = "state baseline reset: no earlier footer to compare against";
-/** Most tree lines named per direction before the rest are counted. */
-const TREE_LINE_CAP = 20;
 
 const plural = (n: number): string => `${n} unread line${n === 1 ? "" : "s"}`;
 
@@ -253,22 +208,6 @@ export function diffSnapshots(stored: StateSnapshot | undefined, next: StateSnap
     else if (old.description !== s.description) out.push(`skill changed: ${skillText(s)}`);
   }
   for (const s of prev.skills) if (!nextSkills.has(s.name)) out.push(`skill off: ${s.name}`);
-  // Paths are relative to the anchor and the page decides which entries show,
-  // so a new anchor, depth or page makes the entry diff meaningless: say so once.
-  const reanchored = prev.tree.root !== next.tree.root || prev.tree.depth !== next.tree.depth;
-  const repaged = prev.tree.page !== next.tree.page;
-  if (reanchored) out.push(`tree: ${next.tree.root} (depth ${next.tree.depth})`);
-  if (repaged) out.push(next.tree.page === null ? "tree page: whole tree" : `tree page: ${next.tree.page}`);
-  if (!reanchored && !repaged) {
-    const prevPaths = new Set(prev.tree.entries.map((e) => e.path));
-    const nextPaths = new Set(next.tree.entries.map((e) => e.path));
-    const added = next.tree.entries.filter((e) => !prevPaths.has(e.path)).map((e) => `${e.path}${e.handle === null ? "" : `  ${e.handle}`}`);
-    const removed = prev.tree.entries.filter((e) => !nextPaths.has(e.path)).map((e) => e.path);
-    for (const [sign, lines] of [["+", added], ["-", removed]] as const) {
-      for (const line of lines.slice(0, TREE_LINE_CAP)) out.push(`tree ${sign} ${line}`);
-      if (lines.length > TREE_LINE_CAP) out.push(`tree ${sign} … ${lines.length - TREE_LINE_CAP} more`);
-    }
-  }
   if (!sameJson(prev.scratch, next.scratch)) {
     out.push(
       next.scratch === null ? "scratch: cleared"

@@ -38,6 +38,7 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { ArchivedItem } from "../domain/archive.js";
 import { projectContext } from "../domain/projection.js";
 import { createCartoExtension, footerSnapshotOf, generationProgressed, newGenerationWork, type LiveSessionState } from "./carto-extension.js";
+import { treeHandlesOf } from "./project-tree.js";
 import { personName } from "../domain/person.js";
 import type { BrainStore, ContextEditJournal } from "./brain-store.js";
 import type { ChatRecord, PinnedEphemeral } from "../domain/records.js";
@@ -316,6 +317,13 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
       const message = prior[index];
       const snapshot = message?.role === "toolResult" ? footerSnapshotOf(message.details) : undefined;
       if (snapshot !== undefined) { state.footerBaseline = snapshot; break; }
+    }
+    // The newest `tree` result of this generation names the handles the agent
+    // has seen; without one, an F/D handle stays unknown.
+    for (let index = prior.length - 1; index >= 0; index -= 1) {
+      const message = prior[index];
+      const handles = message?.role === "toolResult" && message.toolName === "tree" ? treeHandlesOf(message.details) : undefined;
+      if (handles !== undefined) { state.treeHandles = handles; break; }
     }
     state.readContextMessages = async () => (await conversation.context(BACKGROUND_CONTEXT)).messages;
     const session: LiveSession = {

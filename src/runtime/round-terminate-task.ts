@@ -1,8 +1,8 @@
 /**
  * The honest-terminate task for a mixed tool round.
  *
- * `sleep`, `collapse`, and `tree` each return `control: { terminate: true }`,
- * but pi-durable ends a run only when *every* call in the round asked to
+ * `sleep` and `collapse` each return `control: { terminate: true }`, but
+ * pi-durable ends a run only when *every* call in the round asked to
  * terminate. A round mixing one of them with a non-terminating tool (e.g.
  * `chat`) therefore continues immediately, even though the terminating tool's
  * output promised a stop — `sleep` would commit a rest the run never honored.

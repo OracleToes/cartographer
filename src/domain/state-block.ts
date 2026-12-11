@@ -26,9 +26,6 @@
  *     A5 · the file changed after this note
  *   skills (read a page with `skill`):
  *     last30days · Research what people said about a topic in the last 30 days
- *   tree: . (depth 2)
- *     src/  4K
- *       cli.ts  3K  A1
  *   scratch: /project/.scratch/carto
  *   pins:
  *     A1 · you
@@ -149,9 +146,6 @@ export interface StateBlockInput {
   skills?: ReadonlyArray<{ name: string; description: string }>;
   /** State-reactive cues triggered by live observations right now; omitted when empty. */
   attention?: readonly string[];
-  /** The project root, so the tree's anchor reads `.` where the agent stands rather than an absolute path. */
-  projectRoot?: string;
-  tree: { root: string; depth: number; lines: string[] };
   scratch?: { on: false; reason: string } | { on: true; dir: string; holds: boolean };
 }
 
@@ -202,7 +196,7 @@ export const pendingWord = (write: PendingWrite, person: string): string => {
   }
 };
 
-/** The project root as the agent thinks of it: `.` at the root, else the path inside it. */
+/** A path as the agent thinks of it: `.` at the root, else the path inside it. */
 export const treeLabel = (root: string, projectRoot: string | undefined): string => {
   if (projectRoot === undefined) return root;
   const inside = root.startsWith(projectRoot);
@@ -317,9 +311,6 @@ export function renderStateBlock(input: StateBlockInput): string {
     input.attention !== undefined && input.attention.length > 0
       ? ["attention:", ...input.attention.map((line) => `  - ${line}`)]
       : [];
-  // `T1` names the tree itself (§5.4): the block carries a handle for the
-  // thing the block renders, so the agent can point at what it is looking at.
-  const treeLines = [`T1 tree: ${treeLabel(input.tree.root, input.projectRoot)} (depth ${input.tree.depth})`, ...input.tree.lines.map((line) => `  ${line}`)];
   const scratchLines: string[] =
     input.scratch === undefined ? []
     : !input.scratch.on ? [`scratch: off — ${input.scratch.reason}`]
@@ -339,7 +330,6 @@ export function renderStateBlock(input: StateBlockInput): string {
     stale,
     ...jobsLines,
     ...skillLines,
-    ...treeLines,
     ...scratchLines,
     ...working,
     pinned,

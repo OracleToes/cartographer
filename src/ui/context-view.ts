@@ -538,7 +538,7 @@ export class ContextView implements Component, Focusable {
     // views. A file pinned since then is not in the head and has no row here;
     // the tail says a pin is waiting.
     const pinnedFiles = new Map(data.brain.files.map((file) => [file.path === "" ? "." : file.path, file]));
-    const treeHandle = (path: string) => data.treeHandles?.[path === "." ? "" : path] ?? data.treeHandles?.[path] ?? "F?";
+    const treeHandle = (path: string) => data.treeHandles?.[path === "." ? "" : path] ?? data.treeHandles?.[path] ?? path;
     const shownFiles = new Set<string>();
     for (const entry of frozen.filter((candidate) => candidate.kind === "files")) {
       shownFiles.add(entry.key);

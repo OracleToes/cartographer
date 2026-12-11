@@ -15,7 +15,7 @@ import {
   stripStateBlocks,
 } from "../dist/domain/state-block.js";
 import { latestToolFailures } from "../dist/domain/state-engine.js";
-import { gatherStateInput, newGenerationWork, renderLiveStateBlock, treeHandlesOf } from "../dist/runtime/carto-extension.js";
+import { gatherStateInput, newGenerationWork, renderLiveStateBlock } from "../dist/runtime/carto-extension.js";
 
 const input = (overrides = {}) => ({
   // The name the agent reads for the person at the keyboard: a name, never a role.
@@ -42,7 +42,6 @@ const input = (overrides = {}) => ({
   stale: [{ handle: "A5", why: "the file changed after this note" }],
   resolveHandle: (kind, id) => ({ "atlas:a3": "A3", "chat:c7": "C7" })[`${kind}:${id}`],
   mode: "edit",
-  tree: { root: "/project", depth: 2, lines: ["./", "src/  24K  D1", "  cli.ts  3K  F1  A9"] },
   ...overrides,
 });
 
@@ -72,7 +71,7 @@ test("the block carries the confirmed contents and the delimiters", () => {
     }),
   );
   assert.match(mixed, /  F3 · pinned, and the file is gone/);
-  assert.match(block, /T1 tree: \/project \(depth 2\)/);
+  assert.doesNotMatch(block, /T1|\btree: |src\/  24K/, "the project tree is a tool result, never part of the block");
   // The mode is stated in the block's own words (§6.1).
   assert.match(block, /^<carto-state>\n\[EDIT MODE\]\n/);
   assert.match(renderStateBlock(input({ mode: "read only" })), /^<carto-state>\n\[READ ONLY MODE\]\n/);
@@ -413,35 +412,34 @@ test("the live state block reports the session's scratch decision from disk", as
   }
 });
 
-test("renderLiveStateBlock fires observe then the tree callback once each; gatherStateInput fires nothing and writes no session state", async () => {
+test("renderLiveStateBlock fires observe once; gatherStateInput fires nothing, writes no session state and scans no tree", async () => {
   const root = mkdtempSync(join(tmpdir(), "carto-gather-"));
   try {
     writeFileSync(join(root, "a.txt"), "a\n");
+    // A tree anchor that does not exist would make a scan throw or report "tree unavailable".
     const session = {
       person: "OracleToes", contextWindow: 40_960, collapseWarningPercent: 75, paused: false, pending: [],
-      tree: { anchor: root, depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-cb",
+      tree: { anchor: join(root, "missing"), depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-cb",
       lastReportedInput: undefined, desiredMaxOutput: 4000, work: newGenerationWork(), rebuiltAutomatically: false,
-      toolWorkAtLastReport: 0, toolWorkAtLastRequest: 5, requestTreeHandles: undefined, lastStateBlock: undefined,
+      toolWorkAtLastReport: 0, toolWorkAtLastRequest: 5, treeHandles: undefined, lastStateBlock: undefined,
     };
     const options = { root, brain: { read: async () => emptyBrain() }, session, markdownPath: join(root, "snap.md") };
-    const before = { handles: session.requestTreeHandles, last: session.lastStateBlock, work: structuredClone(session.work), base: session.toolWorkAtLastRequest };
+    const before = { handles: session.treeHandles, last: session.lastStateBlock, work: structuredClone(session.work), base: session.toolWorkAtLastRequest };
 
     const gathered = await gatherStateInput(options, []);
-    assert.equal(session.requestTreeHandles, before.handles);
+    assert.equal(session.treeHandles, before.handles);
     assert.equal(session.lastStateBlock, before.last);
     assert.deepEqual(session.work, before.work);
     assert.equal(session.toolWorkAtLastRequest, before.base);
-    const handles = treeHandlesOf(gathered);
-    assert.ok(handles !== undefined && handles.size > 0, "tree has entries, so handles are non-empty");
-    assert.equal(treeHandlesOf({ ...gathered }), undefined, "a copied input carries no handles");
+    assert.equal("tree" in gathered, false, "the input carries no tree");
 
     const calls = [];
     const block = await renderLiveStateBlock(
       options, [],
       (seen) => { calls.push("observe"); assert.ok(seen.afterCollapseTokens !== undefined, "estimate is set before observe"); },
-      (seen) => { calls.push("tree"); assert.ok(seen.size > 0); },
     );
-    assert.deepEqual(calls, ["observe", "tree"]);
+    assert.deepEqual(calls, ["observe"]);
+    assert.doesNotMatch(block, /tree/);
     assert.match(block, /after-collapse|collapse/);
     assert.equal(session.toolWorkAtLastRequest, 5);
   } finally {

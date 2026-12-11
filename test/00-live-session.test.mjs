@@ -56,6 +56,8 @@ const fauxSetup = () => {
 
 
 
+const textOf = (message) => typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("");
+const resultOf = (messages, id) => messages.find((m) => m.role === "toolResult" && m.toolCallId === id);
 const blockOf = (messages) => messages.find((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("<carto-state>"));
 const flatten = (messages) => JSON.stringify(messages);
 
@@ -318,14 +320,15 @@ test("vision reads survive the request and archive, while image pins are refused
   const captured = [];
   const factory = (build) => (context) => { captured.push(structuredClone(context.messages)); return build(context); };
   faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxToolCall("tree", { depth: 1 }, { id: "image-tree" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("read", { path: "pixel.dat" }, { id: "image-read" })], { stopReason: "toolUse" })),
     factory((ctx) => {
-      const tree = blockOf(ctx.messages).content;
+      const tree = textOf(ctx.messages.find((m) => m.role === "toolResult" && m.toolCallId === "image-tree"));
       const file = tree.split("\n").find((line) => line.includes("pixel.dat"));
       const handle = file?.match(/\bF\d+\b/)?.[0];
       assert.ok(handle);
       return fauxAssistantMessage([
-        fauxToolCall("pin", { action: "pin", handle: "R1" }, { id: "pin-image-result" }),
+        fauxToolCall("pin", { action: "pin", handle: "R2" }, { id: "pin-image-result" }),
         fauxToolCall("pin", { action: "pin", handle }, { id: "pin-image-file" }),
       ], { stopReason: "toolUse" });
     }),
@@ -336,11 +339,11 @@ test("vision reads survive the request and archive, while image pins are refused
   try {
     assert.equal((await (await submitInput(session, "inspect pixel")).wait(BACKGROUND_CONTEXT)).status, "done");
     assert.match(blockOf(captured[0]).content, /vision: enabled/);
-    const image = captured[1].find((m) => m.role === "toolResult" && m.toolCallId === "image-read");
+    const image = captured[2].find((m) => m.role === "toolResult" && m.toolCallId === "image-read");
     assert.equal(image.content[0].type, "image");
     assert.equal(image.content[0].data, png.toString("base64"));
-    assert.match(flatten(captured[2]), /image results cannot be pinned yet/);
-    assert.match(flatten(captured[2]), /image pins are not supported yet/);
+    assert.match(flatten(captured[3]), /image results cannot be pinned yet/);
+    assert.match(flatten(captured[3]), /image pins are not supported yet/);
     assert.equal((await brain.read()).files.length, 0);
     assert.equal((await brain.read()).ephemera.length, 0);
     const outcome = await collapseLiveSession(session, options, "verify image archive");
@@ -361,8 +364,8 @@ test("vision reads survive the request and archive, while image pins are refused
       factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "text-sleep" })], { stopReason: "toolUse" })),
     ]);
     assert.equal((await (await submitInput(session, "try without vision")).wait(BACKGROUND_CONTEXT)).status, "done");
-    assert.match(blockOf(captured[3]).content, /vision: not enabled/);
-    const denied = captured[4].find((m) => m.role === "toolResult" && m.toolCallId === "text-image-read");
+    assert.match(blockOf(captured[4]).content, /vision: not enabled/);
+    const denied = captured[5].find((m) => m.role === "toolResult" && m.toolCallId === "text-image-read");
     assert.equal(denied.isError, true);
     assert.match(JSON.stringify(denied.content), /vision is not enabled/);
   } finally { await closeLiveSession(session); await cleanup(); }
@@ -489,11 +492,12 @@ test("the agent pins live ephemera by visible handles and carries them across co
   }
 });
 
-test("successive tree calls continue automatically with the freshly anchored state block", async () => {
+test("a tree call returns its page in the result, does not end the run, and a second call replaces the handles", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
     factory(() => fauxAssistantMessage([fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "call-tree-1" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("read", { path: "F1" }, { id: "call-read-f1" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("tree", { anchor: root, depth: 2 }, { id: "call-tree-2" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep" })], { stopReason: "toolUse" })),
   ]);
@@ -502,10 +506,19 @@ test("successive tree calls continue automatically with the freshly anchored sta
     const settled = await (await submitInput(session, "look at src")).wait(BACKGROUND_CONTEXT);
     assert.equal(settled.status, "done");
     await waitForRunEnd(session);
-    assert.equal(captured.length, 3, "both tree calls continued without a host intervention");
-    assert.match(blockOf(captured[1]).content, /T1 tree: src \(depth 1\)/);
-    assert.match(blockOf(captured[2]).content, /T1 tree: \. \(depth 2\)/);
+    assert.equal(captured.length, 4, "the tree calls did not end the run: every round continued in the same run");
+    const first = textOf(resultOf(captured[1], "call-tree-1"));
+    assert.match(first, /^tree: src \(depth 1\)\n/, "the first result is the tree at src");
+    assert.match(first, /verify-me\.ts.*\bF1\b/, "its files carry handles");
+    // F1 of the first result is what `read` resolved.
+    assert.match(textOf(resultOf(captured[2], "call-read-f1")), /answer = 42/);
+    const second = textOf(resultOf(captured[3], "call-tree-2"));
+    assert.match(second, /^tree: \. \(depth 2\)\n/);
     assert.equal(session.state.tree.anchor, realpathSync(root));
+    // No state block carries a tree.
+    for (const messages of captured) assert.doesNotMatch(blockOf(messages).content, /T1 tree|\btree: /);
+    // A second call replaced the first's handles: the map is the second result's.
+    assert.ok([...session.state.treeHandles.keys()].some((path) => path.endsWith("src")), "the second result is rooted higher, so src is an entry");
   } finally {
     await closeLiveSession(session);
     await cleanup();
@@ -517,6 +530,7 @@ test("configured tree pages reach the agent and the next page's handles read the
   writeFileSync(join(root, "src", "a.ts"), "page payload\n");
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxToolCall("tree", {}, { id: "page-first" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("tree", { offset: 1 }, { id: "page-next" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("read", { path: "F1" }, { id: "page-read" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "page-sleep" })], { stopReason: "toolUse" })),
@@ -525,12 +539,14 @@ test("configured tree pages reach the agent and the next page's handles read the
   try {
     await (await submitInput(session, "page through the tree")).wait(BACKGROUND_CONTEXT);
     await waitForRunEnd(session);
-    assert.equal(captured.length, 3);
-    assert.match(blockOf(captured[0]).content, /next: tree offset 1/);
-    assert.doesNotMatch(blockOf(captured[0]).content, /a\.ts/);
-    assert.match(blockOf(captured[1]).content, /src\/.*\(context\)/);
-    assert.match(blockOf(captured[1]).content, /a\.ts.*F1/);
-    assert.match(flatten(captured[2]), /page payload/);
+    assert.equal(captured.length, 4);
+    const first = textOf(resultOf(captured[1], "page-first"));
+    assert.match(first, /next: tree offset 1/);
+    assert.doesNotMatch(first, /a\.ts/);
+    const next = textOf(resultOf(captured[2], "page-next"));
+    assert.match(next, /src\/.*\(context\)/);
+    assert.match(next, /a\.ts.*F1/);
+    assert.match(flatten(captured[3]), /page payload/);
     assert.equal(session.state.tree.limit, 1);
     assert.equal(session.state.tree.offset, 1);
   } finally { await closeLiveSession(session); await cleanup(); }
@@ -553,11 +569,10 @@ test("the boundary holds: .brain is unreadable, escapes are rejected", async () 
   const treeGit = byName.tree.execute({ anchor: ".git", depth: 1 }, api, {});
   await assert.rejects(treeGit, /the tree does not show/);
   const validTree = await byName.tree.execute({ anchor: "src", depth: 1 }, api, {});
-  assert.match(validTree.output[0].text, /^Anchored at .*, depth 1, offset 0\./);
-  assert.doesNotMatch(validTree.output[0].text, /\n/);
-  // §6.3: tree ends the turn, so the very next thing the agent reads is the
-  // block with the tree it asked for — not the tree it had before.
-  assert.equal(validTree.control?.terminate, true, "the tree call ends the turn");
+  // §6.3: the tree is the result, rendered at the anchor, and the call does not end the turn.
+  assert.match(validTree.output[0].text, /^tree: src \(depth 1\)\n  /);
+  assert.match(validTree.output[0].text, /verify-me\.ts/);
+  assert.equal(validTree.control?.terminate, undefined, "the tree call does not end the turn");
   await cleanup();
 });
 
@@ -775,7 +790,7 @@ test("unknown handles are explicit errors, never guesses", async () => {
   );
   await assert.rejects(
     byName.pin.execute({ action: "pin", handle: "Q4" }, api, {}),
-    /Q4 is not a file in the tree/,
+    /Q4 is not a file in your latest `tree` result/,
   );
   await cleanup();
 });

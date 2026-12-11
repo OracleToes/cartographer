@@ -22,7 +22,8 @@ import { getOrThrow } from "@earendil-works/pi-durable/env";
 import type { CartoBrain, Attachment, PinnedEphemeral } from "../domain/records.js";
 import type { PromptItem } from "../ui/prompt-handles.js";
 import { findByHandle, handleOf } from "../domain/handles.js";
-import { projectTreeBlock, type TreeHandles } from "./project-tree.js";
+import { projectTreeBlock, TREE_DETAILS_KEY, type TreeHandles } from "./project-tree.js";
+import { treeLabel } from "../domain/state-block.js";
 import type { BrainStore } from "./brain-store.js";
 import { assertFileScope, assertPinnableFile, lexicalProjectPath, type PathScope } from "./workspace.js";
 import { RestCallDoc, RestDoc, SleepTask } from "./sleep-task.js";
@@ -39,6 +40,8 @@ import {
   type JobTable,
 } from "./jobs.js";
 
+const TREE_DEFAULT_DEPTH = 2;
+
 export interface ToolSession {
   /**
    * What the agent calls the person: the configured name, or the account that
@@ -49,10 +52,14 @@ export interface ToolSession {
   modelSupportsImages?: () => boolean | undefined;
   /** Pending Brain writes since the last rebuild; ephemeral, cleared at collapse. */
   pending: PendingWrite[];
-  /** Where the state block renders the tree. */
+  /** Where the `tree` tool last looked: the person's Tree view follows it. It is not a default for the next call. */
   tree: { anchor: string; depth: number; limit?: number; offset?: number };
-  /** Handles in the last state block actually sent to the agent. */
-  requestTreeHandles?: TreeHandles;
+  /**
+   * The F/D handles of the agent's most recent `tree` result in this
+   * generation. Undefined until the agent has called `tree`: a handle is then
+   * an unknown handle, since the agent never saw one.
+   */
+  treeHandles?: TreeHandles;
   /** Set by the collapse tool; the host ends the generation and rebuilds when the run settles. */
   collapseRequested: string | null;
   /** Who triggered the pending collapse request (`agent` tool call vs forced `automatic` limit). */
@@ -174,17 +181,24 @@ const textOutput = (text: string): ToolExecutionResult => ({ output: [{ type: "t
 const errorOutput = (text: string): ToolExecutionResult => ({ output: [{ type: "text", text }], isError: true });
 
 /**
- * The path a tree handle names, or `undefined` when the handle is not a file's.
+ * The path a tree handle names, or `undefined` when the handle is not one the
+ * agent's latest `tree` result carried.
  *
- * Files are handled by the tree (§5.4), and the tree is the only place their
- * handles come from, so this walks the same rendering the state block shows. A
- * handle from a different anchor or depth may not be in the map: then it is not
- * a file the agent can see, and nothing here will pretend it is.
+ * Files and directories are handled by the tree (§5.4), and the `tree` tool's
+ * result is the only place their handles come from. Nothing here scans for
+ * handles the agent was never shown: before any `tree` call there are none.
  */
-function treePathOf(root: string, brain: CartoBrain, session: ToolSession, handle: string): string | undefined {
-  const handles = session.requestTreeHandles ?? projectTreeBlock(root, session.tree.anchor, session.tree.depth, brain, session.tree).handles;
-  for (const [path, named] of handles) if (named === handle) return path;
+function treePathOf(session: ToolSession, handle: string): string | undefined {
+  if (session.treeHandles === undefined) return undefined;
+  const wanted = canonicalTreeHandle(handle);
+  for (const [path, named] of session.treeHandles) if (named === wanted) return path;
   return undefined;
+}
+
+/** `f3`, `F03` and ` F3 ` all name F3; anything that is not a D/F handle comes back trimmed and upper-cased. */
+function canonicalTreeHandle(handle: string): string {
+  const match = /^([DF])0*(\d+)$/i.exec(handle.trim());
+  return match === null ? handle.trim().toUpperCase() : `${match[1]!.toUpperCase()}${match[2]}`;
 }
 
 /** Wrap the package environment at the actual filesystem operations, after Pi
@@ -222,13 +236,25 @@ function fileToolApi<T extends ToolExecutionApi>(api: T, root: string, scope: Pa
   });
 }
 
-/** Resolve against what was sent, not a new scan whose numbering may have changed. */
-function fileToolPath(path: string, session: ToolSession): string {
-  if (!/^F\d+$/i.test(path) || session.requestTreeHandles === undefined) return path;
-  for (const [candidate, handle] of session.requestTreeHandles) {
-    if (handle === path.toUpperCase()) return candidate;
-  }
-  throw new Error(`${path} is not a file handle in the last state block.`);
+/**
+ * Resolve against the agent's latest `tree` result, not a new scan whose
+ * numbering may have changed. A name shaped like a handle that the result does
+ * not carry is still a path when such a file exists (`F3` at the root), so a
+ * real file is never shadowed; it is an error only when neither works.
+ */
+function fileToolPath(root: string, path: string, session: ToolSession): string {
+  if (!/^\s*F\d+\s*$/i.test(path)) return path;
+  const found = treePathOf(session, path);
+  if (found !== undefined) return found;
+  try {
+    if (statSync(resolve(root, path.trim())).isFile()) return path;
+  } catch { /* not a file: fall through to the explanation */ }
+  const named = canonicalTreeHandle(path);
+  throw new Error(
+    session.treeHandles === undefined
+      ? `${named} is not a file handle: you have not called \`tree\` in this context, so no handles exist yet. Call \`tree\` first, or give a path (a file literally named ${named} is \`./${path.trim()}\`).`
+      : `${named} is not a file handle in your latest \`tree\` result. Call \`tree\` again for a current one, or give a path (a file literally named ${named} is \`./${path.trim()}\`).`,
+  );
 }
 
 /**
@@ -245,7 +271,7 @@ function scopedRead(root: string, session: ToolSession): ToolRegistration {
     // Carto adds is how the file is named and how to keep reads slim.
     description: `${base.description ?? ""} Name the file by its tree handle or a path; strict scope stays in the project, relaxed scope permits outside paths. Use \`offset\` and \`limit\` to read only the slice you need. Read before writing about or editing a file.`,
     async execute(args, api, context) {
-      const path = fileToolPath(pathOf(args), session);
+      const path = fileToolPath(root, pathOf(args), session);
       const result = await base.execute({ ...args, path }, fileToolApi(api, root, session.pathScope ?? "strict"), context);
       if (result.output?.some((part) => part.type === "image")) {
         const ref = (await api.agent(context)).model;
@@ -273,7 +299,7 @@ function scopedEdit(root: string, session: ToolSession, readOnly: () => boolean)
     description: `${base.description ?? ""} Name the file by its tree handle or a path; strict scope stays in the project, relaxed scope permits outside paths (must already exist; use \`create\` for a new file). Aim for one atomic change per step (a function, a value, or a small block) after reading the part you are changing. All replacements match the current file and apply all-or-nothing. Errors in read only mode, except in the scratch folder.`,
     async execute(args, api, context) {
       const scoped = fileToolApi(api, root, session.pathScope ?? "strict");
-      const path = fileToolPath(pathOf(args), session);
+      const path = fileToolPath(root, pathOf(args), session);
       if (!readOnly()) return base.execute({ ...args, path }, scoped, context);
       const env = scoped.env;
       if (env === undefined) throw new Error("edit needs the project environment");
@@ -510,13 +536,13 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           // Resolve a read by F handle while the tree still identifies that
           // path; collapse must reread the file, not a transient F number.
           const path = item.kind === "readResult" ? item.entity?.path : undefined;
-          const resolved = path === undefined ? undefined : treePathOf(root, current, session, normalizeHandle(path)) ?? path;
+          const resolved = path === undefined ? undefined : treePathOf(session, normalizeHandle(path)) ?? path;
           if (item.containsImage) throw new Error(`${named} contains an image; image results cannot be pinned yet.`);
           const pinned: PinnedEphemeral = { ...item, pinned: "agent", ...(item.entity === undefined ? {} : { entity: { ...item.entity, ...(resolved === undefined ? {} : { path: resolved }) } }) };
           await brain.apply({ kind: "ephemeral.pin", item: pinned }, api.now());
           return textOutput(`${named} is pinned; it will be carried into the next context.`);
         }
-        const filePath = treePathOf(root, current, session, named);
+        const filePath = treePathOf(session, named);
         if (filePath !== undefined) {
           const held = current.files.find((file) => file.path === filePath);
           if (held?.pinned === "user") {
@@ -539,7 +565,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           );
         }
         throw new Error(
-          `${named} is not a file in the tree or a visible ephemeral item. Brain records stay until marked for archive or deletion.`,
+          `${named} is not a file in your latest \`tree\` result or a visible ephemeral item. Brain records stay until marked for archive or deletion.`,
         );
       },
     }),
@@ -588,46 +614,49 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "tree",
       description:
-        "Move the `<carto-state>` project tree to a directory (by `D` handle or path) and optional `depth`, ending this turn so the refreshed tree arrives immediately as your next turn. The scan stops at depth 64 or 2000 encountered entries; >= sizes are partial. The state block pages the scanned entries: use offset from its next-page notice, or anchor at a directory. Pages may change as the filesystem changes. Files in the tree carry handles you can pass to `read`, `edit`, and `pin`, alongside attached Atlas handles.",
+        "List the project's files and directories as a tree, returned as this result. Optional `anchor` (a path) or `handle` (a `D` handle from an earlier tree result) picks the directory, default the project root; `depth` is how many levels below it (default 2); `offset` pages from the first page (default 0). Omitted arguments always mean those defaults, not the previous call's. Scans stop at depth 64 or 2000 encountered entries; >= sizes are partial. Long listings page: use the offset in the page note, or anchor at a directory. Files and directories carry `F`/`D` handles you can pass to `read`, `edit`, `pin`, and `tree`; they name entries of your most recent `tree` result, so a new `tree` call replaces them. Atlas handles attached to files are shown beside them. Pages may change as the filesystem changes.",
       parameters: obj({
-        handle: opt(str({ description: "A directory's handle from the tree, such as D2. The tree anchors there." })),
+        handle: opt(str({ description: "A directory's handle from your latest tree result, such as D2. The tree anchors there." })),
         anchor: opt(str()),
         depth: opt(int({ description: "How many levels below the anchor to render. One is the anchor's own contents, and less than one renders the same as one." })),
-        offset: opt(int({ description: "A non-negative, zero-based offset into the scanned entries; use the next offset in the state block to see another page." })),
+        offset: opt(int({ description: "A non-negative, zero-based offset into the scanned entries; use the next offset in the page note to see another page." })),
       }),
       replay: "safe",
       execute: async (args) => {
         // A directory is addressable by the handle the tree gave it (§5.4), the
         // same way a file is: the tree is one place, and a handle reaches it.
-        const named = args.handle === undefined ? undefined : treePathOf(root, await brain.read(), session, normalizeHandle(args.handle));
+        const named = args.handle === undefined ? undefined : treePathOf(session, args.handle);
         // Only a directory can anchor the tree; a file handle is not an anchor.
         const anchoredByHandle =
           named === undefined || !existsSync(named) || !statSync(named).isDirectory() ? undefined : named;
         if (args.handle !== undefined && anchoredByHandle === undefined) {
           throw new Error(
-            `${normalizeHandle(args.handle)} is not a directory the tree shows, so there is nothing to anchor there. Take a \`D\` handle from the tree, or name an anchor by path.`,
+            `${normalizeHandle(args.handle)} is not a directory in your latest tree result, so there is nothing to anchor there. Take a \`D\` handle from a tree result, or name an anchor by path.`,
           );
         }
-        const anchor = anchoredByHandle ?? args.anchor ?? session.tree.anchor;
-        const depth = args.depth ?? session.tree.depth;
-        const offset = args.offset ?? (args.handle !== undefined || args.anchor !== undefined || args.depth !== undefined ? 0 : (session.tree.offset ?? 0));
+        // Omitted arguments mean the defaults — the project root, depth 2, the
+        // first page — never what the last call or the person's Tree view left
+        // in the session: a call says what it wants.
+        const anchor = anchoredByHandle ?? args.anchor ?? root;
+        const depth = args.depth ?? TREE_DEFAULT_DEPTH;
+        const offset = args.offset ?? 0;
         if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("tree offset must be a non-negative integer.");
         const block = projectTreeBlock(root, anchor, depth, await brain.read(), { ...session.tree, offset });
         session.tree = { anchor: block.root, depth: block.depth, offset: block.page.offset,
           ...(session.tree.limit === undefined ? {} : { limit: session.tree.limit }) };
-        // The tree itself is not the result (§6.3): it ends the turn, and the
-        // state block — rendered at this anchor — is the next turn. So the agent
-        // sees the tree it just asked for instead of acting on the last one.
-        // Pi's after-run task queues that next turn, including when this run
-        // was itself a continuation or came from a timed rest.
+        // This result's handles are the ones `read`, `edit`, `pin`, and `tree`
+        // resolve from now on; they are also stored in the result's details so
+        // a reopened session can restore them (`treeHandlesOf`).
+        session.treeHandles = block.handles;
+        const shownRoot = treeLabel(block.root, root);
         return {
           output: [
             {
               type: "text" as const,
-              text: `Anchored at ${block.root}, depth ${block.depth}, offset ${block.page.offset}. This turn ends here, and the tree is in your state block as your next turn.`,
+              text: [`tree: ${shownRoot} (depth ${block.depth})`, ...block.lines.map((line) => `  ${line}`)].join("\n"),
             },
           ],
-          control: { terminate: true },
+          details: { [TREE_DETAILS_KEY]: [...block.handles] },
         };
       },
     }),

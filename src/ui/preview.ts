@@ -20,6 +20,7 @@ import { TranscriptView } from "./transcript.js";
 import { ArchiveView } from "./archive-view.js";
 import { ContextView, type ContextViewData } from "./context-view.js";
 import { TreeView } from "./tree-view.js";
+import { projectTreeView } from "../runtime/project-tree.js";
 import { HelpPanel, type HelpExtra } from "./help-panel.js";
 import { Palette } from "./palette.js";
 import { bandLine, canvasLine, chromeLine, padLine, tokens, visibleWidth } from "./tokens.js";
@@ -293,7 +294,7 @@ export function previewContext(width = 110): string {
       { id: "6-0", kind: "toolCall", name: "chat", args: "text: Both regions read in the order the model reads them." },
     ],
     stateBlockText:
-      "<carto-state>\n[EDIT MODE]\ncontext: ~14,220 / 32,768 tokens · no provider count yet\nsession-observed writes (not exhaustive): none\nstale: nothing\nT1 tree: . (depth 2)\n  src/  24K  D1\npins:\n  P X1 · placed by OracleToes\nmarks: none\n</carto-state>",
+      "<carto-state>\n[EDIT MODE]\ncontext: ~14,220 / 32,768 tokens · no provider count yet\nsession-observed writes (not exhaustive): none\nstale: nothing\npins:\n  P X1 · placed by OracleToes\nmarks: none\n</carto-state>",
   };
   const view = new ContextView();
   view.setData(data);
@@ -386,7 +387,8 @@ export function previewTree(width = 110): string {
   );
 
   const view = new TreeView();
-  view.setData({ root, anchor: { anchor: root, depth: 3 }, brain });
+  // As if the agent had called `tree` at this anchor: its handles are the ones shown.
+  view.setData({ root, anchor: { anchor: root, depth: 3 }, brain, agentHandles: projectTreeView(root, root, 3, brain).handles });
   // Three rows down is the first file: the pane then shows the facts for a file
   // — its handle's tool calls, the pin, the note attached to it — rather than a
   // directory's size.

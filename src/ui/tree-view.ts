@@ -1,8 +1,8 @@
 /**
  * The Tree view (§6.3): the project as the harness uses it.
  *
- * The state block renders the tree at the anchor and depth the agent set. This
- * is the same tree, opened up: every file and directory under its handle, the
+ * The `tree` tool returns the tree at the anchor and depth the agent sets. This
+ * is the same tree, opened up: every file and directory (with the handle the agent's latest `tree` result gave it, if it did), the
  * Atlas nodes attached to each file, the pinned files the head is holding, and
  * what the agent can actually reach by the tool that moves it.
  *
@@ -13,7 +13,7 @@
  * scanned subtree, marked when it is only a lower bound.
  *
  * The details are the ones the harness *uses*, and nothing else. A handle is
- * here because a tool takes one. An attached node is here because the collapse
+ * here because a tool takes one, and only the agent's own are shown. An attached node is here because the collapse
  * re-reads a pinned file and the block lists the nodes that name it. A pinned
  * file is here because the head is holding a copy of it. A git status is here
  * because the suite and the repo care — and it is not shown at all when the
@@ -54,6 +54,12 @@ export interface TreeViewData {
   root: string;
   anchor: TreeAnchor;
   brain: CartoBrain;
+  /**
+   * The F/D handles of the agent's latest `tree` result, by absolute path. The
+   * view numbers its own entries, but only these are names the agent can use,
+   * so only these are shown; an entry the map lacks has no handle here.
+   */
+  agentHandles?: ReadonlyMap<string, string> | undefined;
 }
 
 /** One row of the rendered tree: an entry plus the folder lines that lead to it. */
@@ -118,7 +124,7 @@ function gitStatuses(root: string, paths: readonly string[]): Map<string, string
 export class TreeView implements Component, Focusable {
   focused = false;
   onBack?: () => void;
-  /** Switch the shared tree to a different scanned-entry offset. */
+  /** Switch the view to a different scanned-entry offset. The agent's next `tree` call does not inherit it. */
   onPage?: (offset: number) => void;
   /** Fired on `p` over a row: pin or unpin it. `directory` is true for a folder, which cannot be pinned. */
   onTogglePin?: (path: string, directory: boolean) => void;
@@ -463,7 +469,7 @@ export class TreeView implements Component, Focusable {
 
   private renderRow(row: Row, width: number, selected: boolean): string[] {
     const cursor = selected ? tokens.accent("▌") : " ";
-    const handle = this.projection?.handles.get(row.entry.path);
+    const handle = this.data?.agentHandles?.get(row.entry.path);
     // One cell between the handle and the name, so `F9` and `F10` line up: a
     // column that shifts at the tenth file is a column you cannot read down.
     const handleText = handle === undefined ? "" : `${handle.padEnd(3)} `;
@@ -509,11 +515,12 @@ export class TreeView implements Component, Focusable {
 
   private renderDetail(entry: TreeEntry, width: number): string[] {
     const lines: string[] = [];
-    const handle = this.projection?.handles.get(entry.path) ?? "—";
+    const handle = this.data?.agentHandles?.get(entry.path);
+    const shownHandle = handle ?? "—";
     const rel = this.data === undefined ? entry.path : relative(resolve(this.data.root), entry.path);
     const mtime = this.mtimeOf(entry.path);
 
-    lines.push(padLine(` ${tokens.bold(tokens.accent(`[${handle}]`))} ${tokens.bold(entry.directory ? `${rel}/` : rel)}`, width));
+    lines.push(padLine(` ${tokens.bold(tokens.accent(`[${shownHandle}]`))} ${tokens.bold(entry.directory ? `${rel}/` : rel)}`, width));
     lines.push(padLine(` ${tokens.faint(`${entry.directory ? "directory" : "file"} · ${formatTreeSize(entry)}${mtime === undefined ? "" : ` · ${new Date(mtime).toISOString()}`}`)}`, width));
 
     // The live pin can be newer than the frozen head; it promises a reread at
@@ -550,18 +557,17 @@ export class TreeView implements Component, Focusable {
     // What the agent can do with it, said in the tool's own terms, so the view
     // teaches the interface rather than describing it.
     const usable: string[] = [];
-    const depth = this.projection === undefined ? "" : ` depth ${this.projection.depth}`;
+    // The agent names an entry by its handle in its latest `tree` result, else by path.
+    const name = (path: string, handleOf: string | undefined): string => handleOf ?? (relative(resolve(this.data?.root ?? ""), path) || ".");
     if (entry.contextOnly) {
       usable.push("ancestor shown for context; no handle on this page");
     } else if (entry.directory) {
-      usable.push(`\`tree ${handle}${depth}\` anchors the block here`);
+      usable.push(`\`tree ${name(entry.path, handle)}\` anchors a tree result here`);
     } else {
-      usable.push(`\`read ${handle}\``);
-      // A file's directory has its own handle, and anchoring the block there is
-      // how the agent widens from one file to what holds it — the move the tree
-      // makes natural, so the pane names it.
-      const parent = this.projection?.handles.get(resolve(entry.path, ".."));
-      if (parent !== undefined) usable.push(`\`tree ${parent}${depth}\` anchors the block on its directory`);
+      usable.push(`\`read ${name(entry.path, handle)}\``);
+      // Widening from one file to what holds it is the move the tree makes natural.
+      const parentPath = resolve(entry.path, "..");
+      usable.push(`\`tree ${name(parentPath, this.data?.agentHandles?.get(parentPath))}\` shows its directory`);
     }
     usable.push("`pin` keeps it", "`p` pins or unpins it as you");
     lines.push(padLine(` ${tokens.faint(usable.join(" · "))}`, width));
