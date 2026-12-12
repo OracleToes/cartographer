@@ -1278,6 +1278,116 @@ test("a bad handle in `keep` or `archive` lists every one and changes nothing", 
   }
 });
 
+// The person's words stay with the agent (§2.2): archiving their message keeps an excerpt in the Ledger.
+const wordsTest = async (name, body) => {
+  const root = tempRoot();
+  let store;
+  try {
+    const generation = `gen-20261116T020000Z-${name}`;
+    fakeGeneration(root, generation, 1_700_000_100);
+    store = await openBrain(":memory:");
+    const session = collapseFieldsSession(root, generation);
+    await body({ root, store, session, ...toolsFor(root, store, session) });
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+const said = (store, id, text, author = "user") => store.apply({ kind: "chat.record", record: { id, author, text, createdAt: at(1), updatedAt: at(1) } }, at(1));
+const wordsOf = async (store) => (await store.read()).ledger.filter((entry) => entry.id.startsWith("ledger:words:"));
+
+test("collapse `archive` on the person's message keeps their words in the Ledger as an instruction", async () => {
+  await wordsTest("words", async ({ root, store, collapseTool }) => {
+    await said(store, "c1", "read ./prompt and implement");
+    await collapseTool.execute(fields({ archive: ["C1"] }), { now: () => at(2), callId: "collapse-words" }, {});
+    const report = await collapse(root, store, { person: "OracleToes" });
+    assert.deepEqual(report.archived, ["c1"]);
+    const after = await store.read();
+    assert.equal(after.chat.some((record) => record.id === "c1"), false, "the message left the Brain");
+    const paths = generationPaths(root, report.generation);
+    assert.equal(JSON.parse(readFileSync(paths.sidecar, "utf8")).chat.includes("c1"), false, "the message is not in the head's Chat");
+    const head = readFileSync(paths.markdown, "utf8");
+    assert.equal(/^C1 \[OracleToes\]/m.test(head), false, "no Chat header for C1 in the head");
+    const words = await wordsOf(store);
+    assert.equal(words.length, 1);
+    assert.deepEqual(
+      { id: words[0].id, kind: words[0].kind, status: words[0].status, text: words[0].text },
+      { id: "ledger:words:c1", kind: "instruction", status: "open", text: 'OracleToes (C1): "read ./prompt and implement"' },
+    );
+    assert.ok(head.includes('OracleToes (C1): "read ./prompt and implement"'), "the words are in the rebuilt head");
+    assert.equal(head.includes("archive"), false, "the record does not mention the archive");
+  });
+});
+
+test("archiving the agent's own Chat keeps no words record", async () => {
+  await wordsTest("agentwords", async ({ root, store, collapseTool }) => {
+    await said(store, "c1", "I will build the parser.", "agent");
+    await collapseTool.execute(fields({ archive: ["C1"] }), { now: () => at(2), callId: "collapse-agentwords" }, {});
+    const report = await collapse(root, store, { person: "OracleToes" });
+    assert.deepEqual(report.archived, ["c1"]);
+    assert.deepEqual(await wordsOf(store), []);
+  });
+});
+
+test("a long message is kept as an excerpt cut near 300 characters at a word boundary", async () => {
+  await wordsTest("longwords", async ({ root, store, collapseTool }) => {
+    const words = Array.from({ length: 120 }, (_, index) => `word${index}`);
+    await said(store, "c1", `  ${words.slice(0, 3).join("\n\n")}\t ${words.slice(3).join("  ")} `);
+    await collapseTool.execute(fields({ archive: ["C1"] }), { now: () => at(2), callId: "collapse-longwords" }, {});
+    await collapse(root, store, { person: "OracleToes" });
+    const [entry] = await wordsOf(store);
+    const match = /^OracleToes \(C1\): "(.*)"$/s.exec(entry.text);
+    assert.ok(match !== null, entry.text);
+    const excerpt = match[1];
+    assert.ok(excerpt.endsWith("…"), "a cut excerpt ends with …");
+    const kept = excerpt.slice(0, -1);
+    assert.ok(kept.length <= 300 && kept.length >= 250, `cut near 300, got ${kept.length}`);
+    assert.equal(/\s{2,}|\n|\t/.test(kept), false, "whitespace is collapsed");
+    const flat = words.join(" ");
+    assert.ok(flat.startsWith(`${kept} `), "the cut falls at a word boundary");
+  });
+});
+
+test("a replayed collapse call or a second archive of the same message makes no second record", async () => {
+  await wordsTest("twicewords", async ({ root, store, collapseTool, ledgerTool }) => {
+    await said(store, "c1", "keep the tests fast");
+    const call = { now: () => at(2), callId: "collapse-twice" };
+    await collapseTool.execute(fields({ archive: ["C1"] }), call, {});
+    await collapseTool.execute(fields({ archive: ["C1"] }), call, {});
+    await collapse(root, store, { person: "OracleToes" });
+    const first = await wordsOf(store);
+    assert.equal(first.length, 1);
+    // The agent edits the record; the same message comes back and is archived again.
+    const handle = (await store.read()).handles.entries.find((entry) => entry.id === "ledger:words:c1").handle;
+    await ledgerTool.execute({ handle, kind: "instruction", text: "edited by the agent", status: "open" }, { now: () => at(3), callId: "ledger-edit" }, {});
+    await said(store, "c1", "keep the tests fast");
+    await store.apply({ kind: "mark.set", target: "chat", id: "c1", action: "archive", author: "agent" }, at(4));
+    await collapse(root, store, { person: "OracleToes" });
+    const second = await wordsOf(store);
+    assert.equal(second.length, 1, "still one record");
+    assert.equal(second[0].text, "edited by the agent", "the agent's record is left as it is");
+  });
+});
+
+test("`mark` archive on the person's message keeps their words when the collapse applies it, and only then", async () => {
+  await wordsTest("markwords", async ({ root, store, markTool }) => {
+    await said(store, "c1", "use tabs");
+    await said(store, "c2", "never mind that");
+    await said(store, "c3", "the person archives this one");
+    await markTool.execute({ handle: "C1", action: "archive" }, { now: () => at(2), callId: "mark-1" }, {});
+    await markTool.execute({ handle: "C2", action: "archive" }, { now: () => at(2), callId: "mark-2" }, {});
+    assert.deepEqual(await wordsOf(store), [], "a mark alone writes nothing: it can still be withdrawn");
+    await markTool.execute({ handle: "C2", action: "none" }, { now: () => at(2), callId: "mark-3" }, {});
+    await store.apply({ kind: "mark.set", target: "chat", id: "c3", action: "archive", author: "user" }, at(2));
+    const report = await collapse(root, store, { person: "OracleToes" });
+    assert.deepEqual([...report.archived].sort(), ["c1", "c3"]);
+    const words = await wordsOf(store);
+    assert.deepEqual(words.map((entry) => entry.text), ['OracleToes (C1): "use tabs"'], "only the agent's archive keeps words");
+    const head = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
+    assert.ok(head.includes('OracleToes (C1): "use tabs"'));
+  });
+});
+
 test("the collapse schema requires `next`, `keep` and `archive`", () => {
   const root = tempRoot();
   try {
