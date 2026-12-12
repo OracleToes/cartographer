@@ -13,7 +13,7 @@ import { boundOutput } from "@earendil-works/chord/output";
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { handleOf } from "../dist/domain/handles.js";
 import { closeLiveSession, collapseLiveSession, openLiveSession, resumeSession, submitInput, waitForRunEnd } from "../dist/runtime/live-session.js";
-import { FOOTER_BASELINE_RESET, SNAPSHOT_VERSION, STATE_FOOTER_CLOSE, STATE_FOOTER_OPEN } from "../dist/domain/state-footer.js";
+import { FOOTER_BASELINE_RESET, SNAPSHOT_VERSION, STATE_FOOTER_CLOSE, STATE_FOOTER_OPEN, parseSnapshot } from "../dist/domain/state-footer.js";
 import { prepareScratch } from "../dist/runtime/paths.js";
 import { withFooterText } from "../dist/runtime/carto-extension.js";
 import { pinnedFileTextsCached, pinnedFileTexts, generationPaths, readGenerationEphemera } from "../dist/runtime/collapse.js";
@@ -250,6 +250,36 @@ test("footer: withFooterText appends, adds a part after an image, and cuts a nea
   assert.match(tail.diagnostic.message, /to its end/);
   const longLine = withFooterText([{ type: "text", text: "a".repeat(51190) + "END\n" }], f, "tail");
   assert.ok(text(longLine).includes("aaaaEND\n"), "tail: a long last line keeps its end, not nothing");
+});
+
+test("footer: the writer marks every footed result: footer text implies a parseable cartoFooter detail, and the reverse holds too", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([
+    round(call("bash", { command: "echo one" }, "a1"), call("chat", { text: "two" }, "a2")),
+    round(call("chat", { text: "three" }, "b1")),
+    round(call("sleep", {}, "c1")),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    // captured holds each round's results from the next request on; the last round's
+    // result lands only in the stored context, so both sources are checked.
+    const seen = new Map();
+    const stored = await session.conversation.context(BACKGROUND_CONTEXT);
+    for (const context of [...captured.slice(1).map((messages) => ({ messages })), stored]) for (const m of results(context.messages)) seen.set(m.toolCallId, m);
+    let footed = 0;
+    for (const [id, m] of seen) {
+      const hasText = footerOf(m) !== undefined;
+      const marker = m.details !== null && typeof m.details === "object" && "cartoFooter" in m.details;
+      assert.equal(hasText, marker, `result ${id}: footer text ${hasText} but marker ${marker}`);
+      if (marker) assert.notEqual(parseSnapshot(m.details.cartoFooter), undefined, `result ${id}: the marker holds a valid snapshot`);
+      if (hasText) footed += 1;
+    }
+    assert.equal(footed, 3, "each round's last result carries the footer and the marker");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
 });
 
 test("footer: the cached pin reader matches the plain one", async () => {

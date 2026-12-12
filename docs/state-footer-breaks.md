@@ -4,9 +4,10 @@ Feature branch: `feature/state-footer` (started 2026-12-11, merged to `main` 202
 
 Items are listed for the breaking phase, which runs only when Momo asks. Likelihoods are the planner's estimates unless noted.
 
+Verified against main 2026-12-12 (89788bc; handle-unification, stable-tree-handles and state-footer all merged): #1, #20, #50 and #51 were removed — fixed or no longer real. Numbers are not reused; the gaps below are those removals.
+
 | # | Way it could break | Likelihood | Source |
 |---|---|---|---|
-| 1 | A `tree` call or anchor change: a delta line cannot carry a whole new tree page, so handles drift from what the model sees | ~70% | planner |
 | 2 | Parallel tool calls: the footer goes on the last call in order, but siblings may finish later, so their effects show one round late | ~30% (harmless) | planner |
 | 3 | The footer leaks into pins, edits, archives, collapse-log, failure detection or the UI when one reader isn't switched to stripFooter | ~50% | planner |
 | 4 | A later change to the footer format leaves old stored footers in the old format (no cache harm) | ~10% | planner |
@@ -25,7 +26,6 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 17 | Capabilities changing mid-session make every stale entry show as "changed", because the guidance is baked in | low | task-1 builder |
 | 18 | Each footer's gather re-reads every pinned file in full and rescans the tree and skills, so a long run with big pins adds latency every round. Must be handled in task 4 | high if not handled | task-2 verifier |
 | 19 | The tree-scan cache (1 s TTL) can make footer-time and request-time handles differ | low | task-2 verifier |
-| 20 | Tree handle renumbering is invisible: one new file can shift every later F/D number, but only added entries show their handle, so the model keeps stale handles. Ties into #1; task 3/4 must decide where tree handles come from once the tree is in the head | moderate–high | task-1 builder |
 | 21 | Tree paging (`tree offset N`) shows as a burst of +/- lines instead of a "page changed" line | likely when paging | task-1 builder |
 | 22 | A renamed directory shows every descendant removed and added (capped at 20 each way) | moderate | task-1 builder |
 | 23 | Filenames containing two consecutive spaces are truncated in the parsed path | very low | task-1 builder |
@@ -57,8 +57,6 @@ Note (2026-12-11, corrected): the agent DOES make parallel tool calls; the owner
 | 47 | A person message starting with `<carto-state>` (e.g. a pasted block) is treated as a block: no Chat record, no U handle, hidden in views, still sent | low | task-5 verifier |
 | 48 | A wake that loses the race to a person's message still renders and overwrites footerBaseline/lastStateBlock/startFill for a few ms; the next footer omits a few changes | low | task-5 verifier |
 | 49 | startFill is estimated at render time without tool schemas or the person's message, so the stall guard may be too lenient | low | task-5 verifier |
-| 50 | Collapse rebuilds item handles from 1; if the first footer after collapse diffs against an old baseline it lists a mass of new/gone items (should be rebaselined by the start block, unverified) | likely if not rebaselined | live-items builder |
-| 51 | A removal mid-prompt shifts later handles, so the footer lists shifted items as new plus the top one as gone (noisy but correct) | likely | live-items builder |
 | 52 | Channel line no longer at the tail of any per-round or continuation turn: more plain-text leaks, more nudges | medium (owner's choice) | task-5 verifier |
 | 53 | A multi-part person message whose own first text part begins with `<carto-state>` has that part stripped from every reader | low | task-5 verifier (2nd) |
 | 54 | A reopen right after an onYield delta resets the baseline once, because pi's continue can't carry entry data | occasional | task-5 builder + verifier |
