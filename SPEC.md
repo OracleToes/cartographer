@@ -424,10 +424,6 @@ Archive, restore, and delete are three separate actions, and each is a mark by
 default. Marking applies the action at the next collapse, and the mark can be
 changed or withdrawn until then. The agent marks for archive with `mark`, or
 with `collapse`'s `archive` field, which the collapse that call requests applies.
-When the agent archives one of the person's messages, Carto keeps the person's
-words in the Ledger: the collapse that takes the message out writes an open
-`instruction` record with the person's name, the message's `C` handle and an
-excerpt of its text.
 
 - **Marked for archive** leaves the entry in the context for now. It is not in
   the head, not pinned, and it does not stay. The next collapse sweeps it.

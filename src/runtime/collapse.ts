@@ -27,8 +27,7 @@ import { randomBytes } from "node:crypto";
 import { staleAtlasNodeIds } from "../domain/freshness.js";
 import { projectContext } from "../domain/projection.js";
 import { personName } from "../domain/person.js";
-import type { CartoBrain, ChatRecord, LedgerEntry } from "../domain/records.js";
-import { handleOf } from "../domain/handles.js";
+import type { CartoBrain } from "../domain/records.js";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { writeBackOf, type BrainStore } from "./brain-store.js";
 import { applyArchiveMarks, withoutMark, type ArchivedItem, type ArchivedRecord, type EphemeralKind, type IncomingItem } from "../domain/archive.js";
@@ -770,19 +769,6 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
     writes.push({ write: { kind: "mark.clear", target: record.kind, id: record.id }, now });
     writes.push({ write: { kind: "delete", target: record.kind, id: record.id }, now });
   }
-  // The person's words stay with the agent (§2.2). When the agent archives a
-  // message the person wrote, the collapse that takes it out of the head puts
-  // an excerpt in the Ledger, in the same transaction, so the rebuilt head
-  // holds the words exactly when the message leaves it. Written here and not
-  // when the mark is set: a mark can be withdrawn until the collapse.
-  const person = options.person ?? personName();
-  for (const record of refreshed.chat) {
-    if (record.author !== "user" || record.mark?.action !== "archive" || record.mark.author !== "agent") continue;
-    const entry = personWordsEntry(record, handleOf(refreshed.handles, "chat", record.id), person, now);
-    // A record already there (a replay, a second archive) is the agent's now: it stays as it is.
-    if (refreshed.ledger.some((existing) => existing.id === entry.id)) continue;
-    writes.push({ write: { kind: "ledger.upsert", entry }, now });
-  }
   // A pinned file is read again here, at the collapse, so the head holds the
   // file as it now stands rather than a quotation of an earlier read (§5.1,
   // §5.5). A pinned `read` result is made true the same way (§5.5): its text
@@ -822,7 +808,7 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
     if (record !== undefined) handedOn.add(record.id);
   }
   const fileHandles = await pinnedFileHandleMap(root, brain, next.files, fileTexts);
-  const projection = orderProjection(projectContext(next, fileTexts, person, {
+  const projection = orderProjection(projectContext(next, fileTexts, options.person ?? personName(), {
     chat: new Set(next.chat.filter((record) => !handedOn.has(record.id)).map((record) => record.id)),
     fileHandles,
   }), snapshotPartOrder(live.sidecar), readFileSync(live.markdown, "utf8"));
@@ -920,38 +906,6 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
   }
   const projection = projectContext(brain, fileTexts, person, { ...(held === undefined ? {} : { chat: held }), fileHandles });
   writeSnapshot(root, generation, orderProjection(projection, snapshotPartOrder(paths.sidecar), readFileSync(paths.markdown, "utf8")), now);
-}
-
-/** About how many characters of the person's message the Ledger keeps. */
-const PERSON_WORDS_LIMIT = 300;
-
-/** The person's message, whitespace collapsed, cut near the limit at a word boundary. */
-export function personWordsExcerpt(text: string, limit: number = PERSON_WORDS_LIMIT): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  if (flat.length === 0) return "(no text)";
-  if (flat.length <= limit) return flat;
-  const head = flat.slice(0, limit + 1);
-  const space = head.lastIndexOf(" ");
-  // One very long word has no boundary near the limit: cut it at the limit.
-  const cut = space >= limit * 0.6 ? head.slice(0, space) : flat.slice(0, limit);
-  return `${cut.trimEnd()}…`;
-}
-
-/**
- * The Ledger record that keeps a person's archived message (§2.2). Its id comes
- * from the Chat record's, so the same message never makes a second one.
- */
-export function personWordsEntry(record: ChatRecord, handle: string | undefined, person: string, now: number): LedgerEntry {
-  const named = handle === undefined ? "" : ` (${handle})`;
-  return {
-    id: `ledger:words:${record.id}`,
-    kind: "instruction",
-    text: `${person}${named}: "${personWordsExcerpt(record.text)}"`,
-    status: "open",
-    answer: null,
-    createdAt: now,
-    updatedAt: now,
-  };
 }
 
 /** A Brain record a collapse is about to act on, and the archive row it becomes when it is archived. */
