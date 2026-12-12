@@ -12,6 +12,7 @@ import { applyWrite } from "../dist/domain/brain.js";
 import { emptyBrain } from "../dist/domain/records.js";
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { createTools } from "../dist/runtime/tools.js";
+import { compile } from "@earendil-works/pi-schema";
 import { assertPinnableFile } from "../dist/runtime/workspace.js";
 import { collapse, discoverGenerations, reconcileGenerations, recoverCollapse, generationPaths, rewriteHeadSnapshot } from "../dist/runtime/collapse.js";
 import { orderProjection, partHash, writeSnapshot } from "../dist/runtime/projection-files.js";
@@ -1106,6 +1107,152 @@ test("a pinned read result is refreshed at the collapse, and says so when the fi
     const after = readFileSync(generationPaths(root, second.generation).markdown, "utf8");
     assert.ok(after.includes("the second thing"), "the last true reading survives");
     void live;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The `collapse` tool's own fields: `next`, `keep` and `archive` (§4, §7).
+const collapseFieldsSession = (root, generation) => ({ person: "OracleToes", pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation, readOnly: false });
+const toolsFor = (root, store, session) => {
+  const tools = createTools({ root, brain: store, session });
+  return { collapseTool: tools.find((tool) => tool.name === "collapse"), pinTool: tools.find((tool) => tool.name === "pin") };
+};
+const fields = (extra) => ({ message: "Collapsing.", next: "Build the parser.", keep: [], archive: [], ...extra });
+
+test("collapse `keep` pins what it lists, drops the agent's other pins, and never the person's", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    fakeGeneration(root, "gen-20261116T020000Z-keep", 1_700_000_100);
+    for (const name of ["old.txt", "new.txt", "theirs.txt"]) writeFileSync(join(root, name), `${name} body\n`);
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    const session = collapseFieldsSession(root, "gen-20261116T020000Z-keep");
+    const { collapseTool, pinTool } = toolsFor(root, store, session);
+    await pinTool.execute({ action: "pin", handle: "old.txt" }, { now: () => at(1), callId: "pin-1" }, {});
+    await store.apply({ kind: "file.pin", path: "theirs.txt", pinned: "user" }, at(1));
+
+    const result = await collapseTool.execute(fields({ keep: ["new.txt"] }), { now: () => at(2), callId: "collapse-keep" }, {});
+    assert.equal(result.control?.terminate, true);
+    assert.equal(session.collapseRequested, "the agent collapsed");
+    const pins = Object.fromEntries((await store.read()).files.map((file) => [file.path.split("/").at(-1), file.pinned]));
+    assert.deepEqual(pins, { "new.txt": "agent", "theirs.txt": "user" }, "keep pins new.txt, drops old.txt, leaves the person's pin");
+
+    const report = await collapse(root, store, { person: "OracleToes" });
+    const head = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
+    assert.ok(head.includes("new.txt body"), "the kept file is in the rebuilt head");
+    assert.ok(head.includes("theirs.txt body"), "the person's pin is in the rebuilt head");
+    assert.equal(head.includes("old.txt body"), false, "the dropped pin is gone from the rebuilt head");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("collapse `archive` archives A and L records at this collapse", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    fakeGeneration(root, "gen-20261116T020000Z-archivefield", 1_700_000_100);
+    store = await openBrain(":memory:");
+    await store.apply({ kind: "atlas.upsert", node: { id: "a1", title: "Done step", text: "finished atlas work", links: [], attachments: [], createdAt: at(1), updatedAt: at(1) } }, at(1));
+    await store.apply({ kind: "ledger.upsert", entry: { id: "l1", kind: "progress", text: "finished ledger work", status: "closed", answer: null, createdAt: at(1), updatedAt: at(1) } }, at(1));
+    const session = collapseFieldsSession(root, "gen-20261116T020000Z-archivefield");
+    const { collapseTool } = toolsFor(root, store, session);
+    await collapseTool.execute(fields({ archive: ["A1", "l1"] }), { now: () => at(2), callId: "collapse-archive" }, {});
+
+    const report = await collapse(root, store);
+    assert.deepEqual([...report.archived].sort(), ["a1", "l1"]);
+    const after = await store.read();
+    assert.equal(after.atlas.length, 0, "the Atlas record left the Brain");
+    assert.deepEqual(after.ledger.map((entry) => entry.text), ["Next: Build the parser."], "only the next-step record is left in the Ledger");
+    const head = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
+    assert.equal(head.includes("finished atlas work") || head.includes("finished ledger work"), false, "neither is in the rebuilt head");
+    assert.ok(head.includes("Next: Build the parser."), "the next step is in the rebuilt head");
+    const archived = (await store.readArchive()).items.filter((item) => item.layer === "record");
+    assert.deepEqual(archived.map((item) => item.record.kind).sort(), ["atlas", "ledger"]);
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("collapse `next` owns one Ledger record, updated in place across collapses", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    fakeGeneration(root, "gen-20261116T020000Z-next", 1_700_000_100);
+    store = await openBrain(":memory:");
+    const { handleOf } = await import("../dist/domain/handles.js");
+    const first = toolsFor(root, store, collapseFieldsSession(root, "gen-20261116T020000Z-next")).collapseTool;
+    await first.execute(fields({ next: "Write the lexer." }), { now: () => at(2), callId: "collapse-1" }, {});
+    const once = await store.read();
+    assert.equal(once.ledger.length, 1);
+    assert.deepEqual({ kind: once.ledger[0].kind, status: once.ledger[0].status, text: once.ledger[0].text }, { kind: "progress", status: "open", text: "Next: Write the lexer." });
+    const handle = handleOf(once.handles, "ledger", once.ledger[0].id);
+    assert.ok(handle?.startsWith("L"));
+
+    const report = await collapse(root, store);
+    const second = toolsFor(root, store, collapseFieldsSession(root, report.generation)).collapseTool;
+    await second.execute(fields({ next: "The work is done." }), { now: () => at(3), callId: "collapse-2" }, {});
+    const twice = await store.read();
+    assert.equal(twice.ledger.length, 1, "the second collapse updates the record, not a new one");
+    assert.equal(twice.ledger[0].text, "Next: The work is done.");
+    assert.equal(handleOf(twice.handles, "ledger", twice.ledger[0].id), handle, "the record keeps its handle");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a bad handle in `keep` or `archive` lists every one and changes nothing", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    fakeGeneration(root, "gen-20261116T020000Z-badfields", 1_700_000_100);
+    writeFileSync(join(root, "held.txt"), "held\n");
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    await store.apply({ kind: "atlas.upsert", node: { id: "a1", title: "Keep", text: "atlas", links: [], attachments: [], createdAt: at(1), updatedAt: at(1) } }, at(1));
+    await store.apply({ kind: "chat.record", record: { id: "c1", author: "user", text: "hello", createdAt: at(1), updatedAt: at(1) } }, at(1));
+    await store.apply({ kind: "file.pin", path: "held.txt", pinned: "agent" }, at(1));
+    const session = collapseFieldsSession(root, "gen-20261116T020000Z-badfields");
+    const { collapseTool } = toolsFor(root, store, session);
+    const before = await store.read();
+
+    await assert.rejects(
+      collapseTool.execute(fields({ keep: ["missing.txt", "C1"], archive: ["A1", "X3", "L9"] }), { now: () => at(2), callId: "collapse-bad" }, {}),
+      (error) => {
+        for (const part of ["keep missing.txt", "keep C1", "archive X3", "archive L9"]) assert.ok(error.message.includes(part), `the error names ${part}: ${error.message}`);
+        assert.equal(error.message.includes("archive A1"), false, "a good handle is not listed");
+        return true;
+      },
+    );
+    const after = await store.read();
+    assert.deepEqual(after.chat, before.chat, "no Chat record");
+    assert.deepEqual(after.ledger, before.ledger, "no Ledger record");
+    assert.deepEqual(after.atlas, before.atlas, "no mark");
+    assert.deepEqual(after.files, before.files, "no pin changed");
+    assert.equal(session.collapseRequested, null, "no collapse requested");
+    assert.deepEqual(session.pending, []);
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the collapse schema requires `next`, `keep` and `archive`", () => {
+  const root = tempRoot();
+  try {
+    const { collapseTool } = toolsFor(root, {}, collapseFieldsSession(root, "gen-schema"));
+    const validate = compile(collapseTool.parameters);
+    assert.equal(validate.check(fields()), true);
+    for (const missing of ["next", "keep", "archive"]) {
+      const args = fields();
+      delete args[missing];
+      assert.equal(validate.check(args), false, `missing ${missing} is rejected`);
+    }
+    assert.equal(validate.check(fields({ next: "" })), false, "an empty next is rejected");
+    assert.equal(validate.check(fields({ keep: "F1" })), false, "keep is a list");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

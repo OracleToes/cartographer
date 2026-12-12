@@ -80,9 +80,10 @@ test("the instructions name the person, and never the old words", () => {
   assert.ok(text.endsWith("\n\nIf OracleToes asks a question, answer it. Change nothing unless asked.\nWhen nothing is left to do, `sleep`.\nIn read-only mode, change no project files except in scratch."), "the prompt ends with the three agreed lines");
   assert.doesNotMatch(text, /\bU is\b|, U\)/, "there is no U handle");
   assert.doesNotMatch(text, OLD_WORDS);
-  assert.equal(text.split("Then call `collapse`").length - 1, 3, "plan, build and tidy each name the collapse call");
-  assert.ok(text.includes("\n2. Plan: write the goal in Atlas. Split the work into steps you can build and check one at a time. A step is one part, such as one function or one section, also when every part goes in the same file. Write each step as its own Atlas node. Size each step by what you found. In the Ledger, write which step is next. Then call `collapse`, so you start building lean.\n"), "step 2 is exact");
-  assert.ok(text.includes("\n3. Build: take the next step of the plan and build only that step. Start a new file as a skeleton, then add one step at a time with `edit`. A long write comes out with mistakes and has to be done again. Read a file before you edit it. Then call `collapse`, so you check the work with fresh eyes.\n"), "step 3 is exact");
+  assert.equal(text.split("Then call `collapse`").length - 1, 2, "plan and tidy each name the collapse call");
+  assert.ok(text.includes("\n2. Plan: write the goal in Atlas. Split the work into steps you can build and check one at a time. A step is one part, such as one function or one section, also when every part goes in the same file. Write each step as its own Atlas node. Size each step by what you found. Then call `collapse`, so you start building lean.\n"), "step 2 is exact");
+  assert.ok(text.includes("\n3. Build: take the next step of the plan and build only that step. Start a new file as a skeleton, then add one step at a time with `edit`. A long write comes out with mistakes and has to be done again. Read a file before you edit it.\n"), "step 3 is exact");
+  assert.ok(text.includes("\n5. Record: in the Ledger, write what is done and what might break.\n6. Tidy: make Atlas and Ledger match what is true now. Then call `collapse`: name the next step, what to keep, and what to archive.\n\n"), "steps 5 and 6 are exact");
   assert.ok(text.includes("\n\nRepeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.\n\nIf OracleToes asks"), "the repeat paragraph is exact and set apart by blank lines");
 });
 

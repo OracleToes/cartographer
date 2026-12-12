@@ -372,8 +372,8 @@ short run ends that way: the work is done, the Brain is current, and a collapse
 carries the result forward cleanly.
 
 A long piece of work collapses *before* it starts. If a problem needs a lot known
-about the project, the agent pins what it needs to know, arranges its context so
-nothing in it is a distraction, collapses, and then begins — so it works inside a
+about the project, the agent names what it needs to know in `collapse`'s `keep`,
+arranges its context so nothing in it is a distraction, collapses, and then begins — so it works inside a
 context built for the problem rather than one it accumulated on the way there.
 
 Either side may collapse at any moment. At an estimated 75% context fill by
@@ -411,6 +411,7 @@ such as a timed rest waking.
   carried into the new generation and are what it starts on. A message sent while
   the rebuild is under way waits for the new session. A paused agent is not
   restarted, but the person's own messages are still delivered.
+- **The agent's collapse decides what carries.** `collapse` also takes three required fields, so these decisions are made at the moment of collapsing. `next` names the next step of the plan, or that the work is done; Carto writes it into one Ledger `progress` record that `next` owns, updated in place at every collapse, so it keeps its `L` handle. `keep` lists what the next step needs: after the call exactly these are pinned by the agent; a listed item not yet pinned is pinned by `pin`'s rules, and every pin the agent placed that is not listed is removed. A pin the person placed is never removed (§2.4, §3.2). `archive` lists Brain records (`A`, `L`, `C`) to mark for archive by `mark`'s rules; the collapse the call requests applies them (§4.1). Every handle is checked first: if any is wrong, the call writes nothing, does not collapse, and its error lists each bad handle and why. A collapse Carto forces has none of these fields.
 - **Collapse communication.** When the agent calls `collapse`, it passes a required `message` recorded into Chat so the person and the rebuilt agent know why it collapsed and what comes next. When a forced automatic collapse happens (overflow, declined compaction, or recoverable length limit), Cartographer records a System Chat notice before freezing the new head so both sides see that an automatic collapse occurred.
 - **The cost is accepted.** A collapse forced by a limit loses whatever the agent
   had not written to the Brain. Nothing removes unmarked Brain records.
@@ -419,7 +420,8 @@ such as a timed rest waking.
 
 Archive, restore, and delete are three separate actions, and each is a mark by
 default. Marking applies the action at the next collapse, and the mark can be
-changed or withdrawn until then.
+changed or withdrawn until then. The agent marks for archive with `mark`, or
+with `collapse`'s `archive` field, which the collapse that call requests applies.
 
 - **Marked for archive** leaves the entry in the context for now. It is not in
   the head, not pinned, and it does not stay. The next collapse sweeps it.
@@ -1101,9 +1103,10 @@ is short enough that guidance is not competing with noise.
 
 It is also where the things that cannot be enforced are said: the person sees
 only what the agent sends through `chat` and its plain text is private; the agent
-writes a thing down when it learns it and pins and unpins before each collapse;
+writes a thing down when it learns it;
 and it works in a six-step loop (look, plan, build, use it, record, tidy), with a
-collapse after planning, after each build, and after each tidy. It repeats steps 3
+collapse after planning and after each tidy, where `collapse` names the next step,
+what to keep, and what to archive. It repeats steps 3
 to 6 for each step of the plan, and after a collapse resumes from the Ledger, not
 from step 1. The prompt asks
 the agent to split the work into steps it can build and check one at a time, and
@@ -1134,7 +1137,7 @@ the handle works once that call has finished.
 | `proc` | Starts, drives, reads, and stops long-running commands (`J` handles): persistent processes and one-shot work that may exceed the bash limit. They live in host memory, survive collapse, and are shared live in the `jobs` view. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
-| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. |
+| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record), `keep` (exactly what the agent has pinned after it; the person's pins stay) and `archive` (`A`, `L`, `C` records archived at this collapse); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). |
 | `sleep` | Waits: forever, or for a number of seconds. |
 
 `read`, `edit`, and `bash` are taken from the durable package. Cartographer supplies
