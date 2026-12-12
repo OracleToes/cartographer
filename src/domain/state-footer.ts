@@ -296,3 +296,64 @@ export function blockSnapshotOf(data: unknown): StateSnapshot | undefined {
   if (data === null || typeof data !== "object" || Array.isArray(data)) return undefined;
   return parseSnapshot((data as Record<string, unknown>).cartoFooter);
 }
+
+const isTextPart = (part: unknown): part is { type: "text"; text: string } =>
+  part !== null && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string";
+
+/** The result's `details`, when the caller has them: only a result whose details hold a footer snapshot is cut. */
+export type KnownDetails = { details: unknown };
+const carriesFooter = (details: unknown): boolean =>
+  details !== null && typeof details === "object" && !Array.isArray(details) && "cartoFooter" in details;
+
+/**
+ * A tool result's content as the tool returned it: the footer is taken off
+ * the text part that carries it, part by part (it ends one part, never the
+ * joined text). A part that was only the footer is dropped. Content without a
+ * footer comes back unchanged (same reference).
+ */
+export function stripFooterParts<T>(content: T, known?: KnownDetails): T {
+  if (known !== undefined && !carriesFooter(known.details)) return content;
+  if (typeof content === "string") return stripFooter(content) as unknown as T;
+  if (!Array.isArray(content) || !content.some((part) => isTextPart(part) && splitFooter(part.text).footer !== undefined)) return content;
+  return content.flatMap((part: unknown) => {
+    if (!isTextPart(part)) return [part];
+    const { body, footer } = splitFooter(part.text);
+    return footer === undefined ? [part] : body === "" ? [] : [{ ...part, text: body }];
+  }) as unknown as T;
+}
+
+/** The footer a tool result's content carries, if any (the newest one when several parts do). */
+export function footerOfParts(content: unknown, known?: KnownDetails): string | undefined {
+  if (known !== undefined && !carriesFooter(known.details)) return undefined;
+  if (typeof content === "string") return splitFooter(content).footer;
+  if (!Array.isArray(content)) return undefined;
+  for (const part of [...content].reverse()) {
+    if (isTextPart(part)) { const { footer } = splitFooter(part.text); if (footer !== undefined) return footer; }
+  }
+  return undefined;
+}
+
+/** `text` with a footer put back on its end, the way the hook joins them. */
+export function appendFooter(text: string, footer: string | undefined): string {
+  return footer === undefined ? text : text === "" ? footer : `${text}\n${footer}`;
+}
+
+/**
+ * A tool-result message as content, for anything that keeps or shows it apart
+ * from the live context: no footer on its text, and no footer snapshot in its
+ * details (a copy carrying one would pass as the newest footer-carrying result
+ * and become the baseline of the next footer). Other messages are unchanged.
+ */
+export function withoutResultFooter<T>(message: T): T {
+  if (message === null || typeof message !== "object" || (message as { role?: unknown }).role !== "toolResult") return message;
+  const value = message as { content?: unknown; details?: unknown };
+  const content = stripFooterParts(value.content, { details: value.details });
+  const hasSnapshot = carriesFooter(value.details);
+  if (content === value.content && !hasSnapshot) return message;
+  const copy: Record<string, unknown> = { ...value, content };
+  if (hasSnapshot) {
+    const { cartoFooter: _footer, ...rest } = value.details as Record<string, unknown>;
+    if (Object.keys(rest).length === 0) delete copy.details; else copy.details = rest;
+  }
+  return copy as unknown as T;
+}

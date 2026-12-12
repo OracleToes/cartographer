@@ -66,7 +66,7 @@ import {
 } from "./collapse-log.js";
 import { createStreamFreeze, type StreamFreeze } from "./stream-freeze.js";
 import { RestDoc } from "./sleep-task.js";
-import { STATE_BLOCK_ENTRY_KIND, blockEntryData, blockSnapshotOf } from "../domain/state-footer.js";
+import { STATE_BLOCK_ENTRY_KIND, appendFooter, blockEntryData, blockSnapshotOf, footerOfParts, stripFooterParts } from "../domain/state-footer.js";
 import { createModelTelemetry } from "./model-telemetry.js";
 import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, isStateBlockText, splitContextMessages } from "../domain/state-block.js";
 import { estimateContextTokens } from "../domain/estimate.js";
@@ -622,7 +622,7 @@ export async function readLiveWorkEdit(session: LiveSession, itemId: string): Pr
     const base = { itemId, generation: session.generation, entryId: entry.id, partKey: key, expected: JSON.stringify(messages) };
     if (messages.length !== 1 || message === undefined) break;
     if (key === "r" && message.role === "toolResult") {
-      const text = message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+      const text = stripFooterParts(message.content, { details: message.details }).filter((part) => part.type === "text").map((part) => part.text).join("\n");
       return withPin({ ...base, kind: "result", text }, pin?.kind === "readResult" ? "readResult" : "toolResult", text);
     }
     if (key === "x0" && (entry.kind === "carto.restored" || entry.kind === "carto.skill") && message.role === "user") {
@@ -667,14 +667,16 @@ export async function editLiveWork(session: LiveSession, snapshot: LiveWorkEdit,
     const message = messages[0];
     let partJson: string | undefined;
     if (snapshot.kind === "result" && message?.role === "toolResult") {
+      // The editor showed the content without its state footer; the stored one stays on the end.
+      const stored = appendFooter(text, footerOfParts(message.content, { details: message.details }));
       let inserted = false;
       message.content = message.content.flatMap<(typeof message.content)[number]>((part) => {
         if (part.type !== "text") return [part];
         if (inserted) return [];
         inserted = true;
-        return [{ type: "text" as const, text }];
+        return [{ type: "text" as const, text: stored }];
       });
-      if (!inserted) message.content.unshift({ type: "text", text });
+      if (!inserted) message.content.unshift({ type: "text", text: stored });
     } else if (snapshot.kind === "person" && message?.role === "user") {
       message.content = withPersonText(message.content, text);
     } else if (message?.role === "assistant") {

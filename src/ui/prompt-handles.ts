@@ -18,6 +18,7 @@
 
 /** One item the prompt holds, in prompt order. */
 import { userText } from "../domain/chat-identity.js";
+import { stripFooterParts } from "../domain/state-footer.js";
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
 import { ephemeralItemId } from "../runtime/collapse.js";
@@ -82,7 +83,7 @@ export function promptItemsOf(entries: readonly PromptContextEntry[], generation
     } else if (message.role === "toolResult") {
       const callId = typeof message.toolCallId === "string" ? message.toolCallId : undefined;
       const call = callId === undefined ? undefined : calls.get(callId);
-      const text = Array.isArray(message.content) ? message.content.flatMap((part: unknown) => object(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n") : typeof message.content === "string" ? message.content : "";
+      const text = Array.isArray(message.content) ? (stripFooterParts(message.content, { details: message.details }) as unknown[]).flatMap((part: unknown) => object(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n") : typeof message.content === "string" ? stripFooterParts(message.content, { details: message.details }) : "";
       const entity = callId === undefined ? undefined : { callId, tool: call?.name, path: call?.path };
       const containsImage = Array.isArray(message.content) && message.content.some((part: unknown) => object(part) && part.type === "image");
       const item = make("r", call?.name === "read" ? "readResult" : "toolResult", containsImage ? [text, "[image]"].filter(Boolean).join("\n") : text, entity);
@@ -157,4 +158,27 @@ export function promptHandles(items: readonly PromptItem[], headEphemera = 0): P
     result: (key) => results.get(key),
     pin: pinHandle,
   };
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A tool result's text for the Context view: its text parts joined by newlines (the state footer left off), then `[image]`. */
+export function contextResultText(content: unknown, details: unknown): string {
+  const parts = Array.isArray(content) ? (stripFooterParts(content, { details }) as unknown[]) : [];
+  const texts = parts.flatMap((part) => (isObject(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []));
+  return [...texts, ...(parts.some((part) => isObject(part) && part.type === "image") ? ["[image]"] : [])].join("\n");
+}
+
+/** A tool result's output as the transcript card shows it: text parts concatenated (the state footer left off), `[image]` on its own line. */
+export function transcriptResultText(content: unknown, details: unknown): string {
+  let out = "";
+  if (Array.isArray(content)) {
+    for (const p of stripFooterParts(content as unknown[], { details })) {
+      if (isObject(p) && typeof p.text === "string") out += p.text;
+      else if (isObject(p) && p.type === "image") out += `${out ? "\n" : ""}[image]`;
+    }
+  } else if (typeof content === "string") {
+    out = stripFooterParts(content, { details });
+  }
+  return out;
 }

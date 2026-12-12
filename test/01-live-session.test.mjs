@@ -1208,6 +1208,42 @@ test("apply-now removes only the selected work row from the prompt, view and lat
   }
 });
 
+test("a footer-carrying result: the editor shows its content, the stored footer stays, and the sweep and pins hold none", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = fauxSetup();
+  const session = await openLiveSession({ root, brain, models, model: ref });
+  const footer = "<carto-state-delta>\ncontext fill: ~10%\n</carto-state-delta>";
+  try {
+    await session.conversation.submit({ type: "write", entry: { kind: "test.foot-work", model: [fauxAssistantMessage([fauxToolCall("bash", { command: "ls" }, { id: "foot-call" })], { stopReason: "toolUse" })] } }, BACKGROUND_CONTEXT);
+    await session.conversation.submit({ type: "write", entry: { kind: "test.foot-result", model: [{
+      role: "toolResult", toolCallId: "foot-call", toolName: "bash", isError: false, timestamp: Date.now(),
+      content: [{ type: "text", text: "first" }, { type: "text", text: `second\n${footer}` }],
+      details: { cartoFooter: { version: 4 } },
+    }] } }, BACKGROUND_CONTEXT);
+    const entries = await sessionTranscript(session);
+    const result = entries.find((item) => item.kind === "test.foot-result");
+    const resultId = ephemeralItemId(session.generation, result.id, "r");
+    const pinItems = promptItemsOf(entries, session.generation);
+    assert.equal(pinItems.find((item) => item.kind === "result").item.text, "first\nsecond", "a pin takes the content, not the footer");
+    const snapshot = await readLiveWorkEdit(session, resultId);
+    assert.equal(snapshot.text, "first\nsecond");
+    assert.ok(snapshot.expected.includes("carto-state-delta"), "the expected bytes are the stored ones, footer included");
+    const swept = await readGenerationEphemera(generationPaths(root, session.generation).store, session.generation);
+    const before = swept.find((item) => item.id === resultId).ephemeral;
+    assert.equal(before.text, "first\nsecond");
+    assert.ok(!JSON.stringify(before.model).includes("carto-state-delta") && !JSON.stringify(before.model).includes("cartoFooter"), "restore payload has no footer");
+    await editLiveWork(session, snapshot, "edited");
+    const stored = (await session.conversation.context(BACKGROUND_CONTEXT)).messages.find((m) => m.role === "toolResult");
+    assert.deepEqual(stored.content, [{ type: "text", text: `edited\n${footer}` }], "the stored footer is kept on write-back");
+    await assert.rejects(editLiveWork(session, snapshot, "again"), /changed/, "the expected-bytes check still works");
+    const again = await readLiveWorkEdit(session, resultId);
+    assert.equal(again.text, "edited");
+  } finally {
+    await closeLiveSession(session);
+    await cleanup();
+  }
+});
+
 test("live work edits keep identities across further edits, removal, reopening and sweep", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
@@ -1246,6 +1282,33 @@ test("live work edits keep identities across further edits, removal, reopening a
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
+});
+
+test("editing a pinned footer-carrying result keeps the footer off the pin, the editor and the head", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = fauxSetup();
+  const options = { root, brain, models, model: ref };
+  let session = await openLiveSession(options);
+  const footer = "<carto-state-delta>\ncontext fill: ~10%\n</carto-state-delta>";
+  try {
+    await session.conversation.submit({ type: "write", entry: { kind: "test.pfoot-work", model: [fauxAssistantMessage([fauxToolCall("bash", { command: "ls" }, { id: "pfoot-call" })], { stopReason: "toolUse" })] } }, BACKGROUND_CONTEXT);
+    await session.conversation.submit({ type: "write", entry: { kind: "test.pfoot-result", model: [{
+      role: "toolResult", toolCallId: "pfoot-call", toolName: "bash", isError: false, timestamp: Date.now(),
+      content: [{ type: "text", text: `body\n${footer}` }], details: { cartoFooter: { version: 4 } },
+    }] } }, BACKGROUND_CONTEXT);
+    const result = (await sessionTranscript(session)).find((item) => item.kind === "test.pfoot-result");
+    const id = ephemeralItemId(session.generation, result.id, "r");
+    await brain.apply({ kind: "ephemeral.pin", item: { id, kind: "toolResult", text: "body", createdAt: 1, pinned: "user" } }, 1);
+    await editLiveWork(session, await readLiveWorkEdit(session, id), "EDITED");
+    assert.equal((await brain.read()).ephemera[0].text, "EDITED", "the pin holds the edited content only");
+    const stored = (await session.conversation.context(BACKGROUND_CONTEXT)).messages.find((m) => m.role === "toolResult");
+    assert.deepEqual(stored.content, [{ type: "text", text: `EDITED\n${footer}` }]);
+    assert.equal((await readLiveWorkEdit(session, id)).text, "EDITED", "the editor reopens without a pin mismatch");
+    session = (await collapseLiveSession(session, options, "pin foot")).session;
+    const head = readFileSync(session.markdownPath, "utf8");
+    assert.match(head, /EDITED/);
+    assert.ok(!head.includes("carto-state-delta"), "no footer in the head");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
 test("pinned live work edits update both the contribution and pin and recover after interruption", async () => {

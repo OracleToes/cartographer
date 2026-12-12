@@ -116,7 +116,7 @@ import { ArchiveView } from "./archive-view.js";
 import { TreeView } from "./tree-view.js";
 import { rawPalette, surfaceLine, tokens } from "./tokens.js";
 import { Column, Fill, Inset, margin, PaneScrollView, Row, type Viewport } from "./frame.js";
-import { promptHandles, promptItemsOf, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
+import { contextResultText, transcriptResultText, promptHandles, promptItemsOf, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
 import { enablePromptPathCompletion } from "./prompt-completion.js";
 
 export interface CartoTuiOptions extends LiveSessionOptions {
@@ -667,12 +667,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           }
         }
       } else if (role === "toolResult") {
-        const content = Array.isArray(message.content) ? (message.content as unknown[]) : [];
-        // One result is one item: its text parts are one message to the model.
-        const texts = content.flatMap((part) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []));
         {
-          const hasImage = content.some((part) => isRecord(part) && part.type === "image");
-          const toolText = [...texts, ...(hasImage ? ["[image]"] : [])].join("\n");
+          // One result is one item: its text parts are one message to the model.
+          const toolText = contextResultText(message.content, (message as Record<string, unknown>).details);
           // A result names the call it answers, and the call names the tool
           // and what it was pointed at: that is how the sweep, and a pin, know
           // a result is a `read`'s and of what file (§5.5).
@@ -1594,15 +1591,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           const callId = (message as Record<string, unknown>).toolCallId;
           if (typeof callId === "string") {
             if ((message as Record<string, unknown>).isError === true) toolErrors.set(callId, true);
-            let out = "";
-            if (Array.isArray(message.content)) {
-              for (const p of message.content) {
-                if (isRecord(p) && typeof p.text === "string") out += p.text;
-                else if (isRecord(p) && p.type === "image") out += `${out ? "\n" : ""}[image]`;
-              }
-            } else if (typeof message.content === "string") {
-              out = message.content;
-            }
+            const out = transcriptResultText(message.content, (message as Record<string, unknown>).details);
             toolOutputs.set(callId, { text: out, resultId: ephemeralItemId(state.session.generation, id, "r"), entryKey: String(id), order: id });
           }
         }

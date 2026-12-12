@@ -34,6 +34,7 @@ import { applyArchiveMarks, withoutMark, type ArchivedItem, type ArchivedRecord,
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
 import { userText, withoutBlockPart } from "../domain/chat-identity.js";
+import { withoutResultFooter } from "../domain/state-footer.js";
 import { applyWrite, type BrainWrite } from "../domain/brain.js";
 import { assertFileScope, isImageFile, lexicalProjectPath, readProjectSettings, resolvePinnedFile, resolveReadReference } from "./workspace.js";
 import { contextDirectory, orderProjection, removeSnapshot, snapshotPaths, writeSnapshot, type SnapshotPart } from "./projection-files.js";
@@ -302,7 +303,7 @@ export async function readGenerationEphemera(storePath: string, generation: stri
           if (index >= 0) model = [{ ...message, content: [message.content[index]], stopReason: part.value.kind === "toolCall" ? "toolUse" : "stop" }];
         } else if (message?.role === "toolResult" && callId !== undefined) {
           const callMessage = callMessages.get(callId);
-          if (callMessage !== undefined) model = [callMessage, message];
+          if (callMessage !== undefined) model = [callMessage, withoutResultFooter(message)];
         } else if (message?.role === "user") {
           // Restored without the block the message once carried: that was a past state.
           model = [{ ...message, content: withoutBlockPart(message.content) }];
@@ -423,7 +424,9 @@ function callIdOf(entry: StoredEntry): string | undefined {
 function modelTexts(entry: StoredEntry): { thinking: string[]; text: string[] } {
   const thinking: string[] = [];
   const text: string[] = [];
-  for (const message of entry.model ?? []) {
+  for (const rawMessage of entry.model ?? []) {
+    // A tool result's text is its content: the state footer is not part of it.
+    const message = withoutResultFooter(rawMessage);
     if (!Array.isArray(message.content)) {
       if (typeof message.content === "string" && message.content.trim().length > 0) text.push(message.content);
       continue;

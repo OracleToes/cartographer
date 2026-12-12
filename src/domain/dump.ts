@@ -3,6 +3,8 @@
  * cross-collapse logs). Pure transformation: no I/O, no UI dependencies.
  */
 
+import { footerOfParts, stripFooterParts } from "./state-footer.js";
+
 /** Plain-text dump of one context entry as far as the session shows it. */
 export interface ContextDumpEntry {
   id: number;
@@ -33,7 +35,9 @@ export function flattenEntry(entry: { kind?: string; id?: number; model?: unknow
   const timestamp = typeof message.timestamp === "number" ? message.timestamp : undefined;
   const kind = typeof entry.kind === "string" ? entry.kind : "?";
   const id = typeof entry.id === "number" ? entry.id : -1;
-  const content = message.content;
+  // A tool result is dumped as the tool returned it; the footer the model also saw is named, not repeated.
+  const footed = role === "toolResult" && footerOfParts(message.content, { details: message.details }) !== undefined;
+  const content = role === "toolResult" ? stripFooterParts(message.content, { details: message.details }) : message.content;
   let body: string;
   if (role === "system") {
     // The frozen projection: dump it verbatim — it is the bytes the model sees.
@@ -48,6 +52,7 @@ export function flattenEntry(entry: { kind?: string; id?: number; model?: unknow
   } else {
     body = JSON.stringify(content);
   }
+  if (footed) body = `${body}${body === "" ? "" : "\n"}[state footer omitted]`;
   const stopReason = typeof message.stopReason === "string" ? message.stopReason : undefined;
   if (role === "assistant" && stopReason !== undefined) body = `stopped: ${stopReason}\n${body}`;
   return { id, kind, role, ...(timestamp === undefined ? {} : { timestamp }), body };
