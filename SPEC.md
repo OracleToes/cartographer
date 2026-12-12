@@ -1108,7 +1108,7 @@ and it works in a six-step loop (look, plan, build, use it, record, tidy), with 
 collapse after planning and after each tidy, where `collapse` names the next step,
 what to keep, and what to archive. It repeats steps 3
 to 6 for each step of the plan, and after a collapse resumes from the Ledger, not
-from step 1. The prompt asks
+from step 1. It never skips a step of the loop, not even to be more efficient. The prompt asks
 the agent to split the work into steps it can build and check one at a time, and
 to build only the next step. It says a step is one part, such as one function or
 one section, also when every part goes in the same file. It asks a new file to

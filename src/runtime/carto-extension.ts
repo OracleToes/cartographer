@@ -71,7 +71,7 @@ export function cartoInstructions(person: string): string {
 4. Use it: run what you built the way ${person} would. Keep one small tool of your own in the scratch folder that drives the real product, puts it into a state, and prints what happened. Grow that one tool as the product grows. Tests are good, but they do not replace using it.
 5. Record: in the Ledger, write what is done and what might break.
 6. Tidy: make Atlas and Ledger match what is true now. Then call \`collapse\`: name the next step, what to keep, and what to archive.`,
-    `Repeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.`,
+    `Repeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.\nNever skip a step of the loop, and never reason your way around one, even when skipping looks faster or more efficient.`,
     `If ${person} asks a question, answer it. Change nothing unless asked.\nWhen nothing is left to do, \`sleep\`.\nIn read-only mode, change no project files except in scratch.`,
   ].join("\n\n");
 }
