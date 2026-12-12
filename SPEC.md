@@ -175,8 +175,8 @@ Deleting a Brain record is one step and has no undo. A deleted record is not
 archived and does not become an archive entry. Marking a record for archive is a
 different action, and the two are never confused (§3.3).
 
-The prompt asks the agent to size its own entries. Under §1 there is no schema
-length limit to size them against.
+Under §1 there is no schema length limit on entries, and the prompt does not ask
+the agent to size them.
 
 Recording pairs with retiring. A reason earns its place only while it governs
 a live choice; when it stops governing one, the agent folds it into a record
@@ -630,7 +630,7 @@ details carry no footer snapshot is never cut. The full block reports:
   decision), which are for change and attention.
 
 A block or delta is identified by shape, not by announcement. Each uses the same
-delimiters every time, and the system prompt names them once. A
+delimiters every time, and the system prompt names only `<carto-state>`. A
 failed render becomes a block that says state is unavailable, so a run still starts. Nothing
 in it says that it is not the person's text. It is tagged so it is never mistaken
 for Chat and never becomes a Chat record.
@@ -1194,8 +1194,7 @@ enforces against `bash`.
 
 **Atomic is an intention, not a mechanism.** Nothing enforces it, and no tool
 refuses a change for being too large. It is what the agent is asked to aim at:
-one function, one value changed, one chunk removed, one small file added, or the
-smallest scaffolding that makes the next step possible. The prompt asks for it
+the prompt asks for one small change, such as one function, one value changed, one chunk removed, or one small file added,
 because a small change is one the agent can describe, verify, and undo, and a
 large one is not.
 

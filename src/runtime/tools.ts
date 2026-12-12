@@ -333,7 +333,7 @@ function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readO
   return defineTool({
     ...base,
     // The package's sentence states the tool's own bounds (§1) and stays; what
-    // Carto adds is how the file is named, atomic pacing, and read-only mode.
+    // Carto adds is how the file is named, and read-only mode.
     description: `${base.description ?? ""} Name the file by its tree handle (F, stable for the project) or a path; strict scope stays in the project, relaxed scope permits outside paths (must already exist; use \`create\` for a new file). All replacements match the current file and apply all-or-nothing. Errors in read only mode, except in the scratch folder.`,
     async execute(args, api, context) {
       const scoped = fileToolApi(api, root, session.pathScope ?? "strict");
