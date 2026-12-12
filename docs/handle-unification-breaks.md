@@ -22,3 +22,8 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 14 | A restored call without its result gets the same unstamped stand-in, while its reserved handle stays live and an attention line says `bash failed (S4)` | low | stable-handles verifier (2nd) |
 | 15 | `restart_limit` results stay unstamped (pi-durable stops hooks there); untested | low | stable-handles builder |
 | 16 | The footer baseline now advances in afterTool; a footer hook replayed after a crash before commit would already have advanced it | unlikely | stable-handles builder |
+| 17 | A pin added after a collapse shows as a bare path in a re-frozen head while the views show its F; the next collapse adds `F# ` and rewrites the cached prefix from the files part once | ~50% for such pins, one-time cost | pinned-F verifier |
+| 18 | A stale pin is a bare path in the head but labelled with its F in the state block and Context view | ~40%, small | pinned-F verifier |
+| 19 | `rewriteHeadSnapshot` recovers pin handles by parsing the head text; a pinned file whose text has an `F\d+ path · pinned by` line first, or a path containing " · pinned by ", could mislead it | ~2% | pinned-F verifier |
+| 20 | The after-collapse token estimate projects without file handles (~2 tokens per pin short) | certain, negligible | pinned-F builder |
+| 21 | A collapse assigns F handles before it commits; a failed collapse leaves unused handles | ~3%, harmless | pinned-F verifier |

@@ -318,7 +318,7 @@ export function parseProjection(text: string): FrozenEntry[] {
       continue;
     }
     // A file's header or a Chat record's header: the length line, then that many lines.
-    const key = region === "chat" ? HEADER.chat?.exec(line)?.[1] ?? line : /^(.*) · pinned by /.exec(line)?.[1] ?? line;
+    const key = region === "chat" ? HEADER.chat?.exec(line)?.[1] ?? line : /^(?:F\d+ )?(.*) · pinned by /.exec(line)?.[1] ?? line;
     const counted = /^⟂ (\d+) lines?$/.exec(all[at + 1] ?? "");
     const end = counted === null ? -1 : at + 2 + Number(counted[1]);
     if (end >= 0 && end <= all.length) {
