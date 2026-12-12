@@ -4,7 +4,7 @@
  * Plain model text is not Chat. Every tool is scoped and unique; a tool's own
  * description is the authority on what it does and on any bound it carries
  * (§1, §7). A Brain write appears here as the tool's result and as a line in
- * the state block's list of session-observed writes — never as a patch to
+ * the state's list of session-observed writes — never as a patch to
  * the frozen projection (§5.6).
  */
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
@@ -657,7 +657,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "tree",
       description:
-        "List the project's files and directories as a tree, returned as this result. Optional `anchor` (a path) or `handle` (a `D` handle from an earlier tree result) picks the directory, default the project root; `depth` is how many levels below it (default 2); `offset` pages from the first page (default 0). Omitted arguments always mean those defaults, not the previous call's. Scans stop at depth 64 or 2000 encountered entries; >= sizes are partial. Long listings page: use the offset in the page note, or anchor at a directory. Files and directories carry `F`/`D` handles you can pass to `read`, `edit`, `pin`, and `tree`; they name entries of your most recent `tree` result, so a new `tree` call replaces them, from the next round on (handles used in the same round as a `tree` call still mean the previous result's). Atlas handles attached to files are shown beside them. Pages may change as the filesystem changes.",
+        "List the project's files and directories as a tree, returned as this result. Optional `anchor` (a path) or `handle` (a `D` handle from an earlier tree result; it wins if both are given) picks the directory, default the project root; `depth` is how many levels below it (default 2); `offset` pages from the first page (default 0). Omitted arguments always mean those defaults, not the previous call's. Scans stop at depth 64 or 2000 encountered entries; >= sizes are partial. Long listings page: use the offset in the page note, or anchor at a directory. Files and directories carry `F`/`D` handles you can pass to `read`, `edit`, `pin`, and `tree`; they name entries of your most recent `tree` result, so a new `tree` call replaces them, from the next round on (handles used in the same round as a `tree` call still mean the previous result's). Atlas handles attached to files are shown beside them. Pages may change as the filesystem changes.",
       parameters: obj({
         handle: opt(str({ description: "A directory's handle from your latest tree result, such as D2. The tree anchors there." })),
         anchor: opt(str()),
@@ -709,8 +709,8 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "skill",
       description:
-        `Read the page of a skill ${them} has turned on for this project. The state block lists those skills by name with one line on what each is for; the page says how to use it. Reading it changes nothing.`,
-      parameters: obj({ name: str({ description: "A skill's name from the state block's `skills` list." }) }),
+        `Read the page of a skill ${them} has turned on for this project. The state lists those skills by name with one line on what each is for; the page says how to use it. Reading it changes nothing.`,
+      parameters: obj({ name: str({ description: "A skill's name from the state's `skills` list." }) }),
       replay: "safe",
       execute: async (args) => {
         const on = enabledSkills(session.skills, deps.skillRoots);
@@ -763,7 +763,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "sleep",
       description:
-        `Last resort: end the turn and rest only after you have thoroughly exercised and verified your work and can find nothing else to fix, probe, or improve. Omit \`seconds\` to rest until ${them} messages you, or pass whole seconds (at least 1) to wake on your own from \`<carto-state>\`. A message from ${them} wakes you early.`,
+        `Last resort: end the turn and rest only after you have thoroughly exercised and verified your work and can find nothing else to fix, probe, or improve. Omit \`seconds\` to rest until ${them} messages you, or pass whole seconds (at least 1) to wake on your own to a state update. A message from ${them} wakes you early.`,
       parameters: obj({ seconds: opt(int({ minimum: 1, description: `Whole seconds to rest before starting again. Omit to rest until ${them} messages you.` })) }),
       replay: "safe",
       execute: async (args, api, context) => {
@@ -794,7 +794,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           receipt.handled = true;
         }, context);
         return {
-          output: [{ type: "text" as const, text: `Resting ${args.seconds} second${args.seconds === 1 ? "" : "s"}, then starting again from the state block.` }],
+          output: [{ type: "text" as const, text: `Resting ${args.seconds} second${args.seconds === 1 ? "" : "s"}, then starting again with a state update as your next turn.` }],
           control: { terminate: true },
         };
       },
@@ -810,7 +810,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         }),
         handle: opt(str({ description: 'Job handle such as "J1". Required for "send", "read", and "stop".' })),
         command: opt(str({ description: 'Shell command to start in the project root. Required for "start".' })),
-        label: opt(str({ description: 'Short display label for the job shown in the state block and jobs view. Optional for "start".' })),
+        label: opt(str({ description: 'Short display label for the job shown in the state and jobs view. Optional for "start".' })),
         input: opt(str({ description: 'Text to write to stdin for "send". A trailing newline is added unless `raw` is true.' })),
         raw: opt(bool({ description: 'When true, send `input` verbatim without adding a trailing newline.' })),
         signal: opt(oneOf(["SIGINT", "SIGTERM"], { description: 'Signal to send to the job process group during "send".' })),

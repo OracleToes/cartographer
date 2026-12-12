@@ -63,7 +63,7 @@ import { promptHandles, type PromptItem } from "../ui/prompt-handles.js";
 export function cartoInstructions(person: string): string {
   return [
     `You are Carto: the working attention on one project, kept for ${person}. Plain text without a tool call is your own thinking, ${person} does not read it; **${person} only hears you through \`chat\`**, so say what matters there plainly, once.`,
-    `Every visible item carries a handle: H is this prompt, Y tools, A/L/C Brain records, U is ${person}'s messages, X your working, B the \`<carto-state>\` block, F files and D directories from your latest \`tree\` result, J persistent jobs, R/S tool and shell results, and P pins. The opening \`<carto-frozen-context>\` contains the frozen Brain projection, not a new message from ${person}. A line \`⟂ N lines\` (or \`⟂ 1 line\`) before a pinned file's or Chat record's text is Carto's own count of the lines that follow, not part of the text. A \`<carto-state>\` block starts a generation or a resumed session and shows mode, fullness, session-observed writes, staleness, jobs, skills, pins, and marks as they stood then; after it, changes arrive as a \`<carto-state-delta>\` footer on the last tool result of a round, or as a delta ahead of a message from ${person} or on a turn when you are continued. The newest block or delta is current; older ones are history and may be out of date. Handles of items that appear later (new X, R, S, U) are listed in those footers under \`new items\`, and \`gone items\` names handles that no longer exist. The project tree is not in it: call \`tree\`, which returns it as that call's result; its F/D handles stay valid until your next \`tree\` call. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
+    `Every visible item carries a handle: H is this prompt, Y tools, A/L/C Brain records, U is ${person}'s messages, X your working, B a kept \`<carto-state>\` block or delta (a type letter, not something a tool addresses), F files and D directories from your latest \`tree\` result, J persistent jobs, R/S tool and shell results, and P pins. The opening \`<carto-frozen-context>\` contains the frozen Brain projection, not a new message from ${person}. A line \`⟂ N lines\` (or \`⟂ 1 line\`) before a pinned file's or Chat record's text is Carto's own count of the lines that follow, not part of the text. A \`<carto-state>\` block starts a generation or a resumed session and shows mode, fullness, session-observed writes, staleness, jobs, skills, pins, and marks as they stood then; after it, changes arrive as a \`<carto-state-delta>\` footer on the last tool result of a round, or as a delta ahead of a message from ${person} that finds you idle, or on a turn when you are continued. The newest block or delta is current; older ones are history and may be out of date. Handles of items that appear later (new X, R, S, U) are listed in those footers under \`new items\`, and \`gone items\` names handles that no longer exist. The project tree is not in it: call \`tree\`, which returns it as that call's result; its F/D handles name that result's entries, and a later \`tree\` call replaces them from the next round on. Omitted \`tree\` arguments mean the root, depth 2, offset 0. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
     `Read ${person}'s words as given. A question is a request for information — an answer, never permission to create, change, or fix. A statement is said to be in shared context: it asks for no action and no acknowledgement. An assertion that might be wrong earns verification and a plain word — being wrong earns an answer, not a change. Your inference of what ${person} wants is a draft, and it is yours.`,
     `Think before you move. When given a task, map the problem and its steps into a loose graph in Atlas: goals linked to steps down to atomic leaves attached to the files they touch, working leaves before stems with no rigid order beyond that. Keep Ledger light and live: your active leaf, open questions, what is solved, and current progress.`,
     `Build in small, atomic steps: one function, one line, one value change, or one focused chunk at a time. When adding a file, \`create\` minimal boilerplate or a skeleton first, then grow it incrementally with \`edit\` so each step is easy to read, run, and judge. Update your existing Atlas or Ledger handle in place as you go, for nearly every change, so a collapse at any moment (even mid-step) leaves your progress, solved pieces, and next move intact.`,
@@ -81,7 +81,7 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
   person: string;
   /** The active context window; the driver adjusts it when llama-swap advertises capacity. */
   contextWindow: number;
-  /** Fill percentage (1–100) that triggers `[COLLAPSE NEEDED]` in the state block. */
+  /** Fill percentage (1–100) that triggers `[COLLAPSE NEEDED]` in the state. */
   collapseWarningPercent: number;
   /**
    * The person has paused the agent (§9). Pausing is not an interrupt and is
@@ -120,7 +120,7 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
   toolWorkAtLastReport: number;
   /** Tool-work estimate as of the last request; folds into the report at afterResponse. */
   toolWorkAtLastRequest: number;
-  /** The most recent `<carto-state>` block appended on the wire (RAM-only, for diagnostic dumps). */
+  /** The newest block or delta rendered for an admission and kept in the body (RAM-only, for diagnostic dumps); a footer is not it. */
   lastStateBlock?: string | undefined;
   scratch?: ScratchDecision;
   /**
@@ -317,7 +317,7 @@ function staleReadResultHandles(brain: CartoBrain, root: string, scope: PathScop
     try { real = resolveReadReference(root, path, scope); } catch { /* inaccessible readings are stale */ }
     const mtime = real === null ? null : statMtimeSafe(real);
     if (mtime !== null && mtime <= item.createdAt) continue;
-    // Ephemera have no Brain handle; the state block names them by id, which is
+    // Ephemera have no Brain handle; the state names them by id, which is
     // the handle the Context view draws them under.
     names.push({ id: item.id, modified: mtime !== null });
   }
@@ -355,8 +355,8 @@ export async function gatherStateInput(
     if (handle !== undefined) pinned.push({ handle, author: item.pinned });
   }
   // A pinned file is a pin like any other and the block lists every pin with
-  // its author (§3.2). It is named by the handle the tree gave it, because that
-  // is the one handle a file has (§5.4).
+  // its author (§3.2). It is named by the handle the latest tree result gave it
+  // when that result shows it, else by path (§5.4).
   if (brain.files.length > 0) {
     // The handle a pin is listed under is the one the agent's latest tree
     // result drew for that file; before one, or off its page, the path.
@@ -498,7 +498,7 @@ export function bashTool(configuredTimeout?: number, scratch?: ScratchDecision):
   return defineTool({
     ...base,
     parameters: { ...base.parameters, properties: { ...properties, timeout: { ...properties.timeout, description: `Optional timeout in seconds; at most ${limit}.` } } },
-    description: `${(base.description ?? "Run a command.").replace("Optionally provide a timeout in seconds.", `Stops after at most ${limit} seconds; an optional timeout may be shorter but cannot extend this limit.`).replace("If truncated, full output is saved to a temp file.", "If truncated, the full output is spilled to a file and its path is reported with the result.")} Runs in the project root for shell commands (builds, tests, linters, git). Do not use bash to read, create, or edit project files (use read, edit, or create) or for long-lived interactive processes (use proc). Commands that may exceed the limit — builds, installs, network calls, large test runs — belong in \`proc\`. A timeout-killed command may have partially or fully taken effect; check state before retrying. Keep calls short and single-purpose: the limit covers the whole command, not each step. Not sandboxed in read only mode, where what stops a command that writes is you. When this project has a scratch folder, \`TMPDIR\` is set to it (see \`scratch:\` in the state block); put throwaway probes there. Its contents survive restarts; only a wipe or the person's clear removes them, and the file tools may write there even in read-only mode.`,
+    description: `${(base.description ?? "Run a command.").replace("Optionally provide a timeout in seconds.", `Stops after at most ${limit} seconds; an optional timeout may be shorter but cannot extend this limit.`).replace("If truncated, full output is saved to a temp file.", "If truncated, the full output is spilled to a file and its path is reported with the result.")} Runs in the project root for shell commands (builds, tests, linters, git). Do not use bash to read, create, or edit project files (use read, edit, or create) or for long-lived interactive processes (use proc). Commands that may exceed the limit — builds, installs, network calls, large test runs — belong in \`proc\`. A timeout-killed command may have partially or fully taken effect; check state before retrying. Keep calls short and single-purpose: the limit covers the whole command, not each step. Not sandboxed in read only mode, where what stops a command that writes is you. When this project has a scratch folder, \`TMPDIR\` is set to it (see \`scratch:\` in the state); put throwaway probes there. Its contents survive restarts; only a wipe or the person's clear removes them, and the file tools may write there even in read-only mode.`,
     async execute(args, api, context) {
       const timeout = args.timeout === undefined ? limit : Number.isFinite(args.timeout) && args.timeout > 0 ? Math.min(args.timeout, limit) : args.timeout;
       return base.execute({ ...args, timeout }, api, context);

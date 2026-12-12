@@ -17,7 +17,7 @@
  *
  * The `tree` tool returns the rendered page as its result and records the
  * anchor and depth it used in session state so the person's Tree view follows
- * the agent; the state block carries no tree.
+ * the agent; the state carries no tree.
  */
 import { lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";

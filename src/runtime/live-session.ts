@@ -99,7 +99,7 @@ export interface LiveSessionOptions {
   person?: string;
   /**
    * Context fill percentage (1–100) that triggers `[COLLAPSE NEEDED]` in the
-   * state block. Default: 75 (COLLAPSE_WARNING_PERCENT).
+   * the state. Default: 75 (COLLAPSE_WARNING_PERCENT).
    */
   collapseWarningPercent?: number;
   /** Maximum entries in each state-block tree page. */
@@ -595,7 +595,7 @@ async function admitInputNow(
  *
  * This is a rebuild, not a collapse. Nothing is swept, the generation does not
  * rotate, and no grace is spent; what changes is the prefill, which runs again
- * from the changed entry through the tail. The entry itself stays in the store —
+ * from the changed entry to the end of the context. The entry itself stays in the store —
  * "the text is gone from the model's view before it is gone from disk" (§4.1) —
  * and the head is untouched, so the frozen part of the projection is
  * byte-identical afterwards. A prune is an epilogue, not a head.

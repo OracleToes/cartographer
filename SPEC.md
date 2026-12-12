@@ -246,7 +246,7 @@ there.
 A pin renders inline on the entry it marks. It is not a record of its own and
 takes no place in the prefill's order.
 
-The state block lists every pinned entry and its author.
+The state lists every pinned entry and its author (the full block lists them all, a footer reports a change, §5.3).
 
 ### 3.3 The archive
 
@@ -304,7 +304,10 @@ an identical token prefix it still has cached, so even unchanged material after
 the first difference may need to be read again. A marker-only start or resume
 keeps the frozen projection before the body even when no persistent user message
 precedes the agent's work. Ordinary tool rounds and later messages must not move
-it or rewrite the already-landed body; the fresh state block remains the tail.
+it or rewrite the already-landed body. State reaches the model only in kept forms that
+are never stripped or re-rendered (§5.3), so each request extends the previous one byte for byte,
+except for the one-shot wire-only plain-text nudge (appended to one request, dropped from the
+next) and the deliberate rebuilds of a collapse or an apply-now (§4.1).
 Cache retention is the server's, not a promise Cartographer can make.
 
 **Nothing outside a collapse removes text.** A deletion is not carried out in
@@ -366,7 +369,7 @@ nothing in it is a distraction, collapses, and then begins — so it works insid
 context built for the problem rather than one it accumulated on the way there.
 
 Either side may collapse at any moment. At an estimated 75% context fill by
-default (adjustable in config), the state block warns the agent to prepare the
+default (adjustable in config), the state (the fill line of every footer and block, §5.3) warns the agent to prepare the
 Brain and collapse before it runs out of room. The percentage is an estimate,
 not a guarantee of available output.
 
@@ -378,8 +381,8 @@ This holds for every host and for a run that nothing of the person's started,
 such as a timed rest waking.
 
 - **The warning.** At an estimated fill reaching the configured collapse warning
-  percentage (default 75%) of a known window the state block says
-  `[COLLAPSE NEEDED]` on every request until the context is rebuilt: write what
+  percentage (default 75%) of a known window the fill line says
+  `[COLLAPSE NEEDED]` (`[CONTEXT WARNING]` where collapse is not available), in every footer and delta (§5.3) until the context is rebuilt: write what
   you need to continue to the Brain, mark what is obsolete, then collapse. An
   unknown window is reported as unknown; no percentage is invented.
 - **Limits are the other trigger.** Cartographer uses the signals pi already provides
@@ -430,12 +433,12 @@ the agent, the Brain is simply itself.
 
 Each action can also be **applied now**. Applying an action now changes the
 context immediately, which forces a rebuild at that point: the prefill runs
-again from the changed entry through the tail. The head is untouched, so
-applying an action now costs the body and the tail, never the head. A Brain
+again from the changed entry to the end of the context. The head is untouched, so
+applying an action now costs the body, never the head. A Brain
 record is in the head, so applying an action on one now rebuilds the head from
 that entry: the bytes before it are untouched, and the rest is paid for again.
 
-Marks are visible in the state block. A mark also carries its author, and only
+Marks are visible in the state (§5.3). A mark also carries its author, and only
 the person may withdraw a mark the agent placed.
 
 A deletion happens for real only at a collapse. Applying a delete now removes
@@ -455,8 +458,9 @@ by a mark.
 
 ## 5. The prefill
 
-The prefill is what the model reads. It has three regions, in this order:
-**head**, **body**, **tail**.
+The prefill is what the model reads. It has two regions, in this order:
+**head**, **body**. There is no tail: the state the agent sees is kept in the body, where
+it landed (§5.3).
 
 ### 5.1 Head
 
@@ -505,10 +509,51 @@ written, as `E`. It reaches the head at the next collapse, not before (§5.6).
 Body entries are never gathered into clusters, never sorted by kind, and never
 listed by type. They appear where they actually are.
 
-### 5.3 Tail: the state block
+### 5.3 State: the block, the footer and the delta
 
-The last thing in the prefill is the **state block**. It is the agent's
-dashboard about its Brain and the project, and it reports:
+The state is the agent's dashboard about its Brain and the project. It is **kept**,
+never re-rendered per request: each piece is real text in the body, and every
+later request sends it unchanged, so each request extends the previous payload
+byte for byte (§5.6). State is never re-rendered or stripped from what was sent; the
+one thing appended for a single request is the wire-only plain-text nudge, which the
+next request drops, and a collapse or apply-now rebuilds by design. It takes three forms:
+
+- **The full block**, `<carto-state>`, rendered only where a generation starts
+  (after a collapse), on a start or resume with no person message, and when there
+  is no earlier snapshot to compare against. It reports everything listed below
+  except the tree, and lists pins as `P <handle> · placed by <author>`: a pinned file by its `F`
+  handle when the latest `tree` result shows it, else by path, and a pinned item by its own handle.
+- **The footer**, `<carto-state-delta>`, appended once to the last tool result of
+  each round and never changed afterwards. It carries the context-fill line, the
+  after-collapse line, the `[COLLAPSE NEEDED]` warning when it applies, attention
+  lines, and only what changed since the previous footer or block: stale
+  entries, jobs, marks, pins, writes, mode, file scope, vision, skills, scratch,
+  and `new items:` / `gone items:`, the live handles that appeared or went away,
+  the round's own results included, in call order (at most 30 named per line).
+  Stale files and pinned files are named by project-relative path, since tree
+  handles are not stable; a path outside the project stays absolute. With no
+  baseline it says so. A round gets no footer for a nested or task-made call, an
+  abort, or the restart limit, and a near-limit result is cut first (with a
+  `truncated` warning) so the footer still fits. The snapshot is stored in the
+  result's details (`cartoFooter`), or in a kept entry's data; a reopened session
+  walks back to the newest footer-carrying result or kept block or delta entry
+  for its baseline. A continuation entry cannot carry data, so a reopen right
+  after one starts with a baseline-reset line.
+- **The delta turn**: the same compact delta as a user message, for a plain-text
+  continuation (§5.7), a sleep wake (§10), and as a leading text part of the
+  person's message only when that message finds the agent idle (the Chat record
+  never holds it). A message that arrives during a run brings none, since the
+  footers already keep the agent current to the last round. A message carried
+  across a collapse starts the new generation with a full block (no baseline); a
+  message into a reopened session gets a delta. Admissions are
+  handled one at a time, in order, because each delta compares against the
+  baseline the previous one set. Where no baseline exists, a full block stands
+  in for the delta.
+
+The newest block or delta is current; older ones are history. Where a tool
+result's text is reused as content (a pin or the head, collapse's archive and
+restore, the editor, dumps, the views), its footer is stripped; a result whose
+details carry no footer snapshot is never cut. The full block reports:
 
 - **Context fullness** — the server's input and output count for the last
   response, plus estimated tool work added since. When the window is known,
@@ -537,7 +582,7 @@ dashboard about its Brain and the project, and it reports:
   quiet/active indicator); never scrollback buffers, and omitted when none exist.
 - **Skills** — when the person has turned skills on for this project (§7), one
   line per skill with its name and description; omitted when none is on.
-- **The project tree** — as described in §6.3.
+- **No tree.** The project tree is not in the state; the `tree` tool returns it (§6.3).
 - **Scratch** — one line when it is off (`scratch: off`, with the reason), and one line when the folder holds anything: its path. Omitted when it is on and empty. Whether the folder holds anything is one directory read that stops at the first entry other than Carto's own `.gitignore` and `spills/`, so there is no scan and no cap; the line never carries a count or a size.
 - **Pinned entries** — every pinned entry, with its author.
 - **Marks** — every entry carrying a mark, with its action and its author (§4.1).
@@ -555,13 +600,13 @@ dashboard about its Brain and the project, and it reports:
 - **The channel line** — one always-present line stating that all text the agent
   wants the person to see must go through chat, and that plain text is for
   problem solving, metacognition, and self-steering. It is the block's only
-  static steering and a deliberate rarity: the tail is for state, attention, and
-  ephemeral steering, and the line is re-rendered at the attention peak of every
-  request because the channel rule has to be present when the agent generates,
-  not only after a leak is seen.
+  static steering and a deliberate rarity, and it appears only in full blocks, at
+  a generation start or resume. It is never in a footer or a delta (owner
+  decision), which are for change and attention.
 
-The block is identified by shape, not by announcement. It uses the same
-delimiters every time, and the system prompt describes that shape once. Nothing
+A block or delta is identified by shape, not by announcement. Each uses the same
+delimiters every time, and the system prompt describes those shapes once. A
+failed render becomes a block that says state is unavailable, so a run still starts. Nothing
 in it says that it is not the person's text. It is tagged so it is never mistaken
 for Chat and never becomes a Chat record.
 
@@ -570,8 +615,8 @@ for Chat and never becomes a Chat record.
 Everything the agent sees carries a short, type-prefixed, generation-local
 handle. Everything, without exception: the system prompt, the tool schemas, each
 Brain record, each Chat record, each tool call, each piece of reasoning, each tool
-result, each `bash` result, each file in the project, each ephemeral item, and the
-state block itself. There is no item in the context that has no handle.
+result, each `bash` result, each file in the project, each ephemeral item, and each
+kept state block or delta. There is no item in the context that has no handle.
 
 Handles are what the tools address. A tool names its target by handle; an agent
 that wants to pin a tool call, a piece of its own reasoning, or a file does so by
@@ -585,15 +630,21 @@ is rendered for a whole project and not only for what the agent happens to
 mention.
 
 - Brain handles are stable within a live generation and are rebuilt at collapse.
-  Tree file and directory handles refer to the displayed page and request; they
-  can change when the tree anchor, page, or contents change.
+  Tree `F` and `D` handles name entries of the latest `tree` result, by one rule:
+  the latest round that stored a handle map counts, and within a round the last
+  `tree` call in call order. Handles used in the same round as a `tree` call
+  still mean the previous result's (the new map takes effect from the next
+  request). The rule is applied again before each request, so a reopened session
+  agrees with a live one. Before any `tree` call there are none.
 - The agent never sees a database key or a storage-level identifier.
 - A tool parameter that names an item takes a handle. An unknown handle is an
   explicit error.
 - **A path is a fallback, not an alternative.** `read` and `edit` take a handle
   first and a file path second, and `create` takes a path because the file does
   not exist yet and has no handle to give. A resolved path is the same file its
-  handle names.
+  handle names. `pin` and `unpin` likewise accept a project path, which is how a
+  footer's pinned file is unpinned. A real file named like a handle (`F3`) is still
+  read by that name when the latest result does not carry the handle.
 
 Every durable ID line carries an ISO 8601 UTC timestamp, so the agent can see
 when something changed.
@@ -610,7 +661,7 @@ when something changed.
 | `D` | a directory |
 | `H` | the system prompt |
 | `Y` | a tool's definition and schema |
-| `B` | the state block |
+| `B` | a kept state block or delta (a footer belongs to its result's `R` or `S`); an unnumbered type letter in the Context view, not addressable by any tool |
 | `P` | a pin, named by the handle of the entry it marks |
 | `X` | an ephemeral item, pinned or not |
 | `R` | the result of a tool call |
@@ -627,15 +678,16 @@ not give it a second name.
 deserves its own letter because it is quoted and discussed far more than it is
 cited.
 
-**`X`, `U`, `R`, and `S` are numbered in prompt order, and the transcript and
+**`X`, `U`, `R`, and `S` are numbered in prompt order, with a round's tool results in
+call order (wire order) however they finished, and the transcript and
 the Context view use one numbering.** A Brain record's handle is the Brain's, and
 survives a collapse with the record. An ephemeral item has no record to hold one,
 so its number comes from where it sits: `X3` is the third ephemeral item in the
 prompt in both views, because a handle is only useful if it names the same thing
 wherever the person reads it.
 
-The state block lists live ephemeral items by handle and type only, without
-repeating their content, so the agent can select an item without rewriting the
+The full block lists live ephemeral items by handle and type only, and footers name
+those that appeared or went away, without repeating their content, so the agent can select an item without rewriting the
 cached prompt body. Pinned items already in the frozen head keep their `X`
 handles; live `X` numbering starts after those handles.
 
@@ -653,11 +705,11 @@ Pinning it pins the result, not the file. From then on the context holds the tex
 the agent actually read, attributable and citable, rather than a live view of a
 path.
 
-**A pinned read result goes stale when its file changes.** The state block says
-so, by handle, from the moment the change is seen.
+**A pinned read result goes stale when its file changes.** The state says
+so, by handle (a file's path in a footer), from the moment the change is seen.
 
 **An Atlas node attached to a file goes stale the same way.** When a file under
-an attachment changes, the node is reported stale in the state block and is
+an attachment changes, the node is reported stale in the state and is
 written back as stale at the next collapse, stored on the entry like a pin.
 Staleness is a gentle signal: it blocks nothing, deletes nothing, and asks for
 nothing. Its whole effect is that the agent is told its note about that file may
@@ -675,30 +727,34 @@ The prefill is built at collapse and is frozen until the next one. It is never
 patched in between.
 
 A Brain write between collapses does not enter the head. It exists as the write
-tool's own result in the body, and as a pending line in the state block.
+tool's own result in the body, and as a pending write in the state (a footer's `write:` line).
 
-The freeze binds the projection, and only the projection. Two exemptions:
+The freeze binds the projection, and only the projection. One exemption, and one
+thing that is not a break:
 
 - **Applying an action now** (§4.1) rebuilds the prefill from the changed entry
-  through the tail. That is a rebuild, not a patch, and the head is untouched.
-- **The tail is always current.** The state block changes on every request by
-  design; that is not a break in the freeze.
+  to the end. That is a rebuild, not a patch, and the head is untouched.
+- **State is prefix-stable.** Kept state (§5.3) is added to the end of the context
+  and never rewritten, so it is not a break in the freeze: what is already sent
+  stays as sent.
 
 The prohibition that does hold without exception: the frozen region is never
 edited in place. No entry already in the context is rewritten, masked, omitted,
 or replaced by an overlay. Anything that would have to change there is done at
 the next collapse or by an apply-now rebuild.
 
-### 5.7 The state block is the continuation
+### 5.7 The state is the continuation
 
 There is no separate nudge and no "you are not done" message. A run ends when a
-reply carries no tool call. To continue the agent's work, the state block is
+reply carries no tool call. To continue the agent's work, a state message is
 delivered as the next turn, and the agent reads the current state and acts.
 
-- The block arrives as a user-role message. A system message cannot start a turn.
-- The block is rendered fresh at the tail of every request and is removed after
-  use. Because the model never sees prior blocks, it never accumulates and
-  every request sees the tail fresh at its attention peak.
+- It arrives as a user-role message. A system message cannot start a turn.
+- A plain-text continuation carries the compact delta (§5.3), a full block only
+  when there is no baseline. A generation start after a collapse, and a start or
+  resume with no person message, carry the full block.
+- It is kept, not removed after use: the agent sees each one where it landed, and
+  the newest is current, so nothing is re-rendered per request.
 - It guides rather than coerces: condition-triggered guidance reflects
   observed live state without blocking tool calls or imposing rigid phases (§1).
   Available actions are capability-aware; future task roles must supply their
@@ -718,7 +774,7 @@ wall still applies to its target. A missing, inaccessible or forbidden target is
 retained as a stale pin. A symlinked project root is treated as the same project
 as its real directory. The scope mode still controls the agent's file tools.
 The workspace palette toggles scope; headless `/mode strict` and `/mode relaxed`
-do the same. The state block reports the current scope to the agent. This is not
+do the same. The state reports the current scope to the agent. This is not
 a shell sandbox: `bash` remains trusted.
 
 The agent's ideal edit is small, atomic, and scoped: one function, one value
@@ -744,7 +800,7 @@ image input; the allowlist keeps working for servers that advertise nothing.
 Models with neither signal are treated as text-only; this is not proof they
 lack vision. The person is responsible for selecting a vision-capable model and
 configuring its server correctly. Model switches, catalog refreshes, and restarts
-preserve this mapping. The state block reports the current model's enabled/disabled
+preserve this mapping. The state reports the current model's enabled/disabled
 status. A text-only model gets a clear error rather than a fake image reading.
 
 Pi handles PNG, JPEG, GIF and WebP up to its default dimension and encoded-byte
@@ -811,9 +867,9 @@ paid again. So `create` and `edit` remain in the tool set, and in read only mode
 they return an error telling the agent not to make edits or any other destructive
 change while the mode is on, unless the path is inside the scratch folder.
 
-**The mode is stated in the state block**, as `[READ ONLY MODE]` or
-`[EDIT MODE]`. The state block is the tail, which is rebuilt every request
-anyway, so the mode costs nothing to report and nothing is broken by it changing.
+**The mode is stated in the state**, as `[READ ONLY MODE]` or
+`[EDIT MODE]`: in the full block, and a change in the next footer or delta as a
+`mode:` line, so the mode costs almost nothing to report and nothing is broken by it changing.
 The system prompt defines what the two modes mean, once, because no tool
 description can say what the mode is rather than what one tool does.
 
@@ -841,32 +897,34 @@ ancestors. Tree symlink entries are leaves; they are not traversed as directorie
 
 ### 6.3 The project tree
 
-The state block carries the project tree, rendered in the block itself. It shows
-files, directories, and their sizes, and marks which files an Atlas node is
-attached to, so the tree is a map of what the agent understands rather than a
-listing.
+The project tree shows files, directories, and their sizes, and marks which
+files an Atlas node is attached to, so the tree is a map of what the agent
+understands rather than a listing. It is not in the state block: the agent gets
+it from the `tree` tool.
 
-The tree is anchored at the project root by default, at a depth of two. The `tree`
-tool sets the anchor, depth, and page offset, all optional: the anchor defaults to the
-project root, and the depth defaults to two. A depth of one is the anchor and its
-immediate contents; anything below one renders the same as one, because there is
-no useful rendering of an anchor with nothing under it. The tool does not return the tree:
-it is already in the state block, which every request carries, and the tool's
-result is only that the block will be rendered at the new anchor.
+`tree` is a regular tool. It returns its page as its result and does not end the
+turn, so the agent may call it with other tools in the same round. Its arguments
+are all optional, and an omitted one always means its default, never the previous
+call's: the anchor defaults to the project root, the depth to two, the offset to
+zero. The anchor is a `path`, or a `handle`, a `D` handle from an earlier result; if both are given the handle wins.
+A depth of one is the anchor and its immediate contents; anything below one
+renders the same as one, because there is no useful rendering of an anchor with
+nothing under it.
 
-**`tree` ends the turn immediately.** The state block renders as the next turn, so
-the agent sets where it is attending and sees the tree it just asked for at once,
-rather than reading a second rendering of it in a tool result.
+The result's `F` and `D` handles are the ones `read`, `edit`, `pin` and `tree`
+resolve against, by the one rule of §5.4: the latest result counts, from the next
+request on, and a same-round use still means the previous result. The map is
+stored in the result's details so a reopened session restores it.
 
-The state block displays at most `treePageSize` scanned entries per page,
+A result displays at most `treePageSize` scanned entries per page,
 configured in `~/.carto/config.json` (integer 1–2,000; default 100). This is an
-entry limit, not an exact tokenizer limit. The block states the number of scanned
-entries before and after the page and the next zero-based `tree` offset. Pages
+entry limit, not an exact tokenizer limit. When the tree is paged the result says
+which entries it shows, the number of scanned entries before and after the page,
+and the next zero-based `tree` offset. Pages
 follow depth-first tree order; ancestors needed for context are repeated without
-handles. Changing anchor or depth resets the offset unless one is supplied. The
-Tree view shows the same page and uses `[` and `]` to move between pages. Only
-entries on the page receive handles; agent tools continue to resolve against the
-last state block sent. Counts do not claim to include entries the scan never saw.
+handles. The Tree view follows the last `tree` call's anchor, depth and page, and
+uses `[` and `]` to move between pages. Only
+entries on the page receive handles. Counts do not claim to include entries the scan never saw.
 
 The scan itself stops at the requested display depth (at most 64 levels) and
 a budget of 2,000 encountered entries. Skipped and ignored entries cost no
@@ -876,9 +934,9 @@ exact count of bytes found, a lower bound rather than a full subtree size;
 ancestors inherit incompleteness. A listing cut short by the budget or an
 unreadable entry says entries were omitted. The tree view signals partial data
 as well. Ignored entries, `.brain`, and `.git` never contribute to sizes.
-The filesystem result is shared briefly across the sidebar, view, and block,
+The filesystem result is shared briefly across the sidebar, view, and tool,
 and is eligible for refresh after one second; Brain annotations are projected afresh. Tree
-handles used by agent tools resolve against the last block sent to the agent,
+handles used by agent tools resolve against the agent's latest `tree` result (§5.4),
 not a later scan that might have renumbered them.
 
 The anchor stays inside the project.
@@ -929,7 +987,7 @@ and `create` takes a path because the file it makes has no handle yet.
 | `chat` | Writes one Agent Chat record: something declared person-facing. |
 | `atlas` | Creates or updates one Atlas node, optionally linked to other nodes and attached to a reference. |
 | `ledger` | Writes to the Ledger: a goal, note, question, instruction, or progress. |
-| `pin` | Sets or clears the pin on one file from the tree or one live ephemeral item by handle; the agent cannot remove the person's pin. |
+| `pin` | Sets or clears the pin on one file (by tree handle or project path) or one live ephemeral item by handle; the agent cannot remove the person's pin. |
 | `mark` | Marks one Brain record for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. |
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
@@ -937,7 +995,7 @@ and `create` takes a path because the file it makes has no handle yet.
 | `bash` | Runs a command inside the project. |
 | `proc` | Starts, drives, reads, and stops long-running commands (`J` handles): persistent processes and one-shot work that may exceed the bash limit. They live in host memory, survive collapse, and are shared live in the `jobs` view. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
-| `tree` | Sets the project tree's anchor, depth, and page offset. The tree renders in the state block. |
+| `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles. Does not end the turn. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. |
 | `sleep` | Waits: forever, or for a number of seconds. |
 
@@ -968,7 +1026,7 @@ cloned repository of skills works as it is) and in the `skills/` folder it ships
 with; when two have the same name, the person's is used. The person turns a
 skill on or off per project, from the palette or with `/skill <name>` in
 headless; the names are kept in the project settings. A skill that is on has one
-line in the state block (§5.3), and the agent reads its page with `skill`.
+line in the full block and a change is a line in the next footer (§5.3); the agent reads its page with `skill`.
 Nothing about a skill is in the frozen head, so a toggle takes effect at the
 agent's next request and rebuilds nothing. A skill's page is an ordinary tool
 result in the context. The agent cannot turn a skill on or off.
@@ -1054,11 +1112,11 @@ written, or a file or an item pinned, since the freeze is not in the context
 yet, and a view of the context does not show it where it is not. A pending change
 is shown where it really is, on a row that exists: a pinned item's body row is
 highlighted as `pin on collapse`, the way a row marked for delete is highlighted,
-and the tail, which is where the state block lists the pins and the marks,
+and the state, which is where the pins and the marks are listed (§5.3),
 carries the highlight for a pin that has no other row, such as a file. The Atlas,
 the Ledger, the transcript and the Tree are where a pending record or pin is
 read and changed. The body holds every message the model receives, the agent's `chat`
-calls and its plain text included; the tail is the state block as sent. The
+calls and its plain text included; each kept state block or delta is a body row, where it sits. The
 head lists the instructions and registered tools first, followed by the frozen
 projection in its actual order; `bash` includes Cartographer's sentence. The model's
 chat template may place tool definitions before the instructions on the wire.
@@ -1066,7 +1124,7 @@ The token count covers what is shown.
 
 **An edit made there is an edit to the source of truth.** A Brain-backed entry is
 edited in the Brain, and the change is everywhere that record appears: the
-record, the pending line in the state block, and the next collapse. It is never a
+record, the pending write in the state, and the next collapse. It is never a
 private annotation layer over what the model sees. Anything not kept stays
 ephemeral, and a staged change takes effect at the next collapse unless the person
 applies it now (§4.1).
@@ -1163,8 +1221,8 @@ follow on the same drain.
 
 The sidebar also has a single vertical, token-weighted map of the occupied
 prompt, using the Context view's ordered entries and their type colours: frozen
-head at the top, live body in occurrence order, and state-block tail at the
-bottom. It does not show unused capacity. Hovering a row shows its region,
+head at the top and the live body in occurrence order, kept state blocks and deltas
+included where they sit. It does not show unused capacity. Hovering a row shows its region,
 entry and estimated size; a row shared by several entries says so. Clicking a
 row provides the same detail when mouse motion is unavailable. On short screens
 the map yields to navigation. Hovering or clicking it does not change focus.
@@ -1297,9 +1355,9 @@ the only way the agent stops working.
 - **`sleep` with a whole number above zero** stops and rests for that many
   seconds, then starts again on its own.
 
-Resuming is always the same thing: the agent receives the state block as its next
-turn and acts on what it says. A timed sleep is not a different kind of event with
-different handling — the agent starts again by receiving the state block, exactly
+Resuming is always the same thing: the agent receives the state as its next
+turn (a full block on a start or resume with no person message, a compact delta on a wake) and acts on what it says. A timed sleep is not a different kind of event with
+different handling — the agent starts again by receiving the state, exactly
 as it would after any turn that carried no tool call.
 
 A message from the person ends a rest early, whether the rest had a time or not,

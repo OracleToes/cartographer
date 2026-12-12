@@ -30,7 +30,7 @@ export interface GlobalConfig {
   llamaSwapEndpoint?: string;
   /** The pinned context window: it always wins (it can raise the server's advertised capacity). Unset: the server's advertised capacity is used. */
   contextWindow?: number;
-  /** Context fill percentage (1–100) that triggers `[COLLAPSE NEEDED]` in the state block. Unset: 75. */
+  /** Context fill percentage (1–100) that triggers `[COLLAPSE NEEDED]` in the state. Unset: 75. */
   collapseWarningPercent?: number;
   /** Exact llama-swap model IDs explicitly configured for image input. */
   visionModels?: string[];

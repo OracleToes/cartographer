@@ -487,7 +487,7 @@ export class ContextView implements Component, Focusable {
     // differently: the head is frozen, so the model still reads it. Nothing here
     // is listed for what the head does NOT hold: this view is the context as it
     // is, so a record or a pin that is waiting for the next collapse has no row in
-    // the head. It shows where it really is (a pinned item's body row, the tail).
+    // the head. It shows where it really is (a pinned item's body row, the state message).
     const GONE = "gone from the Brain since the freeze · the head holds it until the next collapse";
 
     const mark = (m: Mark | undefined): { marked: string } | Record<string, never> =>
@@ -555,7 +555,7 @@ export class ContextView implements Component, Focusable {
     // Pinned files come before pinned ephemera in the head (§5.1). The head
     // holds the file as the collapse read it: those lines are the row, in both
     // views. A file pinned since then is not in the head and has no row here;
-    // the tail says a pin is waiting.
+    // the state's pins line says a pin is waiting.
     const pinnedFiles = new Map(data.brain.files.map((file) => [file.path === "" ? "." : file.path, file]));
     const treeHandle = (path: string) => data.treeHandles?.[path === "." ? "" : path] ?? data.treeHandles?.[path] ?? path;
     const shownFiles = new Set<string>();
@@ -750,7 +750,8 @@ export class ContextView implements Component, Focusable {
       }
     }
 
-    // ── tail ────────────────────────────────────────────────────────────────
+    // ── stand-alone frame's block ───────────────────────────────────────────
+    // (Only a frame with no kept state messages has this; a real context has no tail.)
     // The state block lists every pin, so a pin placed since the freeze is in the
     // context right now in exactly one place: its `pins:` line. A file pinned
     // since the freeze has no other row, so the tail carries the highlight for it

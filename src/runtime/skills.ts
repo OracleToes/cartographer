@@ -7,7 +7,7 @@
  * Carto ships with. The person turns a skill on or off per project; the list of
  * names lives in the project settings.
  *
- * A skill that is on has one line in the state block (its name and
+ * A skill that is on has one line in the state (its name and
  * description). The agent reads the page with the `skill` tool when it wants
  * it. Nothing is in the frozen head, so a toggle takes effect at the next
  * request and costs no rebuild.

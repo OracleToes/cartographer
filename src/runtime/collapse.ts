@@ -516,7 +516,7 @@ export function ephemeralPartsOf(entry: StoredEntry, tool: string | undefined, k
 /**
  * A pinned file's text as it stands, or `undefined` when it cannot be read:
  * missing, inaccessible, or not a regular file. The head says
- * so in its place, and the pin's stale mark does the same in the state block.
+ * so in its place, and the pin's stale mark does the same in the state.
  */
 function readPinnedFile(root: string, path: string, readResult = false): string | undefined {
   let real: string | null;
