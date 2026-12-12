@@ -15,8 +15,8 @@
  *
  *   <carto-state>
  *   [EDIT MODE]
- *   context: ~12,410 / 32,768 tokens · the provider counted 9,841 input, tool work since +2,569
- *   context fill: ~37%
+ *   context: ~25,410 / 32,768 tokens · the provider counted 22,841 input, tool work since +2,569
+ *   context fill: ~77% · [COLLAPSE NEEDED] Write down what you need to continue, mark obsolete records, then collapse.
  *   after collapse: ~12% · what the context would hold if you collapsed now
  *   space: system and tools ~5,900 · transcript ~3,800 · tool work ~2,700 · atlas ~1,200 · ledger ~640 · chat ~980
  *   session-observed writes (not exhaustive):
@@ -32,6 +32,10 @@
  *   marks:
  *     C3 · delete · the person
  *   </carto-state>
+ *
+ * The three fill lines (`context:`, `context fill:`, `after collapse:`) appear
+ * only at or above the collapse warning percentage of a known window; below
+ * it, and while the window is unknown, the block has none of them.
  *
  * Every item that names a record names it by handle, and a line adds only what
  * the handle does not already say: no line repeats the kind its letter gives.
@@ -92,7 +96,7 @@ export interface StateBlockInput {
    * Estimated tokens the context would hold immediately after a collapse run
    * now: system and tools, the Brain projection with pinned files re-read, and
    * a fresh block. Undefined when the host has not estimated it; the line is
-   * shown only when the window is known and collapse is available.
+   * shown only at the collapse warning, where collapse is available.
    */
   afterCollapseTokens?: number | undefined;
   /** Provider's own count for the last response, if one has arrived. */
@@ -228,8 +232,14 @@ export const COLLAPSE_WARNING_PERCENT = 75;
  * The three fill lines the block and the footer share: the context line, the
  * percentage (with its warning while it holds) and the after-collapse
  * prediction. One computation, so the two surfaces cannot drift.
+ *
+ * `shown` says whether the model sees them at all: only at or above the
+ * collapse warning percentage of a known window. The agent collapses at step
+ * boundaries, not by fullness, so below the warning it gets no numbers to
+ * judge fullness by; the numbers return with the warning. The person's views
+ * compute fullness on their own and do not read these lines.
  */
-export function contextFillLines(input: StateBlockInput): { fullness: string; percentageLine: string[]; afterCollapseLine: string[] } {
+export function contextFillLines(input: StateBlockInput): { shown: boolean; fullness: string; percentageLine: string[]; afterCollapseLine: string[] } {
   const reported = input.lastReportedInput;
   const output = input.lastReportedOutput ?? 0;
   const estimated = estimatedContextTokens(input);
@@ -258,12 +268,13 @@ export function contextFillLines(input: StateBlockInput): { fullness: string; pe
       ? []
       : [`after collapse: ~${Math.floor(afterCollapsePercent)}% · what the context would hold if you collapsed now${afterCollapsePercent >= 100 ? " · the head alone would exceed the window" : ""}`];
   const percentageLine = percentage === undefined ? [] : [`context fill: ~${Math.floor(percentage)}%${percentage >= warningPercent ? (capabilities.has("collapse") ? " · [COLLAPSE NEEDED] Write down what you need to continue, mark obsolete records, then collapse." : " · [CONTEXT WARNING] The context is approaching its limit.") : ""}`];
-  return { fullness, percentageLine, afterCollapseLine };
+  const shown = percentage !== undefined && percentage >= warningPercent;
+  return { shown, fullness, percentageLine, afterCollapseLine };
 }
 
 export function renderStateBlock(input: StateBlockInput): string {
   const capabilities = new Set<StateCapability>(input.capabilities ?? ["read", "collapse", "proc"]);
-  const { fullness, percentageLine, afterCollapseLine } = contextFillLines(input);
+  const { shown, fullness, percentageLine, afterCollapseLine } = contextFillLines(input);
   // The frozen head rides in the system message, so it is split out and named
   // rather than hiding inside "system and tools" (§5.1).
   const frozenHeadTokens = input.frozenHeadTokens ?? 0;
@@ -326,9 +337,7 @@ export function renderStateBlock(input: StateBlockInput): string {
     mode,
     input.vision === undefined ? "vision: unknown (model unavailable)" : input.vision ? "vision: enabled for this model; use `read` to see images" : "vision: not enabled for this model; image reads cannot be seen",
     input.pathScope === "relaxed" ? "file scope: relaxed (read/edit may access outside the project; create stays inside)" : "file scope: strict (read/edit/create stay inside the project)",
-    fullness,
-    ...percentageLine,
-    ...afterCollapseLine,
+    ...(shown ? [fullness, ...percentageLine, ...afterCollapseLine] : []),
     space,
     pending,
     stale,
