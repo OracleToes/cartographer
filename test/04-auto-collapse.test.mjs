@@ -127,7 +127,7 @@ describe("automatic collapse", { concurrency: 4 }, () => {
     }
   });
 
-  test("the block warns at 75 percent of a known window and reports an unknown one honestly", async () => {
+  test("the block warns at 75 percent of a known window and shows no fill lines below it or with an unknown window", async () => {
     for (const [contextWindow, expect] of [[600, "warn"], [1_000_000, "fill"], [0, "unknown"]]) {
       const env = await fixture();
       const { faux, models, captured, factory, ref } = fauxFor({ contextWindow });
@@ -138,14 +138,8 @@ describe("automatic collapse", { concurrency: 4 }, () => {
         await ask(session, "how full are you");
         const block = blockOf(captured[0]).content;
         if (expect === "warn") assert.match(block, /context fill: ~\d+% · \[COLLAPSE NEEDED\] Write down what you need to continue/);
-        if (expect === "fill") {
-          assert.match(block, /context fill: ~\d+%/);
-          assert.doesNotMatch(block, /COLLAPSE NEEDED/);
-        }
-        if (expect === "unknown") {
-          assert.match(block, /the window is unknown/);
-          assert.doesNotMatch(block, /context fill:|COLLAPSE NEEDED/);
-        }
+        // Below the warning, and with no window, the model sees no fill lines (§5.3).
+        if (expect === "fill" || expect === "unknown") assert.doesNotMatch(block, /context: |context fill|after collapse|COLLAPSE NEEDED/);
       } finally {
         await closeLiveSession(session);
         await env.cleanup();

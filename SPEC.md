@@ -377,9 +377,11 @@ nothing in it is a distraction, collapses, and then begins — so it works insid
 context built for the problem rather than one it accumulated on the way there.
 
 Either side may collapse at any moment. At an estimated 75% context fill by
-default (adjustable in config), the state (the fill line of every footer and block, §5.3) warns the agent to prepare the
+default (adjustable in config), the state (a fill line in the footers and blocks from then on, §5.3) warns the agent to prepare the
 Brain and collapse before it runs out of room. The percentage is an estimate,
-not a guarantee of available output.
+not a guarantee of available output. Below that level the agent is shown no
+fullness numbers at all: it collapses at step boundaries, not by how full the
+context is, and the numbers return with the warning.
 
 **The agent keeps itself small, and nobody un-sticks it.** The agent is long
 running, so a collapse it asks for, or one the model's limits force, is carried
@@ -392,7 +394,8 @@ such as a timed rest waking.
   percentage (default 75%) of a known window the fill line says
   `[COLLAPSE NEEDED]` (`[CONTEXT WARNING]` where collapse is not available), in every footer and delta (§5.3) until the context is rebuilt: write what
   you need to continue to the Brain, mark what is obsolete, then collapse. An
-  unknown window is reported as unknown; no percentage is invented.
+  unknown window gets no percentage and so no warning; the fill lines stay
+  hidden.
 - **Limits are the other trigger.** Cartographer uses the signals pi already provides
   and adds no threshold of its own. A recognised provider overflow error, and a
   `length` stop that pi's own check calls recoverable — the response ended below
@@ -540,8 +543,9 @@ next request drops, and a collapse or apply-now rebuilds by design. It takes thr
   except the tree, and lists pins as `P <handle> · placed by <author>`: a pinned file by its `F`
   handle when the project's table has one for it, else by path, and a pinned item by its own handle.
 - **The footer**, `<carto-state-delta>`, appended once to the last tool result of
-  each round and never changed afterwards. It carries the context-fill line, the
-  after-collapse line, the `[COLLAPSE NEEDED]` warning when it applies, attention
+  each round and never changed afterwards. While the collapse warning holds it
+  carries the context-fill line with the `[COLLAPSE NEEDED]` warning and the
+  after-collapse line; below the warning it carries neither. Then attention
   lines, and only what changed since the previous footer or block: stale
   entries, jobs, marks, pins, writes, mode, file scope, vision, skills, scratch,
   and `gone items:`, the handles that went away (a result the person omitted
@@ -578,18 +582,21 @@ next request drops, and a collapse or apply-now rebuilds by design. It takes thr
 The newest block or delta is current; older ones are history. Where a tool
 result's text is reused as content (a pin or the head, collapse's archive and
 restore, the editor, dumps, the views), its footer is stripped; a result whose
-details carry no footer snapshot is never cut. The full block reports:
+details carry no footer snapshot is never cut. A footer with nothing to say
+still comes, empty between its delimiters, since it carries the snapshot. The full block reports:
 
 - **Context fullness** — the server's input and output count for the last
-  response, plus estimated tool work added since. When the window is known,
-  report estimated percentage and warn `[COLLAPSE NEEDED]` at the configured
-  collapse warning percentage (default 75%); when it is unknown, do not invent
-  a percentage.
+  response, plus estimated tool work added since, and the estimated
+  percentage with `[COLLAPSE NEEDED]`. These lines (`context:`, `context fill:`
+  and the after-collapse line) appear only when the window is known and the
+  estimate reaches the configured collapse warning percentage (default 75%).
+  Below it, and while the window is unknown, the model sees none of them: the
+  agent collapses at step boundaries, not by fullness, so it is given no
+  number to judge fullness by. The person's views show fullness at all times.
 - **After-collapse fill** — the percentage the context would occupy if a
   collapse ran now: system and tools, the Brain projection with pinned files
-  re-read, and a fresh block. Shown beside the fill it predicts, only when the
-  window is known and collapse is available; an unknown window gets no invented
-  percentage.
+  re-read, and a fresh block. Shown beside the fill it predicts, only with the
+  warning and only where collapse is available.
 - **Space breakdown** — by Brain part (Ledger, Atlas, Chat), separately from
   tool work, from the stable system and tool prompts, and from the frozen head
   (the Brain projection and the pinned files' text), which is named rather than

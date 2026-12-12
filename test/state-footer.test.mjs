@@ -56,11 +56,30 @@ test("no baseline gives one reset line, not a dump", () => {
   assert.match(lines[0], /baseline reset/);
 });
 
-test("no change: footer holds fill lines only", () => {
+test("no change below the warning: the footer is empty between its delimiters, and still splits off", () => {
   const { text } = renderFooter(input(), snap());
-  assert.equal(text.split("\n").length, 4);
-  assert.match(text, /^<carto-state-delta>\ncontext fill: ~37%\nafter collapse: ~12% · what the context would hold if you collapsed now\n<\/carto-state-delta>$/);
+  assert.equal(text, `${STATE_FOOTER_OPEN}\n${STATE_FOOTER_CLOSE}`);
   assert.deepEqual(delta({}, {}), []);
+  assert.deepEqual(splitFooter(`body\n${text}`), { body: "body", footer: text });
+  assert.equal(stripFooter(`body\n${text}`), "body");
+});
+
+test("no change at the warning: footer holds the fill lines only", () => {
+  const { text } = renderFooter(input({ toolWorkSince: 16_000 }), snap());
+  assert.match(text, /^<carto-state-delta>\ncontext fill: ~78% · \[COLLAPSE NEEDED\][^\n]*\nafter collapse: ~12% · what the context would hold if you collapsed now\n<\/carto-state-delta>$/);
+});
+
+test("below the warning the footer has no fill lines; a lower configured warning moves the boundary", () => {
+  const fill = /context: |context fill|after collapse/;
+  // 37%, default 75%: nothing, even with other content to carry.
+  const quiet = renderFooter(input({ marks: [], working: [{ handle: "X3", kind: "plainText" }] }), snap()).text;
+  assert.doesNotMatch(quiet, fill);
+  assert.match(quiet, /mark withdrawn: C3\nyour output: X3/);
+  // The same 37% under a configured 30% warning: the fill lines appear with the warning.
+  const lowered = renderFooter(input({ collapseWarningPercent: 30 }), snap()).text;
+  assert.match(lowered, /\ncontext fill: ~37% · \[COLLAPSE NEEDED\][^\n]*\nafter collapse: ~12% /);
+  // An unknown window computes no warning: nothing.
+  assert.doesNotMatch(renderFooter(input({ contextWindow: 0 }), snap()).text, fill);
 });
 
 test("stale appears, changes, clears", () => {
@@ -159,8 +178,8 @@ test("warning at the threshold, attention present, no channel line", () => {
   // fill lines are the very ones the block renders
   const block = renderStateBlock(input({ toolWorkSince: 16_000 }));
   for (const line of hot.split("\n").filter((l) => l.startsWith("context fill") || l.startsWith("after collapse"))) assert.ok(block.includes(line));
-  // unknown window: the context line stands in
-  assert.match(renderFooter(input({ contextWindow: 0 }), snap()).text, /\ncontext: ~12,410 tokens/);
+  // unknown window: no warning can be computed, so no fill line at all
+  assert.doesNotMatch(renderFooter(input({ contextWindow: 0 }), snap()).text, /context: |context fill|after collapse/);
 });
 
 test("a footer with changes, and determinism", () => {
@@ -172,8 +191,6 @@ test("a footer with changes, and determinism", () => {
   assert.equal(JSON.stringify(a.snapshot), JSON.stringify(b.snapshot));
   assert.equal(a.text, [
     STATE_FOOTER_OPEN,
-    "context fill: ~37%",
-    "after collapse: ~12% · what the context would hold if you collapsed now",
     "stale cleared: A5",
     'job: J2 "build" · exited(1) · 14 unread lines',
     "mark withdrawn: C3",

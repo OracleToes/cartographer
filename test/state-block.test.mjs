@@ -49,9 +49,8 @@ test("the block carries the confirmed contents and the delimiters", () => {
   const block = renderStateBlock(input());
   assert.match(block, /^<carto-state>\n/);
   assert.match(block, /\n<\/carto-state>$/);
-  assert.match(block, /context: ~12,410 \/ 32,768 tokens · the provider counted 9,841 input, tool work since \+2,569/);
-  assert.match(block, /context fill: ~37%/);
-  assert.doesNotMatch(block, /\[COLLAPSE NEEDED\]/);
+  // Below the collapse warning the model sees no fullness numbers (§5.3).
+  assert.doesNotMatch(block, /context: |context fill|after collapse|\[COLLAPSE NEEDED\]/);
   assert.match(block, /space: system and tools ~5,900 · transcript ~3,800 · tool work ~2,700 · atlas ~1,200 · ledger ~640 · chat ~980/);
   // A pending line adds the write; the handle's letter already says the book.
   assert.match(block, /session-observed writes \(not exhaustive\):\n  A3 · written\n  C7 · said to OracleToes/);
@@ -104,25 +103,27 @@ test("empty pending, marks, and stale say none; missing provider report is expli
   assert.match(block, /marks: none/);
   assert.match(block, /pins: none/);
   assert.match(block, /stale: nothing/);
-  assert.match(block, /context: ~[\d,]+ \/ 32,768 tokens · no provider count yet/);
+  // Above the warning, a missing provider report is said on the context line.
+  const hot = renderStateBlock(input({ lastReportedInput: undefined, systemTokens: 25_000 }));
+  assert.match(hot, /context: ~[\d,]+ \/ 32,768 tokens · no provider count yet/);
 });
 
-test("an unknown window renders as unknown, never as a number; a pin or advertisement renders normally", () => {
-  const unknown = renderStateBlock(input({ contextWindow: 0 }));
-  assert.match(unknown, /context: ~12,410 tokens · the provider counted 9,841 input, tool work since \+2,569 · the window is unknown/);
-  assert.doesNotMatch(unknown, /context fill:|\[COLLAPSE NEEDED\]/);
+test("an unknown window shows no fill lines and no number; a known window above the warning renders normally", () => {
+  // No warning can be computed without a window, so the model sees none of the fill lines.
+  const unknown = renderStateBlock(input({ contextWindow: 0, afterCollapseTokens: 4_000 }));
+  assert.doesNotMatch(unknown, /context: |context fill|after collapse|\[COLLAPSE NEEDED\]|\[CONTEXT WARNING\]/);
   assert.doesNotMatch(unknown, /32,768|0 tokens \//);
   const unknownUnreported = renderStateBlock(input({ contextWindow: 0, lastReportedInput: undefined }));
-  assert.match(unknownUnreported, /context: ~[\d,]+ tokens · the window is unknown until the server advertises one/);
-  const known = renderStateBlock(input({ contextWindow: 131_072 }));
-  assert.match(known, /context: ~12,410 \/ 131,072 tokens/);
+  assert.doesNotMatch(unknownUnreported, /context: |context fill/);
+  const known = renderStateBlock(input({ contextWindow: 16_000 }));
+  assert.match(known, /context: ~12,410 \/ 16,000 tokens/);
 });
 
 test("fullness warns at the configured threshold (default 75 percent), including the last response's output", () => {
   const base = { contextWindow: 1000, lastReportedInput: 700, toolWorkSince: 25 };
-  const below = renderStateBlock(input({ ...base, lastReportedOutput: 24 }));
-  assert.match(below, /context fill: ~74%/);
-  assert.doesNotMatch(below, /\[COLLAPSE NEEDED\]/);
+  const below = renderStateBlock(input({ ...base, lastReportedOutput: 24, afterCollapseTokens: 100 }));
+  // Just under the warning: none of the three fill lines.
+  assert.doesNotMatch(below, /context: |context fill|after collapse|\[COLLAPSE NEEDED\]/);
   const warning = renderStateBlock(input({ ...base, lastReportedOutput: 25 }));
   assert.match(warning, /context: ~750 \/ 1,000 tokens · the provider counted 700 input, 25 output/);
   assert.match(warning, /context fill: ~75% · \[COLLAPSE NEEDED\]/);
@@ -134,21 +135,39 @@ test("fullness warns at the configured threshold (default 75 percent), including
   const lowered = renderStateBlock(input({ ...base, lastReportedOutput: 0, collapseWarningPercent: 70 }));
   assert.match(lowered, /context fill: ~72% · \[COLLAPSE NEEDED\]/);
   const raised = renderStateBlock(input({ ...base, lastReportedOutput: 25, collapseWarningPercent: 80 }));
-  assert.match(raised, /context fill: ~75%/);
-  assert.doesNotMatch(raised, /\[COLLAPSE NEEDED\]/);
+  assert.doesNotMatch(raised, /context: |context fill|after collapse|\[COLLAPSE NEEDED\]/);
+});
+
+test("below the warning the block has no fill lines; at it all three appear; a lower configured warning moves the boundary", () => {
+  const fill = /context: |context fill|after collapse/;
+  // 37% of the window, default warning 75%: nothing.
+  const quiet = renderStateBlock(input({ afterCollapseTokens: 4_000 }));
+  assert.doesNotMatch(quiet, fill);
+  assert.match(quiet, /\nspace: system and tools/, "the space line stays");
+  // 78%: all three, in order, with the warning.
+  const hot = renderStateBlock(input({ toolWorkSince: 16_000, afterCollapseTokens: 4_000 }));
+  assert.match(hot, /\ncontext: ~25,841 \/ 32,768 tokens · [^\n]*\ncontext fill: ~78% · \[COLLAPSE NEEDED\] [^\n]*\nafter collapse: ~12% · [^\n]*\nspace: /);
+  // The same 37% under a configured 30% warning: all three appear.
+  const lowered = renderStateBlock(input({ afterCollapseTokens: 4_000, collapseWarningPercent: 30 }));
+  assert.match(lowered, /\ncontext: ~12,410 \/ 32,768 tokens[^\n]*\ncontext fill: ~37% · \[COLLAPSE NEEDED\][^\n]*\nafter collapse: ~12% /);
+  // Without collapse the warning is the context warning, and no prediction.
+  const nocollapse = renderStateBlock(input({ toolWorkSince: 16_000, afterCollapseTokens: 4_000, capabilities: ["read"] }));
+  assert.match(nocollapse, /context fill: ~78% · \[CONTEXT WARNING\]/);
+  assert.doesNotMatch(nocollapse, /after collapse/);
 });
 
 test("the after-collapse line predicts the fill a collapse now would leave", () => {
-  // 4,000 of 32,768 tokens: ~12%, beside the fill it predicts (§5.3).
-  const block = renderStateBlock(input({ afterCollapseTokens: 4_000 }));
-  assert.match(block, /context fill: ~37%\nafter collapse: ~12% · what the context would hold if you collapsed now\n/);
+  // 4,000 of 32,768 tokens: ~12%, beside the fill it predicts (§5.3), at a 30% warning so the lines show.
+  const shown = { collapseWarningPercent: 30 };
+  const block = renderStateBlock(input({ ...shown, afterCollapseTokens: 4_000 }));
+  assert.match(block, /context fill: ~37% · \[COLLAPSE NEEDED\][^\n]*\nafter collapse: ~12% · what the context would hold if you collapsed now\n/);
   // No estimate, an unknown window, or no collapse capability: no invented percentage.
-  assert.doesNotMatch(renderStateBlock(input()), /after collapse:/);
-  assert.doesNotMatch(renderStateBlock(input({ contextWindow: 0, afterCollapseTokens: 4_000 })), /after collapse:/);
-  assert.doesNotMatch(renderStateBlock(input({ afterCollapseTokens: 4_000, capabilities: ["read"] })), /after collapse:/);
+  assert.doesNotMatch(renderStateBlock(input(shown)), /after collapse:/);
+  assert.doesNotMatch(renderStateBlock(input({ ...shown, contextWindow: 0, afterCollapseTokens: 4_000 })), /after collapse:/);
+  assert.doesNotMatch(renderStateBlock(input({ ...shown, afterCollapseTokens: 4_000, capabilities: ["read"] })), /after collapse:/);
   // A head that alone exceeds the window says so rather than hiding behind a number.
   assert.match(
-    renderStateBlock(input({ afterCollapseTokens: 32_768 })),
+    renderStateBlock(input({ ...shown, afterCollapseTokens: 32_768 })),
     /after collapse: ~100% · what the context would hold if you collapsed now · the head alone would exceed the window/,
   );
 });
@@ -438,7 +457,8 @@ test("renderLiveStateBlock fires observe once; gatherStateInput fires nothing, w
     );
     assert.deepEqual(calls, ["observe"]);
     assert.doesNotMatch(block, /tree/);
-    assert.match(block, /after-collapse|collapse/);
+    // The estimate is set (observe above); below the warning the model sees no line for it.
+    assert.doesNotMatch(block, /after collapse|context fill/);
     assert.equal(session.toolWorkAtLastRequest, 5);
   } finally {
     rmSync(root, { recursive: true, force: true });

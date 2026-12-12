@@ -1,8 +1,9 @@
 /**
  * The state footer: a compact delta appended once to a round's last tool
  * result and never re-rendered, so every later request shares its prefix
- * byte-for-byte. It carries the current fill lines plus only what changed
- * since the previous footer's snapshot. Pure functions; no runtime wiring.
+ * byte-for-byte. It carries the fill lines while the collapse warning holds
+ * (none below it) plus only what changed since the previous footer's snapshot.
+ * Pure functions; no runtime wiring.
  *
  *   <carto-state-delta>
  *   context fill: ~81% · [COLLAPSE NEEDED] ...
@@ -275,20 +276,20 @@ export function diffSnapshots(stored: StateSnapshot | undefined, next: StateSnap
 }
 
 /**
- * The footer for one round. Always the fill lines (the `context:` line stands
- * in while the window is unknown, so the footer is never empty), then any
- * attention cues, then what changed since `prev`.
+ * The footer for one round. The fill lines only while the collapse warning
+ * holds (the agent collapses by step, not by fullness), then any attention
+ * cues, then what changed since `prev`. A round with nothing to say still gets
+ * the footer, empty between its delimiters: it carries the snapshot.
  */
 export function renderFooter(input: StateBlockInput, prev: StateSnapshot | undefined): { text: string; snapshot: StateSnapshot } {
   const snapshot = buildSnapshot(input);
-  const { fullness, percentageLine, afterCollapseLine } = contextFillLines(input);
+  const { shown, percentageLine, afterCollapseLine } = contextFillLines(input);
   const attention = input.attention !== undefined && input.attention.length > 0
     ? ["attention:", ...input.attention.map((line) => `  - ${line}`)]
     : [];
   const text = [
     STATE_FOOTER_OPEN,
-    ...(percentageLine.length > 0 ? percentageLine : [fullness]),
-    ...afterCollapseLine,
+    ...(shown ? [...percentageLine, ...afterCollapseLine] : []),
     ...attention,
     ...diffSnapshots(prev, snapshot),
     ...ownOutputLine(input.working, parseSnapshot(prev)?.named ?? 0),
