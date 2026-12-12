@@ -22,6 +22,7 @@ import { getOrThrow } from "@earendil-works/pi-durable/env";
 import type { CartoBrain, Attachment, PinnedEphemeral } from "../domain/records.js";
 import type { PromptItem } from "../ui/prompt-handles.js";
 import { findByHandle, handleOf } from "../domain/handles.js";
+import { NEXT_LEDGER_ID } from "../domain/projection.js";
 import { assignShownHandles, projectTreeView, renderTreeBlock } from "./project-tree.js";
 import { treeKey, type TreeHandleLookup } from "./tree-handles.js";
 import { treeLabel } from "../domain/state-block.js";
@@ -155,12 +156,6 @@ function resolveRecord(
 type PinTarget = { kind: "ephemeral"; id: string } | { kind: "file"; path: string };
 /** One planned `pin` action: the write to apply (none when nothing changes), the reply, and what it names. */
 interface PinPlan { write?: BrainWrite; reply: string; target: PinTarget }
-
-/**
- * The one Ledger record `collapse`'s `next` owns. The id never changes, so
- * the record keeps one L handle, and every collapse updates it in place.
- */
-const NEXT_LEDGER_ID = "ledger:collapse-next";
 
 const pendingWrite = (session: ToolSession, write: PendingWrite): void => {
   session.pending.push(write);
@@ -646,7 +641,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "ledger",
       description:
-        `Create or update a lightweight Ledger record (goal, note, question, instruction, or progress) holding where you are now. Every call requires \`kind\`, \`text\`, and \`status\`, including updates; for example: {"kind":"progress","text":"What is being worked on.","status":"open"}. Pass \`handle\` to update an existing record in place; omit \`handle\` for a new record. A question takes \`answer\` and \`status\` so answering one ${them} asked uses the same call.`,
+        `Create or update a lightweight Ledger record (goal, note, question, instruction, or progress) holding where you are now. Every call requires \`kind\`, \`text\`, and \`status\`, including updates; for example: {"kind":"progress","text":"What is being worked on.","status":"open"}. Pass \`handle\` to update an existing record in place; omit \`handle\` for a new record. A question takes \`answer\` and \`status\` so answering one ${them} asked uses the same call. The record set by \`collapse\`'s \`next\` cannot be edited here.`,
       parameters: obj({
         handle: opt(HandleRef),
         kind: oneOf(["goal", "note", "question", "instruction", "progress"] as const, { description: "Required on every call, including updates: what the record is — a goal, note, question, instruction, or progress." }),
@@ -659,6 +654,9 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         const current = await brain.read();
         const handleArg = args.handle;
         const updateTarget = handleArg === undefined ? undefined : resolveKnown(current, handleArg, ["ledger"], "Ledger record");
+        if (updateTarget?.id === NEXT_LEDGER_ID) {
+          throw new Error(`${normalizeHandle(handleArg as string)} is the next step, set by \`collapse\`. Write your notes in a new Ledger record (leave \`handle\` out), and name the next step in \`collapse\`'s \`next\`.`);
+        }
         const previous = updateTarget === undefined ? undefined : current.ledger.find((entry) => entry.id === updateTarget.id);
         const id = previous?.id ?? `ledger:${api.callId}`;
         const next = await brain.apply(
@@ -712,6 +710,9 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         }
         const current = await brain.read();
         const target = resolveRecord(current, args.handle);
+        if (target.kind === "ledger" && target.id === NEXT_LEDGER_ID) {
+          throw new Error(`${normalizeHandle(args.handle)} is the next step, set by \`collapse\`, and cannot be marked.`);
+        }
         // Withdrawing a mark the person placed is refused by the Brain (§4.1),
         // which is the same rule the person's own operations go through. The
         // refusal is turned into a sentence here, because a tool's error is
