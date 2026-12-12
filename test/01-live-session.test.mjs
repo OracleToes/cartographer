@@ -1989,7 +1989,9 @@ test("autonomous resumes keep the frozen head and landed body in place across ba
     }
     const blockCount = (request) => request.messages.filter((message) => message.role === "user").map((message) => joinText(message.content)).join("\n").split(/^<carto-state>$/m).length - 1;
     assert.equal(blockCount(requests[0]), 1, "the first run start brought one block");
-    assert.equal(blockCount(requests[6]), 3, "resume, the resume after reopen and the person message each kept their block");
+    assert.equal(blockCount(requests[6]), 2, "the resume and the resume after reopen each kept a full block; the person message brought a delta");
+    const deltaCount = requests[6].messages.filter((message) => message.role === "user").map((message) => joinText(message.content)).join("\n").split(/^<carto-state-delta>$/m).length - 1;
+    assert.ok(deltaCount >= 1, "the person message after the reopen carries a compact delta");
     assert.match(JSON.stringify(requests[2].messages), /round1/);
     assert.match(JSON.stringify(requests[6].messages), /a later person message/);
   } finally {

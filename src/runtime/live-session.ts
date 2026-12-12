@@ -477,6 +477,15 @@ async function renderBlockFor(session: LiveSession): Promise<{ text: string; sna
 }
 
 /**
+ * What a person's message carries: a compact delta against the baseline (a full
+ * block only when there is none), or `undefined` when this session has no
+ * renderer. Falls back to a full block if the session has no turn renderer.
+ */
+async function renderPersonTurnFor(session: LiveSession): Promise<{ text: string; snapshot?: import("../domain/state-footer.js").StateSnapshot | undefined } | undefined> {
+  return session.state.renderTurnStart !== undefined ? session.state.renderTurnStart() : session.state.renderBlock?.();
+}
+
+/**
  * A user message's content with the person's text replaced: the first text part
  * after any leading block part, which is kept as it was. Other parts survive.
  */
@@ -495,18 +504,38 @@ function withPersonText<T extends string | Array<{ type: string; text?: string }
 }
 
 /** Admit an input without treating it as the person's new word; the one path every input takes. */
-async function admitInput(
+const admissionQueues = new WeakMap<LiveSession, Promise<unknown>>();
+
+/**
+ * Admissions of one session run one at a time, in call order. A delta is
+ * rendered against the baseline the previous admission just set, so two
+ * messages sent together must not render, or land, out of order.
+ */
+function admitInput(
   session: LiveSession,
   text: UserInput,
   whenBusy: "steer" | "followUp",
   recordId?: string,
   options: { block?: boolean } = {},
 ) {
-  // The model sees a fresh full block wherever a run starts, kept in the body
-  // as real text so every later request sends the same bytes. A start with no
-  // person message (resume, a collapse's restart) IS the block: the marker is
-  // only the request for one. A person's message that finds the agent idle
-  // carries its block inside its own entry, as a separate leading text part:
+  const run = (admissionQueues.get(session) ?? Promise.resolve()).catch(() => undefined).then(() => admitInputNow(session, text, whenBusy, recordId, options));
+  admissionQueues.set(session, run);
+  return run;
+}
+
+async function admitInputNow(
+  session: LiveSession,
+  text: UserInput,
+  whenBusy: "steer" | "followUp",
+  recordId?: string,
+  options: { block?: boolean } = {},
+) {
+  // The model sees a fresh full block where a generation starts or a session
+  // resumes, kept in the body as real text so every later request sends the
+  // same bytes. A start with no person message (resume, a collapse's restart)
+  // IS the block: the marker is only the request for one. A person's message
+  // that finds the agent idle carries a compact delta against the baseline (a
+  // full block only when there is none) inside its own entry, as a separate leading text part:
   // placed together by construction (a separate queued entry could land rounds
   // before its message), while the Chat record and every reading of the
   // person's words skip that part. A message that arrives during a run brings
@@ -516,7 +545,7 @@ async function admitInput(
   const isStart = text === STATE_BLOCK_MARKER;
   const idle = !isStart && options.block === true
     && (await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT))?.run === undefined;
-  const rendered = isStart || idle ? await renderBlockFor(session) : undefined;
+  const rendered = isStart ? await renderBlockFor(session) : idle ? await renderPersonTurnFor(session) : undefined;
   const content: UserInput = rendered === undefined ? text
     : isStart ? rendered.text
     : [{ type: "text", text: `${rendered.text}\n\n` }, ...(typeof text === "string" ? [{ type: "text" as const, text }] : text)];

@@ -16,7 +16,9 @@ import { closeLiveSession, collapseLiveSession, openLiveSession, resumeSession, 
 import { FOOTER_BASELINE_RESET, SNAPSHOT_VERSION, STATE_FOOTER_CLOSE, STATE_FOOTER_OPEN } from "../dist/domain/state-footer.js";
 import { prepareScratch } from "../dist/runtime/paths.js";
 import { withFooterText } from "../dist/runtime/carto-extension.js";
-import { pinnedFileTextsCached, pinnedFileTexts } from "../dist/runtime/collapse.js";
+import { pinnedFileTextsCached, pinnedFileTexts, generationPaths, readGenerationEphemera } from "../dist/runtime/collapse.js";
+import { userText } from "../dist/domain/chat-identity.js";
+import { promptItemsOf } from "../dist/ui/prompt-handles.js";
 
 const fixture = async () => {
   const root = mkdtempSync(join(tmpdir(), "carto-footer-"));
@@ -364,6 +366,7 @@ test("footer: mixed read and bash calls are numbered per letter in call order, a
     const footer = footerOf(results(captured[1]).find((m) => m.toolCallId === "c"));
     const named = newItems(footer).filter((i) => /^[SR]\d+ /.test(i));
     assert.deepEqual(named, ["S1 toolResult", "R1 readResult", "S2 toolResult"]);
+    session.state.footerBaseline = undefined;
     await run(session, "again");
     const block = captured.at(-1).map(textOf).find((t) => t.includes("live items:"));
     assert.ok(block, "a full block was kept at the second run's start");
@@ -444,4 +447,97 @@ test("footer: a file pin is named by its project-relative path, and that path un
     assert.match(footerOf(at(2, "p2")), /pin removed: a\/x\.ts/);
     assert.equal(at(3, "p3").isError, true, "a path with no file is still an unknown handle");
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+const personEntries = async (session) => (await session.conversation.context(BACKGROUND_CONTEXT)).entries.filter((entry) => entry.kind === "carto.user");
+
+test("person message: the first carries a full block (no baseline), the second a compact delta of what changed since the last footer", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = setup([round(call("sleep", {}, "s1")), round(call("sleep", {}, "s2"))]);
+  const options = { root, brain, models, model: ref, person: "OracleToes" };
+  let session = await openLiveSession(options);
+  try {
+    await run(session, "first words");
+    // Something changes after the last footer of the run.
+    await brain.apply({ kind: "file.pin", path: "pinned-after.ts", pinned: "user" }, 5);
+    await run(session, "second words");
+    const [one, two] = (await personEntries(session)).map((entry) => entry.model[0].content);
+    assert.match(one[0].text, /^<carto-state>\n/, "no baseline: a full block");
+    assert.equal(one[1].text, "first words");
+    assert.match(two[0].text, /^<carto-state-delta>\n[\s\S]*<\/carto-state-delta>\n\n$/, "a delta part, with a separator");
+    assert.doesNotMatch(two[0].text, /live items:/, "a delta has no live item list");
+    assert.doesNotMatch(two[0].text, /channel:/, "and no channel line");
+    assert.match(two[0].text, /pinned-after\.ts/, "it reports the change since the last footer");
+    assert.equal(two[1].text, "second words");
+    assert.equal(userText(two), "second words");
+    const entries = await personEntries(session);
+    assert.ok(entries[1].data.cartoFooter && entries[1].data.chatRecordId, "the entry holds the snapshot and the Chat identity");
+    // The Chat record and the person items are the words alone.
+    assert.deepEqual((await brain.read()).chat.map((record) => record.text), ["first words", "second words"]);
+    const items = promptItemsOf((await session.conversation.context(BACKGROUND_CONTEXT)).entries, session.generation);
+    assert.deepEqual(items.filter((item) => item.kind === "person").map((item) => item.item.text), ["first words", "second words"]);
+    // A message with no Chat record behind it, led by a delta part, is swept as the person's words alone.
+    const delta = "<carto-state-delta>\ncontext: 1%\n</carto-state-delta>\n\n";
+    await (await session.conversation.submit({ type: "input", content: [{ type: "text", text: delta }, { type: "text", text: "unrecorded words" }], whenBusy: "followUp" }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    const generation = session.generation;
+    await closeLiveSession(session);
+    const swept = (await readGenerationEphemera(generationPaths(root, generation).store, generation)).filter((item) => item.ephemeral?.kind === "personMessage");
+    assert.ok(swept.some((item) => item.ephemeral.text === "unrecorded words"), "the person's words were archived");
+    for (const item of swept) assert.ok(!JSON.stringify(item.ephemeral).includes("carto-state"), "no state text in the archive");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("person message: a reopen recovers the baseline from a delta-led person entry", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = setup([round(call("sleep", {}, "s1"))]);
+  const options = { root, brain, models, model: ref, person: "OracleToes" };
+  let session = await openLiveSession(options);
+  try {
+    await run(session, "hello");
+    const snapshot = (await personEntries(session))[0].data.cartoFooter;
+    const distinct = { ...snapshot, mode: "read only" };
+    await session.conversation.submit({ type: "write", entry: { kind: "carto.user", data: { cartoFooter: distinct }, model: [{ role: "user", content: [{ type: "text", text: "<carto-state-delta>\nmode: read only\n</carto-state-delta>\n\n" }, { type: "text", text: "again" }], timestamp: 1 }] } }, BACKGROUND_CONTEXT);
+    await closeLiveSession(session);
+    session = await openLiveSession(options);
+    assert.deepEqual(session.state.footerBaseline, distinct);
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("person message: admissions are serialised, so a second message does not render until the first has been admitted", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([1, 2, 3, 4].map((n) => round(call("sleep", {}, `s${n}`))));
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "warm up");
+    const original = session.state.renderTurnStart;
+    let calls = 0;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    session.state.renderTurnStart = async () => { calls += 1; if (calls === 1) await gate; return original(); };
+    const a = submitInput(session, "alpha");
+    const b = submitInput(session, "beta");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(calls, 1, "the second admission waits behind the gated first");
+    release();
+    await (await a).wait(BACKGROUND_CONTEXT);
+    await (await b).wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    session.state.renderTurnStart = original;
+    const mine = (await personEntries(session)).slice(1);
+    assert.equal(mine.length, 2);
+    const led = mine.filter((entry) => Array.isArray(entry.model[0].content) && entry.model[0].content[0].text.startsWith("<carto-state-delta>"));
+    assert.equal(led.length, 1, "exactly one of the two carries a state part");
+    assert.equal(userText(mine[0].model[0].content), "alpha", "and the order is call order");
+    assert.ok(captured.length >= 2);
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
 });
