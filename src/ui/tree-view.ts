@@ -130,11 +130,15 @@ export class TreeView implements Component, Focusable {
   /** Fired on `p` over a row: pin or unpin it. `directory` is true for a folder, which cannot be pinned. */
   onTogglePin?: (path: string, directory: boolean) => void;
   /**
-   * Called with the drawn line of the selected row after each render. The view
-   * does not scroll itself, and a ScrollView does not follow a child's cursor:
-   * the app uses this to keep the cursor in view (§9).
+   * Called with the drawn line of the selected row on the render after the
+   * selection may have moved (a key, a click, a new selection after a refresh).
+   * The view does not scroll itself, and a ScrollView does not follow a child's
+   * cursor: the app uses this to keep the cursor in view (§9). It is not called
+   * on other renders, so the wheel can scroll the cursor off screen.
    */
   onCursorLine?: (line: number) => void;
+  /** Set when the selection may have moved: the next render reports the cursor line once. */
+  private revealCursor = true;
 
   private data: TreeViewData | undefined;
   private projection: TreeProjection | undefined;
@@ -234,11 +238,15 @@ export class TreeView implements Component, Focusable {
   }
 
   private apply(data: TreeViewData, projection: TreeProjection, handles: ReadonlyMap<string, string>): void {
+    const before = this.selectedRow()?.entry.path;
     this.data = data;
     this.projection = projection;
     this.handles = handles;
     this.refreshFacts();
     this.selectAfter(this.selectedIndex);
+    // A refresh that leaves the cursor on the same entry leaves the pane where
+    // the person scrolled it; a new page or a vanished entry brings it back.
+    if (this.selectedRow()?.entry.path !== before) this.revealCursor = true;
   }
 
   /**
@@ -414,6 +422,7 @@ export class TreeView implements Component, Focusable {
   }
 
   handleInput(data: string): void {
+    this.revealCursor = true;
     this.handleKey(data);
     this.fillVisible();
   }
@@ -525,6 +534,7 @@ export class TreeView implements Component, Focusable {
     if (hit === undefined) return undefined;
     this.selectedIndex = hit.index;
     this.detailNote = undefined;
+    this.revealCursor = true;
     return { handled: true, render: true, focus: true };
   }
 
@@ -705,7 +715,7 @@ export class TreeView implements Component, Focusable {
 
     if (this.projection === undefined || this.data === undefined) {
       lines.push(`  ${tokens.muted("No project tree yet.")}`);
-      this.onCursorLine?.(0);
+      this.reportCursor(0);
       return lines;
     }
     if (this.rows.length === 0) {
@@ -721,7 +731,7 @@ export class TreeView implements Component, Focusable {
         )}`,
       );
       this.cursorLine = 0;
-      this.onCursorLine?.(0);
+      this.reportCursor(0);
       return lines;
     }
 
@@ -750,7 +760,7 @@ export class TreeView implements Component, Focusable {
         const rightCell = detail[row] ?? padLine("", detailWidth);
         lines.push(`${padLine(leftCell, listWidth)}${tokens.seam("│")}${padLine(rightCell, detailWidth)}`);
       }
-      this.onCursorLine?.(this.cursorLine);
+      this.reportCursor(this.cursorLine);
       return lines;
     }
 
@@ -769,7 +779,14 @@ export class TreeView implements Component, Focusable {
       lines.push(...rendered);
       this.hits.push({ start, end: start + rendered.length, index });
     }
-    this.onCursorLine?.(this.cursorLine);
+    this.reportCursor(this.cursorLine);
     return lines;
+  }
+
+  /** Tell the app where the cursor is, once per selection move: other renders leave the scroll alone. */
+  private reportCursor(line: number): void {
+    if (!this.revealCursor) return;
+    this.revealCursor = false;
+    this.onCursorLine?.(line);
   }
 }

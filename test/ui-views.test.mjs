@@ -1972,6 +1972,85 @@ test("tree retains annotations in narrow rows and pinned filtering sees folded d
   assert.match(plain(view.render(90).join("\n")), /No pinned files on this page at this depth/);
 });
 
+/**
+ * One frame of a cursor view in its pane, the way the app wires it (app.ts):
+ * the scroll view renders the child, the layout sizes the pane, and the
+ * child's cursor line scrolls the pane only when it is off screen.
+ */
+const paneOf = async (view, viewport, width = 120) => {
+  const { PaneScrollView } = await import("../dist/ui/frame.js");
+  const scroll = new PaneScrollView(view, { primary: false, overscroll: "contain" });
+  view.onCursorLine = (line) => {
+    const height = scroll.viewportHeight;
+    if (height <= 0) return;
+    const top = scroll.scrollTop;
+    if (line < top + 1) scroll.scrollTo(line - 1);
+    else if (line >= top + height - 1) scroll.scrollTo(line - (height - 2));
+  };
+  const frame = () => scroll.updateLayout(scroll.render(width).length, viewport, () => {});
+  frame();
+  frame();
+  return { scroll, frame };
+};
+
+test("the wheel scrolls the tree pane past its cursor, and a key brings the cursor back", async (t) => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { TreeView } = await import("../dist/ui/tree-view.js");
+  const root = mkdtempSync(join(tmpdir(), "carto-tree-wheel-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (let index = 0; index < 40; index += 1) writeFileSync(join(root, `f${String(index).padStart(2, "0")}.ts`), "x");
+  const view = new TreeView();
+  view.setData({ root, anchor: { anchor: root, depth: 1 }, brain: emptyBrain() });
+  const { scroll, frame } = await paneOf(view, 10);
+  assert.equal(scroll.scrollTop, 0, "the cursor starts on the first row, at the top");
+
+  // The wheel moves the pane well past the cursor; the next frames leave it there.
+  scroll.scrollBy(20);
+  frame();
+  assert.equal(scroll.scrollTop, 20, "the render after the wheel keeps the wheel's position");
+  frame();
+  view.setData({ root, anchor: { anchor: root, depth: 1 }, brain: emptyBrain() });
+  frame();
+  assert.equal(scroll.scrollTop, 20, "a refresh that keeps the cursor on its entry does not snap the pane back");
+  scroll.scrollBy(-15);
+  frame();
+  assert.equal(scroll.scrollTop, 5, "the wheel scrolls back up freely");
+
+  // A key that moves the selection brings the cursor row back into view.
+  view.handleInput("j");
+  frame();
+  frame();
+  const cursor = plain(scroll.render(120).join("\n")).split("\n").findIndex((line) => line.includes("▌"));
+  assert.ok(cursor >= scroll.scrollTop && cursor < scroll.scrollTop + 10, `cursor line ${cursor} is inside the pane at ${scroll.scrollTop}`);
+  assert.equal(scroll.scrollTop, 2, "the pane moved back to the cursor, with a row of context above it");
+  view.handleInput("G");
+  frame();
+  frame();
+  assert.equal(scroll.scrollTop, scroll.render(120).length - 10, "G brings the last row into view");
+});
+
+test("the wheel scrolls the skills pane past its cursor, and a key brings the cursor back", async () => {
+  const { SkillsView } = await import("../dist/ui/skills-view.js");
+  const skills = Array.from({ length: 40 }, (_, index) => ({ name: `s${String(index).padStart(2, "0")}`, description: "d", path: `/x/s${index}/SKILL.md`, body: "body", group: "" }));
+  const view = new SkillsView();
+  view.setData({ skills, enabled: [], roots: [] });
+  const { scroll, frame } = await paneOf(view, 10, 100);
+  assert.equal(scroll.scrollTop, 0);
+  scroll.scrollBy(20);
+  frame();
+  frame();
+  assert.equal(scroll.scrollTop, 20, "the render after the wheel keeps the wheel's position");
+  view.setData({ skills, enabled: ["s05"], roots: [] });
+  frame();
+  assert.equal(scroll.scrollTop, 20, "a refresh that keeps the selection does not snap the pane back");
+  view.handleInput("j");
+  frame();
+  frame();
+  assert.ok(scroll.scrollTop <= 3, `the pane moved back to the cursor (top ${scroll.scrollTop})`);
+});
+
 test("the tree pins the file under the cursor with p, and a directory or a filter never does", async (t) => {
   const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
