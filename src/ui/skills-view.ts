@@ -34,8 +34,14 @@ export class SkillsView implements Component, Focusable {
   onToggle?: (name: string) => void;
   /** Arm or disarm the named skill for the next message. */
   onUse?: (name: string) => void;
-  /** The drawn line of the selected row, so the app can keep it in view. */
+  /**
+   * The drawn line of the selected row, so the app can keep it in view. Called
+   * only on the render after the selection may have moved, so the wheel can
+   * scroll the cursor off screen.
+   */
   onCursorLine?: (line: number) => void;
+  /** Set when the selection may have moved: the next render reports the cursor line once. */
+  private revealCursor = true;
 
   private data: SkillsViewData = { skills: [], enabled: [], roots: [] };
   private selectedIndex = 0;
@@ -43,8 +49,11 @@ export class SkillsView implements Component, Focusable {
   private hits: Array<{ line: number; index: number }> = [];
 
   setData(data: SkillsViewData): void {
+    const before = this.rows()[this.selectedIndex];
     this.data = data;
     this.clamp();
+    const after = this.rows()[this.selectedIndex];
+    if (after?.group !== before?.group || after?.skill?.name !== before?.skill?.name) this.revealCursor = true;
   }
 
   /** The rows as drawn: one per group, then that group's skills unless it is folded. */
@@ -82,6 +91,7 @@ export class SkillsView implements Component, Focusable {
   }
 
   handleInput(data: string): void {
+    this.revealCursor = true;
     const rows = this.rows();
     const row = rows[this.selectedIndex];
     if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
@@ -110,6 +120,7 @@ export class SkillsView implements Component, Focusable {
 
   /** `space` on a skill toggles it; on a group it folds or unfolds the group. */
   activate(): void {
+    this.revealCursor = true;
     const row = this.rows()[this.selectedIndex];
     if (row === undefined) return;
     if (row.skill !== undefined) this.onToggle?.(row.skill.name);
@@ -129,6 +140,7 @@ export class SkillsView implements Component, Focusable {
     const hit = this.hits.find((candidate) => candidate.line === event.y);
     if (hit === undefined) return undefined;
     this.selectedIndex = hit.index;
+    this.revealCursor = true;
     return { handled: true, focus: true, render: true };
   }
 
@@ -147,7 +159,7 @@ export class SkillsView implements Component, Focusable {
       lines.push(padLine(`  ${tokens.muted("No skills found.")}`, width));
       lines.push(padLine(`  ${tokens.faint("A skill is a folder with a SKILL.md. Carto looks in:")}`, width));
       for (const root of this.data.roots) lines.push(padLine(`    ${tokens.faint(root)}`, width));
-      this.onCursorLine?.(0);
+      this.reportCursor(0);
       return lines;
     }
 
@@ -181,7 +193,14 @@ export class SkillsView implements Component, Focusable {
         for (const wrapped of text === "" ? [""] : wrapTextWithAnsi(text, inner)) lines.push(padLine(`  ${tokens.text(wrapped)}`, width));
       }
     }
-    this.onCursorLine?.(cursorLine);
+    this.reportCursor(cursorLine);
     return lines;
+  }
+
+  /** Tell the app where the cursor is, once per selection move: other renders leave the scroll alone. */
+  private reportCursor(line: number): void {
+    if (!this.revealCursor) return;
+    this.revealCursor = false;
+    this.onCursorLine?.(line);
   }
 }
