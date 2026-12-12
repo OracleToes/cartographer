@@ -28,7 +28,7 @@
 import { lstatSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
-import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
+import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
 
 import { canonicalUnderRoot } from "./workspace.js";
 
@@ -47,6 +47,8 @@ export interface ProjectHandles {
    * directory) is retired and takes a fresh number.
    */
   assign(paths: readonly string[], kinds: TreeKind | readonly TreeKind[]): Promise<string[]>;
+  /** Absolute paths of the active entries directly inside a directory, whatever the disk now holds. */
+  activeChildren(dir: string): Promise<string[]>;
   /** The active handle of a path, if it has one. */
   handleOfPath(path: string): Promise<string | undefined>;
   /** What a handle names: active, retired (with its last path) or unknown. */
@@ -121,6 +123,15 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
       ? { state: "unknown", handle }
       : { state: row.retired === 1 ? "retired" : "active", handle: row.handle, kind: row.kind, path: resolve(root, row.path), rel: row.path };
 
+  /** Retire every active entry under a directory key (`src` takes `src/a`, never `srcx`); returns their handles. */
+  const retireUnder = async (tx: SqliteExecutor, key: string): Promise<string[]> => {
+    const rows = key === "."
+      ? await tx.all<Row>("SELECT handle, kind, path, retired FROM tree_handle WHERE retired = 0 AND path != '.'")
+      : await tx.all<Row>("SELECT handle, kind, path, retired FROM tree_handle WHERE retired = 0 AND path LIKE ? ESCAPE '\\'", `${key.replace(/[\\%_]/g, "\\$&")}/%`);
+    for (const row of rows) await tx.run("UPDATE tree_handle SET retired = 1 WHERE handle = ?", row.handle);
+    return rows.map((row) => row.handle);
+  };
+
   const retireKeys = async (keys: readonly string[]): Promise<string[]> =>
     database.transaction(async (tx) => {
       const retired: string[] = [];
@@ -129,6 +140,8 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
         if (row === undefined) continue;
         await tx.run("UPDATE tree_handle SET retired = 1 WHERE handle = ?", row.handle);
         retired.push(row.handle);
+        // What was inside a directory is gone with it; a path made again gets a fresh number.
+        if (row.kind === "dir") retired.push(...await retireUnder(tx, key));
       }
       return retired;
     });
@@ -148,7 +161,10 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
           const kind: TreeKind = typeof kinds === "string" ? kinds : (kinds as readonly TreeKind[])[index]!;
           const known = await tx.get<Row>("SELECT handle, kind, path, retired FROM tree_handle WHERE path = ? AND retired = 0", key);
           if (known !== undefined && known.kind === kind) { handles.push(known.handle); continue; }
-          if (known !== undefined) await tx.run("UPDATE tree_handle SET retired = 1 WHERE handle = ?", known.handle);
+          if (known !== undefined) {
+            await tx.run("UPDATE tree_handle SET retired = 1 WHERE handle = ?", known.handle);
+            if (known.kind === "dir") await retireUnder(tx, key);
+          }
           const prefix = kind === "dir" ? "D" : "F";
           const counter = await tx.get<{ next: number }>("SELECT next FROM tree_counter WHERE prefix = ?", prefix);
           const next = counter?.next ?? 1;
@@ -159,6 +175,17 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
         }
         return handles;
       });
+    },
+    activeChildren: async (dir) => {
+      const key = treeKey(root, dir);
+      const rows = key === "."
+        ? await database.all<Row>("SELECT handle, kind, path, retired FROM tree_handle WHERE retired = 0 AND path != '.'")
+        : await database.all<Row>(
+          "SELECT handle, kind, path, retired FROM tree_handle WHERE retired = 0 AND path LIKE ? ESCAPE '\\'",
+          `${key.replace(/[\\%_]/g, "\\$&")}/%`,
+        );
+      const prefix = key === "." ? "" : `${key}/`;
+      return rows.filter((row) => !row.path.slice(prefix.length).includes("/")).map((row) => resolve(root, row.path));
     },
     handleOfPath: async (path) =>
       (await database.get<Row>("SELECT handle, kind, path, retired FROM tree_handle WHERE path = ? AND retired = 0", treeKey(root, path)))?.handle,

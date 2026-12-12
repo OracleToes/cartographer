@@ -139,3 +139,23 @@ test("an empty path or the root as a file is rejected and retires nothing", asyn
     assert.equal(await t.handleOfPath("."), "D1");
   } finally { await t.close(); p.cleanup(); }
 });
+
+test("retiring a directory retires what is under it by path prefix, and never a sibling that shares the name's start", async () => {
+  const p = project();
+  mkdirSync(join(p.root, "srcx"));
+  writeFileSync(join(p.root, "srcx", "d.ts"), "x");
+  const t = await openTreeHandles(p.db, p.root);
+  try {
+    await t.assign(["src", "srcx"], "dir");
+    const [c, d, a] = await t.assign(["src/c.ts", "srcx/d.ts", "a.ts"], "file");
+    assert.ok((await t.retire("src")));
+    assert.equal((await t.pathOfHandle(c)).state, "retired");
+    assert.equal((await t.pathOfHandle(d)).state, "active");
+    assert.equal((await t.pathOfHandle(a)).state, "active");
+    // A directory replaced by a file retires what was under it too.
+    const [inner] = await t.assign(["srcx/d.ts"], "file");
+    await t.assign(["srcx"], "file");
+    assert.equal((await t.pathOfHandle(inner)).state, "retired");
+    assert.notEqual((await t.assign(["src/c.ts"], "file"))[0], c, "a recreated path gets a fresh number");
+  } finally { await t.close(); p.cleanup(); }
+});

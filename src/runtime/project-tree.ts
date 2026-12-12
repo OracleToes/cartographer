@@ -201,63 +201,11 @@ export function atlasAttachedPaths(brain: CartoBrain, root: string): Map<string,
 /**
  * Every file and directory the tree shows, by the handle it was given.
  *
- * §5.4: a file's handle comes from the tree and nowhere else, and a file the
- * tree does not show has no handle. So the numbering is the tree's own — one
- * pass, in the order it renders, `F` for a file and `D` for a directory — and
- * this is the one place it happens. The tool that resolves a handle to a path
- * uses the same map, so a handle cannot mean one file in the block and another
- * in a tool.
+ * The agent's handles come from the project table (`tree-handles.ts`), not
+ * from here. This is only a view's own numbering (the Tree view's preview),
+ * and the display mirror of table handles the session keeps for the UI.
  */
 export type TreeHandles = ReadonlyMap<string, string>;
-
-/** Where a `tree` result keeps its path-to-handle pairs in its `details`, so a reopened session can restore them. */
-export const TREE_DETAILS_KEY = "cartoTree";
-
-/** The handle map a `tree` result stored in its details; undefined for any other shape. */
-export function treeHandlesOf(details: unknown): TreeHandles | undefined {
-  if (details === null || typeof details !== "object" || Array.isArray(details)) return undefined;
-  const pairs = (details as Record<string, unknown>)[TREE_DETAILS_KEY];
-  if (!Array.isArray(pairs)) return undefined;
-  const map = new Map<string, string>();
-  for (const pair of pairs) {
-    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string") return undefined;
-    map.set(pair[0], pair[1]);
-  }
-  return map;
-}
-
-/**
- * The handle map that counts in a stored context: the one from the `tree` call
- * latest in call order among the newest assistant message that has a stored map, read
- * from its stored result. Stored order of results does not matter (parallel
- * calls commit in finish order). The live session applies the same rule
- * (`commitTreeRound`), so a reopen agrees with what ran.
- */
-export function latestRoundTreeHandles(messages: readonly unknown[]): TreeHandles | undefined {
-  type Part = { type?: unknown; id?: unknown; name?: unknown };
-  const obj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object";
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (!obj(message) || message.role !== "assistant" || !Array.isArray(message.content)) continue;
-    const ids = (message.content as Part[]).filter((p) => obj(p) && p.type === "toolCall" && p.name === "tree" && typeof p.id === "string").map((p) => p.id as string);
-    if (ids.length === 0) continue;
-    const found = new Map<string, TreeHandles>();
-    for (let next = index + 1; next < messages.length; next += 1) {
-      const later = messages[next];
-      if (!obj(later)) continue;
-      if (later.role === "assistant") break;
-      if (later.role !== "toolResult" || later.toolName !== "tree" || typeof later.toolCallId !== "string") continue;
-      const handles = treeHandlesOf(later.details);
-      if (handles !== undefined && !found.has(later.toolCallId)) found.set(later.toolCallId, handles);
-    }
-    for (let i = ids.length - 1; i >= 0; i -= 1) {
-      const handles = found.get(ids[i]!);
-      if (handles !== undefined) return handles;
-    }
-    // This round stored no map (its calls failed): the newest earlier round with one counts.
-  }
-  return undefined;
-}
 
 export function treeHandles(entry: TreeEntry, depth: number): TreeHandles {
   const handles = new Map<string, string>();
@@ -275,6 +223,37 @@ export function treeHandles(entry: TreeEntry, depth: number): TreeHandles {
   };
   walk(entry, 1);
   return handles;
+}
+
+/** The entries a page shows, in display order: what a handle is assigned to (context-only ancestors have none). */
+export function shownEntries(entry: TreeEntry, depth: number): Array<{ path: string; directory: boolean }> {
+  const shown: Array<{ path: string; directory: boolean }> = [];
+  const walk = (node: TreeEntry, level: number): void => {
+    if (level > depth) return;
+    for (const child of node.children ?? []) {
+      if (!child.contextOnly) shown.push({ path: child.path, directory: child.directory });
+      walk(child, level + 1);
+    }
+  };
+  walk(entry, 1);
+  return shown;
+}
+
+/**
+ * The directories whose whole listing this scan read and the depth reaches,
+ * with the paths it found in each. Only these can say a known child is gone:
+ * a directory below the depth, past the entry budget or unreadable was not
+ * looked at, and what it holds was not found missing.
+ */
+export function completeListings(scanned: TreeEntry, depth: number): Array<{ dir: string; found: string[] }> {
+  const listings: Array<{ dir: string; found: string[] }> = [];
+  const walk = (node: TreeEntry, level: number): void => {
+    if (level > depth || node.children === undefined) return;
+    if (!node.listingIncomplete) listings.push({ dir: node.path, found: node.children.map((child) => child.path) });
+    for (const child of node.children) walk(child, level + 1);
+  };
+  walk(scanned, 1);
+  return listings;
 }
 
 /**
@@ -372,6 +351,8 @@ export interface TreeProjection {
   /** The depth actually rendered, after the same floor the block applies. */
   depth: number;
   entry: TreeEntry;
+  /** The scan before paging: what the page was cut from. */
+  scanned: TreeEntry;
   /** Entries before and after this page refer only to the bounded scan. */
   page: { offset: number; end: number; total: number; limit: number; scanIncomplete: boolean };
   handles: TreeHandles;
@@ -390,6 +371,7 @@ export function projectTreeView(root: string, anchor: string, depth: number, bra
     anchor: target,
     depth: shown,
     entry,
+    scanned,
     page,
     handles: treeHandles(entry, shown),
     sizes: subtreeSizes(entry, shown),
@@ -397,7 +379,7 @@ export function projectTreeView(root: string, anchor: string, depth: number, bra
   };
 }
 
-/** The `tree` as the tool renders it: anchor (absolute), depth, lines, and the handles it minted. */
+/** The `tree` as the tool renders it: anchor (absolute), depth, lines, and the handles shown on them. */
 export function projectTreeBlock(
   root: string,
   anchor: string,
@@ -409,7 +391,15 @@ export function projectTreeBlock(
   // below that, so anything under 1 renders as 1 (§6.3). Nothing is refused:
   // a depth below 1 is not an error, it is the same tree.
   const projection = projectTreeView(root, anchor, depth, brain, options);
-  const { entry, handles } = projection;
+  return renderTreeBlock(projection, projection.handles);
+}
+
+/** Render a projection with the handles to print beside its entries. */
+export function renderTreeBlock(
+  projection: TreeProjection,
+  handles: TreeHandles,
+): { root: string; depth: number; lines: string[]; handles: TreeHandles; page: TreeProjection["page"] } {
+  const { entry } = projection;
   const lines = renderTreeLines(entry, projection.depth, projection.attached, handles);
   const { page } = projection;
   if (page.offset > 0 || page.end < page.total) {

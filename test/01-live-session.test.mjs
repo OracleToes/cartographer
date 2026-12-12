@@ -38,8 +38,7 @@ import {
 } from "../dist/runtime/live-session.js";
 import { configuredModels } from "../dist/runtime/llama-swap-model.js";
 import { ephemeralItemId, generationPaths, readGenerationEphemera } from "../dist/runtime/collapse.js";
-import { commitTreeRound, createTools } from "../dist/runtime/tools.js";
-import { latestRoundTreeHandles } from "../dist/runtime/project-tree.js";
+import { createTools } from "../dist/runtime/tools.js";
 import { promptItemsOf } from "../dist/ui/prompt-handles.js";
 import { bashTool } from "../dist/runtime/carto-extension.js";
 import { STATE_BLOCK_MARKER } from "../dist/domain/state-block.js";
@@ -313,10 +312,9 @@ test("the tree is addressable: a directory handle anchors it, a file handle does
   try {
     // Which handle is the directory, and which the file, is the tree's business:
     // ask it, rather than hard-coding a number the rendering decides (§5.4).
-    await assert.rejects(byName.tree.execute({ handle: "D1" }, api, {}), /not a directory in your latest tree result/, "before any tree call a handle is unknown");
+    await assert.rejects(byName.tree.execute({ handle: "D1" }, api, {}), /unknown handle/, "before any tree call a handle is unknown");
     await byName.tree.execute({}, api, {});
-    commitTreeRound(session, ["call-t"]);
-    const block = session.treeHandles;
+    const block = session.handleMirror;
     const dirHandle = [...block].find(([path]) => path.endsWith("src"))?.[1];
     const fileHandle = [...block].find(([path]) => /\.(ts|md|json)$/.test(path))?.[1];
     assert.ok(dirHandle !== undefined && fileHandle !== undefined, "the tree handed out both kinds");
@@ -328,248 +326,6 @@ test("the tree is addressable: a directory handle anchors it, a file handle does
 
     await assert.rejects(byName.tree.execute({ handle: fileHandle }, api, {}), /not a directory/);
   } finally {
-    await cleanup();
-  }
-});
-
-test("tree tools use the handles actually sent even if a later scan renumbers files", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
-  const tools = Object.fromEntries(createTools({ root, brain, session }).map((tool) => [tool.name, tool]));
-  const api = { callId: "call-snapshot", now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
-  try {
-    const { projectTreeBlock } = await import("../dist/runtime/project-tree.js");
-    const before = projectTreeBlock(root, root, 2, await brain.read());
-    session.treeHandles = before.handles;
-    const file = join(root, "src", "verify-me.ts");
-    const handle = before.handles.get(file);
-    writeFileSync(join(root, "src", "aaa.ts"), "different content");
-    const after = projectTreeBlock(root, root, 3, await brain.read());
-    assert.notEqual(after.handles.get(file), handle);
-    const read = await tools.read.execute({ path: handle }, api, {});
-    assert.match(read.output.map((part) => part.text).join(""), /answer = 42/);
-    await assert.rejects(tools.read.execute({ path: "F999" }, api, {}), /not a file handle in your latest `tree` result/);
-    const dir = before.handles.get(join(root, "src"));
-    await tools.tree.execute({ handle: dir }, api, {});
-    assert.equal(session.tree.anchor, join(root, "src"));
-  } finally { await cleanup(); }
-});
-
-test("F handles: unknown before any tree call (a path still works), and a new tree call replaces the map", async () => {
-  const { root, brain, cleanup } = await fixture();
-  mkdirSync(join(root, "lib"), { recursive: true });
-  writeFileSync(join(root, "lib", "other.ts"), "export const other = 7;\n");
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
-  const tools = Object.fromEntries(createTools({ root, brain, session }).map((tool) => [tool.name, tool]));
-  const api = { callId: "call-replace", now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
-  const textOf = (result) => result.output.map((part) => part.text).join("");
-  try {
-    await assert.rejects(tools.read.execute({ path: "F1" }, api, {}), /you have not called `tree`/);
-    assert.match(textOf(await tools.read.execute({ path: "src/verify-me.ts" }, api, {})), /answer = 42/, "a path works before any tree call");
-    const first = await tools.tree.execute({ anchor: "src", depth: 1 }, api, {});
-    commitTreeRound(session, ["call-replace"]);
-    assert.match(textOf(first), /verify-me\.ts +\d+B? +F1\b|verify-me\.ts.*\bF1\b/);
-    assert.match(textOf(await tools.read.execute({ path: "F1" }, api, {})), /answer = 42/);
-    commitTreeRound(session, ["call-replace"]);
-    const second = await tools.tree.execute({ anchor: "lib", depth: 1 }, api, {});
-    commitTreeRound(session, ["call-replace"]);
-    assert.match(textOf(second), /other\.ts.*\bF1\b/, "the numbering restarts in the new result");
-    assert.match(textOf(await tools.read.execute({ path: "F1" }, api, {})), /other = 7/, "F1 now names the second result's file");
-    assert.deepEqual(Object.keys(first.details), ["cartoTree"], "the result stores its handle map");
-    await assert.rejects(tools.read.execute({ path: "F2" }, api, {}), /not a file handle in your latest `tree` result/);
-  } finally { await cleanup(); }
-});
-
-test("the handles of the latest tree result survive a reopen", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "reopen-tree" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "reopen-sleep-1" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("read", { path: "F1" }, { id: "reopen-read" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "reopen-sleep-2" })], { stopReason: "toolUse" })),
-  ]);
-  let session = await openLiveSession({ root, brain, models, model: ref });
-  try {
-    await (await submitInput(session, "look")).wait(BACKGROUND_CONTEXT);
-    await waitForRunEnd(session);
-    assert.ok(session.state.treeHandles?.size > 0);
-    await closeLiveSession(session);
-    session = await openLiveSession({ root, brain, models, model: ref });
-    assert.ok(session.state.treeHandles?.size > 0, "the map is back from the stored result's details");
-    await (await submitInput(session, "now read it")).wait(BACKGROUND_CONTEXT);
-    await waitForRunEnd(session);
-    const result = captured.at(-1).find((m) => m.role === "toolResult" && m.toolCallId === "reopen-read");
-    assert.match(JSON.stringify(result.content), /answer = 42/, "F1 resolved after the reopen");
-    assert.notEqual(result.isError, true);
-  } finally {
-    await closeLiveSession(session).catch(() => undefined);
-    await cleanup();
-  }
-});
-
-const treeRoundSetup = async () => {
-  const f = await fixture();
-  mkdirSync(join(f.root, "lib"), { recursive: true });
-  writeFileSync(join(f.root, "lib", "other.ts"), "export const other = 7;\n");
-  const session = { pending: [], tree: { anchor: f.root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
-  const tools = Object.fromEntries(createTools({ root: f.root, brain: f.brain, session }).map((tool) => [tool.name, tool]));
-  const apiFor = (callId) => ({ callId, now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: f.root }) });
-  const textOf = (result) => result.output.map((part) => part.text).join("");
-  return { ...f, session, tools, apiFor, textOf };
-};
-
-test("two tree calls in one round: the later call in call order wins, whichever finishes last", async () => {
-  const { tools, session, apiFor, cleanup } = await treeRoundSetup();
-  try {
-    // Call order is first, second; the first finishes last.
-    await tools.tree.execute({ anchor: "lib", depth: 1 }, apiFor("second"), {});
-    await tools.tree.execute({ anchor: "src", depth: 1 }, apiFor("first"), {});
-    assert.equal(session.treeHandles, undefined, "nothing takes effect before the round ends");
-    commitTreeRound(session, ["first", "second"]);
-    assert.ok([...session.treeHandles.keys()].some((path) => path.endsWith("other.ts")), "the live map is the second call's");
-    assert.equal(session.treePending.size, 0);
-  } finally { await cleanup(); }
-});
-
-test("a handle used in the round of a tree call resolves against the map from before the round", async () => {
-  const { tools, session, apiFor, textOf, cleanup } = await treeRoundSetup();
-  try {
-    await tools.tree.execute({ anchor: "src", depth: 1 }, apiFor("r1"), {});
-    commitTreeRound(session, ["r1"]);
-    // Round 2: a tree call (finishing first or last) and a read of F1.
-    await tools.tree.execute({ anchor: "lib", depth: 1 }, apiFor("r2-tree"), {});
-    assert.match(textOf(await tools.read.execute({ path: "F1" }, apiFor("r2-read"), {})), /answer = 42/, "read after the tree finished still sees the old map");
-    commitTreeRound(session, ["r2-tree", "r2-read"]);
-    assert.match(textOf(await tools.read.execute({ path: "F1" }, apiFor("r3-read"), {})), /other = 7/, "the next round sees the new one");
-    // A round without a tree call leaves the map alone.
-    commitTreeRound(session, ["r4-read"]);
-    assert.match(textOf(await tools.read.execute({ path: "F1" }, apiFor("r4"), {})), /other = 7/);
-  } finally { await cleanup(); }
-});
-
-test("latestRoundTreeHandles: the newest round's last tree call in call order, whatever the stored order", () => {
-  const call = (id) => ({ type: "toolCall", id, name: "tree", arguments: {} });
-  const result = (id, path) => ({ role: "toolResult", toolCallId: id, toolName: "tree", details: { cartoTree: [[path, "F1"]] } });
-  const messages = [
-    { role: "assistant", content: [call("old")] },
-    result("old", "old.ts"),
-    { role: "assistant", content: [call("a"), { type: "toolCall", id: "r", name: "read", arguments: {} }, call("b")] },
-    result("b", "b.ts"), result("a", "a.ts"),
-    { role: "toolResult", toolCallId: "r", toolName: "read", content: [] },
-  ];
-  assert.deepEqual([...latestRoundTreeHandles(messages)], [["b.ts", "F1"]]);
-  assert.deepEqual([...latestRoundTreeHandles(messages.slice(0, 2))], [["old.ts", "F1"]]);
-  // The later call failed (no map): the latest one that has a map stands.
-  assert.deepEqual([...latestRoundTreeHandles([...messages.slice(0, 3), result("a", "a.ts")])], [["a.ts", "F1"]]);
-  assert.equal(latestRoundTreeHandles([]), undefined);
-});
-
-test("parallel tree calls in one live round: live and reopened maps are the later call's; a read in the round sees the old map", async () => {
-  const { root, brain, cleanup } = await fixture();
-  mkdirSync(join(root, "lib"), { recursive: true });
-  writeFileSync(join(root, "lib", "other.ts"), "export const other = 7;\n");
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  const msg = (calls) => factory(() => fauxAssistantMessage(calls, { stopReason: "toolUse" }));
-  faux.setResponses([
-    msg([fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "p-tree-0" })]),
-    msg([fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "p-tree-1" }), fauxToolCall("tree", { anchor: "lib", depth: 1 }, { id: "p-tree-2" }), fauxToolCall("read", { path: "F1" }, { id: "p-read" })]),
-    msg([fauxToolCall("sleep", {}, { id: "p-sleep" })]),
-  ]);
-  let session = await openLiveSession({ root, brain, models, model: ref });
-  const mentionsLib = (handles) => [...handles.keys()].some((path) => path.endsWith("other.ts"));
-  try {
-    await (await submitInput(session, "look")).wait(BACKGROUND_CONTEXT);
-    await waitForRunEnd(session);
-    const read = captured.flat().find((m) => m.role === "toolResult" && m.toolCallId === "p-read");
-    assert.match(JSON.stringify(read.content), /answer = 42/, "F1 in a round with tree calls is the previous result's");
-    assert.ok(mentionsLib(session.state.treeHandles), "live: the later call in call order");
-    await closeLiveSession(session);
-    session = await openLiveSession({ root, brain, models, model: ref });
-    assert.ok(mentionsLib(session.state.treeHandles), "reopened: the same map");
-  } finally {
-    await closeLiveSession(session).catch(() => undefined);
-    await cleanup();
-  }
-});
-
-test("a failed tree round does not hide the earlier map: live and reopened agree", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { faux, models, factory, ref } = fauxSetup();
-  const msg = (calls) => factory(() => fauxAssistantMessage(calls, { stopReason: "toolUse" }));
-  faux.setResponses([
-    msg([fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "f-tree-ok" })]),
-    msg([fauxToolCall("tree", { handle: "D99" }, { id: "f-tree-bad" })]),
-    msg([fauxToolCall("sleep", {}, { id: "f-sleep" })]),
-  ]);
-  let session = await openLiveSession({ root, brain, models, model: ref });
-  try {
-    await (await submitInput(session, "look")).wait(BACKGROUND_CONTEXT);
-    await waitForRunEnd(session);
-    const live = [...session.state.treeHandles];
-    assert.ok(live.length > 0, "the earlier map is still live");
-    await closeLiveSession(session);
-    session = await openLiveSession({ root, brain, models, model: ref });
-    assert.deepEqual([...session.state.treeHandles], live, "reopen keeps the earlier map too");
-  } finally {
-    await closeLiveSession(session).catch(() => undefined);
-    await cleanup();
-  }
-});
-
-test("a stop after a finished tree call: the resumed live map equals the reopened one", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { faux, models, factory, ref } = fauxSetup();
-  const msg = (calls) => factory(() => fauxAssistantMessage(calls, { stopReason: "toolUse" }));
-  faux.setResponses([
-    msg([fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "s-tree" }), fauxToolCall("bash", { command: "sleep 30" }, { id: "s-bash" })]),
-    msg([fauxToolCall("sleep", {}, { id: "s-sleep" })]),
-  ]);
-  let session = await openLiveSession({ root, brain, models, model: ref });
-  try {
-    await submitInput(session, "look");
-    await waitUntil(() => session.state.treePending?.size > 0, "the tree call to finish");
-    await new Promise((r) => setTimeout(r, 300));
-    assert.equal(await interruptRun(session), true);
-    await waitForRunEnd(session);
-    await resumeSession(session);
-    await waitForRunEnd(session);
-    const live = [...(session.state.treeHandles ?? [])];
-    assert.ok(live.length > 0, "the next request took the stored result's map");
-    await closeLiveSession(session);
-    session = await openLiveSession({ root, brain, models, model: ref });
-    assert.deepEqual([...session.state.treeHandles], live);
-  } finally {
-    await closeLiveSession(session).catch(() => undefined);
-    await cleanup();
-  }
-});
-
-test("forgetting the only tree result: the live map is undefined, as after a reopen", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { faux, models, factory, ref } = fauxSetup();
-  const msg = (calls) => factory(() => fauxAssistantMessage(calls, { stopReason: "toolUse" }));
-  faux.setResponses([
-    msg([fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "g-tree" })]),
-    msg([fauxToolCall("sleep", {}, { id: "g-sleep-1" })]),
-    msg([fauxToolCall("sleep", {}, { id: "g-sleep-2" })]),
-  ]);
-  let session = await openLiveSession({ root, brain, models, model: ref });
-  try {
-    await (await submitInput(session, "look")).wait(BACKGROUND_CONTEXT);
-    await waitForRunEnd(session);
-    assert.ok(session.state.treeHandles?.size > 0);
-    const entry = (await sessionTranscript(session)).find((e) => e.model?.[0]?.role === "toolResult" && e.model[0].toolName === "tree");
-    assert.ok(entry, "the tree result is in the context");
-    assert.equal(await applyOmitNow(session, String(entry.id)), true);
-    await (await submitInput(session, "next")).wait(BACKGROUND_CONTEXT);
-    await waitForRunEnd(session);
-    assert.equal(session.state.treeHandles, undefined, "live: no tree result remains");
-    await closeLiveSession(session);
-    session = await openLiveSession({ root, brain, models, model: ref });
-    assert.equal(session.state.treeHandles, undefined, "reopened: the same");
-  } finally {
-    await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
 });
@@ -592,14 +348,13 @@ test("pin by path on a symlinked root: one pin per file, the person's pin is the
     assert.equal((await brain.read()).files.length, 1, "no duplicate, and the person's pin stands");
     // The agent's own pin: by path, then by handle, is one pin under the root as given.
     const pinned = await tools.pin.execute({ action: "pin", handle: "src/b.ts" }, api, {});
-    assert.match(textOf(pinned), /^src\/b\.ts is pinned/, "the reply echoes the path as typed");
+    assert.match(textOf(pinned), /^src\/b\.ts \(F\d+\) is pinned/, "the reply echoes the path as typed, with its handle");
     await tools.tree.execute({ anchor: "src", depth: 1 }, api, {});
-    commitTreeRound(session, ["call-pin"]);
-    const handle = session.treeHandles.get(join(alias, "src", "b.ts"));
+    const handle = session.handleMirror.get(join(alias, "src", "b.ts"));
     await tools.pin.execute({ action: "pin", handle }, api, {});
     const files = (await brain.read()).files;
     assert.deepEqual(files.map((f) => f.path).sort(), [join(alias, "src", "b.ts"), join(alias, "src", "verify-me.ts")].sort());
-    assert.match(textOf(await tools.pin.execute({ action: "unpin", handle: "src/b.ts" }, api, {})), /^src\/b\.ts is unpinned/);
+    assert.match(textOf(await tools.pin.execute({ action: "unpin", handle: "src/b.ts" }, api, {})), /^src\/b\.ts \(F\d+\) is unpinned/);
     assert.equal((await brain.read()).files.length, 1);
     // A pin stored under the real directory (another form of the same file) is found and removed by path.
     await brain.apply({ kind: "file.pin", path: join(real, "src", "b.ts"), pinned: "agent" }, 2);
@@ -648,14 +403,15 @@ test("a real file named like a handle is read by its bare name, before and after
   const api = { callId: "call-f3", now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
   const textOf = (result) => result.output.map((part) => part.text).join("");
   try {
-    assert.match(textOf(await tools.read.execute({ path: "F3" }, api, {})), /called F3/, "no tree call yet: the file");
-    await tools.tree.execute({ anchor: "src", depth: 1 }, api, {});
-    commitTreeRound(session, ["call-f3"]);
-    // src has one file, so F3 is not in the map: the file at the root is still read.
-    assert.match(textOf(await tools.read.execute({ path: "F3" }, api, {})), /called F3/, "F3 not in the map: the file");
-    assert.match(textOf(await tools.read.execute({ path: "f01" }, api, {})), /answer = 42/, "f01 is F1 of the map");
-    assert.match(textOf(await tools.read.execute({ path: "F001" }, api, {})), /answer = 42/);
-    await assert.rejects(tools.read.execute({ path: "F9" }, api, {}), /not a file handle in your latest `tree` result.*\.\/F9/s);
+    assert.match(textOf(await tools.read.execute({ path: "F3" }, api, {})), /called F3/, "no handle F3 yet: the file");
+    const tree = textOf(await tools.tree.execute({ anchor: "src", depth: 1 }, api, {}));
+    const handle = /verify-me\.ts.*\b(F\d+)\b/.exec(tree)[1];
+    const number = handle.slice(1);
+    assert.notEqual(handle, "F3", "the file named F3 took F1, so F3 is still free");
+    assert.match(textOf(await tools.read.execute({ path: "F3" }, api, {})), /called F3/, "F3 is not a handle: the file");
+    assert.match(textOf(await tools.read.execute({ path: `f0${number}` }, api, {})), /answer = 42/, "case and leading zeros are ignored");
+    assert.match(textOf(await tools.read.execute({ path: `F00${number}` }, api, {})), /answer = 42/);
+    await assert.rejects(tools.read.execute({ path: "F9" }, api, {}), /unknown handle.*\.\/F9/s);
   } finally { await cleanup(); }
 });
 
@@ -682,7 +438,7 @@ test("tree arguments left out mean the root, depth 2 and the first page, whateve
   } finally { await cleanup(); }
 });
 
-test("a D handle works after a reopen, and a collapse drops the map", async () => {
+test("a D handle works after a reopen and across a collapse", async () => {
   const { root, brain, cleanup } = await fixture();
   const second = fauxSetup();
   second.faux.setResponses([
@@ -704,7 +460,7 @@ test("a D handle works after a reopen, and a collapse drops the map", async () =
     assert.notEqual(result.isError, true, JSON.stringify(result.content));
     assert.match(JSON.stringify(result.content), /tree: src \(depth 2\)/, "D1 anchored through the rehydrated map");
     again = (await collapseLiveSession(again, opts, "map test")).session;
-    assert.equal(again.state.treeHandles, undefined, "the collapse dropped the map");
+    assert.equal(await (await brain.treeHandles(root)).pathOfHandle("D1").then((found) => found.state), "active", "the collapse kept the table");
   } finally {
     await closeLiveSession(again).catch(() => undefined);
     await cleanup();

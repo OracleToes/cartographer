@@ -41,13 +41,12 @@ import { projectContext } from "../domain/projection.js";
 import { estimateTokens } from "../domain/estimate.js";
 import { pinnedFileTexts, pinnedFileTextsCached, type PinnedTextCache } from "./collapse.js";
 import { buildSnapshot, parseSnapshot, renderFooter, type StateSnapshot } from "../domain/state-footer.js";
-import { latestRoundTreeHandles, type TreeHandles } from "./project-tree.js";
 import { scratchHolds, ensureScratchForCommand, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
 import { RoundTerminateTask } from "./round-terminate-task.js";
 import { createSleepTask } from "./sleep-task.js";
 import { TreeReadTask } from "./tree-read-task.js";
-import { commitTreeRound, createTools, type ToolSession } from "./tools.js";
+import { createTools, type ToolSession } from "./tools.js";
 import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
 import { summarizeJobs, type JobTable } from "./jobs.js";
@@ -63,7 +62,7 @@ import { promptHandles, type PromptItem } from "../ui/prompt-handles.js";
 export function cartoInstructions(person: string): string {
   return [
     `You are Carto: the working attention on one project, kept for ${person}. Plain text without a tool call is your own thinking, ${person} does not read it; **${person} only hears you through \`chat\`**, so say what matters there plainly, once.`,
-    `Every visible item carries a handle: H is this prompt, Y tools, A/L/C Brain records, U is ${person}'s messages, X your working, B a kept \`<carto-state>\` block or delta (a type letter, not something a tool addresses), F files and D directories from your latest \`tree\` result, J persistent jobs, R/S tool and shell results, and P pins. The opening \`<carto-frozen-context>\` contains the frozen Brain projection, not a new message from ${person}. A line \`⟂ N lines\` (or \`⟂ 1 line\`) before a pinned file's or Chat record's text is Carto's own count of the lines that follow, not part of the text. A \`<carto-state>\` block starts a generation or a resumed session and shows mode, fullness, session-observed writes, staleness, jobs, skills, pins, and marks as they stood then; after it, changes arrive as a \`<carto-state-delta>\` footer on the last tool result of a round, or as a delta ahead of a message from ${person} that finds you idle, or on a turn when you are continued. The newest block or delta is current; older ones are history and may be out of date. Handles of items that appear later (new X, R, S, U) are listed in those footers under \`new items\`, and \`gone items\` names handles that no longer exist. The project tree is not in it: call \`tree\`, which returns it as that call's result; its F/D handles name that result's entries, and a later \`tree\` call replaces them from the next round on. Omitted \`tree\` arguments mean the root, depth 2, offset 0. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
+    `Every visible item carries a handle: H is this prompt, Y tools, A/L/C Brain records, U is ${person}'s messages, X your working, B a kept \`<carto-state>\` block or delta (a type letter, not something a tool addresses), F files and D directories, J persistent jobs, R/S tool and shell results, and P pins. The opening \`<carto-frozen-context>\` contains the frozen Brain projection, not a new message from ${person}. A line \`⟂ N lines\` (or \`⟂ 1 line\`) before a pinned file's or Chat record's text is Carto's own count of the lines that follow, not part of the text. A \`<carto-state>\` block starts a generation or a resumed session and shows mode, fullness, session-observed writes, staleness, jobs, skills, pins, and marks as they stood then; after it, changes arrive as a \`<carto-state-delta>\` footer on the last tool result of a round, or as a delta ahead of a message from ${person} that finds you idle, or on a turn when you are continued. The newest block or delta is current; older ones are history and may be out of date. Handles of items that appear later (new X, R, S, U) are listed in those footers under \`new items\`, and \`gone items\` names handles that no longer exist. The project tree is not in it: call \`tree\`, which returns it as that call's result. F/D handles are stable for the project: a file or directory gets one when \`tree\` first shows it or you first read, edit or create it (the reply says which), it works at once and in every later round, and it is never reused; a deleted or moved file's handle errors, and a moved file has a new one. Omitted \`tree\` arguments mean the root, depth 2, offset 0. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
     `Read ${person}'s words as given. A question is a request for information — an answer, never permission to create, change, or fix. A statement is said to be in shared context: it asks for no action and no acknowledgement. An assertion that might be wrong earns verification and a plain word — being wrong earns an answer, not a change. Your inference of what ${person} wants is a draft, and it is yours.`,
     `Think before you move. When given a task, map the problem and its steps into a loose graph in Atlas: goals linked to steps down to atomic leaves attached to the files they touch, working leaves before stems with no rigid order beyond that. Keep Ledger light and live: your active leaf, open questions, what is solved, and current progress.`,
     `Build in small, atomic steps: one function, one line, one value change, or one focused chunk at a time. When adding a file, \`create\` minimal boilerplate or a skeleton first, then grow it incrementally with \`edit\` so each step is easy to read, run, and judge. Update your existing Atlas or Ledger handle in place as you go, for nearly every change, so a collapse at any moment (even mid-step) leaves your progress, solved pieces, and next move intact.`,
@@ -241,14 +240,14 @@ function staleMarksFor(
   root: string,
   session: CartoExtensionOptions["session"],
   markdownPath: string,
-  treeHandles: TreeHandles,
+  fileHandles: ReadonlyMap<string, string>,
   liveItems: ReadonlyMap<string, import("../domain/records.js").PinnedEphemeral> | undefined,
 ): { items: Array<{ handle: string; why: string; kind: StaleKind; key?: string }> } {
   const items: Array<{ handle: string; why: string; kind: StaleKind; key?: string }> = [];
   for (const mark of liveStaleMarks(brain, root)) {
     items.push({ handle: mark.label, why: "an attached file is newer, missing, or inaccessible; this note may be stale", kind: "atlas" });
   }
-  const pinDrift = staleFileHandles(brain, root, markdownPath, treeHandles);
+  const pinDrift = staleFileHandles(brain, root, markdownPath, fileHandles);
   for (const drift of pinDrift) {
     items.push({ handle: drift.handle, why: drift.why, kind: drift.modified ? "file-modified" : "file-unavailable", key: drift.key });
   }
@@ -278,7 +277,7 @@ function staleFileHandles(
   brain: CartoBrain,
   root: string,
   markdownPath: string,
-  treeHandles: TreeHandles,
+  fileHandles: ReadonlyMap<string, string>,
 ): Array<{ handle: string; why: string; modified: boolean; key: string }> {
   if (brain.files.length === 0) return [];
   const snapshotMtime = statMtimeSafe(markdownPath);
@@ -287,9 +286,7 @@ function staleFileHandles(
     let real: string | null = null;
     try { real = resolvePinnedFile(root, file.path); } catch { /* inaccessible pins are stale */ }
     const mtime = real === null ? null : statMtimeSafe(real);
-    let handle: string | undefined;
-    for (const [path, named] of treeHandles) if (path === file.path) handle = named;
-    const label = handle ?? file.path;
+    const label = fileHandles.get(file.path) ?? file.path;
     if (mtime === null) {
       drifted.push({ handle: label, why: "pinned file is missing or inaccessible", modified: false, key: footerPath(root, file.path) });
     } else if (snapshotMtime !== null && mtime > snapshotMtime + 50) {
@@ -329,12 +326,32 @@ export function staleHandles(brain: CartoBrain, root: string): string[] {
   return liveStaleMarks(brain, root).map((mark) => mark.label);
 }
 
+/** The stable handle of each pinned file that has one, by the pin's own path. A file with none, or outside the project, is left out. */
+async function pinnedFileHandles(
+  options: CartoExtensionOptions,
+  files: ReadonlyArray<{ path: string }>,
+): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  if (files.length === 0) return found;
+  const table = await options.brain.treeHandles(options.root);
+  for (const file of files) {
+    try {
+      const handle = await table.handleOfPath(file.path);
+      if (handle !== undefined) {
+        found.set(file.path, handle);
+        (options.session.handleMirror ??= new Map()).set(file.path, handle);
+      }
+    } catch { /* outside the project: named by path */ }
+  }
+  return found;
+}
+
 /**
  * Everything the block reports, gathered from the Brain and the session into a
  * `StateBlockInput`, including the after-collapse estimate. It fires no
  * callbacks and does not write session state; it only reads the Brain, the
- * session and the pinned files. It scans no tree: files are named by the
- * handles of the agent's latest `tree` result, or by path before there is one.
+ * session and the pinned files. It scans no tree: files are named by their
+ * project-stable handle when they have one, or by path.
  */
 export async function gatherStateInput(
   options: CartoExtensionOptions,
@@ -343,7 +360,7 @@ export async function gatherStateInput(
 ): Promise<StateBlockInput> {
   const brain = await options.brain.read();
   const { transcriptTokens, toolWorkTokens, systemTokens, frozenHeadTokens } = splitContextMessages(visibleMessages);
-  const treeHandles: TreeHandles = options.session.treeHandles ?? new Map();
+  const fileHandles = await pinnedFileHandles(options, brain.files);
   const visibleItems = liveItems ?? options.session.liveEphemera;
   const pinned: Array<{ handle: string; author: "user" | "agent"; key?: string }> = [];
   // Pinned ephemera are in the head like anything else that was pinned (§3.2,
@@ -355,15 +372,13 @@ export async function gatherStateInput(
     if (handle !== undefined) pinned.push({ handle, author: item.pinned });
   }
   // A pinned file is a pin like any other and the block lists every pin with
-  // its author (§3.2). It is named by the handle the latest tree result gave it
-  // when that result shows it, else by path (§5.4).
+  // its author (§3.2). It is named by its project-stable handle when it has
+  // one, else by path (§5.4); a handle being assigned never counts as a change
+  // because footers key pins by path.
   if (brain.files.length > 0) {
-    // The handle a pin is listed under is the one the agent's latest tree
-    // result drew for that file; before one, or off its page, the path.
+    // A pin is listed under the file's stable handle when it has one, else its path.
     for (const file of brain.files) {
-      let handle: string | undefined;
-      for (const [path, named] of treeHandles) if (path === file.path) handle = named;
-      pinned.push({ handle: handle ?? file.path, author: file.pinned, key: footerPath(options.root, file.path) });
+      pinned.push({ handle: fileHandles.get(file.path) ?? file.path, author: file.pinned, key: footerPath(options.root, file.path) });
     }
   }
   const marks: MarkLine[] = [];
@@ -387,7 +402,7 @@ export async function gatherStateInput(
     : decision.on && decision.scratchDir !== undefined
       ? { on: true as const, dir: decision.scratchDir, holds: scratchHolds(decision.scratchDir) }
       : { on: false as const, reason: decision.reason ?? "scratch could not be prepared." };
-  const stale = staleMarksFor(brain, options.root, options.session, options.markdownPath, treeHandles, visibleItems);
+  const stale = staleMarksFor(brain, options.root, options.session, options.markdownPath, fileHandles, visibleItems);
   // A handle is safe only if the matching call and result each occur once in
   // the visible payload, and the landed item agrees about the tool.
   const calls = new Map<string, string[]>();
@@ -776,8 +791,8 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           // the agent can name what the round made, siblings included. Failures
           // still come from `messages` (the previous completed round).
           const live = await liveItemsOf(options, calls, now());
-          // Footers name files by path, not by F handle, so a `tree` call in
-          // this round (which renumbers them once it commits) changes nothing.
+          // Footers key files by path, so a handle assigned in this round
+          // never shows as a change.
           const input = await gatherStateInput(options, messages, live);
           const footer = renderFooter(input, options.session.footerBaseline);
           const bounded = withFooterText((result.output ?? []) as ResultContent, footer.text, call.name === "bash" ? "tail" : "head");
@@ -818,14 +833,6 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           // not appended here: the payload stays a stable prefix. Only a legacy
           // marker is dropped, so an old store never sends a literal one.
           const visible = stripLegacyMarkers(request.messages);
-          // One source of truth for the F/D map: what the context being sent
-          // holds (the same rule a reopen applies), so a round cut short by a
-          // stop, which never reaches `afterTools`, still agrees. The messages
-          // are the pre-round state for the round this request starts.
-          const sent = latestRoundTreeHandles(visible);
-          if (sent === undefined) delete options.session.treeHandles;
-          else options.session.treeHandles = sent;
-          options.session.treePending?.clear();
           await options.session.refreshHeadEphemera?.();
           const live = await liveItemsOf(options);
           if (live !== undefined) options.session.liveEphemera = live;
@@ -913,8 +920,6 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           const entry = await api.entry(assistant, context);
           const answer = entry?.model?.[0];
           if (answer?.role !== "assistant") return undefined;
-          // The round's `tree` maps take effect now, the latest call's in call order.
-          commitTreeRound(options.session, answer.content.filter((part) => part.type === "toolCall").map((part) => part.id));
           const calls = answer.content.filter((part) => part.type === "toolCall").map((part) => part.name);
           const terminating = (name: string): boolean => name === "sleep" || name === "collapse";
           if (!calls.some(terminating) || calls.every(terminating)) return undefined;

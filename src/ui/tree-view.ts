@@ -2,7 +2,7 @@
  * The Tree view (§6.3): the project as the harness uses it.
  *
  * The `tree` tool returns the tree at the anchor and depth the agent sets. This
- * is the same tree, opened up: every file and directory (with the handle the agent's latest `tree` result gave it, if it did), the
+ * is the same tree, opened up: every file and directory (with the project handle the agent knows it by, if it has one), the
  * Atlas nodes attached to each file, the pinned files the head is holding, and
  * what the agent can actually reach by the tool that moves it.
  *
@@ -55,7 +55,7 @@ export interface TreeViewData {
   anchor: TreeAnchor;
   brain: CartoBrain;
   /**
-   * The F/D handles of the agent's latest `tree` result, by absolute path. The
+   * The agent's F/D handles (stable for the project), by absolute path. The
    * view numbers its own entries, but only these are names the agent can use,
    * so only these are shown; an entry the map lacks has no handle here.
    */
@@ -557,7 +557,7 @@ export class TreeView implements Component, Focusable {
     // What the agent can do with it, said in the tool's own terms, so the view
     // teaches the interface rather than describing it.
     const usable: string[] = [];
-    // The agent names an entry by its handle in its latest `tree` result, else by path.
+    // The agent names an entry by its project handle, else by path.
     const name = (path: string, handleOf: string | undefined): string => handleOf ?? (relative(resolve(this.data?.root ?? ""), path) || ".");
     if (entry.contextOnly) {
       usable.push("ancestor shown for context; no handle on this page");

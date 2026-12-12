@@ -511,7 +511,7 @@ test("the agent pins live ephemera by visible handles and carries them across co
   }
 });
 
-test("a tree call returns its page in the result, does not end the run, and a second call replaces the handles", async () => {
+test("a tree call returns its page in the result, does not end the run, and a second call keeps them", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
@@ -536,8 +536,9 @@ test("a tree call returns its page in the result, does not end the run, and a se
     assert.equal(session.state.tree.anchor, realpathSync(root));
     // No state block carries a tree.
     for (const messages of captured) assert.doesNotMatch(blockOf(messages).content, /T1 tree|\btree: /);
-    // A second call replaced the first's handles: the map is the second result's.
-    assert.ok([...session.state.treeHandles.keys()].some((path) => path.endsWith("src")), "the second result is rooted higher, so src is an entry");
+    // The second call is rooted higher: src is an entry, and the file keeps the handle the first call gave it.
+    assert.match(second, /verify-me\.ts.*\bF1\b/, "verify-me.ts is still F1");
+    assert.ok([...session.state.handleMirror.keys()].some((path) => path.endsWith("src")), "src is an entry of the second result");
   } finally {
     await closeLiveSession(session);
     await cleanup();
@@ -809,7 +810,7 @@ test("unknown handles are explicit errors, never guesses", async () => {
   );
   await assert.rejects(
     byName.pin.execute({ action: "pin", handle: "Q4" }, api, {}),
-    /Q4 is not a file in your latest `tree` result/,
+    /Q4 is not a file path or a visible ephemeral item/,
   );
   await cleanup();
 });

@@ -316,7 +316,7 @@ test("live drift guidance stays visible and does not guess from shell commands o
     ];
 
     const block = await renderLiveStateBlock(
-      { root, brain: { read: async () => brain }, session, markdownPath: snapPath },
+      { root, brain: { read: async () => brain, treeHandles: async () => ({ handleOfPath: async () => undefined }) }, session, markdownPath: snapPath },
       messages,
     );
     assert.equal(session.toolWorkAtLastRequest, 77, "a UI preview must not alter the in-flight request accounting baseline");
@@ -327,18 +327,18 @@ test("live drift guidance stays visible and does not guess from shell commands o
     assert.match(block, /R1 · pinned reading may be older than its file; read current content if in scope, or collapse/);
     assert.doesNotMatch(block, /\nattention:|Last `bash`|Brain has 0 writes|Atlas has only|Ledger is empty/);
     const repeated = await renderLiveStateBlock(
-      { root, brain: { read: async () => brain }, session, markdownPath: snapPath }, messages,
+      { root, brain: { read: async () => brain, treeHandles: async () => ({ handleOfPath: async () => undefined }) }, session, markdownPath: snapPath }, messages,
     );
     assert.equal(repeated, block, "preview does not consume a condition");
     utimesSync(filePath, past, past);
     utimesSync(join(outside, "external.md"), past, past);
     const cleared = await renderLiveStateBlock(
-      { root, brain: { read: async () => brain }, session, markdownPath: snapPath }, messages,
+      { root, brain: { read: async () => brain, treeHandles: async () => ({ handleOfPath: async () => undefined }) }, session, markdownPath: snapPath }, messages,
     );
     assert.doesNotMatch(cleared, /pinned copy in head may be older/);
     rmSync(filePath);
     const missing = await renderLiveStateBlock(
-      { root, brain: { read: async () => brain }, session, markdownPath: snapPath }, messages,
+      { root, brain: { read: async () => brain, treeHandles: async () => ({ handleOfPath: async () => undefined }) }, session, markdownPath: snapPath }, messages,
     );
     assert.match(missing, /pinned file is missing or inaccessible; check the path and scope/);
     assert.match(missing, /R1 · pinned reading’s file is missing or inaccessible; check the path and scope/);
@@ -420,13 +420,13 @@ test("renderLiveStateBlock fires observe once; gatherStateInput fires nothing, w
       person: "OracleToes", contextWindow: 40_960, collapseWarningPercent: 75, paused: false, pending: [],
       tree: { anchor: join(root, "missing"), depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-cb",
       lastReportedInput: undefined, desiredMaxOutput: 4000, work: newGenerationWork(), rebuiltAutomatically: false,
-      toolWorkAtLastReport: 0, toolWorkAtLastRequest: 5, treeHandles: undefined, lastStateBlock: undefined,
+      toolWorkAtLastReport: 0, toolWorkAtLastRequest: 5, handleMirror: undefined, lastStateBlock: undefined,
     };
     const options = { root, brain: { read: async () => emptyBrain() }, session, markdownPath: join(root, "snap.md") };
-    const before = { handles: session.treeHandles, last: session.lastStateBlock, work: structuredClone(session.work), base: session.toolWorkAtLastRequest };
+    const before = { handles: session.handleMirror, last: session.lastStateBlock, work: structuredClone(session.work), base: session.toolWorkAtLastRequest };
 
     const gathered = await gatherStateInput(options, []);
-    assert.equal(session.treeHandles, before.handles);
+    assert.equal(session.handleMirror, before.handles);
     assert.equal(session.lastStateBlock, before.last);
     assert.deepEqual(session.work, before.work);
     assert.equal(session.toolWorkAtLastRequest, before.base);
