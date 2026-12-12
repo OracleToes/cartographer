@@ -306,7 +306,7 @@ function scopedRead(root: string, session: ToolSession, brain: BrainStore): Tool
     ...base,
     // The package's sentence states the tool's own bounds (§1) and stays; what
     // Carto adds is how the file is named and how to keep reads slim.
-    description: `${base.description ?? ""} Name the file by its tree handle (F/D, stable for the project) or a path; strict scope stays in the project, relaxed scope permits outside paths. The reply notes the file's handle. Use \`offset\` and \`limit\` to read only the slice you need. Read before writing about or editing a file.`,
+    description: `${base.description ?? ""} Name the file by its tree handle (F/D, stable for the project) or a path; strict scope stays in the project, relaxed scope permits outside paths. The reply notes the file's handle. Use \`offset\` and \`limit\` to read only the slice you need.`,
     async execute(args, api, context) {
       const path = await fileToolPath(root, pathOf(args), brain);
       const scoped = fileToolApi(api, root, session.pathScope ?? "strict");
@@ -333,8 +333,8 @@ function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readO
   return defineTool({
     ...base,
     // The package's sentence states the tool's own bounds (§1) and stays; what
-    // Carto adds is how the file is named, atomic pacing, and read-only mode.
-    description: `${base.description ?? ""} Name the file by its tree handle (F, stable for the project) or a path; strict scope stays in the project, relaxed scope permits outside paths (must already exist; use \`create\` for a new file). Aim for one atomic change per step (a function, a value, or a small block) after reading the part you are changing. All replacements match the current file and apply all-or-nothing. Errors in read only mode, except in the scratch folder.`,
+    // Carto adds is how the file is named, and read-only mode.
+    description: `${base.description ?? ""} Name the file by its tree handle (F, stable for the project) or a path; strict scope stays in the project, relaxed scope permits outside paths (must already exist; use \`create\` for a new file). All replacements match the current file and apply all-or-nothing. Errors in read only mode, except in the scratch folder.`,
     async execute(args, api, context) {
       const scoped = fileToolApi(api, root, session.pathScope ?? "strict");
       const path = await fileToolPath(root, pathOf(args), brain);
@@ -359,7 +359,7 @@ function createFile(envRoot: string, session: ToolSession, brain: BrainStore, re
     ...write,
     name: "create",
     description:
-      "Create a new file at a path that is free, starting with minimal boilerplate or a clean skeleton (types, signatures, stubs) so you can grow it incrementally with `edit`. Never overwrites an existing path; parent directories are made as needed. The reply notes the new file's handle. Errors in read only mode, except in the scratch folder.",
+      "Create a new file at a path that is free. Never overwrites an existing path; parent directories are made as needed. The reply notes the new file's handle. Errors in read only mode, except in the scratch folder.",
     async execute(args, api, context) {
       const path = pathOf(args);
       const scoped = fileToolApi(api, envRoot, "strict");
@@ -444,7 +444,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "chat",
       description:
-        `Say something to ${them}. This is the only channel ${them} sees; your plain text is private reasoning. Speak plainly when you have a result, question, or decision. No call is needed on quiet working turns.`,
+        `Say something to ${them}. This is the only channel ${them} sees.`,
       parameters: obj({ text: Text }),
       replay: "safe",
       execute: async (args, api) => {
@@ -458,7 +458,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "atlas",
       description:
-        'Create or update an Atlas node: either lasting project understanding or a node in your task/plan graph (goals linked to steps down to atomic leaves, worked leaves-before-stems, attached to the files they touch). Every call requires both `title` and `text`, including updates; for example: {"title":"Parser design","text":"The parser checks input."}. Pass `handle` to update an existing node in place; omit `handle` for a new node. Links and attachments replace the existing set on update: omitting either clears that set, so include the links or attachments you want to keep. Nodes need not connect to anything.',
+        'Create or update an Atlas node: either lasting project understanding or a plan. Every call requires both `title` and `text`, including updates; for example: {"title":"Parser design","text":"The parser checks input."}. Pass `handle` to update an existing node in place; omit `handle` for a new node. Links and attachments replace the existing set on update: omitting either clears that set, so include the links or attachments you want to keep. Nodes need not connect to anything.',
       parameters: obj({
         handle: opt(HandleRef),
         title: str({ description: "Required on every call, including updates: the node's name, describing the understanding or task." }),
@@ -506,7 +506,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "ledger",
       description:
-        `Create or update a lightweight Ledger record (goal, note, question, instruction, or progress) holding your active working state: current leaf, what is solved, open questions, and live progress. Every call requires \`kind\`, \`text\`, and \`status\`, including updates; for example: {"kind":"progress","text":"What is being worked on.","status":"open"}. Pass \`handle\` to update an existing record in place as you go so a collapse at any moment preserves where you are; omit \`handle\` for a new record. A question takes \`answer\` and \`status\` so answering one ${them} asked uses the same call.`,
+        `Create or update a lightweight Ledger record (goal, note, question, instruction, or progress) holding where you are now. Every call requires \`kind\`, \`text\`, and \`status\`, including updates; for example: {"kind":"progress","text":"What is being worked on.","status":"open"}. Pass \`handle\` to update an existing record in place; omit \`handle\` for a new record. A question takes \`answer\` and \`status\` so answering one ${them} asked uses the same call.`,
       parameters: obj({
         handle: opt(HandleRef),
         kind: oneOf(["goal", "note", "question", "instruction", "progress"] as const, { description: "Required on every call, including updates: what the record is — a goal, note, question, instruction, or progress." }),
@@ -654,7 +654,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "mark",
       description:
-        `Mark a Brain record (A, L or C) by handle (at least 1 character) for \`archive\` or \`delete\` at the next collapse, or \`none\` to withdraw your own mark. Use this to retire finished task-leaves and obsolete notes so the Brain stays sharp; when marking for \`delete\`, tell ${them} in \`chat\` first. X, R and S items are ephemeral and leave the context at a collapse (\`collapse\`), so \`mark\` does not take them. Only ${them} can withdraw a mark ${them} placed.`,
+        `Mark a Brain record (A, L or C) by handle (at least 1 character) for \`archive\` or \`delete\` at the next collapse, or \`none\` to withdraw your own mark. When marking for \`delete\`, tell ${them} in \`chat\` first. X, R and S items are ephemeral and leave the context at a collapse (\`collapse\`), so \`mark\` does not take them. Only ${them} can withdraw a mark ${them} placed.`,
       parameters: obj({
         handle: ExistingHandle,
         action: oneOf(["archive", "delete", "none"] as const),
@@ -769,7 +769,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "collapse",
       description:
-        `End this context and rebuild cleanly from the Brain and pinned files. Use naturally at boundaries (after mapping a plan into Atlas and pinning active files, after finishing a leaf, or before starting new work) as well as when context fills. Always include \`message\` (at least 1 character): a brief Chat update to ${them} explaining why you are collapsing and what comes next. Update Atlas/Ledger before calling; everything unpinned outside the Brain is swept.`,
+        `End this context and rebuild cleanly from the Brain and pinned files. Always include \`message\` (at least 1 character): a brief Chat update to ${them} explaining why you are collapsing and what comes next. Update Atlas/Ledger before calling; everything unpinned outside the Brain is swept.`,
       parameters: obj({
         message: str({
           minLength: 1,
@@ -803,7 +803,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "sleep",
       description:
-        `Last resort: end the turn and rest only after you have thoroughly exercised and verified your work and can find nothing else to fix, probe, or improve. Omit \`seconds\` to rest until ${them} messages you, or pass whole seconds (at least 1) to wake on your own to a state update. A message from ${them} wakes you early.`,
+        `End the turn and rest. Omit \`seconds\` to rest until ${them} messages you, or pass whole seconds (at least 1) to wake on your own to a state update. A message from ${them} wakes you early.`,
       parameters: obj({ seconds: opt(int({ minimum: 1, description: `Whole seconds to rest before starting again. Omit to rest until ${them} messages you.` })) }),
       replay: "safe",
       execute: async (args, api, context) => {

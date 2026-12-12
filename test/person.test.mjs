@@ -74,11 +74,11 @@ test("userName is validated like every other config field", () => {
 
 test("the instructions name the person, and never the old words", () => {
   const text = cartoInstructions("OracleToes");
-  assert.match(text, /kept for OracleToes\./);
-  assert.match(text, /OracleToes's messages are Chat records[^.]*C3 \[OracleToes\]/);
+  assert.match(text, /working on one project for OracleToes\./);
+  assert.match(text, /OracleToes sees only what you send with `chat`\. Your plain text is private\./);
+  assert.match(text, /\bin the Ledger\b/);
+  assert.ok(text.endsWith("\n\nIf OracleToes asks a question, answer it. Change nothing unless asked.\nWhen nothing is left to do, `sleep`.\nIn read-only mode, change no project files except in scratch."), "the prompt ends with the three agreed lines");
   assert.doesNotMatch(text, /\bU is\b|, U\)/, "there is no U handle");
-  assert.match(text, /plain text[^.\n]*(?:thinking|reasoning)[^.\n]*OracleToes[^.\n]*(?:does not|doesn't|cannot|can't) read/i);
-  assert.match(text, /OracleToes[^.\n]*\b(?:hears|reads|receives)\b[^.\n]*`chat`/i);
   assert.doesNotMatch(text, OLD_WORDS);
 });
 

@@ -175,8 +175,8 @@ Deleting a Brain record is one step and has no undo. A deleted record is not
 archived and does not become an archive entry. Marking a record for archive is a
 different action, and the two are never confused (§3.3).
 
-The prompt asks the agent to size its own entries. Under §1 there is no schema
-length limit to size them against.
+Under §1 there is no schema length limit on entries, and the prompt does not ask
+the agent to size them.
 
 Recording pairs with retiring. A reason earns its place only while it governs
 a live choice; when it stops governing one, the agent folds it into a record
@@ -354,8 +354,8 @@ A collapse:
 Brain records not marked for archive are never moved. No Brain record is deleted
 by a collapse; only a delete deletes.
 
-The system prompt carries one standing line: the context may collapse at any time,
-and a collapse rebuilds the agent's context from the Brain.
+The system prompt carries the standing facts: the context is short, and a collapse
+rebuilds it from the Brain and the pinned items.
 
 A collapse rebuilds the context, and everything unrecorded is gone.
 
@@ -630,7 +630,7 @@ details carry no footer snapshot is never cut. The full block reports:
   decision), which are for change and attention.
 
 A block or delta is identified by shape, not by announcement. Each uses the same
-delimiters every time, and the system prompt describes those shapes once. A
+delimiters every time, and the system prompt names only `<carto-state>`. A
 failed render becomes a block that says state is unavailable, so a run still starts. Nothing
 in it says that it is not the person's text. It is tagged so it is never mistaken
 for Chat and never becomes a Chat record.
@@ -1092,10 +1092,13 @@ tools well, and what pattern of thinking to hold to. It guides the agent into th
 way of working rather than fencing off mistakes, because the context it sits over
 is short enough that guidance is not competing with noise.
 
-It is also where the things that cannot be enforced are said: the agent keeps
-small, atomic steps; it does not know when the world changes and trusts its map
-and what it kept; it declares to the person through `chat` and treats its plain
-text as its own reasoning.
+It is also where the things that cannot be enforced are said: the person sees
+only what the agent sends through `chat` and its plain text is private; the agent
+writes a thing down when it learns it and pins and unpins before each collapse;
+and it works in a six-step loop (look, plan, build, use it, record, tidy), with a
+collapse after planning, after each build, and after each tidy. The prompt says
+nothing about step size beyond "one small change", and it leaves the advice on
+when and why to use a tool out of the tool descriptions.
 
 **A tool names its target by handle** (§5.4). That is the addressing scheme every
 tool shares, and it is why every item in the context carries one. A file may also
@@ -1191,8 +1194,7 @@ enforces against `bash`.
 
 **Atomic is an intention, not a mechanism.** Nothing enforces it, and no tool
 refuses a change for being too large. It is what the agent is asked to aim at:
-one function, one value changed, one chunk removed, one small file added, or the
-smallest scaffolding that makes the next step possible. The prompt asks for it
+the prompt asks for one small change, such as one function, one value changed, one chunk removed, or one small file added,
 because a small change is one the agent can describe, verify, and undo, and a
 large one is not.
 

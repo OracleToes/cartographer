@@ -278,7 +278,7 @@ export function previewContext(width = 110): string {
   const data: ContextViewData = {
     brain,
     person: "OracleToes",
-    systemPrompt: "You are Carto: the working attention on one project, kept for OracleToes.\nYour plain text is your own thinking; it reaches no one.",
+    systemPrompt: "You are Carto, working on one project for OracleToes.\nOracleToes sees only what you send with `chat`. Your plain text is private.",
     projectionText: "Atlas — what you understand about the project\nA1 The Brain is the persistent record — 1970-01-01T00:00:00.000Z\n  The context is rebuilt from it at every collapse.\n  attach: src/domain/brain.ts\nA2 The context bar is the server's own capacity — 1970-01-01T00:00:00.001Z\n  Not a budget: a picture.\n\nLedger — what you are working on\nL1 [goal · open] Rebuild the workspace UI in Posting's idiom — 1970-01-01T00:00:00.002Z",
     tools: [
       { name: "chat", description: "Say something to OracleToes. This is the only channel that reaches them.", parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } },
