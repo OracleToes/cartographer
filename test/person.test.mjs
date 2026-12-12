@@ -80,6 +80,7 @@ test("the instructions name the person, and never the old words", () => {
   assert.ok(text.endsWith("\n\nIf OracleToes asks a question, answer it. Change nothing unless asked.\nWhen nothing is left to do, `sleep`.\nIn read-only mode, change no project files except in scratch."), "the prompt ends with the three agreed lines");
   assert.doesNotMatch(text, /\bU is\b|, U\)/, "there is no U handle");
   assert.doesNotMatch(text, OLD_WORDS);
+  assert.equal(text.split("Then call `collapse`").length - 1, 3, "plan, build and tidy each name the collapse call");
 });
 
 test("the state block names the person on pending, pins and marks", () => {
