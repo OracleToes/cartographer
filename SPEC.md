@@ -1107,7 +1107,10 @@ collapse after planning, after each build, and after each tidy. It repeats steps
 to 6 for each step of the plan, and after a collapse resumes from the Ledger, not
 from step 1. The prompt asks
 the agent to split the work into steps it can build and check one at a time, and
-to build only the next step. It gives no step size beyond that, and it leaves
+to build only the next step. It says a step is one part, such as one function or
+one section, also when every part goes in the same file. It asks a new file to
+start as a skeleton and grow by one step per `edit`, and gives the reason: a
+long write comes out with mistakes. It names no number for a step, and it leaves
 the advice on when and why to use a tool out of the tool descriptions.
 
 **A tool names its target by handle** (§5.4). That is the addressing scheme every
@@ -1205,7 +1208,10 @@ enforces against `bash`.
 **Atomic is an intention, not a mechanism.** Nothing enforces it, and no tool
 refuses a change for being too large. It is what the agent is asked to aim at:
 the prompt asks the agent to split the work into steps it can build and check
-one at a time, and to build only the next step. It names no size for a step,
+one at a time, and to build only the next step. It says a step is one part,
+such as one function or one section, also when every part goes in the same file,
+and that a new file starts as a skeleton and grows by one step per `edit`,
+because a long write comes out with mistakes. It names no number for a step,
 because a step the agent can check on its own is one it can describe, verify,
 and undo, and a larger one is not.
 
