@@ -128,7 +128,7 @@ describe("automatic collapse", { concurrency: 4 }, () => {
   });
 
   test("the block warns at 75 percent of a known window and reports an unknown one honestly", async () => {
-    for (const [contextWindow, expect] of [[1000, "warn"], [1_000_000, "fill"], [0, "unknown"]]) {
+    for (const [contextWindow, expect] of [[600, "warn"], [1_000_000, "fill"], [0, "unknown"]]) {
       const env = await fixture();
       const { faux, models, captured, factory, ref } = fauxFor({ contextWindow });
       faux.setResponses([sleepCall(factory)]);
@@ -155,8 +155,8 @@ describe("automatic collapse", { concurrency: 4 }, () => {
 
   test("a configured collapseWarningPercent drives both the state block warning and the stall bound", async () => {
     const env = await fixture();
-    // With a 10,000-token window, the baseline system/tool prompt is well under 75% (around 15-30%).
-    const { faux, models, captured, factory, ref } = fauxFor({ contextWindow: 10_000 });
+    // With a 4,000-token window, the baseline system/tool prompt is well under 75% (around 15-30%).
+    const { faux, models, captured, factory, ref } = fauxFor({ contextWindow: 4_000 });
     faux.setResponses([
       collapseCall(factory),
       factory(() => fauxAssistantMessage([fauxToolCall("chat", { text: "did a step" }, { id: "chat-step" })], { stopReason: "toolUse" })),
