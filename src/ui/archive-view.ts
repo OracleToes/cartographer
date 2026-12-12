@@ -6,7 +6,7 @@
  * this view. A person opens it from the palette, sees what a collapse swept,
  * and pins, unpins, restores, or marks an item for delete.
  *
- * Unpinned items expire at the next collapse; pins keep them.
+ * Unpinned items expire at the next collapse; Chat records and pins stay.
  */
 import {
   Input,
@@ -275,10 +275,10 @@ export class ArchiveView implements Component, Focusable {
     }
     if (this.items.length === 0) {
       lines.push(canvasLine(`  ${tokens.muted(this.allItems.length === 0 ? "Nothing is archived." : "No matching items.")}`, width));
-      lines.push(canvasLine(`  ${tokens.faint("Unpinned items expire at the next collapse; a pin keeps them.")}`, width));
+      lines.push(canvasLine(`  ${tokens.faint("Unpinned items expire at next collapse; Chat and pins stay.")}`, width));
       return lines;
     }
-    lines.push(canvasLine(`  ${tokens.faint("unpinned: expires next collapse · pinned: kept")}`, width));
+    lines.push(canvasLine(`  ${tokens.faint("expires next collapse · Chat, pinned: kept")}`, width));
     if (this.nowArmed) lines.push(canvasLine(`  ${tokens.warn("! armed: r restores now · delete still requires d twice")}`, width));
     lines.push(canvasLine("", width));
     const start = Math.floor(this.selectedIndex / ArchiveView.pageSize) * ArchiveView.pageSize;

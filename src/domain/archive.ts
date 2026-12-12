@@ -18,6 +18,8 @@
  * the collapse that built generation G remains available through G and is
  * dropped by the next collapse. An item swept by a collapse is never dropped
  * by that same collapse. A pin keeps an item until it is unpinned or restored.
+ * An archived Chat record, the person's or the agent's, has no grace to run
+ * out: it stays until the person deletes it (§3.3).
  *
  * **The agent cannot reach any of it.** Nothing here renders, no handle names
  * an archived item, and no tool accepts one (§3.3). These are the person's
@@ -126,12 +128,17 @@ export function sweep(
 /**
  * Drop every unpinned item whose grace has run, and say which went. `collapse`
  * is the number of the collapse now running: an item swept by collapse N is
- * dropped at N+1, after one period in the archive.
+ * dropped at N+1, after one period in the archive. This is the one place that
+ * decides expiry.
  */
 export function dropExpired(archive: Archive, collapse: number): { archive: Archive; dropped: string[] } {
   const dropped: string[] = [];
   const items = archive.items.filter((item) => {
     if (item.pinned !== undefined) return true;
+    // An archived Chat record never expires (§3.3): the person's words and the
+    // agent's stay until the person deletes them. Swept ephemera, a person's
+    // message among them, are not Chat records and keep their grace.
+    if (item.layer === "record" && item.record?.kind === "chat") return true;
     // A mark holds the item where it is until a collapse applies it (§4.1), so
     // grace does not run while the person or the agent has decided something
     // about it. Both marks read as "not yet gone".
