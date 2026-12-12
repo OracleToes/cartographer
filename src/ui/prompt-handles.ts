@@ -41,8 +41,57 @@ export interface PromptContextEntry {
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object";
 
+const MISSING_RESULT_TEXT = "Tool result unavailable: history ends before this call completed.";
+
+/**
+ * The entries in the order the request sends them. pi-durable's own
+ * `orderToolResults` decides that order but is not exported, so it is mirrored
+ * here: an entry's first message stands for it, an entry with none (an omitted
+ * result) is left out, each assistant message's results are taken from
+ * anywhere before the next assistant message and put directly after it in call
+ * order, a call with no result gets the synthesized "unavailable" result (a
+ * stand-in entry with a negative id), and a duplicate or unmatched result is
+ * dropped. Handles, the Context view and its payload all read this order.
+ */
+export function wireOrdered<T extends PromptContextEntry>(entries: readonly T[]): T[] {
+  const messageOf = (entry: T): Record<string, unknown> | undefined => {
+    const model = entry.model;
+    const message: unknown = Array.isArray(model) ? model[0] : undefined;
+    return object(message) ? message : undefined;
+  };
+  const out: T[] = [];
+  let stand = 0;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    const message = messageOf(entry);
+    if (message === undefined) { if (!Array.isArray(entry.model)) out.push(entry); continue; }
+    if (message.role === "toolResult") continue;
+    out.push(entry);
+    if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    const calls = message.content.filter((part: unknown): part is { id: string; name?: unknown } => object(part) && part.type === "toolCall" && typeof part.id === "string");
+    if (calls.length === 0) continue;
+    const found = new Map<string, T>();
+    for (let next = index + 1; next < entries.length; next += 1) {
+      const candidate = entries[next]!;
+      const m = messageOf(candidate);
+      if (m?.role === "assistant") break;
+      if (m?.role === "toolResult" && typeof m.toolCallId === "string" && !found.has(m.toolCallId)) found.set(m.toolCallId, candidate);
+    }
+    for (const call of calls) {
+      stand -= found.has(call.id) ? 0 : 1;
+      out.push(found.get(call.id) ?? ({
+        id: stand,
+        kind: "pi.tool-result",
+        model: [{ role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text: MISSING_RESULT_TEXT }], isError: true, details: { reason: "missing_result" }, timestamp: message.timestamp }],
+      } as unknown as T));
+    }
+  }
+  return out;
+}
+
 /** Landed items in prompt order, with the same identities the collapse sweep uses. */
-export function promptItemsOf(entries: readonly PromptContextEntry[], generation: string): PromptItem[] {
+export function promptItemsOf(given: readonly PromptContextEntry[], generation: string): PromptItem[] {
+  const entries = wireOrdered(given);
   const calls = new Map<string, { name: string; path?: string | undefined }>();
   for (const entry of entries) {
     const message = Array.isArray(entry.model) ? entry.model[0] : undefined;

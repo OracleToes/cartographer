@@ -116,7 +116,7 @@ import { ArchiveView } from "./archive-view.js";
 import { TreeView } from "./tree-view.js";
 import { rawPalette, surfaceLine, tokens } from "./tokens.js";
 import { Column, Fill, Inset, margin, PaneScrollView, Row, type Viewport } from "./frame.js";
-import { contextResultText, transcriptResultText, promptHandles, promptItemsOf, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
+import { contextResultText, transcriptResultText, promptHandles, promptItemsOf, wireOrdered, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
 import { enablePromptPathCompletion } from "./prompt-completion.js";
 
 export interface CartoTuiOptions extends LiveSessionOptions {
@@ -587,7 +587,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // falls back to a Brain render only when the file is missing.
     const projectionText = await readFile(state.session.markdownPath, "utf8").catch(() => undefined);
 
-    const entries = (await sessionTranscript(state.session)) as unknown as ContextEntryLike[];
+    const entries = wireOrdered((await sessionTranscript(state.session)) as unknown as ContextEntryLike[]);
     // The payload the request would carry: the transcript, legacy markers
     // stripped, exactly as beforeRequest builds it (kept blocks stay in it). The view shows this, never a guess.
     const messages = stripLegacyMarkers(

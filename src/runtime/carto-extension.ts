@@ -583,9 +583,30 @@ export function footerSnapshotOf(details: unknown): StateSnapshot | undefined {
   return parseSnapshot((details as Record<string, unknown>)[FOOTER_DETAILS_KEY]);
 }
 
-async function liveItemsOf(options: CartoExtensionOptions, uncommitted: readonly PromptItem[] = []): Promise<Map<string, import("../domain/records.js").PinnedEphemeral> | undefined> {
+/**
+ * `round`, when given, is one assistant message's calls in call order. Their
+ * results are taken out of the committed items (which sit in commit order) and
+ * laid after them in call order, a placeholder standing for each one not yet
+ * committed: that is the order the next request numbers them in.
+ */
+async function liveItemsOf(options: CartoExtensionOptions, round?: ReadonlyArray<{ id: string; name: string }>, now = 0): Promise<Map<string, import("../domain/records.js").PinnedEphemeral> | undefined> {
   if (options.session.loadPromptItems === undefined) return undefined;
-  const items = [...await options.session.loadPromptItems(), ...uncommitted];
+  let items = await options.session.loadPromptItems();
+  if (round !== undefined) {
+    const ids = new Set(round.map((c) => c.id));
+    const callIdOf = (item: PromptItem) => item.kind === "result" ? item.item?.entity?.callId : undefined;
+    const done = new Map<string, PromptItem>();
+    for (const item of items) { const id = callIdOf(item); if (id !== undefined && ids.has(id)) done.set(id, item); }
+    items = [
+      ...items.filter((item) => { const id = callIdOf(item); return id === undefined || !ids.has(id); }),
+      ...round.map((c): PromptItem => done.get(c.id) ?? {
+        kind: "result",
+        key: `own:${c.id}`,
+        tool: c.name,
+        item: { id: `own:${c.id}`, kind: c.name === "read" ? "readResult" : "toolResult", text: "", createdAt: now, pinned: "agent" },
+      }),
+    ];
+  }
   const handles = promptHandles(items, options.session.headEphemeraCount ?? 0);
   const live = new Map<string, import("../domain/records.js").PinnedEphemeral>();
   for (const item of items) {
@@ -720,18 +741,18 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           // The round's assistant entry is the newest one: its results are the
           // only entries after it.
           let cursor: import("@earendil-works/pi-durable").Cursor | undefined;
-          let calls: string[] | undefined;
+          let calls: Array<{ id: string; name: string }> | undefined;
           do {
             const page = await api.entries({}, 50, cursor, context);
             for (const entry of page.items) {
               const message = entry.model?.[0];
               if (message?.role !== "assistant") continue;
-              calls = message.content.filter((part) => part.type === "toolCall").map((part) => part.id);
+              calls = message.content.flatMap((part) => part.type === "toolCall" ? [{ id: part.id, name: part.name }] : []);
               break;
             }
             cursor = calls === undefined ? page.next : undefined;
           } while (calls === undefined && cursor !== undefined);
-          if (calls === undefined || calls.at(-1) !== call.id) return undefined;
+          if (calls === undefined || calls.at(-1)?.id !== call.id) return undefined;
           // The committed context holds this round's assistant message and, for
           // the calls not yet committed, placeholder results ("history ends before
           // this call completed", isError). Neither is real: gather sees the
@@ -740,17 +761,11 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           const own = committed.findLastIndex((message) => message.role === "assistant" && Array.isArray(message.content)
             && (message.content as ReadonlyArray<{ type?: unknown; id?: unknown }>).some((part) => part?.type === "toolCall" && part.id === call.id));
           const messages = own < 0 ? committed : committed.slice(0, own);
-          // The result this hook is footing is not committed yet, but it will be
-          // the newest result in prompt order, so its handle is known now: the
-          // agent can name what it just made. Failures still come from `messages`
-          // (the previous completed round), never from this placeholder.
-          const ownResult: PromptItem = {
-            kind: "result",
-            key: `own:${call.id}`,
-            tool: call.name,
-            item: { id: `own:${call.id}`, kind: call.name === "read" ? "readResult" : "toolResult", text: "", createdAt: now(), pinned: "agent" },
-          };
-          const live = await liveItemsOf(options, [ownResult]);
+          // None of this round's results need be committed yet, but the next
+          // request numbers them in call order, so they are laid that way here:
+          // the agent can name what the round made, siblings included. Failures
+          // still come from `messages` (the previous completed round).
+          const live = await liveItemsOf(options, calls, now());
           // The map goes to gather directly; the session's own is left to `beforeRequest`.
           const input = await gatherStateInput(options, messages, live);
           const footer = renderFooter(input, options.session.footerBaseline);

@@ -330,3 +330,72 @@ test("footer: attention names the previous completed round's failure once, and n
     await cleanup();
   }
 });
+
+const newItems = (footer) => (footer.match(/new items: (.*)/)?.[1] ?? "").split(" · ").map((s) => s.trim()).filter(Boolean);
+const roundOf = async (calls, extra = []) => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([round(...calls), round(call("chat", { text: "z" }, "z1")), round(call("sleep", {}, "end")), ...extra]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  return { session, captured, root, brain, cleanup };
+};
+const slowFirst = [call("bash", { command: "sleep 0.6; echo A" }, "a"), call("bash", { command: "echo B" }, "b"), call("bash", { command: "echo C" }, "c")];
+
+test("footer: three parallel bash calls, the first finishing last, name S1 S2 S3 in call order, and the next footer does not repeat them", async () => {
+  const { session, captured, cleanup } = await roundOf(slowFirst);
+  try {
+    await run(session, "go");
+    const r = results(captured[1]);
+    assert.deepEqual(r.map((m) => m.toolCallId), ["a", "b", "c"]);
+    const first = newItems(footerOf(r[2]));
+    assert.ok(first.includes("S1 toolResult") && first.includes("S2 toolResult") && first.includes("S3 toolResult"), first.join(" | "));
+    const next = footerOf(results(captured[2]).find((m) => m.toolCallId === "z1"));
+    assert.ok(next, "the next round has a footer");
+    assert.doesNotMatch(newItems(next).join(" | "), /\bS[123]\b/, "the next footer does not re-announce them");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("footer: mixed read and bash calls are numbered per letter in call order, and the next full block names the same handles", async () => {
+  const { session, captured, root, cleanup } = await roundOf([
+    call("bash", { command: "sleep 0.6; echo A" }, "a"), call("read", { path: "package.json" }, "r"), call("bash", { command: "echo C" }, "c"),
+  ], [round(call("sleep", {}, "end2"))]);
+  try {
+    writeFileSync(join(root, "package.json"), "{}");
+    await run(session, "go");
+    const footer = footerOf(results(captured[1]).find((m) => m.toolCallId === "c"));
+    const named = newItems(footer).filter((i) => /^[SR]\d+ /.test(i));
+    assert.deepEqual(named, ["S1 toolResult", "R1 readResult", "S2 toolResult"]);
+    await run(session, "again");
+    const block = captured.at(-1).map(textOf).find((t) => t.includes("live items:"));
+    assert.ok(block, "a full block was kept at the second run's start");
+    const live = block.slice(block.indexOf("live items:"));
+    for (const want of ["S1 · toolResult", "R1 · readResult", "S2 · toolResult"]) assert.ok(live.includes(want), `${want} in ${live}`);
+    const itemsBlock = live.slice(0, live.indexOf("pins:"));
+    assert.ok(itemsBlock.indexOf("S1 ·") < itemsBlock.indexOf("S2 ·"));
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("footer: a single-call round names its own result as before", async () => {
+  const { session, captured, cleanup } = await roundOf([call("bash", { command: "echo one" }, "a")]);
+  try {
+    await run(session, "go");
+    assert.deepEqual(newItems(footerOf(results(captured[1])[0])).filter((i) => /^S\d/.test(i)), ["S1 toolResult"]);
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("footer: after a reordered parallel round, pinning S1 pins call a's output, the call that finished last", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([
+    round(call("bash", { command: "sleep 0.6; echo OUT_A" }, "a"), call("bash", { command: "echo OUT_B" }, "b"), call("bash", { command: "echo OUT_C" }, "c")),
+    round(call("pin", { action: "pin", handle: "S1" }, "p1")),
+    round(call("sleep", {}, "end")),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    assert.equal(captured.length, 3);
+    const pinned = (await brain.read()).ephemera.filter((item) => item.pinned);
+    assert.equal(pinned.length, 1);
+    assert.match(pinned[0].text, /OUT_A/, "S1 is a's result");
+    assert.doesNotMatch(pinned[0].text, /OUT_[BC]/);
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
