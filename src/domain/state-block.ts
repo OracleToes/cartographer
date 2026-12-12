@@ -130,7 +130,7 @@ export interface StateBlockInput {
    * (§5.5). The reason belongs to the entry, so the block does not put one
    * sentence on three different facts.
    */
-  /** `key`: what the footer names it by when `handle` is a tree handle (a file's path), so a renumbering is no change. */
+  /** `key`: what the footer names it by when `handle` is a tree handle (a file's path), so a handle assigned meanwhile is no change. */
   stale: Array<{ handle: string; why: string; kind?: StaleKind; key?: string }>;
   /** Tools available to this context; absent means the existing direct tool set. */
   capabilities?: readonly StateCapability[];

@@ -522,7 +522,7 @@ next request drops, and a collapse or apply-now rebuilds by design. It takes thr
   (after a collapse), on a start or resume with no person message, and when there
   is no earlier snapshot to compare against. It reports everything listed below
   except the tree, and lists pins as `P <handle> · placed by <author>`: a pinned file by its `F`
-  handle when the latest `tree` result shows it, else by path, and a pinned item by its own handle.
+  handle when the project's table has one for it, else by path, and a pinned item by its own handle.
 - **The footer**, `<carto-state-delta>`, appended once to the last tool result of
   each round and never changed afterwards. It carries the context-fill line, the
   after-collapse line, the `[COLLAPSE NEEDED]` warning when it applies, attention
@@ -530,8 +530,8 @@ next request drops, and a collapse or apply-now rebuilds by design. It takes thr
   entries, jobs, marks, pins, writes, mode, file scope, vision, skills, scratch,
   and `new items:` / `gone items:`, the live handles that appeared or went away,
   the round's own results included, in call order (at most 30 named per line).
-  Stale files and pinned files are named by project-relative path, since tree
-  handles are not stable; a path outside the project stays absolute. With no
+  Stale files and pinned files are named by project-relative path, so a handle
+  assigned during the round never shows as a change; a path outside the project stays absolute. With no
   baseline it says so. A round gets no footer for a nested or task-made call, an
   abort, or the restart limit, and a near-limit result is cut first (with a
   `truncated` warning) so the footer still fits. The snapshot is stored in the
@@ -613,38 +613,64 @@ for Chat and never becomes a Chat record.
 ### 5.4 Handles
 
 Everything the agent sees carries a short, type-prefixed, generation-local
-handle. Everything, without exception: the system prompt, the tool schemas, each
+handle (the `F` and `D` handles of files and directories are the exception: they
+are stable for the project, below). Everything, without exception: the system prompt, the tool schemas, each
 Brain record, each Chat record, each tool call, each piece of reasoning, each tool
 result, each `bash` result, each file in the project, each ephemeral item, and each
-kept state block or delta. There is no item in the context that has no handle.
+kept state block or delta. There is no item in the context that has no handle (a
+file the agent has not yet been given one for is not an item in the context; see
+below).
 
 Handles are what the tools address. A tool names its target by handle; an agent
 that wants to pin a tool call, a piece of its own reasoning, or a file does so by
 handle. The handles are also why the context can be talked about at all: a handle
 is how one item refers to another.
 
-**Files are handled by the tree.** The project tree gives a handle to every file
-and directory on its current page. Ancestors repeated only for context have no handle. A file's handle comes from the tree, not from a separate
-inventory, so a file the tree does not show has no handle — which is why the tree
-is rendered for a whole project and not only for what the agent happens to
-mention.
+**Files are handled by the project's handle table.** Every file and directory
+that has been discovered (below) has an `F` (file) or `D` (directory) handle
+in a persistent table kept per project in the Brain database
+(`.brain/brain.sqlite`; `src/runtime/tree-handles.ts`), shared by every chat and
+session of the project. An entry gets its handle once, when it is first
+discovered, and the handle never changes. Three things discover a file: the
+agent's `tree` result (every entry it shows, in display order; ancestors repeated
+only for context are not entries of the page and get none), the agent's `read`,
+`edit`, `create` or `pin` of it by path (the reply mentions the handle), and the
+person's Tree view (only the rows it shows). A file nothing has discovered has no
+handle; the agent reaches it by path, and a file is not part of the context until
+a result or pin brings it in. Some paths are never given a handle: one outside
+the project, anything under `.brain` or `.git`, one that is not on the disk, and
+the target of a `read`, `edit` or `create` that failed to find or make it. Ignored
+or hidden entries get one only if a tool touches them by path, since the tree does
+not list them.
 
 - Brain handles are stable within a live generation and are rebuilt at collapse.
-  Tree `F` and `D` handles name entries of the latest `tree` result, by one rule:
-  the latest round that stored a handle map counts, and within a round the last
-  `tree` call in call order. Handles used in the same round as a `tree` call
-  still mean the previous result's (the new map takes effect from the next
-  request). The rule is applied again before each request, so a reopened session
-  agrees with a live one. Before any `tree` call there are none.
+  Tree `F` and `D` handles are different: they are numbered once for the project
+  and never rebuilt, so they survive a collapse, a restart and a new chat. A handle
+  works as soon as the call that assigned it has finished (in the same round, after that call's result, since calls of one round run in no guaranteed order), and in every later round. Numbers are
+  never reused: a path found missing is retired, together with everything under a
+  directory, and a path made again later gets a fresh number. A move or rename is
+  a delete plus a new file, so the file has a new handle. A path is found missing
+  lazily, never on a timer: when a handle is used and its path is gone from the
+  disk, or when a `tree` result or the Tree view lists a directory whole, does not
+  find a known child there, and the child is also gone from the disk (a
+  gitignored or hidden child that still exists stays active). A file deleted and
+  made again before anyone noticed keeps its handle; "a recreated path gets a fresh
+  number" holds once the deletion was noticed. Gaps in the numbering are normal:
+  other chats, the Tree view and retired numbers all take numbers. Handles from sessions
+  before this table existed are not migrated; they start fresh.
 - The agent never sees a database key or a storage-level identifier.
 - A tool parameter that names an item takes a handle. An unknown handle is an
-  explicit error.
+  explicit error. For an `F` or `D` handle the text is neutral (a typo, or a handle
+  from an older session, which no longer resolves) and names a path to use or
+  `tree`. A retired handle errors too, naming the path it last had; `unpin`
+  accepts it, so a stale pin can still be cleared.
 - **A path is a fallback, not an alternative.** `read` and `edit` take a handle
   first and a file path second, and `create` takes a path because the file does
   not exist yet and has no handle to give. A resolved path is the same file its
-  handle names. `pin` and `unpin` likewise accept a project path, which is how a
+  handle names, and using a path discovers the file, so the reply mentions its
+  handle. `pin` and `unpin` likewise accept a project path, which is how a
   footer's pinned file is unpinned. A real file named like a handle (`F3`) is still
-  read by that name when the latest result does not carry the handle.
+  read by that name when the table has no active handle of that name.
 
 Every durable ID line carries an ISO 8601 UTC timestamp, so the agent can see
 when something changed.
@@ -656,7 +682,6 @@ when something changed.
 | `A` | Atlas node |
 | `L` | Ledger entry |
 | `C` | Chat record |
-| `T` | the project tree |
 | `F` | a file |
 | `D` | a directory |
 | `H` | the system prompt |
@@ -670,7 +695,8 @@ when something changed.
 | `E` | a Brain entry written since the last collapse, seen in the body |
 | `U` | the person's message |
 
-A file has one handle and one letter whether the tree is rendering it, a pinned
+Nothing mints a `T` handle: the project tree is a tool result, not an item, so
+it has no prefix. A file has one handle and one letter whether the tree is rendering it, a pinned
 copy is sitting in the head, or a tool is being pointed at it. Pinning a file does
 not give it a second name.
 
@@ -823,7 +849,8 @@ line. Cancelling or an unarmed confirmation does nothing. The warning names
 the person to close any other Cartographer instances on the same project first. The
 live run, jobs, generation store and Brain are closed before the host removes the
 project's entire `.brain` directory,
-including the Brain, archive, all generations and project settings, and removes the
+including the Brain, archive, all generations, project settings and the project's
+tree-handle table (so `F`/`D` numbering restarts from 1 afterwards), and removes the
 scratch folder `.scratch/carto/` (its `spills/` subtree included; `.scratch/` itself
 stays, possibly empty). The two removals are independent — neither needs the other
 to succeed first — and the order is not atomic: a failed removal of `.brain` leaves
@@ -906,15 +933,16 @@ it from the `tree` tool.
 turn, so the agent may call it with other tools in the same round. Its arguments
 are all optional, and an omitted one always means its default, never the previous
 call's: the anchor defaults to the project root, the depth to two, the offset to
-zero. The anchor is a `path`, or a `handle`, a `D` handle from an earlier result; if both are given the handle wins.
+zero. The anchor is a `path`, or a `handle`, any active `D` handle from the project's table; if both are given the handle wins.
 A depth of one is the anchor and its immediate contents; anything below one
 renders the same as one, because there is no useful rendering of an anchor with
 nothing under it.
 
-The result's `F` and `D` handles are the ones `read`, `edit`, `pin` and `tree`
-resolve against, by the one rule of §5.4: the latest result counts, from the next
-request on, and a same-round use still means the previous result. The map is
-stored in the result's details so a reopened session restores it.
+Every entry the result shows gets an `F` or `D` handle from the project's
+table (§5.4), assigned in display order if it has none yet and otherwise the one
+it already has: the same path has the same handle in every call, chat and round.
+`read`, `edit`, `pin` and `tree` resolve those handles against the table, in the
+same round, once the call that assigned them has finished. The result stores no map; there is none to restore.
 
 A result displays at most `treePageSize` scanned entries per page,
 configured in `~/.carto/config.json` (integer 1–2,000; default 100). This is an
@@ -924,7 +952,19 @@ and the next zero-based `tree` offset. Pages
 follow depth-first tree order; ancestors needed for context are repeated without
 handles. The Tree view follows the last `tree` call's anchor, depth and page, and
 uses `[` and `]` to move between pages. Only
-entries on the page receive handles. Counts do not claim to include entries the scan never saw.
+entries on the page receive handles from a `tree` call. Counts do not claim to include entries the scan never saw.
+
+The person's Tree view numbers through the same table and the same code. It
+shows the handle beside each entry it displays, and assigns one to a row that has
+none: only the rows it shows (not those inside a folded directory, not those a
+filter hides), so unfolding or clearing a filter assigns the newly visible rows.
+Its browsing is therefore a discovery like the agent's `tree`, and the numbers
+it gives are the agent's too. Retirement uses the scan's complete listings,
+including those of folded directories and filtered rows, on the same
+two-condition test as the tool. If the table cannot be read at a full refresh the
+view still shows the tree, without handles, and says so in the status line; a
+failure while filling rows after a fold, unfold or filter change is silent, and
+the next full refresh reports it.
 
 The scan itself stops at the requested display depth (at most 64 levels) and
 a budget of 2,000 encountered entries. Skipped and ignored entries cost no
@@ -935,9 +975,10 @@ ancestors inherit incompleteness. A listing cut short by the budget or an
 unreadable entry says entries were omitted. The tree view signals partial data
 as well. Ignored entries, `.brain`, and `.git` never contribute to sizes.
 The filesystem result is shared briefly across the sidebar, view, and tool,
-and is eligible for refresh after one second; Brain annotations are projected afresh. Tree
-handles used by agent tools resolve against the agent's latest `tree` result (§5.4),
-not a later scan that might have renumbered them.
+and is eligible for refresh after one second; Brain annotations are projected afresh. Handles
+are not part of that shared result: they come from the project's table (§5.4), and
+a number is given to a path only if it is on the disk when the table is written,
+so a stale scan cannot number a deleted file.
 
 The anchor stays inside the project.
 
@@ -980,22 +1021,24 @@ text as its own reasoning.
 **A tool names its target by handle** (§5.4). That is the addressing scheme every
 tool shares, and it is why every item in the context carries one. A file may also
 be named by path: `read` and `edit` prefer the handle and fall back to the path,
-and `create` takes a path because the file it makes has no handle yet.
+and `create` takes a path because the file it makes has no handle yet. `read`,
+`edit`, `create` and `pin` by path mention the file's handle in their reply, and
+the handle works once that call has finished.
 
 | Tool | Does |
 | --- | --- |
 | `chat` | Writes one Agent Chat record: something declared person-facing. |
 | `atlas` | Creates or updates one Atlas node, optionally linked to other nodes and attached to a reference. |
 | `ledger` | Writes to the Ledger: a goal, note, question, instruction, or progress. |
-| `pin` | Sets or clears the pin on one file (by tree handle or project path) or one live ephemeral item by handle; the agent cannot remove the person's pin. |
+| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item by handle; the agent cannot remove the person's pin. |
 | `mark` | Marks one Brain record for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. |
-| `read` | Reads a file by handle, or by path, from a start line, for a number of lines. |
-| `edit` | Applies ordered text replacements to an existing file, named by handle or by path. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
-| `create` | Writes a new file, at a path. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
+| `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. |
+| `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
+| `create` | Writes a new file, at a path; the reply mentions its new handle. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
 | `bash` | Runs a command inside the project. |
 | `proc` | Starts, drives, reads, and stops long-running commands (`J` handles): persistent processes and one-shot work that may exceed the bash limit. They live in host memory, survive collapse, and are shared live in the `jobs` view. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
-| `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles. Does not end the turn. |
+| `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. |
 | `sleep` | Waits: forever, or for a number of seconds. |
 

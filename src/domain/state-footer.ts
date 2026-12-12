@@ -32,7 +32,7 @@ export const SNAPSHOT_VERSION = 5;
 /** What the footer diffs. Plain JSON: no functions, no Maps; key order is fixed by `buildSnapshot`. */
 export interface StateSnapshot {
   version: typeof SNAPSHOT_VERSION;
-  /** handle (a file's path for file drift: tree handles are not stable), then the reason as the block words it (guidance included). */
+  /** handle (a file's path for file drift, so a handle assigned meanwhile is no change), then the reason as the block words it (guidance included). */
   stale: Array<{ handle: string; why: string }>;
   jobs: Array<{
     handle: string;

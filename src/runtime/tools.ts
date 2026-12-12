@@ -537,7 +537,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "pin",
       description:
-        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files (or a project path), X for working, U for messages, and R or S for results. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse; other pinned items retain their text. Only ${them} can remove a pin ${them} placed.`,
+        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files (or a project path; the reply notes its handle, and \`unpin\` also accepts a retired handle), X for working, U for messages, and R or S for results. A D handle cannot be pinned. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse; other pinned items retain their text. Only ${them} can remove a pin ${them} placed.`,
       parameters: obj({
         action: oneOf(["pin", "unpin"] as const),
         handle: ExistingHandle,
@@ -545,7 +545,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       replay: "safe",
       execute: async (args, api) => {
         const current = await brain.read();
-        // A file is pinned by the handle the tree gave it (§5.1, §5.4): pinning
+        // A file is pinned by its project handle or its path (§5.1, §5.4): pinning
         // a file means "read it again every collapse", which is how the head
         // holds the file rather than a quotation of a read of it.
         const named = normalizeHandle(args.handle);
@@ -684,7 +684,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "tree",
       description:
-        "List the project's files and directories as a tree, returned as this result. Optional `anchor` (a path) or `handle` (a `D` handle; it wins if both are given) picks the directory, default the project root; `depth` is how many levels below it (default 2); `offset` pages from the first page (default 0). Omitted arguments always mean those defaults, not the previous call's. Scans stop at depth 64 or 2000 encountered entries; >= sizes are partial. Long listings page: use the offset in the page note, or anchor at a directory. Every entry shown carries an `F`/`D` handle you can pass to `read`, `edit`, `pin`, and `tree` at once, in the same round. A handle is stable for the project: assigned when the file is first shown or touched, never changed or reused; a deleted or moved file's handle errors (a moved file has a new one). A file below the depth has none until a tree shows it. Atlas handles attached to files are shown beside them. Pages may change as the filesystem changes.",
+        "List the project's files and directories as a tree, returned as this result. Optional `anchor` (a path) or `handle` (a `D` handle; it wins if both are given) picks the directory, default the project root; `depth` is how many levels below it (default 2); `offset` pages from the first page (default 0). Omitted arguments always mean those defaults, not the previous call's. Scans stop at depth 64 or 2000 encountered entries; >= sizes are partial. Long listings page: use the offset in the page note, or anchor at a directory. Every entry shown carries an `F`/`D` handle you can pass to `read`, `edit`, `pin`, and `tree` once this call has finished, in the same round or later. A handle is stable for the project: assigned when the file is first shown or touched, never changed or reused; a deleted or moved file's handle errors (a moved file has a new one). A file below the depth has none until a tree shows it. Atlas handles attached to files are shown beside them. Pages may change as the filesystem changes.",
       parameters: obj({
         handle: opt(str({ description: "A directory's handle, such as D2. The tree anchors there." })),
         anchor: opt(str()),

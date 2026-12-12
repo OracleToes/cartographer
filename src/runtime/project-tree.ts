@@ -395,8 +395,8 @@ function pageTree(entry: TreeEntry, depth: number, options: TreePageOptions): {
 /**
  * The tree a view shows: the scanned entry, its handles, its aggregate sizes,
  * and the Atlas nodes attached to its files. The tool renders lines from the
- * same pieces. A view computes its own numbering; only the handles of the
- * agent's latest `tree` result are the agent's.
+ * same pieces. Handles are not part of the projection: they come from the
+ * project's table, which `assignShownHandles` fills.
  */
 export interface TreeProjection {
   /** Where the anchor landed, absolute. */
