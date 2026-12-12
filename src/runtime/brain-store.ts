@@ -34,6 +34,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { EntryId } from "@earendil-works/pi-durable";
 
 import { reconcileHandles } from "../domain/handles.js";
+import { createTreeHandles, type ProjectHandles } from "./tree-handles.js";
 import { parseEditedRecord, type EditableRecord } from "../domain/record-editor.js";
 import { editArchivedEphemeral as updateArchivedEphemeral } from "../domain/archive-editor.js";
 import { applyWrite, type BrainWrite } from "../domain/brain.js";
@@ -113,6 +114,8 @@ export interface BrainStore {
    * does not move and no grace is spent, because this is not a collapse.
    */
   applyRecordAction(change: RecordActionChange): Promise<{ brain: CartoBrain; archive: Archive; found: boolean }>;
+  /** The project's tree-handle table (§5.4), kept in this database and sharing its connection. */
+  treeHandles(root: string): Promise<ProjectHandles>;
   /** Secure-delete the old pages: WAL checkpoint and VACUUM. */
   compact(): Promise<void>;
   close(): Promise<void>;
@@ -618,6 +621,8 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         await writeArchiveRows(tx, archive);
         return { brain: next, archive, found: true };
       }),
+
+    treeHandles: (root) => createTreeHandles(database, root),
 
     async compact() {
       await database.exec("PRAGMA wal_checkpoint(TRUNCATE)");

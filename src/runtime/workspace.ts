@@ -32,6 +32,18 @@ export function refuseBrainPath(rootReal: string, real: string): void {
   }
 }
 
+/**
+ * The one identity a path has under a project root: a path inside the real
+ * root comes back as the root as given plus the relative part, so a symlinked
+ * root and its real directory name one file the same way. A path outside the
+ * root comes back unchanged. Only the root is canonicalised: two links to one
+ * file stay two identities. The pin tool and the tree-handle table share it.
+ */
+export function canonicalUnderRoot(root: string, path: string): string {
+  const rel = relative(realpathSync(root), path);
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? path : resolve(root, rel);
+}
+
 /** Lexically resolve a path inside the root, without requiring it to exist. Throws WorkspaceError. */
 export function lexicalProjectPath(root: string, path: string): string {
   const rootReal = realpathSync(root);

@@ -8,7 +8,7 @@
  * the frozen projection (§5.6).
  */
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 
 import { arr, bool, int, lit, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 import type { ToolExecutionApi, ToolExecutionResult, ToolRegistration } from "@earendil-works/pi-durable";
@@ -25,7 +25,7 @@ import { findByHandle, handleOf } from "../domain/handles.js";
 import { projectTreeBlock, TREE_DETAILS_KEY, type TreeHandles } from "./project-tree.js";
 import { treeLabel } from "../domain/state-block.js";
 import type { BrainStore } from "./brain-store.js";
-import { assertFileScope, assertPinnableFile, lexicalProjectPath, type PathScope } from "./workspace.js";
+import { assertFileScope, assertPinnableFile, canonicalUnderRoot, lexicalProjectPath, type PathScope } from "./workspace.js";
 import { RestCallDoc, RestDoc, SleepTask } from "./sleep-task.js";
 import type { PendingWrite } from "../domain/state-block.js";
 import { enabledSkills } from "./skills.js";
@@ -570,11 +570,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         // project as its real directory; a new pin is stored under the root as
         // given, the form the tree and the person's pins use.
         // Only the root is canonicalised: two links to one file stay two pins.
-        const rootReal = realpathSync(root);
-        const canon = (path: string): string => {
-          const rel = relative(rootReal, path);
-          return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? path : resolve(root, rel);
-        };
+        const canon = (path: string): string => canonicalUnderRoot(root, path);
         let byPath = false;
         let filePath = treePathOf(session, named);
         if (filePath === undefined) {
