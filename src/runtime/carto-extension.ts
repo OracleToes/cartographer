@@ -12,7 +12,8 @@
  */
 import { readFile } from "node:fs/promises";
 import { boundOutput } from "@earendil-works/chord/output";
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute, relative, sep } from "node:path";
 
 import { CompactionTask, GenerationTask, ToolTask, defineExtension, defineTool, hook, hookTask, section, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
@@ -264,6 +265,15 @@ function staleMarksFor(
  * frozen. A pin is a promise the head holds the current file, so drift says so
  * (§5.1, §5.5).
  */
+/** A file named in a footer: relative to the project root (shorter, and unique there), absolute when outside it. */
+function footerPath(root: string, path: string): string {
+  for (const base of [root, (() => { try { return realpathSync(root); } catch { return root; } })()]) {
+    const rel = relative(base, path);
+    if (rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return rel;
+  }
+  return path;
+}
+
 function staleFileHandles(
   brain: CartoBrain,
   root: string,
@@ -281,9 +291,9 @@ function staleFileHandles(
     for (const [path, named] of treeHandles) if (path === file.path) handle = named;
     const label = handle ?? file.path;
     if (mtime === null) {
-      drifted.push({ handle: label, why: "pinned file is missing or inaccessible", modified: false, key: file.path });
+      drifted.push({ handle: label, why: "pinned file is missing or inaccessible", modified: false, key: footerPath(root, file.path) });
     } else if (snapshotMtime !== null && mtime > snapshotMtime + 50) {
-      drifted.push({ handle: label, why: "pinned copy in head may be older than disk", modified: true, key: file.path });
+      drifted.push({ handle: label, why: "pinned copy in head may be older than disk", modified: true, key: footerPath(root, file.path) });
     }
   }
   return drifted.sort((left, right) => left.handle.localeCompare(right.handle));
@@ -353,7 +363,7 @@ export async function gatherStateInput(
     for (const file of brain.files) {
       let handle: string | undefined;
       for (const [path, named] of treeHandles) if (path === file.path) handle = named;
-      pinned.push({ handle: handle ?? file.path, author: file.pinned, key: file.path });
+      pinned.push({ handle: handle ?? file.path, author: file.pinned, key: footerPath(options.root, file.path) });
     }
   }
   const marks: MarkLine[] = [];

@@ -422,3 +422,26 @@ test("footer: a tree call that moves a pinned file off the page gives no pin lin
     assert.doesNotMatch(next, /pin/i, "and neither is the next");
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
+
+test("footer: a file pin is named by its project-relative path, and that path unpins it", async () => {
+  const { root, brain, cleanup } = await fixture();
+  mkdirSync(join(root, "a"));
+  writeFileSync(join(root, "a", "x.ts"), "x\n");
+  const { models, captured, ref } = setup([
+    round(call("pin", { action: "pin", handle: "a/x.ts" }, "p1")),
+    round(call("pin", { action: "unpin", handle: "a/x.ts" }, "p2")),
+    round(call("pin", { action: "pin", handle: "a/nope.ts" }, "p3")),
+    round(call("sleep", {}, "end")),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    const at = (n, id) => results(captured[n]).find((m) => m.toolCallId === id);
+    assert.match(textOf(at(1, "p1")), /is pinned/, "a path pins with no tree call");
+    assert.match(footerOf(at(1, "p1")), /pin: a\/x\.ts · placed by you/, "relative, not absolute");
+    assert.doesNotMatch(footerOf(at(1, "p1")), new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(textOf(at(2, "p2")), /is unpinned/);
+    assert.match(footerOf(at(2, "p2")), /pin removed: a\/x\.ts/);
+    assert.equal(at(3, "p3").isError, true, "a path with no file is still an unknown handle");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});

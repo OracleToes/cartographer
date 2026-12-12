@@ -574,6 +574,42 @@ test("forgetting the only tree result: the live map is undefined, as after a reo
   }
 });
 
+test("pin by path on a symlinked root: one pin per file, the person's pin is theirs, walls speak, replies echo the path", async () => {
+  const { root: real, brain, cleanup } = await fixture();
+  writeFileSync(join(real, "src", "b.ts"), "export const b = 2;\n");
+  const holder = mkdtempSync(join(tmpdir(), "carto-alias-"));
+  const alias = join(holder, "proj");
+  symlinkSync(real, alias);
+  const session = { pending: [], tree: { anchor: alias, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const tools = Object.fromEntries(createTools({ root: alias, brain, session }).map((tool) => [tool.name, tool]));
+  const api = { callId: "call-pin", now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: alias }) };
+  const textOf = (result) => result.output.map((part) => part.text).join("");
+  try {
+    // The person pins under the root as given (the Tree view's form).
+    await brain.apply({ kind: "file.pin", path: join(alias, "src", "verify-me.ts"), pinned: "user" }, 1);
+    await assert.rejects(tools.pin.execute({ action: "unpin", handle: "src/verify-me.ts" }, api, {}), /theirs to remove/);
+    await assert.rejects(tools.pin.execute({ action: "pin", handle: "src/verify-me.ts" }, api, {}), /theirs to remove/);
+    assert.equal((await brain.read()).files.length, 1, "no duplicate, and the person's pin stands");
+    // The agent's own pin: by path, then by handle, is one pin under the root as given.
+    const pinned = await tools.pin.execute({ action: "pin", handle: "src/b.ts" }, api, {});
+    assert.match(textOf(pinned), /^src\/b\.ts is pinned/, "the reply echoes the path as typed");
+    await tools.tree.execute({ anchor: "src", depth: 1 }, api, {});
+    commitTreeRound(session, ["call-pin"]);
+    const handle = session.treeHandles.get(join(alias, "src", "b.ts"));
+    await tools.pin.execute({ action: "pin", handle }, api, {});
+    const files = (await brain.read()).files;
+    assert.deepEqual(files.map((f) => f.path).sort(), [join(alias, "src", "b.ts"), join(alias, "src", "verify-me.ts")].sort());
+    assert.match(textOf(await tools.pin.execute({ action: "unpin", handle: "src/b.ts" }, api, {})), /^src\/b\.ts is unpinned/);
+    assert.equal((await brain.read()).files.length, 1);
+    // A pin stored under the real directory (another form of the same file) is found and removed by path.
+    await brain.apply({ kind: "file.pin", path: join(real, "src", "b.ts"), pinned: "agent" }, 2);
+    await tools.pin.execute({ action: "unpin", handle: "src/b.ts" }, api, {});
+    assert.equal((await brain.read()).files.length, 1, "the real-form pin was the one removed");
+    await assert.rejects(tools.pin.execute({ action: "pin", handle: ".brain/brain.sqlite" }, api, {}), /`\.brain` is the Brain's own storage/);
+    await assert.rejects(tools.pin.execute({ action: "pin", handle: "../outside.txt" }, api, {}), /outside the project root/);
+  } finally { rmSync(holder, { recursive: true, force: true }); await cleanup(); }
+});
+
 test("the tree result's footer carries no tree lines, and the tool is not an ender", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, captured, factory, ref } = fauxSetup();

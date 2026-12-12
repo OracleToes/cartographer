@@ -8,7 +8,7 @@
  * the frozen projection (§5.6).
  */
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { arr, bool, int, lit, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 import type { ToolExecutionApi, ToolExecutionResult, ToolRegistration } from "@earendil-works/pi-durable";
@@ -526,7 +526,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "pin",
       description:
-        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files, X for working, U for messages, and R or S for results. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse; other pinned items retain their text. Only ${them} can remove a pin ${them} placed.`,
+        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files (or a project path), X for working, U for messages, and R or S for results. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse; other pinned items retain their text. Only ${them} can remove a pin ${them} placed.`,
       parameters: obj({
         action: oneOf(["pin", "unpin"] as const),
         handle: ExistingHandle,
@@ -562,17 +562,40 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           await brain.apply({ kind: "ephemeral.pin", item: pinned }, api.now());
           return textOutput(`${named} is pinned; it will be carried into the next context.`);
         }
-        const filePath = treePathOf(session, named);
+        // A path is the fallback for a handle (§5.4): footers name pinned files
+        // by path, so the same path unpins them. A pin held at that path, or a
+        // file that exists there, is what it names; anything else is unknown.
+        // A path the walls refuse (`.brain`, outside the project) says why.
+        // Pins are compared by real path, since a symlinked root is the same
+        // project as its real directory; a new pin is stored under the root as
+        // given, the form the tree and the person's pins use.
+        // Only the root is canonicalised: two links to one file stay two pins.
+        const rootReal = realpathSync(root);
+        const canon = (path: string): string => {
+          const rel = relative(rootReal, path);
+          return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? path : resolve(root, rel);
+        };
+        let byPath = false;
+        let filePath = treePathOf(session, named);
+        if (filePath === undefined) {
+          const real = lexicalProjectPath(root, args.handle.trim());
+          const lexical = canon(real);
+          let isFile = false;
+          try { isFile = statSync(real).isFile(); } catch { /* absent */ }
+          if (isFile || current.files.some((file) => canon(file.path) === canon(lexical))) { filePath = lexical; byPath = true; }
+        }
         if (filePath !== undefined) {
-          const held = current.files.find((file) => file.path === filePath);
+          const held = current.files.find((file) => canon(file.path) === canon(filePath!));
+          const target = held?.path ?? filePath;
+          const shown = byPath ? args.handle.trim() : named;
           if (held?.pinned === "user") {
             throw new Error(
-              `${named} carries ${them}'s pin, and a pin ${them} placed is theirs to remove. Leave it where it is.`,
+              `${shown} carries ${them}'s pin, and a pin ${them} placed is theirs to remove. Leave it where it is.`,
             );
           }
           if (args.action === "pin") assertPinnableFile(root, filePath);
           await brain.apply(
-            { kind: "file.pin", path: filePath, pinned: args.action === "pin" ? "agent" : null },
+            { kind: "file.pin", path: target, pinned: args.action === "pin" ? "agent" : null },
             api.now(),
           );
           // A pin is not a Brain write, so it has no pending line: the state
@@ -580,8 +603,8 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           // the same fact twice.
           return textOutput(
             args.action === "pin"
-              ? `${named} is pinned: the head holds this file, read again at every collapse, so you always see it as it is.`
-              : `${named} is unpinned: the head stops holding a copy of that file.`,
+              ? `${shown} is pinned: the head holds this file, read again at every collapse, so you always see it as it is.`
+              : `${shown} is unpinned: the head stops holding a copy of that file.`,
           );
         }
         throw new Error(
