@@ -54,7 +54,7 @@ const fauxFor = ({ contextWindow = 100_000, maxTokens } = {}) => {
 };
 const sleepCall = (factory) => factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: `sleep-${Math.random()}` })], { stopReason: "toolUse" }));
 const collapseCall = (factory, message = "Collapsing context and continuing from the Brain.") =>
-  factory(() => fauxAssistantMessage([fauxToolCall("collapse", { message }, { id: `collapse-${Math.random()}` })], { stopReason: "toolUse" }));
+  factory(() => fauxAssistantMessage([fauxToolCall("collapse", { message, next: "Go on from the Ledger.", keep: [], archive: [] }, { id: `collapse-${Math.random()}` })], { stopReason: "toolUse" }));
 // A provider that refuses the request: the scripted factory throws, and faux turns that into the error message pi sees.
 const overflow = (factory) => factory(() => { throw new Error(OVERFLOW); });
 const flat = (messages) => JSON.stringify(messages);

@@ -908,7 +908,7 @@ test("an agent-triggered collapse: the run ends, the ceremony runs, the fresh co
   const { faux, models, captured, factory, ref } = fauxSetup();
   const options = () => ({ root, brain, models, model: ref, now: () => 1_700_000_000_000 });
   faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("collapse", { message: "Saved notes to Atlas; collapsing now." }, { id: "call-collapse" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("collapse", { message: "Saved notes to Atlas; collapsing now.", next: "Check the answer.", keep: [], archive: [] }, { id: "call-collapse" })], { stopReason: "toolUse" })),
   ]);
   const session = await openLiveSession(options());
   const previousGeneration = session.generation;
