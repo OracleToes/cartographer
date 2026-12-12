@@ -26,12 +26,49 @@ export function leadingBlockPart(content: unknown): string | undefined {
   return text !== undefined && isStateBlockText(text) ? text : undefined;
 }
 
-/** The content without its leading block part, if it has one. */
-export function withoutBlockPart<T>(content: T): T {
-  return leadingBlockPart(content) === undefined ? content : (content as unknown as unknown[]).slice(1) as unknown as T;
+const STAMP = /^(C\d+) \[[^\n]*\] — \d{4}-\d\d-\d\dT[\d:.]+Z\n$/;
+
+/**
+ * The stamp a person's message carries (§5.4): its Chat record's handle and the
+ * header the head uses for that record (`C3 [Momo] — <ISO>`), as a separate text
+ * part ahead of the person's words. Written once, at admission, and never
+ * re-rendered, so every later request repeats the same bytes.
+ */
+export function personStamp(handle: string, person: string, at: number): string {
+  return `${handle} [${person}] — ${new Date(at).toISOString()}\n`;
 }
 
-/** Text from either form of a Pi user message, without a leading block part. Non-text attachments remain in Pi. */
+/**
+ * The Chat handle a person's message was stamped with, or undefined for a
+ * message with no stamp (an older session, or a restored or skill entry). The
+ * stamp is the leading text part after an optional block part.
+ */
+export function stampHandleOf(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  const at = leadingBlockPart(content) === undefined ? 0 : 1;
+  if (content.length < at + 2) return undefined;
+  const text = partText(content[at]);
+  return text === undefined ? undefined : STAMP.exec(text)?.[1];
+}
+
+/** The stamp line a person's message carries, as sent, or undefined when it has none. */
+export function stampTextOf(content: unknown): string | undefined {
+  if (stampHandleOf(content) === undefined) return undefined;
+  return partText((content as unknown[])[leadingBlockPart(content) === undefined ? 0 : 1]);
+}
+
+/**
+ * The content without Carto's own leading parts: the block or delta, then the
+ * handle stamp, whichever the message carries. What is left is the person's.
+ */
+export function withoutBlockPart<T>(content: T): T {
+  let out: unknown = content;
+  if (leadingBlockPart(out) !== undefined) out = (out as unknown[]).slice(1);
+  if (stampHandleOf(out) !== undefined) out = (out as unknown[]).slice(1);
+  return out as T;
+}
+
+/** Text from either form of a Pi user message, without a leading block part or handle stamp. Non-text attachments remain in Pi. */
 export function userText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";

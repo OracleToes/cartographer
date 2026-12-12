@@ -36,7 +36,7 @@
  * long result stays readable inline without pushing the transcript off the
  * screen, and full is the same card with nothing held back.
  *
- * **Every row carries its handle** (§5.4): a person's line its `U`, a card the
+ * **Every row carries its handle** (§5.4): a person's line its Chat `C`, a card the
  * `X` of the item it renders, a tool row the `R` or `S` of the result it shows —
  * the text a person quotes and a pin holds. The number is the Context view's
  * number, because the two views are one prompt seen two ways.
@@ -93,7 +93,7 @@ export type CardEntry =
   | (CardBase & { kind: "tool"; name: string; args: string; /** Retained running output while the call executes; preferred as the card body when present. */ output?: string });
 
 export type TranscriptEntry =
-  | { kind: "person"; text: string; /** The prompt's `U` or frozen `C` handle. */ handle?: string; /** The Brain Chat record this line is, once it has one (§2.3). */ recordId?: string; /** Restored person messages without a Chat record are ephemeral. */ sourceId?: string; mark?: Mark | undefined }
+  | { kind: "person"; text: string; /** The `C` handle, stamped on the message or the frozen head record's. */ handle?: string; /** The Brain Chat record this line is, once it has one (§2.3). */ recordId?: string; /** Restored person messages without a Chat record are ephemeral. */ sourceId?: string; mark?: Mark | undefined }
   | { kind: "agent"; text: string; /** The Brain chat record this block is a rendering of; omitted for boot-burst text. */ recordId?: string; /** The live call when no record can be found. */ sourceId?: string; /** The record's handle (§5.4). A Chat record survives a collapse, so its handle is the Brain's own. */ handle?: string; /** A pending Brain action, not historical transcript content. */ mark?: Mark | undefined; /** The model round this Chat was written in; it renders inside that round's turn card. */ turn?: number }
   | { kind: "system"; text: string; /** The Brain chat record this system notice is (e.g. automatic collapse). */ recordId?: string; handle?: string; mark?: Mark | undefined }
   | { kind: "status"; text: string; tone?: "warn"; turn?: number }
@@ -141,7 +141,7 @@ export function frozenTranscript(
         ...(record === undefined ? {} : { recordId: record.id, mark: record.mark }),
       });
     } else if (row.kind === "ephemera") {
-      const match = /^X\d+ \[([^\]]+)\] ?(.*)$/.exec(header);
+      const match = /^[XRS]\d+ \[([^\]]+)\] ?(.*)$/.exec(header);
       const kind = match?.[1];
       const content = [match?.[2] ?? "", ...lines].join("\n");
       const item = frozenItems.get(row.key);

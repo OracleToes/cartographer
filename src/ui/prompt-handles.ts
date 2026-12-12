@@ -1,15 +1,20 @@
 /**
- * The prompt's ephemeral handles (§5.4), numbered once for both views.
+ * The prompt's ephemeral handles (§5.4), the same in both views.
  *
  * Brain records are handled by the Brain's own table (`A`, `L`, `C`). Everything
  * else in the prompt is ephemeral — reasoning, the agent's plain text, tool
- * calls, their results, the person's messages — and has no record to hold a
- * handle, so its number comes from its position in the prompt. `X` is one
- * ephemeral item, `U` is a person's message, and `R` is a tool call's result,
- * with `S` for the shell, because a bash result is quoted far more than it is
- * cited. Every one of them counts in prompt order, so a handle means the same
- * thing in the transcript and in the Context view, which show one prompt two
- * ways.
+ * calls, their results — and has no record to hold a handle, so it is numbered
+ * once, when it lands, from the generation's log (`HandleNumbering`): `X` is one
+ * ephemeral item and `R` is a tool call's result, with `S` for the shell,
+ * because a bash result is quoted far more than it is cited. A number is never
+ * moved or reused: removing an item leaves every other handle where it was, so a
+ * handle means the same thing in the transcript, in the Context view and in the
+ * agent's own prompt, where a result carries its handle as a stamp.
+ *
+ * The person's message is its Chat record, so its handle is that record's `C`:
+ * it is stamped on the message when it is admitted and read back from there.
+ * Only a message that is not a Chat record (a restored item, a skill's page) is
+ * an ephemeral item and takes an `X`.
  *
  * A result is its own item and its own handle: it arrives in the prefill as a
  * message of its own (§5.2), and pinning it pins the result rather than the call
@@ -17,7 +22,8 @@
  */
 
 /** One item the prompt holds, in prompt order. */
-import { userText } from "../domain/chat-identity.js";
+import { stampHandleOf, userText } from "../domain/chat-identity.js";
+import { EMPTY_BASE, HandleNumbering, advanceBase, partKeysOf, stampOfResult, type HandleBase } from "../domain/item-handles.js";
 import { footerOfParts, stripFooterParts } from "../domain/state-footer.js";
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
@@ -28,6 +34,17 @@ export interface PromptItem {
   kind: "person" | "call" | "result" | "reasoning" | "text";
   /** The view's own row id, which is what a handle is looked up by. */
   key: string;
+  /**
+   * The item's stable handle: a person's message's `C` (when it carries one), a
+   * landed item's `X`, `R` or `S`. Undefined only for an orphan with no call.
+   */
+  handle?: string | undefined;
+  /** For a call: the handle its result has (or will have). */
+  answer?: string | undefined;
+  /** For a result: the `X` of the call it answers. */
+  of?: string | undefined;
+  /** For a person's message that is no Chat record (restored, a skill's page): it counts as `X`. */
+  numbered?: boolean | undefined;
   /** Stable sweep identity and content, when this is a landed item. */
   item?: PinnedEphemeral | undefined;
   /** For a result: the tool that produced it. `bash` takes `S`; everything else `R`. */
@@ -36,7 +53,10 @@ export interface PromptItem {
 
 export interface PromptContextEntry {
   id?: number | undefined;
+  kind?: string | undefined;
   model?: unknown;
+  /** The entry's original model, when `model` is its (possibly edited) contribution; the numbering reads this one. */
+  rawModel?: unknown;
   partKeys?: readonly string[] | undefined;
 }
 
@@ -91,8 +111,20 @@ export function wireOrdered<T extends PromptContextEntry>(entries: readonly T[])
 }
 
 /** Landed items in prompt order, with the same identities the collapse sweep uses. */
-export function promptItemsOf(given: readonly PromptContextEntry[], generation: string): PromptItem[] {
+export function promptItemsOf(given: readonly PromptContextEntry[], generation: string, base: HandleBase = EMPTY_BASE): PromptItem[] {
+  // Numbered in log order over every entry, an omitted one included: its numbers stay taken.
+  const numbering = new HandleNumbering(base);
+  for (const entry of given) numbering.feed(entry);
+  // A result that is in the log but whose contribution was omitted is gone, not
+  // pending: the stand-in the prompt writes for it is no item and has no handle.
+  const landed = new Set<string>();
+  for (const entry of given) {
+    const raw = Array.isArray(entry.rawModel ?? entry.model) ? (entry.rawModel ?? entry.model) as unknown[] : [];
+    const first = raw[0];
+    if (object(first) && first.role === "toolResult" && typeof first.toolCallId === "string") landed.add(first.toolCallId);
+  }
   const entries = wireOrdered(given);
+  const callHandles = new Map<string, { x: string; result: string }>();
   const calls = new Map<string, { name: string; path?: string | undefined }>();
   for (const entry of entries) {
     const message = Array.isArray(entry.model) ? entry.model[0] : undefined;
@@ -115,29 +147,48 @@ export function promptItemsOf(given: readonly PromptContextEntry[], generation: 
     if (message.role === "user") {
       const text = userText(message.content);
       if (!text.trim() || isStateBlockText(text)) continue;
-      items.push({ kind: "person", key: String(id), item: make("x0", "personMessage", text) });
+      // A restored item or a skill's page is not a Chat record, so it is an ephemeral item like any other.
+      const numbered = entry.kind === "carto.restored" || entry.kind === "carto.skill";
+      const stamped = stampHandleOf(message.content);
+      const handle = numbered ? numbering.ownHandle(entry.id) : stamped;
+      const personItem = make("x0", "personMessage", text);
+      items.push({ kind: "person", key: String(id), item: numbered && handle !== undefined ? { ...personItem, handle } : personItem, ...(handle === undefined ? {} : { handle }), ...(numbered ? { numbered } : {}) });
     } else if (message.role === "assistant" && Array.isArray(message.content)) {
+      const keys = entry.partKeys ?? partKeysOf(message.content);
       message.content.forEach((part: unknown, index: number) => {
         if (!object(part)) return;
         const stable = entry.partKeys?.[index];
         const key = `${id}-${index}`;
+        const handle = numbering.partHandle(entry.id, keys[index] ?? "");
+        const named = handle === undefined ? {} : { handle };
+        // The handle rides on the item, so a pin made from it keeps the number it landed with.
+        const held = (value: PinnedEphemeral): PinnedEphemeral => (handle === undefined ? value : { ...value, handle });
         if (part.type === "thinking" && typeof part.thinking === "string") {
-          items.push({ kind: "reasoning", key, ...(stable === undefined ? {} : { item: make(stable, "reasoning", part.thinking) }) });
+          items.push({ kind: "reasoning", key, ...named, ...(stable === undefined ? {} : { item: held(make(stable, "reasoning", part.thinking)) }) });
         } else if (part.type === "text" && typeof part.text === "string") {
-          items.push({ kind: "text", key, ...(stable === undefined ? {} : { item: make(stable, "plainText", part.text) }) });
+          items.push({ kind: "text", key, ...named, ...(stable === undefined ? {} : { item: held(make(stable, "plainText", part.text)) }) });
         } else if (part.type === "toolCall" && typeof part.id === "string" && typeof part.name === "string") {
           const text = `${part.name} ${JSON.stringify(part.arguments ?? {})}`;
-          items.push({ kind: "call", key, ...(stable === undefined ? {} : { item: make(stable, "toolCall", text, { callId: part.id, tool: part.name }) }) });
+          const reserved = numbering.callHandles(entry.id, part.id);
+          if (reserved !== undefined) callHandles.set(part.id, reserved);
+          items.push({ kind: "call", key, ...named, ...(reserved === undefined ? {} : { answer: reserved.result }), ...(stable === undefined ? {} : { item: held(make(stable, "toolCall", text, { callId: part.id, tool: part.name })) }) });
         }
       });
     } else if (message.role === "toolResult") {
       const callId = typeof message.toolCallId === "string" ? message.toolCallId : undefined;
+      if (typeof id === "number" && id < 0 && callId !== undefined && landed.has(callId)) continue;
       const call = callId === undefined ? undefined : calls.get(callId);
       const text = Array.isArray(message.content) ? (stripFooterParts(message.content, { details: message.details }) as unknown[]).flatMap((part: unknown) => object(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n") : typeof message.content === "string" ? stripFooterParts(message.content, { details: message.details }) : "";
       const entity = callId === undefined ? undefined : { callId, tool: call?.name, path: call?.path };
       const containsImage = Array.isArray(message.content) && message.content.some((part: unknown) => object(part) && part.type === "image");
+      // The stamp the result carries is what the agent was shown; the reservation is the same number for a result that has none.
+      const stamp = stampOfResult(message.content, message.details);
+      const reserved = callId === undefined ? undefined : callHandles.get(callId);
+      const handle = stamp?.handle ?? reserved?.result;
       const item = make("r", call?.name === "read" ? "readResult" : "toolResult", containsImage ? [text, "[image]"].filter(Boolean).join("\n") : text, entity);
-      items.push({ kind: "result", key: String(id), tool: call?.name, item: containsImage ? { ...item, containsImage: true } : item });
+      const kept = handle === undefined ? item : { ...item, handle };
+      const of = stamp?.call ?? reserved?.x;
+      items.push({ kind: "result", key: String(id), tool: call?.name, ...(handle === undefined ? {} : { handle }), ...(of === undefined ? {} : { of }), item: containsImage ? { ...kept, containsImage: true } : kept });
     }
   }
   return items;
@@ -146,8 +197,6 @@ export function promptItemsOf(given: readonly PromptContextEntry[], generation: 
 export interface PromptHandles {
   /** `X1`, `X2`… for one ephemeral item, by its row id. */
   ephemeral: (key: string) => string | undefined;
-  /** `U1`, `U2`… for one of the person's messages, by its row id. */
-  person: (key: string) => string | undefined;
   /** `R1` for a tool result, `S1` for a shell result, by the result's row id. */
   result: (key: string) => string | undefined;
   /**
@@ -174,40 +223,40 @@ export function toolRowHandle(handles: PromptHandles, callKey: string, resultKey
   return (resultKey === undefined ? undefined : handles.result(resultKey)) ?? handles.ephemeral(callKey);
 }
 
-export function promptHandles(items: readonly PromptItem[], headEphemera = 0): PromptHandles {
+/** The ephemeral handle (`X`, `R`, `S`) a prompt item is addressed by; undefined for a person's message that is a Chat record. */
+export function ephemeralHandleOf(handles: PromptHandles, item: PromptItem): string | undefined {
+  return item.kind === "result" ? handles.result(item.key) : handles.ephemeral(item.key);
+}
+
+/**
+ * The handles of landed items, by row key and by sweep identity. Each item's
+ * own handle was given by the generation's numbering, so this only reads it:
+ * nothing here counts, and nothing moves when an item goes.
+ */
+export function promptHandles(items: readonly PromptItem[]): PromptHandles {
   const ephemeral = new Map<string, string>();
-  const person = new Map<string, string>();
   const results = new Map<string, string>();
-  let nextEphemeral = headEphemera;
-  let nextPerson = 0;
-  let nextResult = 0;
-  let nextShell = 0;
   for (const item of items) {
-    if (item.kind === "person") {
-      nextPerson += 1;
-      person.set(item.key, `U${nextPerson}`);
-      if (item.item !== undefined) person.set(item.item.id, `U${nextPerson}`);
-      continue;
-    }
-    if (item.kind === "result") {
-      const shell = item.tool === "bash";
-      if (shell) nextShell += 1;
-      else nextResult += 1;
-      const handle = `${shell ? "S" : "R"}${shell ? nextShell : nextResult}`;
-      results.set(item.key, handle);
-      if (item.item !== undefined) results.set(item.item.id, handle);
-      continue;
-    }
-    nextEphemeral += 1;
-    ephemeral.set(item.key, `X${nextEphemeral}`);
-    if (item.item !== undefined) ephemeral.set(item.item.id, `X${nextEphemeral}`);
+    // A person's message is a Chat record and holds its `C`, not a number here.
+    if (item.kind === "person" && item.numbered !== true) continue;
+    if (item.handle === undefined) continue;
+    const into = item.kind === "result" ? results : ephemeral;
+    into.set(item.key, item.handle);
+    if (item.item !== undefined) into.set(item.item.id, item.handle);
   }
   return {
     ephemeral: (key) => ephemeral.get(key),
-    person: (key) => person.get(key),
     result: (key) => results.get(key),
     pin: pinHandle,
   };
+}
+
+/**
+ * The last number each letter has used, over these items and the base: what an
+ * item not landed yet (a streaming card) continues from.
+ */
+export function lastNumbers(items: readonly PromptItem[], base: HandleBase = EMPTY_BASE): HandleBase {
+  return advanceBase(base, items.flatMap((item) => (item.handle === undefined || (item.kind === "person" && item.numbered !== true) ? [] : [item.handle])));
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -247,6 +296,7 @@ export function contextResultRows(
     order: Number.MAX_SAFE_INTEGER,
     kind: "toolResult",
     output: contextResultText(message.content, message.details),
+    ...(stampOfResult(message.content, message.details) === undefined ? {} : { stamp: ((message.details as Record<string, unknown>).cartoStamp as string) }),
     tool: call?.name,
     ...(callId === undefined || call === undefined
       ? {}

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { emptyBrain } from "../dist/domain/records.js";
-import { findByHandle, handleOf, rebuildHandles, reconcileHandles } from "../dist/domain/handles.js";
+import { findByHandle, handleOf, reconcileHandles } from "../dist/domain/handles.js";
 
 const at = (n) => 1_700_000_000_000 + n * 1_000;
 
@@ -15,8 +15,8 @@ function brainWith() {
   return brain;
 }
 
-test("rebuilt handles are distinct, typed, and resolve to their records", () => {
-  const handles = rebuildHandles(brainWith());
+test("assigned handles are distinct, typed, and resolve to their records", () => {
+  const handles = reconcileHandles(brainWith()).handles;
   const a = handleOf(handles, "chat", "chat-a");
   const b = handleOf(handles, "chat", "chat-b");
   const ledger = handleOf(handles, "ledger", "ledger-1");
@@ -32,7 +32,7 @@ test("rebuilt handles are distinct, typed, and resolve to their records", () => 
 
 test("reconcileHandles keeps existing handles, drops vanished records, numbers newcomers", () => {
   const brain = brainWith();
-  brain.handles = rebuildHandles(brain);
+  brain.handles = reconcileHandles(brain).handles;
   const staleChatA = handleOf(brain.handles, "chat", "chat-a");
   const chatB = handleOf(brain.handles, "chat", "chat-b");
 

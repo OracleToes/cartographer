@@ -382,9 +382,9 @@ test("the tree result's footer carries no tree lines, and the tool is not an end
     for (const [index, id] of [[1, "footer-tree"], [2, "footer-tree-2"]]) {
       const text = captured[index].find((m) => m.toolCallId === id).content.map((part) => part.text).join("");
       const { body, footer } = splitFooter(text);
-      assert.match(body, /^tree: \. \(depth 2\)/);
+      assert.match(body, /^R\d+ \[tree\] — answers call X\d+\ntree: \. \(depth 2\)/, "the stamp, then the tree");
       assert.ok(footer !== undefined, "the footer is on the tree result");
-      assert.doesNotMatch(footer, /tree|src\//);
+      assert.doesNotMatch(footer, /src\/|\bF\d|\bD\d|depth/, "no tree lines (the own-output line names the call, not its page)");
     }
     // the second footer is a delta against the first: a repeated tree is no change
     const second = captured[2].find((m) => m.toolCallId === "footer-tree-2").content.map((part) => part.text).join("");
@@ -789,9 +789,10 @@ test("a person's message brings its own kept block: a separate entry before it, 
     const entries = (await session.conversation.context(BACKGROUND_CONTEXT)).entries.filter((entry) => entry.model?.[0]?.role === "user");
     assert.deepEqual(entries.map((entry) => entry.kind), ["carto.user"], "one entry: the block rides in the message's own entry");
     const content = entries[0].model[0].content;
-    assert.equal(content.length, 2);
+    assert.equal(content.length, 3);
     assert.match(content[0].text, /^<carto-state>\n/, "the block is a separate leading text part");
-    assert.equal(content[1].text, "hello there", "the person's own text is a part of its own");
+    assert.match(content[1].text, /^C1 \[OracleToes\] — \d{4}-\d\d-\d\dT[\d:.]+Z\n$/, "then the Chat handle stamp, a part of its own");
+    assert.equal(content[2].text, "hello there", "the person's own text is a part of its own");
     assert.ok(content[0].text.endsWith("</carto-state>\n\n"), "the block part ends in a separator, so joined parts never read </carto-state>hello");
     assert.equal(userText(content), "hello there", "and the person's words are read without it");
     assert.ok(entries[0].data.cartoFooter && entries[0].data.chatRecordId, "the entry holds the snapshot and the Chat identity");
@@ -950,7 +951,8 @@ for (const mode of ["followUp", "steer"]) {
       for (const word of ["second", "third"]) {
         const message = last.find((candidate) => candidate.role === "user" && joinText(candidate.content).includes(word));
         assert.ok(message, `${word} reached the model`);
-        assert.equal(typeof message.content === "string" ? 1 : message.content.length, 1, `${word} brought no block of its own`);
+        assert.equal(typeof message.content === "string" ? 1 : message.content.length, 2, `${word} brought no block of its own: its C stamp and its words`);
+        assert.ok(!joinText(message.content).includes("<carto-state"), `${word} brought no block of its own`);
       }
       assert.deepEqual((await brain.read()).chat.map((record) => record.text), ["first", "second", "third"], "Chat holds only the person's words");
     } finally {
@@ -1482,8 +1484,9 @@ test("live Chat edits update the Brain, the exact Pi contribution and its pin", 
     const entries = await sessionTranscript(session);
     const personContent = entries.find((item) => item.id === snapshot.entryId).model[0].content;
     assert.match(personContent[0].text, /^<carto-state>\n[\s\S]*<\/carto-state>\n\n$/, "the block part survives the edit, with its separator");
-    assert.equal(personContent[1].text, "person edited", "the edit lands on the person's text");
-    assert.equal(personContent[2].data, "YWJj");
+    assert.match(personContent[1].text, /^C1 \[momo\] — /, "and so does the Chat stamp");
+    assert.equal(personContent[2].text, "person edited", "the edit lands on the person's text");
+    assert.equal(personContent[3].data, "YWJj");
     const agentEntry = entries.find((item) => item.id === agentSnapshot.entryId);
     assert.equal(agentEntry.model[0].content[0].text, "sibling");
     assert.equal(agentEntry.model[0].content[1].arguments.text, "agent edited");

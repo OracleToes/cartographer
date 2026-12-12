@@ -51,6 +51,13 @@ export interface Projection {
 export interface ProjectionChoices {
   /** Only these Chat records go in: the rest are in the body, said since the freeze. Absent: all of them. */
   chat?: ReadonlySet<string>;
+  /**
+   * The project-stable `F` handle of each pinned file, by pin path, looked up
+   * (and assigned) by the caller because this module does no I/O. A pinned
+   * file absent from the map (stale, or outside the project) is named by its
+   * path alone.
+   */
+  fileHandles?: ReadonlyMap<string, string>;
 }
 
 const tokens = estimateTokens;
@@ -174,7 +181,11 @@ export function projectContext(
     files.push("Pinned files — read again at this collapse");
     for (const file of brain.files) {
       const text = fileTexts.get(file.path);
-      const name = file.path === "" ? "." : file.path;
+      const path = file.path === "" ? "." : file.path;
+      // `F12 src/a.ts`: the same handle the tree shows, the path beside it (§5.4).
+      // A stale pin has no live handle, so it keeps the bare path.
+      const handle = file.stale === true ? undefined : choices.fileHandles?.get(file.path);
+      const name = handle === undefined ? path : `${handle} ${path}`;
       const stale = file.stale === true ? " · [stale: the file is gone or has changed since this pin]" : "";
       files.push(`${name} · pinned by ${file.pinned === "user" ? person : "you"}${stale}`);
       if (text === undefined) files.push("  (this file could not be read at the collapse)");

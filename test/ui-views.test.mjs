@@ -188,7 +188,7 @@ test("sidebar's ordered prompt strip supports hover, click, grouping, and short 
   const node = (kind, handle, label, tokens) => ({ kind, handle, label, tokens });
   const sections = [
     { title: "head", nodes: [node("system", "H", "system prompt", 100)] },
-    { title: "body", nodes: [node("person", "U1", "you", 100)] },
+    { title: "body", nodes: [node("person", "C1", "you", 100)] },
     { title: "tail", nodes: [node("state", "B", "state block", 100)] },
   ];
   assert.equal(sidebar.setContextSections(sections), true);
@@ -218,7 +218,7 @@ test("sidebar's ordered prompt strip supports hover, click, grouping, and short 
   height = 17;
   sidebar.setContextSections([
     { title: "head", nodes: [node("system", "H", "system", 1), node("tool", "Y1", "tool", 1)] },
-    { title: "body", nodes: [node("person", "U1", "you", 1), node("reasoning", "X1", "thinking", 1)] },
+    { title: "body", nodes: [node("person", "C1", "you", 1), node("reasoning", "X1", "thinking", 1)] },
     { title: "tail", nodes: [node("state", "B", "state block", 2)] },
   ]);
   lines = sidebar.render(28);
@@ -317,7 +317,7 @@ test("a live person entry without a Chat record targets its prompt identity", ()
   const actions = [];
   transcript.onDelete = (part, id, now) => actions.push([part, id, now]);
   transcript.onTogglePin = (part, id) => actions.push(["pin", part, id]);
-  transcript.setEntries([{ kind: "person", handle: "U1", text: "carried line", sourceId: "generation:1:x0" }]);
+  transcript.setEntries([{ kind: "person", handle: "C1", text: "carried line", sourceId: "generation:1:x0" }]);
   assert.ok(transcript.startSelecting());
   transcript.pinSelected();
   transcript.markSelected("delete");
@@ -495,7 +495,7 @@ test("TranscriptView mouse click folds and unfolds cards", () => {
 test("a completed turn folds into a compact card; enter opens and folds it", () => {
   const transcript = new TranscriptView();
   transcript.setEntries([
-    { kind: "person", text: "do the thing", handle: "U1" },
+    { kind: "person", text: "do the thing", handle: "C1" },
     { kind: "tool", id: "ctx-7-0", name: "bash", args: "echo hi", turn: 7 },
     { kind: "tool", id: "result-7", name: "bash", args: "", output: "hi\nthere", resultId: "r-7", turn: 7 },
     { kind: "status", text: "stopped: toolUse", turn: 7 },
@@ -647,37 +647,41 @@ test("a short card stays open on a body click and collapses on its header", () =
 });
 
 test("every item in the prompt carries its own handle, and a bash result takes S", () => {
-  // §5.4 and §5.5: a person's message is `U`, an ephemeral item is `X`, and a
+  // §5.4 and §5.5: a person's message is its Chat `C` (stamped on it, so it
+  // spends no number here), an ephemeral item is `X`, and a
   // tool result is an item of its own — `R`, or `S` when the shell produced it,
   // because a result is what gets pinned and quoted, not the call that asked.
+  // The handles were given when each item landed; promptHandles only reads them, so a gap (an omitted item) stays a gap.
   const handles = promptHandles([
-    { kind: "person", key: "1" },
-    { kind: "reasoning", key: "2-0" },
-    { kind: "call", key: "2-1" },
-    { kind: "result", key: "3" },
-    { kind: "call", key: "4-0" },
-    { kind: "result", key: "5", tool: "bash" },
-    { kind: "text", key: "2-2" },
+    { kind: "person", key: "1", handle: "C1" },
+    { kind: "reasoning", key: "2-0", handle: "X1" },
+    { kind: "call", key: "2-1", handle: "X2" },
+    { kind: "result", key: "3", handle: "R1" },
+    { kind: "call", key: "4-0", handle: "X5" },
+    { kind: "result", key: "5", tool: "bash", handle: "S1" },
+    { kind: "text", key: "2-2", handle: "X4" },
   ]);
-  assert.equal(handles.person("1"), "U1");
+  assert.equal(handles.person, undefined, "there is no U numbering any more");
+  assert.equal(handles.ephemeral("1"), undefined, "a person's message holds its C, not an X");
   assert.equal(handles.ephemeral("2-0"), "X1");
   assert.equal(handles.ephemeral("2-1"), "X2");
   assert.equal(handles.result("3"), "R1", "a tool result has a handle like any other item");
-  assert.equal(handles.ephemeral("2-2"), "X4", "and the other items are still counted in prompt order");
+  assert.equal(handles.ephemeral("2-2"), "X4", "an item keeps the number it landed with, whatever is missing before it");
   assert.equal(handles.result("5"), "S1", "a bash result is the subdivision of R that gets quoted");
   assert.equal(toolRowHandle(handles, "2-1", "3"), "R1", "the completed row uses the result entry, not the call entry");
   assert.equal(toolRowHandle(handles, "4-0", "5"), "S1", "a completed shell row uses its S handle");
   assert.equal(toolRowHandle(handles, "2-1"), "X2", "a call without a result retains its own handle");
+  assert.equal(toolRowHandle(handles, "4-0"), "X5");
 
   // The transcript draws them: a person's line, a card, and a tool row that
   // carries the handle of the result it holds.
   const transcript = new TranscriptView();
   transcript.setEntries([
-    { kind: "person", text: "make the dice soft", handle: "U1" },
+    { kind: "person", text: "make the dice soft", handle: "C1" },
     { kind: "tool", id: "t", handle: "S1", name: "bash", args: "npm test", output: "ok" },
   ]);
   const shown = plain(transcript.render(80).join("\n"));
-  assert.ok(shown.includes("U1"), "a person's line carries its handle");
+  assert.ok(shown.includes("C1"), "a person's line carries its handle");
   assert.ok(shown.includes("S1"), "a card carries the handle of the item it is");
 });
 
@@ -713,7 +717,7 @@ test("the context view shows kept blocks and deltas in the body where they sit, 
 
 test("the context view shows a result's footer as its own row under the result, counted once", () => {
   const footer = "<carto-state-delta>\ncontext fill: ~9%\n</carto-state-delta>";
-  const FOOTED = { cartoFooter: { version: 5 } };
+  const FOOTED = { cartoFooter: { version: 6 } };
   const footed = [{ type: "text", text: `file body\n${footer}` }];
   const plainContent = [{ type: "text", text: "file body" }];
   // The function app.ts calls for each tool result.
@@ -776,7 +780,7 @@ test("the context view is the prefill: head, body, tail, every entry folds and s
       "The context view is the prefill now.",
     ].join("\n"),
     tools: [{ name: "read", description: "Read a file.", parameters: { type: "object" } }],
-    transcriptMessages: [{ id: 2, role: "user", text: "show me the prompt" }],
+    transcriptMessages: [{ id: 2, role: "user", text: "show me the prompt", handle: "C2" }],
     toolWorkItems: [
       { id: "3-0", kind: "reasoning", text: "the order is the thing to show" },
       { id: "4-0", kind: "toolCall", name: "read", args: "path: src/ui/context-view.ts" },
@@ -796,7 +800,7 @@ test("the context view is the prefill: head, body, tail, every entry folds and s
   assert.ok(head >= 0 && head < body && body < tail, "head, then body, then tail");
 
   // Handles are on everything (§5.4), and each prefix means what the spec says.
-  for (const handle of ["H", "Y1", "A1", "L1", "C1", "U1", "X1", "B"]) {
+  for (const handle of ["H", "Y1", "A1", "L1", "C1", "C2", "X1", "B"]) {
     assert.ok(new RegExp(`\\b${handle}\\b`).test(shown), `the ${handle} handle is rendered`);
   }
 
@@ -2277,7 +2281,7 @@ test("every entry in the context view shows its estimated token cost, folded and
     systemPrompt: longText,
     projectionText: FROZEN_HEAD,
     tools: [{ name: "read", description: "Read a file.", parameters: { type: "object" } }],
-    transcriptMessages: [{ id: 1, entry: 1, order: -1, role: "user", text: "hello world!" }],
+    transcriptMessages: [{ id: 1, entry: 1, order: -1, role: "user", text: "hello world!", handle: "C2" }],
     toolWorkItems: [
       { id: "g:2:t0", entry: 2, order: 0, kind: "reasoning", text: "abcd".repeat(10) },
       { id: "g:2:c1", entry: 2, order: 1, kind: "toolCall", name: "read", args: '{"path":"a.ts"}' },
@@ -2292,13 +2296,13 @@ test("every entry in the context view shows its estimated token cost, folded and
     const rows = lines.map(plain);
     const rowFor = (handle) => rows.find((line) => new RegExp(`^\\s*[▌ ]\\s*[▸▾]\\s+${handle}\\b`).test(line));
     // Every entry across head, body, and tail carries a `~N tok` indicator.
-    for (const handle of ["H", "Y1", "A1", "F1", "X1", "U1", "X2", "R1", "B"]) {
+    for (const handle of ["H", "Y1", "A1", "F1", "X1", "C2", "X2", "R1", "B"]) {
       const row = rowFor(handle);
       assert.ok(row !== undefined, `${label}: ${handle} row rendered`);
       assert.match(row, /~[\d,]+ tok\s*$/, `${label}: ${handle} shows its token cost on the right`);
     }
     const cost = (handle) => Number(/~([\d,]+) tok\s*$/.exec(rowFor(handle))[1].replace(/,/g, ""));
-    assert.ok(cost("H") > cost("R1") && cost("R1") > cost("U1") && cost("U1") > 0,
+    assert.ok(cost("H") > cost("R1") && cost("R1") > cost("C2") && cost("C2") > 0,
       `${label}: larger content has a larger estimated cost`);
   };
 
@@ -2325,7 +2329,7 @@ test("every transcript and context entry header sits on a slightly different bac
     const transcript = new TranscriptView();
     transcript.setEntries(
       [
-        { kind: "person", text: "person body line", handle: "U1", recordId: "c-u" },
+        { kind: "person", text: "person body line", handle: "C2", recordId: "c-u" },
         { kind: "agent", text: "agent body line", handle: "C1", recordId: "c-a", mark: { action: "archive", author: "user" } },
         { kind: "reasoning", id: "r1", handle: "X1", text: "reasoning body line" },
         { kind: "output", id: "o1", handle: "X2", text: "output body line" },
@@ -2344,7 +2348,7 @@ test("every transcript and context entry header sits on a slightly different bac
 
     // Folded landed cards still paint their header row with the header background.
     const foldedTranscript = transcript.render(90);
-    for (const headerNeedle of ["▌ you U1", "▌ carto C1", "X1", "X2", "X3", "X4", "⏸ you"]) {
+    for (const headerNeedle of ["▌ you C2", "▌ carto C1", "X1", "X2", "X3", "X4", "⏸ you"]) {
       assert.equal(leadingBg(findLine(foldedTranscript, headerNeedle)), headerBg, `folded transcript header "${headerNeedle}" uses surface background`);
     }
 
@@ -2354,7 +2358,7 @@ test("every transcript and context entry header sits on a slightly different bac
 
     const transcriptLines = transcript.render(90);
     for (const line of transcriptLines) assert.equal(visibleWidth(line), 90, "transcript line exact width");
-    for (const headerNeedle of ["▌ you U1", "▌ carto C1", "X1", "X2", "X3", "X4", "⏸ you"]) {
+    for (const headerNeedle of ["▌ you C2", "▌ carto C1", "X1", "X2", "X3", "X4", "⏸ you"]) {
       assert.equal(leadingBg(findLine(transcriptLines, headerNeedle)), headerBg, `transcript header "${headerNeedle}" uses surface background`);
     }
     for (const bodyNeedle of [

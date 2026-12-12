@@ -68,8 +68,9 @@ export interface ToolSession {
   skills?: string[];
   /** The generation this context belongs to; recorded on context-sourced pins. */
   generation: string;
-  /** The frozen head's X namespace, and the items exposed in the last request. */
-  headEphemeraCount?: number;
+  /** Where this generation's `X`/`R`/`S` numbering starts: every number an earlier generation used is at or below it. */
+  handleBase?: import("../domain/item-handles.js").HandleBase;
+  /** The frozen head's pinned items by the handle they landed with, and the items exposed in the last request. */
   headEphemera?: Map<string, PinnedEphemeral>;
   liveEphemera?: Map<string, PinnedEphemeral>;
   loadPromptItems?: () => Promise<PromptItem[]>;
@@ -111,7 +112,12 @@ const ExistingHandle = str({ minLength: 1, description: "A handle from your cont
 
 const normalizeHandle = (handle: string): string => handle.trim().toUpperCase();
 
+/** `U` handles are gone: a person's message is its Chat record, named by its `C`. */
+const retiredPersonHandle = (handle: string): string =>
+  `${normalizeHandle(handle)} is not a handle any more: the person's messages are Chat records and carry their C handle (for example C3). Use that handle with mark, or as an atlas attachment (kind "record"); a Chat record cannot be pinned.`;
+
 function resolveKnown(brain: CartoBrain, handle: string, kinds: readonly string[], what: string): { kind: string; id: string } {
+  if (/^U\d+$/.test(normalizeHandle(handle))) throw new Error(retiredPersonHandle(handle));
   const found = findByHandle(brain.handles, normalizeHandle(handle));
   if (found === undefined || !kinds.includes(found.kind)) {
     throw new Error(
@@ -164,6 +170,7 @@ function resolveAttachment(
     return { kind: "file", path: attachment.path };
   }
   const found = findByHandle(current.handles, normalizeHandle(attachment.handle));
+  if (/^U\d+$/.test(normalizeHandle(attachment.handle))) throw new Error(retiredPersonHandle(attachment.handle));
   if (found === undefined) {
     throw new Error(
       `No record has the handle ${normalizeHandle(attachment.handle)}. Attach by the handle of a record in your context, or give a file path with \`kind: "file"\`.`,
@@ -537,7 +544,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "pin",
       description:
-        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files (or a project path; the reply notes its handle, and \`unpin\` also accepts a retired handle), X for working, U for messages, and R or S for results. A D handle cannot be pinned. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse; other pinned items retain their text. Only ${them} can remove a pin ${them} placed.`,
+        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files (or a project path; the reply notes its handle, and \`unpin\` also accepts a retired handle), X for working and R or S for results. A D handle cannot be pinned, and neither can a C: ${them}'s messages and your own Chat stay until marked, so there is nothing to pin. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse; other pinned items retain their text. Only ${them} can remove a pin ${them} placed.`,
       parameters: obj({
         action: oneOf(["pin", "unpin"] as const),
         handle: ExistingHandle,
@@ -549,6 +556,10 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         // a file means "read it again every collapse", which is how the head
         // holds the file rather than a quotation of a read of it.
         const named = normalizeHandle(args.handle);
+        if (/^U\d+$/.test(named)) throw new Error(retiredPersonHandle(named));
+        if (findByHandle(current.handles, named)?.kind === "chat") {
+          throw new Error(`${named} is a Chat record. Chat records stay until marked for archive or delete, so there is nothing to pin or unpin; use \`mark\` to retire one.`);
+        }
         const item = session.headEphemera?.get(named) ?? session.liveEphemera?.get(named);
         if (item !== undefined) {
           // A request's handle names the exact item shown in that request, not
@@ -643,13 +654,16 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "mark",
       description:
-        `Mark a Brain record by handle (at least 1 character) for \`archive\` or \`delete\` at the next collapse, or \`none\` to withdraw your own mark. Use this to retire finished task-leaves and obsolete notes so the Brain stays sharp; when marking for \`delete\`, tell ${them} in \`chat\` first. Only ${them} can withdraw a mark ${them} placed.`,
+        `Mark a Brain record (A, L or C) by handle (at least 1 character) for \`archive\` or \`delete\` at the next collapse, or \`none\` to withdraw your own mark. Use this to retire finished task-leaves and obsolete notes so the Brain stays sharp; when marking for \`delete\`, tell ${them} in \`chat\` first. X, R and S items are ephemeral and leave the context at a collapse (\`collapse\`), so \`mark\` does not take them. Only ${them} can withdraw a mark ${them} placed.`,
       parameters: obj({
         handle: ExistingHandle,
         action: oneOf(["archive", "delete", "none"] as const),
       }),
       replay: "safe",
       execute: async (args, api) => {
+        if (/^[XRS]\d+$/.test(normalizeHandle(args.handle))) {
+          throw new Error(`${normalizeHandle(args.handle)} is an ephemeral item: it leaves the context at a collapse (\`collapse\`), and \`mark\` is for Brain records (A, L, C). Use \`pin\` to keep it through the collapse.`);
+        }
         const current = await brain.read();
         const target = resolveRecord(current, args.handle);
         // Withdrawing a mark the person placed is refused by the Brain (§4.1),

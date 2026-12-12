@@ -13,7 +13,7 @@ import type { Archive } from "../domain/archive.js";
 import { flattenEntry, truncateDumpText, type ContextDumpEntry } from "../domain/dump.js";
 import type { CartoBrain } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
-import { leadingBlockPart, withoutBlockPart } from "../domain/chat-identity.js";
+import { withoutBlockPart } from "../domain/chat-identity.js";
 
 export type CollapseTrigger = "agent" | "automatic" | "person";
 
@@ -79,7 +79,7 @@ export function collectCollapseBodyEntries(entries: readonly unknown[]): Context
     // The block a person's message carried is Carto's, not part of what they said.
     const entry = raw as { kind?: string; id?: number; model?: unknown };
     const first = Array.isArray(entry.model) ? (entry.model[0] as { role?: unknown; content?: unknown } | undefined) : undefined;
-    const flat = flattenEntry(first?.role === "user" && leadingBlockPart(first.content) !== undefined
+    const flat = flattenEntry(first?.role === "user" && withoutBlockPart(first.content) !== first.content
       ? { ...entry, model: [{ ...first, content: withoutBlockPart(first.content) }] }
       : entry);
     if (flat === undefined) continue;

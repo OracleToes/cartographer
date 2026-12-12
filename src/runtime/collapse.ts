@@ -34,6 +34,7 @@ import { applyArchiveMarks, withoutMark, type ArchivedItem, type ArchivedRecord,
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
 import { userText, withoutBlockPart } from "../domain/chat-identity.js";
+import { HandleNumbering, advanceBase, baseOf, type HandleBase } from "../domain/item-handles.js";
 import { withoutResultFooter } from "../domain/state-footer.js";
 import { applyWrite, type BrainWrite } from "../domain/brain.js";
 import { assertFileScope, isImageFile, lexicalProjectPath, readProjectSettings, resolvePinnedFile, resolveReadReference } from "./workspace.js";
@@ -327,6 +328,32 @@ export async function readGenerationEphemera(storePath: string, generation: stri
   }
 }
 
+/**
+ * The last `X`/`R`/`S` number a generation's store used (§5.4): its base plus
+ * every item its log numbered, an omitted one included. The next generation's
+ * numbering starts above this, so a number is never given twice, whatever was
+ * swept or pinned. A missing or empty store used nothing.
+ */
+export async function readGenerationHandleTotals(storePath: string, base: HandleBase): Promise<HandleBase> {
+  if (!existsSync(storePath)) throw new Error(`Live generation store is missing: ${storePath}`);
+  const database = await openNodeSqliteDatabase(storePath, { mode: "read-only" });
+  try {
+    const table = await database.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'live_entries'");
+    if (table === undefined) return base;
+    const rows = await database.all<{ id: string; head: number | null; record: string }>("SELECT id, head, record FROM live_entries ORDER BY id");
+    const newestHead = rows.reduce<number>((latest, row) => (row.head === null ? latest : Math.max(latest, Number(row.id))), 0);
+    const numbering = new HandleNumbering(base);
+    for (const row of rows) {
+      if (Number(row.id) < newestHead) continue;
+      const entry = JSON.parse(row.record) as StoredEntry;
+      numbering.feed({ id: row.id, kind: entry.kind, model: entry.model });
+    }
+    return numbering.totals();
+  } finally {
+    await database.close().catch(() => undefined);
+  }
+}
+
 /** One row of the store's entries table, as far as the sweep reads it. */
 interface StoredEntry {
   kind?: string;
@@ -546,6 +573,27 @@ export function pinnedFileTexts(root: string, brain: CartoBrain): Map<string, st
   return new Map(brain.files.map((file) => [file.path, readPinnedFile(root, file.path)]));
 }
 
+/**
+ * The `F` handle of each pinned file the head will name (§5.4), by pin path.
+ * A file that was read at this collapse is on disk, so collapsing touches it:
+ * it gets a handle if it has none. A file that could not be read is stale and
+ * gets none. Done here, before the pure projection runs.
+ */
+export async function pinnedFileHandleMap(root: string, brain: BrainStore, files: CartoBrain["files"], texts: ReadonlyMap<string, string | undefined>): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  const table = files.length === 0 ? undefined : await brain.treeHandles(root);
+  for (const file of files) {
+    if (table === undefined || file.path === "" || texts.get(file.path) === undefined) continue;
+    try {
+      const absolute = resolve(root, file.path);
+      if (!statSync(absolute).isFile()) continue;
+      const [handle] = await table.assign([absolute], "file");
+      if (handle !== undefined) found.set(file.path, handle);
+    } catch { /* outside the project or unreadable: named by path */ }
+  }
+  return found;
+}
+
 /** A pinned file's text with the stat it was read under. */
 export type PinnedTextCache = Map<string, { mtimeMs: number; size: number; text: string | undefined }>;
 
@@ -714,6 +762,9 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
     writes.push({ write: { kind: "ephemeral.delete-mark", id, marked: false }, now });
     if (pins.has(id)) writes.push({ write: { kind: "ephemeral.unpin", id }, now });
   }
+  // The next generation numbers its items above every number this one used.
+  const used = await readGenerationHandleTotals(live.store, baseOf(refreshed.handles.counters));
+  writes.push({ write: { kind: "handles.advance", counters: advanceBase(used, refreshed.ephemera.flatMap((item) => (item.handle === undefined ? [] : [item.handle]))) }, now });
   for (const record of leaving) {
     writes.push({ write: { kind: "mark.clear", target: record.kind, id: record.id }, now });
     writes.push({ write: { kind: "delete", target: record.kind, id: record.id }, now });
@@ -756,8 +807,10 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
     const record = [...next.chat].reverse().find((candidate) => candidate.author === "user" && candidate.text === text && !handedOn.has(candidate.id));
     if (record !== undefined) handedOn.add(record.id);
   }
+  const fileHandles = await pinnedFileHandleMap(root, brain, next.files, fileTexts);
   const projection = orderProjection(projectContext(next, fileTexts, options.person ?? personName(), {
     chat: new Set(next.chat.filter((record) => !handedOn.has(record.id)).map((record) => record.id)),
+    fileHandles,
   }), snapshotPartOrder(live.sidecar), readFileSync(live.markdown, "utf8"));
 
   // Reserve the handoff before creating any destination files. Recovery can
@@ -839,8 +892,19 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
   } catch {
     held = undefined;
   }
-  const projection = projectContext(brain, fileTexts, person, held === undefined ? {} : { chat: held });
   const paths = snapshotPaths(root, generation);
+  // The head was built at a collapse, which gave each pinned file its handle;
+  // re-freezing keeps the handles that head already shows rather than looking
+  // them up again (this function is synchronous and does no table I/O).
+  const fileHandles = new Map<string, string>();
+  const previous = readFileSync(paths.markdown, "utf8");
+  for (const file of brain.files) {
+    const shown = file.path === "" ? "." : file.path;
+    const row = previous.split("\n").find((line) => /^F\d+ /.test(line) && line.slice(line.indexOf(" ") + 1).startsWith(`${shown} · pinned by `));
+    const handle = row === undefined ? undefined : row.slice(0, row.indexOf(" "));
+    if (handle !== undefined && fileTexts.get(file.path) !== undefined) fileHandles.set(file.path, handle);
+  }
+  const projection = projectContext(brain, fileTexts, person, { ...(held === undefined ? {} : { chat: held }), fileHandles });
   writeSnapshot(root, generation, orderProjection(projection, snapshotPartOrder(paths.sidecar), readFileSync(paths.markdown, "utf8")), now);
 }
 

@@ -139,7 +139,15 @@ is a record that dies.
 Chat is deliberate dialogue, recorded.
 
 - **Agent Chat** is written through the `chat` tool, or via the required `message` field of `collapse`.
-- **Person Chat** is the person's own message, recorded as it is sent.
+- **Person Chat** is the person's own message, recorded as it is sent. The message
+  carries its record's handle: at admission it gets one stamp, written once, as a
+  text part of its own ahead of the person's words and after a leading block or
+  delta part if there is one: `C3 [<person>] — <ISO ts>`, the header the head
+  uses for the record. The stamp is Carto's, not the person's words: readers
+  strip it wherever the text is reused. The message keeps that `C` in the head
+  and in every view, so there is no separate handle for a person's message, and
+  `mark C3` works in the generation it was said in. A message with no record to
+  name (an older session's, or one whose record is already gone) carries no stamp.
 - **System Chat** is written when a forced automatic collapse happens (context overflow, declined compaction, or recoverable length stop), so both the person and the rebuilt agent see why the context reset.
 
 Chat is not plain model output. Reasoning, plain model text, and tool calls are
@@ -424,6 +432,10 @@ from the model's view immediately; its bytes remain in the append-only live stor
 until that store is removed at collapse. The first `a` highlights the ephemeral
 entry in red to confirm the action; the second `a` archives it immediately.
 The highlight is a confirmation, not an archive mark waiting for collapse.
+An omit never shifts a handle: the item's `X`, `R` or `S` stays taken and is
+reported once on the footer's `gone items:` line (§5.4). The agent has no mark on
+an ephemeral item: `mark` refuses an `X`, `R` or `S` and points to `collapse`,
+which sweeps what is not pinned (§5.4).
 
 The person and the agent can both create, edit, delete, reorder, and mark records
 of every type the Brain knows, from the workspace as much as from a tool. A record
@@ -478,13 +490,16 @@ The chat template determines the exact order of instructions and tool schemas.
 read.** A pinned file is the file at the moment of collapse: it is read again and
 placed in the head as the file now stands, so the head holds the file, not a
 quotation of it and not a stale snapshot. Pinned ephemera is held the same way,
-each item under its own handle. A changed file therefore changes the projection
+each item under the handle it landed with (`X7`, `R3`, `S2`). A changed file therefore changes the projection
 at collapse and may invalidate the cached suffix (§5.5).
 
 **A file's text and a Chat record's text are in the head exactly as written**:
 no indent, no line numbers, no quoting, so a line the agent copies from the head
-is a line of the file. Each sits under its header line (the file's `path · pinned
-by …`, the record's handle line) after one length line, `⟂ N lines` (`⟂ 1 line`
+is a line of the file. Each sits under its header line after one length line.
+A pinned file's header is `F12 src/a.ts · pinned by …`: its `F` handle, then the
+path. It is the bare path when the file has no live handle: a stale pin, a file
+that could not be read at the collapse, a file outside the project, or the
+project root itself. A Chat record's header is its handle line. The length line is `⟂ N lines` (`⟂ 1 line`
 for one), where N is the number of lines of text that follow it. The reader takes
 exactly N lines and never scans the text, so a line in it that looks like a
 header, a region title, a blank gap or a length line is only text. A file the collapse could not read has
@@ -500,11 +515,12 @@ is the live context in the order it actually occurred, one entry at a time:
 - regular ephemera (tool calls, reasoning, read calls, plain model text),
 - Brain records written since the last collapse,
 - new Chat,
-- tool results,
-- the person's messages.
+- tool results, each led by its stamp (§5.4),
+- the person's messages, each led by its Chat stamp (§5.4).
 
 A Brain record written since the last collapse appears here, at the point it was
-written, as `E`. It reaches the head at the next collapse, not before (§5.6).
+written. It is shown under its own `A`, `L` or `C` handle, and reaches the head at
+the next collapse, not before (§5.6).
 
 Body entries are never gathered into clusters, never sorted by kind, and never
 listed by type. They appear where they actually are.
@@ -528,8 +544,17 @@ next request drops, and a collapse or apply-now rebuilds by design. It takes thr
   after-collapse line, the `[COLLAPSE NEEDED]` warning when it applies, attention
   lines, and only what changed since the previous footer or block: stale
   entries, jobs, marks, pins, writes, mode, file scope, vision, skills, scratch,
-  and `new items:` / `gone items:`, the live handles that appeared or went away,
-  the round's own results included, in call order (at most 30 named per line).
+  and `gone items:`, the handles that went away (a result the person omitted
+  included). The footer also names the agent's own output once, on a line
+  `your output: X7 reasoning · X8 text · X9 call read → R3`: every `X` above
+  what an earlier footer or block already named, each call with the handle of
+  its result. A final plain-text turn has no footer and is named by the next
+  delta. A message Carto added (a `/use` skill page or a restored
+  message) takes an `X` and goes on its own `added by Carto:` line, not the
+  agent's output. The `skill` tool's page is a tool result and takes an `R`, like
+  any other. There is no positional
+  `new items:` list: a result names itself by its stamp, and nothing is
+  renumbered, so only what went away needs saying.
   Stale files and pinned files are named by project-relative path, so a handle
   assigned during the round never shows as a change; a path outside the project stays absolute. With no
   baseline it says so. A round gets no footer for a nested or task-made call, an
@@ -612,19 +637,32 @@ for Chat and never becomes a Chat record.
 
 ### 5.4 Handles
 
-Everything the agent sees carries a short, type-prefixed, generation-local
-handle (the `F` and `D` handles of files and directories are the exception: they
-are stable for the project, below). Everything, without exception: the system prompt, the tool schemas, each
-Brain record, each Chat record, each tool call, each piece of reasoning, each tool
-result, each `bash` result, each file in the project, each ephemeral item, and each
-kept state block or delta. There is no item in the context that has no handle (a
-file the agent has not yet been given one for is not an item in the context; see
-below).
+Everything the agent sees carries a short, type-prefixed handle, because an item
+whose handle the agent cannot see may as well not exist to it: each Brain record
+(`A`, `L`, `C`), each file (`F`) and directory (`D`) in the project, each
+persistent job (`J`), and each ephemeral item (`X`, `R`, `S`). A handle is given
+once and never moves or is reused. The agent's own output (reasoning, text,
+calls) and the messages Carto adds (`/use` skill pages, restored messages) cannot
+be stamped without breaking the cache, so they carry their handle by being named
+once on the footer's `your output:` or `added by Carto:` line (or the next delta,
+§5.3). There is no item in the context without a handle, except these accepted
+cases:
+
+- `H` (the system prompt), `Y` (a tool's definition) and `B` (a kept state block
+  or delta) are names in the legend that no tool addresses.
+- `P` is a label for a pin, not a handle.
+- A person's message with no Chat record (an older session's, or one whose
+  record is gone) has no stamp.
+- The stand-in shown for an omitted result has no handle.
+- A pinned file in the head with no live handle (below) is named by its path.
+
+A file the agent has not yet been given a handle for is not an item in the
+context; see below.
 
 Handles are what the tools address. A tool names its target by handle; an agent
 that wants to pin a tool call, a piece of its own reasoning, or a file does so by
-handle. The handles are also why the context can be talked about at all: a handle
-is how one item refers to another.
+handle. A handle is also how one item refers to another, and how the person and
+the agent talk about the context.
 
 **Files are handled by the project's handle table.** Every file and directory
 that has been discovered (below) has an `F` (file) or `D` (directory) handle
@@ -643,9 +681,11 @@ the target of a `read`, `edit` or `create` that failed to find or make it. Ignor
 or hidden entries get one only if a tool touches them by path, since the tree does
 not list them.
 
-- Brain handles are stable within a live generation and are rebuilt at collapse.
-  Tree `F` and `D` handles are different: they are numbered once for the project
-  and never rebuilt, so they survive a collapse, a restart and a new chat. A handle
+- A Brain record's handle (`A`, `L`, `C`) is assigned when the record is first
+  seen, from counters that only grow: the number survives a collapse with the
+  record, and a number a deleted record held is not given out again. Tree `F` and
+  `D` handles are numbered once for the project, in a table of their own, so they
+  survive a collapse, a restart and a new chat. A handle
   works as soon as the call that assigned it has finished (in the same round, after that call's result, since calls of one round run in no guaranteed order), and in every later round. Numbers are
   never reused: a path found missing is retired, together with everything under a
   directory, and a path made again later gets a fresh number. A move or rename is
@@ -684,16 +724,20 @@ when something changed.
 | `C` | Chat record |
 | `F` | a file |
 | `D` | a directory |
-| `H` | the system prompt |
-| `Y` | a tool's definition and schema |
-| `B` | a kept state block or delta (a footer belongs to its result's `R` or `S`); an unnumbered type letter in the Context view, not addressable by any tool |
-| `P` | a pin, named by the handle of the entry it marks |
-| `X` | an ephemeral item, pinned or not |
+| `X` | an ephemeral item the agent produced (reasoning, plain text, a tool call), or a restored or skill message; pinned or not |
 | `R` | the result of a tool call |
 | `S` | the result of `bash` |
 | `J` | a persistent piped process (`proc`) |
-| `E` | a Brain entry written since the last collapse, seen in the body |
-| `U` | the person's message |
+
+A Brain record (`A`, `L`, `C`) is marked, never pinned, and an ephemeral item
+(`X`, `R`, `S`) is pinned, never marked (below). Three names appear in the
+prompt's legend and the Context view and are not handles: `H`
+(the system prompt), `Y` (a tool's definition and schema) and `B` (a kept state
+block or delta; a footer belongs to its result), which no tool addresses and
+nothing prints as a numbered handle. `P` is a label, not a handle: the state
+block's `P <handle>` names a pin by the handle of the entry it marks, and no tool
+takes a `P`. A Brain entry written since the last collapse has no letter of its
+own: it shows under its real `A`, `L` or `C`.
 
 Nothing mints a `T` handle: the project tree is a tool result, not an item, so
 it has no prefix. A file has one handle and one letter whether the tree is rendering it, a pinned
@@ -704,18 +748,53 @@ not give it a second name.
 deserves its own letter because it is quoted and discussed far more than it is
 cited.
 
-**`X`, `U`, `R`, and `S` are numbered in prompt order, with a round's tool results in
-call order (wire order) however they finished, and the transcript and
-the Context view use one numbering.** A Brain record's handle is the Brain's, and
-survives a collapse with the record. An ephemeral item has no record to hold one,
-so its number comes from where it sits: `X3` is the third ephemeral item in the
-prompt in both views, because a handle is only useful if it names the same thing
-wherever the person reads it.
+**`X`, `R` and `S` are stable, and the transcript and the Context view use one
+numbering.** An ephemeral item has no record to hold a number, so each one is
+numbered once, from the generation's raw, append-only log, and keeps it:
 
-The full block lists live ephemeral items by handle and type only, and footers name
-those that appeared or went away, without repeating their content, so the agent can select an item without rewriting the
-cached prompt body. Pinned items already in the frozen head keep their `X`
-handles; live `X` numbering starts after those handles.
+- An assistant entry numbers its parts `X` (reasoning, plain text and calls, in
+  order), then reserves `R` (or `S` for `bash`) for each call's result, in call
+  order, however the calls finish. A result's handle is therefore known before
+  the result exists.
+- A restored message or a `/use` skill page takes an `X` of its own. A restored
+  call and its result take an `X` and an `R` or `S`, and the result is stamped.
+  The `skill` tool's page is an ordinary result (`R`, stamped). A person's
+  message is not numbered here: it is its Chat record (§2.3).
+- An omit (the person's edit, §4.1) never touches the log, so it never shifts a
+  number. A collapse hands the next generation counters above every number the
+  generation used, and a pinned item keeps the handle it landed with into the
+  head and through every collapse after, so a number is never reused and the head
+  has no separate `X` range.
+- The numbers are a function of the log, so a live session, a reopened one and
+  the collapse agree. An item pinned before handles were stable has no handle of
+  its own and is lettered `X` by the Brain's table.
+
+**A result carries its handle as a stamp.** Its first text part is
+`R3 [read] — answers call X9` (the handle, the tool, the call it answers),
+written once when the result is stored and never re-rendered, so each request
+still extends the previous one byte for byte (§5.6). This covers a failed
+result, an aborted one and a restored one. A result cut off by an abort or the
+restart limit is stamped, without a footer, when the hook runs; pi-durable may
+not run hooks at the restart limit, in which case that result is unstamped. The agent's own output cannot carry a stamp (changing its bytes would
+break the server's cache), so the footer names it once instead (§5.3).
+
+**The person's message carries its Chat stamp** (§2.3), after a leading block or
+delta part if there is one.
+
+Readers strip the stamps wherever text is reused, as they strip a footer: a pin,
+the head, collapse's archive and restore, the editor, dumps and the transcript.
+The Context view does the opposite on purpose: it counts the stamps in its token
+figures and shows them in its model view, because the model receives them.
+
+The full block lists live ephemeral items by handle and type only, and footers
+say which went away, so the agent can select an item without rewriting the
+cached prompt body.
+
+**The agent removes ephemera by collapsing, which is an owner decision.** `mark`
+takes only Brain records: on an `X`, `R` or `S` it errors and points to
+`collapse`, which sweeps every ephemeral item that is not pinned. `pin` keeps
+one. `U` handles no longer exist, and `mark` and `pin` give a clear error for
+one. A Chat record cannot be pinned (§3.2), and `pin` on a `C` says so.
 
 A tool row in the transcript is one row — the call's arguments and its result —
 so it wears the result's handle, `R` or `S`, which is the text a person quotes
@@ -1030,8 +1109,8 @@ the handle works once that call has finished.
 | `chat` | Writes one Agent Chat record: something declared person-facing. |
 | `atlas` | Creates or updates one Atlas node, optionally linked to other nodes and attached to a reference. |
 | `ledger` | Writes to the Ledger: a goal, note, question, instruction, or progress. |
-| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item by handle; the agent cannot remove the person's pin. |
-| `mark` | Marks one Brain record for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. |
+| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item (`X`, `R`, `S`) by handle; the agent cannot remove the person's pin. A `C` or a retired `U` handle is an error: a Chat record has no pin (§3.2). |
+| `mark` | Marks one Brain record (`A`, `L`, `C`) for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. An `X`, `R` or `S` is an error that points to `collapse`. |
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
 | `create` | Writes a new file, at a path; the reply mentions its new handle. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
@@ -1078,7 +1157,7 @@ result in the context. The agent cannot turn a skill on or off.
 `/use <skill> <message>`, or `u` on a skill in the skills view, which arms it for
 the next message sent. Cartographer places the skill's page in the context as an entry
 of its own, under one line saying what it is, and the person's message follows as
-a separate entry. The page is an ephemeral item like any other (§3.1): it has a
+a separate entry. The page is an ephemeral item like any other (§3.1): it takes an `X` (named on the footer's `added by Carto:` line, §5.3), it has a
 handle, it can be pinned, archived or deleted, and a collapse sweeps it unless it
 is pinned. Nothing goes in the head and the skill is not turned on. If the page
 cannot be placed, the message is not sent.
@@ -1135,7 +1214,9 @@ runs on a three-step ramp (body, dim, faint) and a saturated colour always means
 something. None of this changes what a view shows or what a key does.
 
 **The Context view is the real prompt**, in the order the model sees it, with a
-fold tree. Every entry is collapsible, and every entry starts collapsed: a row
+fold tree. A tool result and a person's message are drawn with the stamp the
+model receives (§5.4), counted in the row's token cost and shown in its model
+view, and a person's message wears its Chat `C` handle. Every entry is collapsible, and every entry starts collapsed: a row
 is its handle, its name, a one-line summary, and its estimated token cost until
 it is opened (when the token cost stays on its header). Each tool gets one
 collapsible entry in its own sub-tree. Schema-shaped content has a

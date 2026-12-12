@@ -144,6 +144,12 @@ export interface PinnedEphemeral {
   createdAt: number;
   /** Who keeps this item here. Only the person can unpin a pin they placed. */
   pinned: Author;
+  /**
+   * The handle the item had where it landed (`X7`, `R3`, `S2`). A pin keeps it
+   * into the head and through every collapse after (§5.4); an item pinned
+   * before handles were stable has none and is lettered `X` by the table.
+   */
+  handle?: string | undefined;
 }
 
 /**

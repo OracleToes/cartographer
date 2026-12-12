@@ -41,7 +41,9 @@ export type BrainWrite =
   /** Pin, unpin, or re-pin one ephemeral item held in the live context (§3.2). Not `pin.set`: ephemera are not Brain records. */
   | { kind: "ephemeral.pin"; item: PinnedEphemeral }
   | { kind: "ephemeral.unpin"; id: RecordId; author?: Author }
-  | { kind: "ephemeral.delete-mark"; id: RecordId; marked: boolean };
+  | { kind: "ephemeral.delete-mark"; id: RecordId; marked: boolean }
+  /** Raise the `X`/`R`/`S` counters to what a finished generation used, so the next one starts above it and no number is reused (§5.4). Never lowers one. */
+  | { kind: "handles.advance"; counters: { X: number; R: number; S: number } };
 
 export function applyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoBrain {
   const next = doApplyWrite(brain, write, now);
@@ -50,6 +52,11 @@ export function applyWrite(brain: CartoBrain, write: BrainWrite, now: number): C
 
 function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoBrain {
   switch (write.kind) {
+    case "handles.advance": {
+      const counters = { ...brain.handles.counters };
+      for (const letter of ["X", "R", "S"] as const) counters[letter] = Math.max(counters[letter] ?? 0, write.counters[letter]);
+      return { ...brain, handles: { ...brain.handles, counters } };
+    }
     case "ephemeral.delete-mark": {
       const ids = new Set(brain.ephemeralDeletes ?? []);
       if (write.marked) ids.add(write.id);

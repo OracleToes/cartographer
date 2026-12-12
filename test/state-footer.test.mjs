@@ -47,7 +47,7 @@ test("snapshot is plain JSON and round-trips", () => {
   assert.deepEqual(JSON.parse(JSON.stringify(s)), s);
   assert.equal(JSON.stringify(s), JSON.stringify(snap()));
   assert.equal("tree" in s, false, "the snapshot holds no tree");
-  assert.equal(s.version, 5);
+  assert.equal(s.version, 6);
 });
 
 test("no baseline gives one reset line, not a dump", () => {
@@ -204,29 +204,49 @@ test("split and strip round trip", () => {
 
 const item = (handle, kind) => ({ handle, kind });
 
-test("new items appear in one line with the block's kind words", () => {
-  const lines = delta({ working: [item("U1", "person")] }, { working: [item("U1", "person"), item("R7", "result"), item("S8", "bash"), item("X9", "reasoning")] });
-  assert.deepEqual(lines, ["new items: R7 result · S8 bash · X9 reasoning"]);
+test("the footer has no positional `new items:` list: a new result or item adds no such line", () => {
+  const lines = delta({ working: [item("C1", "person")] }, { working: [item("C1", "person"), item("R7", "toolResult"), item("S8", "toolResult"), item("X9", "reasoning")] });
+  assert.ok(!lines.some((line) => line.startsWith("new items")), lines.join("|"));
+  assert.deepEqual(lines, []);
 });
 
 test("items that went away are listed by handle", () => {
-  const lines = delta({ working: [item("X4", "reasoning"), item("R1", "result")] }, { working: [item("R1", "result")] });
+  const lines = delta({ working: [item("X4", "reasoning"), item("R1", "toolResult")] }, { working: [item("R1", "toolResult")] });
   assert.deepEqual(lines, ["gone items: X4"]);
 });
 
-test("renumbering reads as gone plus new, keyed on handle and kind", () => {
-  const lines = delta({ working: [item("R1", "result"), item("R2", "result")] }, { working: [item("R1", "result")] });
-  assert.deepEqual(lines, ["gone items: R2"]);
-  assert.deepEqual(delta({ working: [item("X1", "reasoning")] }, { working: [item("X1", "text")] }), ["new items: X1 text", "gone items: X1"]);
+test("a removal reads as gone for that handle only: nothing else is renumbered, so nothing else is reported", () => {
+  const before = { working: [item("R1", "toolResult"), item("R2", "toolResult"), item("R3", "toolResult")] };
+  assert.deepEqual(delta(before, { working: [item("R1", "toolResult"), item("R3", "toolResult")] }), ["gone items: R2"]);
+  // the same handle with another kind is a different item, not a rename
+  assert.deepEqual(delta({ working: [item("X1", "reasoning")] }, { working: [item("X1", "plainText")] }), ["gone items: X1"]);
 });
 
-test("more than 30 new items are capped with a count", () => {
-  const many = Array.from({ length: 35 }, (_, i) => item(`R${i + 1}`, "result"));
-  const [line, ...rest] = delta({ working: [] }, { working: many });
+test("gone items are not capped: every removed handle is named", () => {
+  const many = Array.from({ length: 35 }, (_, i) => item(`R${i + 1}`, "toolResult"));
+  const [line, ...rest] = delta({ working: many }, { working: [] });
   assert.equal(rest.length, 0);
-  assert.equal(line.split(" · ").length, 31);
-  assert.ok(line.startsWith("new items: R1 result · R2 result"));
-  assert.ok(line.endsWith("R30 result · … 5 more"));
+  assert.equal(line.split(" · ").length, 35);
+});
+
+test("the footer names the round's own output by X handle, with each call's result, once", () => {
+  const working = [
+    item("X1", "reasoning"),
+    { ...item("X2", "toolCall"), tool: "bash", result: "S1" },
+    { ...item("X3", "toolCall"), tool: "read", result: "R1" },
+    item("X4", "plainText"),
+    item("S1", "toolResult"), item("R1", "readResult"),
+  ];
+  const { text, snapshot } = renderFooter(input({ working }), undefined);
+  assert.match(text, /^your output: X1 reasoning · X2 call bash → S1 · X3 call read → R1 · X4 text$/m);
+  assert.ok(!text.includes("new items"));
+  assert.equal(snapshot.named, 4, "what was named is recorded in the snapshot");
+  // the next footer, against that snapshot, names only what came after
+  const next = renderFooter(input({ working: [...working, item("X5", "plainText")] }), snapshot).text;
+  assert.match(next, /^your output: X5 text$/m);
+  assert.ok(!/X4/.test(next), "X4 was named once, in the footer before");
+  // nothing new: no line
+  assert.ok(!renderFooter(input({ working }), snapshot).text.includes("your output"));
 });
 
 test("unchanged items add no line", () => {

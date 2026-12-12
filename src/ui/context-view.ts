@@ -72,6 +72,10 @@ export interface ContextDialogueMessage {
   targetId?: string | undefined;
   /** Exact Chat identity, or null when the live entry cannot be safely matched. */
   recordId?: string | null | undefined;
+  /** The Chat handle the message was stamped with, when it carries one. */
+  handle?: string | undefined;
+  /** The stamp line itself, as the model receives it ahead of the words. */
+  stamp?: string | undefined;
   /**
    * The context entry this message is, and where it sits in the body. A message
    * id can be a composite (`"7-0"` for a chat call's part), so the order comes
@@ -99,6 +103,8 @@ export interface ContextWorkItem {
   name?: string | undefined;
   args?: string | undefined;
   output?: string | undefined;
+  /** For a result: the stamp line it carries as its first text part, as the model receives it. */
+  stamp?: string | undefined;
   text?: string | undefined;
   /** For a result: the row id of the call it answers, so it can take that call's handle. */
   callId?: string | undefined;
@@ -272,7 +278,7 @@ export function parseProjection(text: string): FrozenEntry[] {
     atlas: /^(A\d+) /,
     ledger: /^(L\d+) /,
     chat: /^(C\d+) /,
-    ephemera: /^(X\d+) /,
+    ephemera: /^([XRS]\d+) /,
   };
   const all = text.split("\n");
   for (let at = 0; at < all.length; at += 1) {
@@ -312,7 +318,7 @@ export function parseProjection(text: string): FrozenEntry[] {
       continue;
     }
     // A file's header or a Chat record's header: the length line, then that many lines.
-    const key = region === "chat" ? HEADER.chat?.exec(line)?.[1] ?? line : /^(.*) · pinned by /.exec(line)?.[1] ?? line;
+    const key = region === "chat" ? HEADER.chat?.exec(line)?.[1] ?? line : /^(?:F\d+ )?(.*) · pinned by /.exec(line)?.[1] ?? line;
     const counted = /^⟂ (\d+) lines?$/.exec(all[at + 1] ?? "");
     const end = counted === null ? -1 : at + 2 + Number(counted[1]);
     if (end >= 0 && end <= all.length) {
@@ -339,7 +345,7 @@ export function parseProjection(text: string): FrozenEntry[] {
 export function headEphemeraHandles(text: string): Set<string> {
   return new Set(
     parseProjection(text)
-      .filter((entry) => entry.kind === "ephemera" && /^X\d+ \[(?:toolCall|reasoning|plainText|readResult|toolResult|personMessage)\]/.test(entry.lines[0] ?? ""))
+      .filter((entry) => entry.kind === "ephemera" && /^[XRS]\d+ \[(?:toolCall|reasoning|plainText|readResult|toolResult|personMessage)\]/.test(entry.lines[0] ?? ""))
       .map((entry) => entry.key),
   );
 }
@@ -673,7 +679,8 @@ export class ContextView implements Component, Focusable {
             label: "result",
             summary: oneLine(item.output ?? ""),
             body: item.output ?? "",
-            tokens: estimateTokens(item.output ?? ""),
+            ...(item.stamp === undefined ? {} : { real: `${item.stamp}${item.output ?? ""}` }),
+            tokens: estimateTokens(`${item.stamp ?? ""}${item.output ?? ""}`),
             target: { part: "tool-work", id: String(item.id) },
             pinned: item.pinned,
             payload: item.payload,
@@ -681,12 +688,11 @@ export class ContextView implements Component, Focusable {
         });
       }
     }
-    let personCount = 0;
+    let personIndex = 0;
     for (const message of data.transcriptMessages) {
       if (message.role !== "user") continue;
-      personCount += 1;
       // A mark placed on the live line lands on the record it was.
-      const chatRecord = recordOfLine.get(personCount - 1);
+      const chatRecord = recordOfLine.get(personIndex++);
       const chatMark = chatRecord?.mark;
       candidates.push({
         key: message.entry ?? Number.MAX_SAFE_INTEGER,
@@ -694,12 +700,14 @@ export class ContextView implements Component, Focusable {
         order: message.order ?? -1,
         node: {
           id: `msg-${String(message.id)}`,
-          handle: `U${personCount}`,
+          // The person's message is its Chat record: the stamped handle, else the bound record's (an older entry has no stamp).
+          handle: message.handle ?? (chatRecord === undefined ? "" : handleOf(handles, "chat", chatRecord.id) ?? ""),
           kind: "person",
           label: "you",
           summary: oneLine(message.text),
           body: message.text,
-          tokens: estimateTokens(message.text),
+          ...(message.stamp === undefined ? {} : { real: `${message.stamp}${message.text}` }),
+          tokens: estimateTokens(`${message.stamp ?? ""}${message.text}`),
           target: chatRecord === undefined ? { part: "transcript", id: message.targetId ?? message.id } : { part: "chat", id: chatRecord.id },
           ...(chatMark === undefined ? {} : { marked: `${chatMark.action} on collapse · ${chatMark.author === "user" ? (data.person ?? "you") : "agent"}` }),
         },
@@ -747,7 +755,7 @@ export class ContextView implements Component, Focusable {
     if (data.handles !== undefined) {
       for (const node of body) {
         const rowId = node.id.replace(/^(work|msg)-/, "");
-        const handle = node.kind === "person" ? data.handles.person(rowId) : data.handles.ephemeral(rowId);
+        const handle = data.handles.ephemeral(rowId);
         if (handle !== undefined) node.handle = handle;
       }
     }

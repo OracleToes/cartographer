@@ -51,7 +51,8 @@ import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
 import { summarizeJobs, type JobTable } from "./jobs.js";
 import { enabledSkills } from "./skills.js";
-import { promptHandles, type PromptItem } from "../ui/prompt-handles.js";
+import { HandleNumbering, resultStamp, isItemPart, STAMP_DETAILS_KEY, EMPTY_BASE } from "../domain/item-handles.js";
+import type { EntryId } from "@earendil-works/pi-durable";
 
 /**
  * The system prompt (§7): the tools describe themselves, so this carries only
@@ -62,7 +63,7 @@ import { promptHandles, type PromptItem } from "../ui/prompt-handles.js";
 export function cartoInstructions(person: string): string {
   return [
     `You are Carto: the working attention on one project, kept for ${person}. Plain text without a tool call is your own thinking, ${person} does not read it; **${person} only hears you through \`chat\`**, so say what matters there plainly, once.`,
-    `Every visible item carries a handle: H is this prompt, Y tools, A/L/C Brain records, U is ${person}'s messages, X your working, B a kept \`<carto-state>\` block or delta (a type letter, not something a tool addresses), F files and D directories, J persistent jobs, R/S tool and shell results, and P pins. The opening \`<carto-frozen-context>\` contains the frozen Brain projection, not a new message from ${person}. A line \`⟂ N lines\` (or \`⟂ 1 line\`) before a pinned file's or Chat record's text is Carto's own count of the lines that follow, not part of the text. A \`<carto-state>\` block starts a generation or a resumed session and shows mode, fullness, session-observed writes, staleness, jobs, skills, pins, and marks as they stood then; after it, changes arrive as a \`<carto-state-delta>\` footer on the last tool result of a round, or as a delta ahead of a message from ${person} that finds you idle, or on a turn when you are continued. The newest block or delta is current; older ones are history and may be out of date. Handles of items that appear later (new X, R, S, U) are listed in those footers under \`new items\`, and \`gone items\` names handles that no longer exist. The project tree is not in it: call \`tree\`, which returns it as that call's result. F/D handles are stable for the project: a file or directory gets one when \`tree\` or ${person}'s Tree view first shows it or you first read, edit, create or pin it by path (the reply says which); numbers have gaps (other chats, retired ones), and it works once that call has finished, in the same round or later, and it is never reused; a deleted or moved file's handle errors, and a moved file has a new one. Omitted \`tree\` arguments mean the root, depth 2, offset 0. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
+    `Everything you see carries a handle, and an item whose handle you cannot see may as well not exist: A/L/C Brain records, X your working, F files and D directories, J persistent jobs, R/S tool and shell results. The exceptions are names, not handles: H (this prompt), Y (tools), B (a kept \`<carto-state>\` block or delta), P (a pin, \`P <handle>\`), and an item shown without one (an older message of ${person}'s with no C, a stand-in for an omitted result, a pinned file shown by its bare path). The opening \`<carto-frozen-context>\` contains the frozen Brain projection, not a new message from ${person}. ${person}'s messages are Chat records: each arrives with a line \`C3 [${person}] — <time>\` ahead of the words, which is Carto's own stamp naming its C handle, not part of what ${person} said; \`mark\` takes that handle, and only for A/L/C: X, R and S leave at a \`collapse\` unless pinned. A line \`⟂ N lines\` (or \`⟂ 1 line\`) before a pinned file's or Chat record's text is Carto's own count of the lines that follow, not part of the text. A \`<carto-state>\` block starts a generation or a resumed session and shows mode, fullness, session-observed writes, staleness, jobs, skills, pins, and marks as they stood then; after it, changes arrive as a \`<carto-state-delta>\` footer on the last tool result of a round, or as a delta ahead of a message from ${person} that finds you idle, or on a turn when you are continued. The newest block or delta is current; older ones are history and may be out of date. A tool result arrives stamped with its own handle as its first line (\`R3 [read] — answers call X9\`; S for bash), Carto's stamp and not part of the output. Your own output cannot carry one, so the footer of the round it came in names it once (\`your output: X7 reasoning · X8 text · X9 call read → R3\`); a final plain-text turn is named by the next delta. An X, R or S handle is given once, never moves when something else goes, and a pinned item keeps it through a collapse; \`gone items\` names items that left the context (${person}'s omit). The project tree is not in it: call \`tree\`, which returns it as that call's result. F/D handles are stable for the project: a file or directory gets one when \`tree\` or ${person}'s Tree view first shows it or you first read, edit, create or pin it by path (the reply says which); numbers have gaps (other chats, retired ones), and it works once that call has finished, in the same round or later, and it is never reused; a deleted or moved file's handle errors, and a moved file has a new one. Omitted \`tree\` arguments mean the root, depth 2, offset 0. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
     `Read ${person}'s words as given. A question is a request for information — an answer, never permission to create, change, or fix. A statement is said to be in shared context: it asks for no action and no acknowledgement. An assertion that might be wrong earns verification and a plain word — being wrong earns an answer, not a change. Your inference of what ${person} wants is a draft, and it is yours.`,
     `Think before you move. When given a task, map the problem and its steps into a loose graph in Atlas: goals linked to steps down to atomic leaves attached to the files they touch, working leaves before stems with no rigid order beyond that. Keep Ledger light and live: your active leaf, open questions, what is solved, and current progress.`,
     `Build in small, atomic steps: one function, one line, one value change, or one focused chunk at a time. When adding a file, \`create\` minimal boilerplate or a skeleton first, then grow it incrementally with \`edit\` so each step is easy to read, run, and judge. Update your existing Atlas or Ledger handle in place as you go, for nearly every change, so a collapse at any moment (even mid-step) leaves your progress, solved pieces, and next move intact.`,
@@ -140,10 +141,17 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
    * format, as a user turn) when a baseline exists to diff against, else a
    * full block. Never throws. Set by `createCartoExtension`.
    */
-  renderTurnStart?: () => Promise<RenderedBlock>;
+  renderTurnStart?: (pending?: ReadonlyArray<PendingOutput>) => Promise<RenderedBlock>;
   /** The conversation's committed model context, for the footer's size estimates; set by the host. */
   readContextMessages?: () => Promise<readonly import("../domain/state-block.js").MessageLike[]>;
 }
+
+/**
+ * Output of an answer the model has just given that the log does not hold yet
+ * (the `onYield` hook runs before it is committed), with the handle it will
+ * have, so the delta that continues the run can name it.
+ */
+export type PendingOutput = import("../domain/records.js").PinnedEphemeral;
 
 /** A block rendered for admission: the text to keep, and the snapshot the next footer diffs against. */
 export interface RenderedBlock {
@@ -344,6 +352,19 @@ export async function pinnedFileHandles(
   return found;
 }
 
+/** The live items as the block and footer list them; a call also names the handle of its result. */
+function workingOf(items: ReadonlyMap<string, import("../domain/records.js").PinnedEphemeral>): NonNullable<StateBlockInput["working"]> {
+  const resultOf = new Map<string, string>();
+  for (const [handle, item] of items) {
+    if ((item.kind === "readResult" || item.kind === "toolResult") && item.entity?.callId !== undefined) resultOf.set(item.entity.callId, handle);
+  }
+  return [...items].map(([handle, item]) => {
+    const callId = item.kind === "toolCall" ? item.entity?.callId : undefined;
+    const result = callId === undefined ? undefined : resultOf.get(callId);
+    return { handle, kind: item.kind, ...(item.kind === "toolCall" ? { tool: item.entity?.tool } : {}), ...(result === undefined ? {} : { result }) };
+  });
+}
+
 /**
  * Everything the block reports, gathered from the Brain and the session into a
  * `StateBlockInput`, including the after-collapse estimate. It fires no
@@ -449,7 +470,7 @@ export async function gatherStateInput(
     pinned,
     hasFilePins: brain.files.length > 0,
     marks,
-    ...(visibleItems === undefined ? {} : { working: [...visibleItems].map(([handle, item]) => ({ handle, kind: item.kind })) }),
+    ...(visibleItems === undefined ? {} : { working: workingOf(visibleItems) }),
     ...(jobs.length === 0 ? {} : { jobs }),
     ...(skills.length === 0 ? {} : { skills }),
     ...(attention.length === 0 ? {} : { attention }),
@@ -574,19 +595,23 @@ type ResultContent = ReadonlyArray<{ type: string; text?: string }>;
  */
 export function withFooterText(
   content: ResultContent,
-  footer: string,
+  footer: string | undefined,
   retain: "head" | "tail" = "head",
+  stamp?: string,
 ): { content: ResultContent; diagnostic?: { severity: "warn"; code: "truncated"; message: string } } {
+  // The stamp leads the result as a text part of its own and is written once; a cut must never take it.
+  const lead: ResultContent = stamp === undefined ? [] : [{ type: "text", text: stamp }];
   const append = (parts: ResultContent): ResultContent => {
+    if (footer === undefined) return parts;
     const last = parts.at(-1);
     return last?.type === "text" ? [...parts.slice(0, -1), { ...last, text: `${last.text ?? ""}\n${footer}` }] : [...parts, { type: "text", text: footer }];
   };
   const joined = content.map((part) => (part.type === "text" ? part.text ?? "" : "")).join("");
-  const footerBytes = Buffer.byteLength(footer) + 1;
-  const footerLines = footer.split("\n").length;
+  const reservedBytes = (footer === undefined ? 0 : Buffer.byteLength(footer) + 1) + (stamp === undefined ? 0 : Buffer.byteLength(stamp));
+  const reservedLines = (footer === undefined ? 0 : footer.split("\n").length) + (stamp === undefined ? 0 : stamp.split("\n").length - 1);
   const newlines = (joined.match(/\n/g) ?? []).length;
-  if (Buffer.byteLength(joined) + footerBytes <= RESULT_MAX_BYTES && newlines + footerLines < RESULT_MAX_LINES) return { content: append(content) };
-  const bounded = boundOutput(joined, { maxBytes: Math.max(0, RESULT_MAX_BYTES - footerBytes), maxLines: Math.max(1, RESULT_MAX_LINES - footerLines - 1), retain });
+  if (Buffer.byteLength(joined) + reservedBytes <= RESULT_MAX_BYTES && newlines + reservedLines < RESULT_MAX_LINES) return { content: [...lead, ...append(content)] };
+  const bounded = boundOutput(joined, { maxBytes: Math.max(0, RESULT_MAX_BYTES - reservedBytes), maxLines: Math.max(1, RESULT_MAX_LINES - reservedLines - 1), retain });
   // pi-durable keeps the head's first text part or the tail's last, and drops the others.
   const firstText = retain === "head" ? content.findIndex((part) => part.type === "text") : content.findLastIndex((part) => part.type === "text");
   const rebuilt: Array<{ type: string; text?: string }> = [];
@@ -595,7 +620,7 @@ export function withFooterText(
     else if (index === firstText) rebuilt.push({ ...part, text: bounded.text });
   });
   return {
-    content: append(rebuilt),
+    content: [...lead, ...append(rebuilt)],
     diagnostic: { severity: "warn", code: "truncated", message: `Output truncated to its ${retain === "head" ? "beginning" : "end"}: ${bounded.droppedLines} lines, ${bounded.droppedBytes} bytes dropped` },
   };
 }
@@ -607,35 +632,18 @@ export function footerSnapshotOf(details: unknown): StateSnapshot | undefined {
 }
 
 /**
- * `round`, when given, is one assistant message's calls in call order. Their
- * results are taken out of the committed items (which sit in commit order) and
- * laid after them in call order, a placeholder standing for each one not yet
- * committed: that is the order the next request numbers them in.
+ * The landed items by their stable handle. A call whose result has not landed
+ * yet still has its result in the list (the prompt stands one in), under the
+ * handle reserved for it, so the round's own results can be named before they
+ * are committed.
  */
-async function liveItemsOf(options: CartoExtensionOptions, round?: ReadonlyArray<{ id: string; name: string }>, now = 0): Promise<Map<string, import("../domain/records.js").PinnedEphemeral> | undefined> {
+async function liveItemsOf(options: CartoExtensionOptions): Promise<Map<string, import("../domain/records.js").PinnedEphemeral> | undefined> {
   if (options.session.loadPromptItems === undefined) return undefined;
-  let items = await options.session.loadPromptItems();
-  if (round !== undefined) {
-    const ids = new Set(round.map((c) => c.id));
-    const callIdOf = (item: PromptItem) => item.kind === "result" ? item.item?.entity?.callId : undefined;
-    const done = new Map<string, PromptItem>();
-    for (const item of items) { const id = callIdOf(item); if (id !== undefined && ids.has(id)) done.set(id, item); }
-    items = [
-      ...items.filter((item) => { const id = callIdOf(item); return id === undefined || !ids.has(id); }),
-      ...round.map((c): PromptItem => done.get(c.id) ?? {
-        kind: "result",
-        key: `own:${c.id}`,
-        tool: c.name,
-        item: { id: `own:${c.id}`, kind: c.name === "read" ? "readResult" : "toolResult", text: "", createdAt: now, pinned: "agent" },
-      }),
-    ];
-  }
-  const handles = promptHandles(items, options.session.headEphemeraCount ?? 0);
   const live = new Map<string, import("../domain/records.js").PinnedEphemeral>();
-  for (const item of items) {
-    if (item.item === undefined) continue;
-    const handle = item.kind === "person" ? handles.person(item.key) : item.kind === "result" ? handles.result(item.key) : handles.ephemeral(item.key);
-    if (handle !== undefined) live.set(handle, item.item);
+  for (const item of await options.session.loadPromptItems()) {
+    // A person's message that is a Chat record is named by its `C`, not here.
+    if (item.item === undefined || item.handle === undefined || (item.kind === "person" && item.numbered !== true)) continue;
+    live.set(item.handle, item.item);
   }
   return live;
 }
@@ -647,11 +655,51 @@ export function createCartoExtension(given: CartoExtensionOptions) {
   // widens what the compiler can prove, never what is sent.
   const asPiMessages = (messages: readonly unknown[]): readonly Message[] => messages as readonly Message[];
   const now = () => options.now?.() ?? Date.now();
+  // The generation's numbering, read from its log as it grows. The log is
+  // append-only and a number never changes once given, so what was read stays
+  // true; scans are serialised so that parallel tool tasks feed it in order.
+  const numbering = new HandleNumbering(options.session.handleBase ?? EMPTY_BASE);
+  let scanning: Promise<unknown> = Promise.resolve();
+  let resumeAt: EntryId | undefined;
+  const numberThrough = (api: import("@earendil-works/pi-durable").HookApi, context: Parameters<import("@earendil-works/pi-durable").HookApi["entries"]>[3]): Promise<HandleNumbering> => {
+    const run = scanning.catch(() => undefined).then(async () => {
+      let cursor: import("@earendil-works/pi-durable").Cursor | undefined;
+      do {
+        const page = await api.entries({ order: "ascending", ...(resumeAt === undefined ? {} : { minEntryId: resumeAt }) }, 100, cursor, context);
+        for (const entry of page.items) { numbering.feed(entry); resumeAt = entry.id; }
+        cursor = page.next;
+      } while (cursor !== undefined);
+      return numbering;
+    });
+    scanning = run;
+    return run;
+  };
+  // The answer `onYield` is handed is not in the log yet, so its items have no
+  // entry to be numbered from: they are given the numbers the log will give
+  // them (the next ones, in part order) so the delta that continues the run
+  // can name them. Skipped when the log already holds that very answer.
+  const pendingOutput = async (message: import("@earendil-works/pi-ai").AssistantMessage, api: import("@earendil-works/pi-durable").HookApi, context: Parameters<import("@earendil-works/pi-durable").HookApi["entries"]>[3]): Promise<PendingOutput[]> => {
+    const counted = message.content.filter(isItemPart);
+    if (counted.length === 0) return [];
+    const known = await numberThrough(api, context);
+    const newest = (await api.entries({}, 1, undefined, context)).items[0]?.model?.[0];
+    if (newest?.role === "assistant" && newest.timestamp === message.timestamp) return [];
+    let n = known.totals().X;
+    return counted.map((part): PendingOutput => {
+      n += 1;
+      const handle = `X${n}`;
+      const base = { id: `pending:${handle}`, createdAt: message.timestamp, pinned: "agent" as const, handle };
+      if (part.type === "thinking") return { ...base, kind: "reasoning", text: part.thinking };
+      if (part.type === "text") return { ...base, kind: "plainText", text: part.text };
+      const call = part as { id: string; name: string; arguments?: unknown };
+      return { ...base, kind: "toolCall", text: `${call.name} ${JSON.stringify(call.arguments ?? {})}`, entity: { callId: call.id, tool: call.name } };
+    });
+  };
   // What a run start reports, rendered where the run starts and kept in the
   // body as real text, so every later request sends the same bytes. It reads
   // the committed context (no request payload exists yet) and sets the footer
   // baseline from the same input, so the first footer reports changes since it.
-  const gatherForAdmission = async (): Promise<StateBlockInput> => {
+  const gatherForAdmission = async (pending: ReadonlyArray<PendingOutput> = []): Promise<StateBlockInput> => {
     const session = options.session;
     await session.refreshHeadEphemera?.();
     const read = session.readContextMessages;
@@ -664,7 +712,9 @@ export function createCartoExtension(given: CartoExtensionOptions) {
     const messages = committed.some((message) => message.role === "system")
       ? committed
       : [{ role: "system", content: cartoInstructions(session.person), sections: { "carto-context": head } }, ...committed];
-    const input = await gatherStateInput(options, messages, await liveItemsOf(options));
+    const live = (await liveItemsOf(options)) ?? (pending.length > 0 ? new Map<string, PendingOutput>() : undefined);
+    for (const item of pending) if (item.handle !== undefined) live?.set(item.handle, item);
+    const input = await gatherStateInput(options, messages, live);
     if (session.work.requests === 0) session.work.startFill = contextFillPercent(input);
     return input;
   };
@@ -679,19 +729,19 @@ export function createCartoExtension(given: CartoExtensionOptions) {
   const unavailable = (error: unknown): RenderedBlock => ({
     text: `${STATE_BLOCK_OPEN}\nstate unavailable: it could not be read (${error instanceof Error ? error.message : String(error)}); the next tool result's footer reports what it can\n${STATE_BLOCK_CLOSE}`,
   });
-  const renderBlock = async (): Promise<RenderedBlock> => {
+  const renderBlock = async (pending?: ReadonlyArray<PendingOutput>): Promise<RenderedBlock> => {
     try {
-      const input = await gatherForAdmission();
+      const input = await gatherForAdmission(pending);
       return kept(input, renderStateBlock(input));
     } catch (error) {
       return unavailable(error);
     }
   };
-  const renderTurnStart = async (): Promise<RenderedBlock> => {
+  const renderTurnStart = async (pending?: ReadonlyArray<PendingOutput>): Promise<RenderedBlock> => {
     try {
       const baseline = options.session.footerBaseline;
-      if (baseline === undefined) return await renderBlock();
-      const input = await gatherForAdmission();
+      if (baseline === undefined) return await renderBlock(pending);
+      const input = await gatherForAdmission(pending);
       return kept(input, renderFooter(input, baseline).text);
     } catch (error) {
       return unavailable(error);
@@ -758,42 +808,64 @@ export function createCartoExtension(given: CartoExtensionOptions) {
          */
         afterTool: async (call, result, api, context) => {
           if (call.parent !== undefined) return undefined;
-          if (result.diagnostics?.some((d) => d.code === "aborted" || d.code === "abandoned" || d.code === "restart_limit")) return undefined;
-          const read = options.session.readContextMessages;
-          if (read === undefined) return undefined;
+          // A cut-off result still gets its stamp (the handle was reserved for it
+          // and the footer names it), but no footer: that hook must stay quick,
+          // and a failure to stamp there must never get in the way of the abort.
+          const cutOff = result.diagnostics?.some((d) => d.code === "aborted" || d.code === "abandoned" || d.code === "restart_limit") === true;
           // The round's assistant entry is the newest one: its results are the
           // only entries after it.
           let cursor: import("@earendil-works/pi-durable").Cursor | undefined;
           let calls: Array<{ id: string; name: string }> | undefined;
-          do {
-            const page = await api.entries({}, 50, cursor, context);
-            for (const entry of page.items) {
-              const message = entry.model?.[0];
-              if (message?.role !== "assistant") continue;
-              calls = message.content.flatMap((part) => part.type === "toolCall" ? [{ id: part.id, name: part.name }] : []);
-              break;
-            }
-            cursor = calls === undefined ? page.next : undefined;
-          } while (calls === undefined && cursor !== undefined);
-          if (calls === undefined || calls.at(-1)?.id !== call.id) return undefined;
-          // The committed context holds this round's assistant message and, for
-          // the calls not yet committed, placeholder results ("history ends before
-          // this call completed", isError). Neither is real: gather sees the
-          // context before this round, so attention names the previous round.
-          const committed = stripLegacyMarkers(await read());
-          const own = committed.findLastIndex((message) => message.role === "assistant" && Array.isArray(message.content)
-            && (message.content as ReadonlyArray<{ type?: unknown; id?: unknown }>).some((part) => part?.type === "toolCall" && part.id === call.id));
-          const messages = own < 0 ? committed : committed.slice(0, own);
-          // None of this round's results need be committed yet, but the next
-          // request numbers them in call order, so they are laid that way here:
-          // the agent can name what the round made, siblings included. Failures
-          // still come from `messages` (the previous completed round).
-          const live = await liveItemsOf(options, calls, now());
-          // Footers key files by path, so a handle assigned in this round
-          // never shows as a change.
-          const input = await gatherStateInput(options, messages, live);
-          const footer = renderFooter(input, options.session.footerBaseline);
-          const bounded = withFooterText((result.output ?? []) as ResultContent, footer.text, call.name === "bash" ? "tail" : "head");
+          let assistantId: EntryId | undefined;
+          let reserved: ReturnType<HandleNumbering["callHandles"]>;
+          try {
+            do {
+              const page = await api.entries({}, 50, cursor, context);
+              for (const entry of page.items) {
+                const message = entry.model?.[0];
+                if (message?.role !== "assistant") continue;
+                calls = message.content.flatMap((part) => part.type === "toolCall" ? [{ id: part.id, name: part.name }] : []);
+                assistantId = entry.id;
+                break;
+              }
+              cursor = calls === undefined ? page.next : undefined;
+            } while (calls === undefined && cursor !== undefined);
+            if (calls === undefined || assistantId === undefined) return undefined;
+            reserved = (await numberThrough(api, context)).callHandles(assistantId, call.id);
+          } catch (error) {
+            if (cutOff) return undefined;
+            throw error;
+          }
+          // The result's own handle, reserved when the round's message landed
+          // (calls in call order, whichever finishes first), written on the
+          // result once, as its first text part.
+          const stamp = reserved === undefined ? undefined : resultStamp(reserved.result, call.name, reserved.x);
+          let footer: ReturnType<typeof renderFooter> | undefined;
+          const read = options.session.readContextMessages;
+          if (read !== undefined && !cutOff && calls.at(-1)?.id === call.id) {
+            // The committed context holds this round's assistant message and, for
+            // the calls not yet committed, placeholder results ("history ends before
+            // this call completed", isError). Neither is real: gather sees the
+            // context before this round, so attention names the previous round.
+            const committed = stripLegacyMarkers(await read());
+            const own = committed.findLastIndex((message) => message.role === "assistant" && Array.isArray(message.content)
+              && (message.content as ReadonlyArray<{ type?: unknown; id?: unknown }>).some((part) => part?.type === "toolCall" && part.id === call.id));
+            const messages = own < 0 ? committed : committed.slice(0, own);
+            // None of this round's results need be committed yet; the prompt
+            // stands one in for each, under its reserved handle, so the agent can
+            // name what the round made, siblings included. Failures still come
+            // from `messages` (the previous completed round).
+            const live = await liveItemsOf(options);
+            // Footers key files by path, so a handle assigned in this round
+            // never shows as a change.
+            const input = await gatherStateInput(options, messages, live);
+            footer = renderFooter(input, options.session.footerBaseline);
+            // What this footer delivers is delivered once it is committed, even
+            // when the run is cut off before `afterTools` could say so.
+            options.session.footerBaseline = footer.snapshot;
+          }
+          if (footer === undefined && stamp === undefined) return undefined;
+          const bounded = withFooterText((result.output ?? []) as ResultContent, footer?.text, call.name === "bash" ? "tail" : "head", stamp);
           const output = bounded.content;
           // pi-durable adds the retained-output truncation notice only when a hook
           // leaves `output` untouched, and a hook sees neither the dropped counts
@@ -804,12 +876,13 @@ export function createCartoExtension(given: CartoExtensionOptions) {
             ...(dropped ? [{ severity: "warn" as const, code: "truncated", message: "Output truncated to its end: earlier output was dropped (see the full output path above)" }] : []),
             ...(bounded.diagnostic === undefined ? [] : [bounded.diagnostic]),
           ];
+          const added: Record<string, unknown> = { ...(footer === undefined ? {} : { [FOOTER_DETAILS_KEY]: footer.snapshot }), ...(stamp === undefined ? {} : { [STAMP_DETAILS_KEY]: stamp }) };
           const old = result.details;
           const details = old === undefined || old === null
-            ? { [FOOTER_DETAILS_KEY]: footer.snapshot }
+            ? added
             : typeof old === "object" && !Array.isArray(old)
-              ? { ...old, [FOOTER_DETAILS_KEY]: footer.snapshot }
-              : { value: old, [FOOTER_DETAILS_KEY]: footer.snapshot };
+              ? { ...old, ...added }
+              : { value: old, ...added };
           return { ...result, output: output as NonNullable<typeof result.output>, ...(extra.length === 0 ? {} : { diagnostics: [...(result.diagnostics ?? []), ...extra] }), details: details as unknown as NonNullable<typeof result.details> };
         },
       }),
@@ -880,7 +953,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
             }
           }
         },
-        onYield: async (message) => {
+        onYield: async (message, api, context) => {
           const session = options.session;
           // A collapse already asked for ends the run; the host rebuilds and resumes.
           if (session.collapseRequested !== null) return undefined;
@@ -894,7 +967,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
             session.collapseTrigger = "automatic";
             return undefined;
           }
-          return { kind: "continue", continue: (await renderTurnStart()).text };
+          return { kind: "continue", continue: (await renderTurnStart(await pendingOutput(message, api, context))).text };
         },
         afterTools: async (assistant, results, api, context) => {
           // The baseline is what was committed: the round's last result, when

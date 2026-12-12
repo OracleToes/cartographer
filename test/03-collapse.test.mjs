@@ -2,7 +2,7 @@
 import "./agent-reminder.mjs";
 import "./fast-suite.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1005,6 +1005,49 @@ test("pins follow project symlinks outside the project and refresh at collapse, 
     rmSync(alias, { force: true });
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("a pinned file in the head carries its F handle and path, the same F the tree holds", async () => {
+  const root = tempRoot();
+  try {
+    fakeGeneration(root, "gen-20261116T020000Z-live013", 1_700_000_100);
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "src", "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(root, "src", "b.ts"), "export const b = 2;\n");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    const table = await store.treeHandles(root);
+    // a.ts was met by the tree already; b.ts was never browsed, so the collapse assigns it.
+    const [seen] = await table.assign([join(root, "src", "a.ts")], "file");
+    await store.apply({ kind: "file.pin", path: "src/a.ts", pinned: "user" }, at(1));
+    await store.apply({ kind: "file.pin", path: "src/b.ts", pinned: "agent" }, at(2));
+    const report = await collapse(root, store, { person: "OracleToes" });
+    const markdown = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
+    assert.ok(markdown.includes(`${seen} src/a.ts · pinned by OracleToes\n`), "the head shows the tree's own F beside the path");
+    const assigned = await table.handleOfPath(join(root, "src", "b.ts"));
+    assert.match(assigned ?? "", /^F\d+$/, "a pinned file with no handle was given one");
+    assert.ok(markdown.includes(`${assigned} src/b.ts · pinned by you\n`), "and the head shows it");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a stale pinned file shows its bare path with no live handle", async () => {
+  const root = tempRoot();
+  try {
+    fakeGeneration(root, "gen-20261116T020000Z-live014", 1_700_000_100);
+    writeFileSync(join(root, "gone.md"), "here for now\n");
+    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    const table = await store.treeHandles(root);
+    await table.assign([join(root, "gone.md")], "file");
+    await store.apply({ kind: "file.pin", path: "gone.md", pinned: "user" }, at(1));
+    rmSync(join(root, "gone.md"));
+    const report = await collapse(root, store, { person: "OracleToes" });
+    const markdown = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
+    assert.match(markdown, /^gone\.md · pinned by OracleToes · \[stale/m, "no handle in front of the stale path");
+    assert.doesNotMatch(markdown, /F\d+ gone\.md/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
