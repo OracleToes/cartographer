@@ -26,3 +26,9 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 18 | The Tree/Context view mirror is never cleared on retire or wipe, so it can show a retired handle beside a recreated file; it misses other chats' handles and is empty after a restart (task 2b replaces it with table reads) | low–medium until 2b | tools verifier |
 | 19 | The handle note is a separate text part after the file text (`hello` then `(F1)`); a model could read it as part of the file | low | tools verifier |
 | 20 | Performance: `activeChildren` at the root loads every active row; one query per scanned directory per tree; one `handleOfPath` per pinned file per footer | low | tools verifier |
+| 21 | Preview (`preview.ts`) still uses the old per-view numbering, so its handles differ from the table | certain, cosmetic (demo only) | tree-view verifier |
+| 22 | A file deleted and recreated before any tree/Tree-view refresh or handle resolve keeps its old active handle (lazy retirement) | medium | tree-view builder |
+| 23 | Another chat's new handles reach the Tree view on the next refresh, up to 1.5 s later | low–medium | tree-view builder |
+| 24 | With a filter on, a hidden parent directory gets no handle, so the detail pane's `tree <parent>` hint falls back to a path | certain while filtering, cosmetic | tree-view verifier (2nd) |
+| 25 | Coalesced Tree-view refreshes: a caller awaiting an earlier refresh waits for the final run | low, a few ms | tree-view verifier (2nd) |
+| 26 | A newly unfolded row can render one frame without its handle (the fill after a key is async) | low, cosmetic | tree-view builder |

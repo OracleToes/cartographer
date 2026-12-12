@@ -538,7 +538,7 @@ test("a tree call returns its page in the result, does not end the run, and a se
     for (const messages of captured) assert.doesNotMatch(blockOf(messages).content, /T1 tree|\btree: /);
     // The second call is rooted higher: src is an entry, and the file keeps the handle the first call gave it.
     assert.match(second, /verify-me\.ts.*\bF1\b/, "verify-me.ts is still F1");
-    assert.ok([...session.state.handleMirror.keys()].some((path) => path.endsWith("src")), "src is an entry of the second result");
+    assert.ok(await (await brain.treeHandles(root)).handleOfPath(join(root, "src")), "src is an entry of the second result, so the table has it");
   } finally {
     await closeLiveSession(session);
     await cleanup();

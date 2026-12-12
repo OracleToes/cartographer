@@ -38,7 +38,8 @@ import {
 import { handleOf } from "../domain/handles.js";
 import type { CartoBrain } from "../domain/records.js";
 import { liveStaleMarks } from "../runtime/carto-extension.js";
-import { formatTreeSize, projectTreeView, type TreeEntry, type TreeProjection } from "../runtime/project-tree.js";
+import { assignShownHandles, formatTreeSize, projectTreeView, type TreeEntry, type TreeProjection } from "../runtime/project-tree.js";
+import type { ProjectHandles } from "../runtime/tree-handles.js";
 import { padLine, tokens } from "./tokens.js";
 
 /** Where the agent is looking, and how much it can see: the `tree` tool's own arguments. */
@@ -55,9 +56,9 @@ export interface TreeViewData {
   anchor: TreeAnchor;
   brain: CartoBrain;
   /**
-   * The agent's F/D handles (stable for the project), by absolute path. The
-   * view numbers its own entries, but only these are names the agent can use,
-   * so only these are shown; an entry the map lacks has no handle here.
+   * F/D handles to show, by absolute path, when the caller already has them
+   * (a preview). The running app leaves this out and calls `loadHandles`,
+   * which reads and assigns them in the project's table.
    */
   agentHandles?: ReadonlyMap<string, string> | undefined;
 }
@@ -156,9 +157,86 @@ export class TreeView implements Component, Focusable {
   private hits: Array<{ start: number; end: number; index: number }> = [];
   /** Where the selected row was drawn in the last frame: the ScrollView has none of its own. */
   private cursorLine = 0;
+  /** The project table's handles for the entries this view shows, by absolute path; filled by `setDataWithHandles`. */
+  private handles: ReadonlyMap<string, string> = new Map();
+
+  private table: ProjectHandles | undefined;
+  private noticed: string | undefined;
+  private filling = false;
+  private refill = false;
+  /** Called when handles arrive after a keypress, so the host redraws. */
+  onHandles?: () => void;
+  /** Called (once per distinct message) when the project's handle table cannot be read. */
+  onNotice?: (text: string) => void;
+
+  /** Counts refreshes, so an older one that finishes late never replaces a newer one. */
+  private refreshSeq = 0;
+
   setData(data: TreeViewData): void {
+    this.refreshSeq += 1;
+    this.apply(data, projectTreeView(data.root, data.anchor.anchor, data.anchor.depth, data.brain, data.anchor), data.agentHandles ?? new Map());
+  }
+
+  /**
+   * The refresh the running app makes. The entries this view shows (not those
+   * inside a folded directory, not those a filter hides) get their project
+   * handles as the agent's `tree` gives them (shared code): a new entry takes
+   * the next number in display order, a known one keeps its own, and a
+   * completely-listed directory retires what is gone.
+   * The data and its handles land together. It never throws: if the table
+   * cannot be read the tree is shown without handles and `onNotice` says why.
+   */
+  async setDataWithHandles(data: TreeViewData, table: ProjectHandles): Promise<void> {
+    const seq = ++this.refreshSeq;
+    const projection = projectTreeView(data.root, data.anchor.anchor, data.anchor.depth, data.brain, data.anchor);
+    let handles: ReadonlyMap<string, string> = new Map();
+    try {
+      const only = new Set(this.visibleRows(projection).filter((row) => !row.entry.contextOnly).map((row) => row.entry.path));
+      const done = await assignShownHandles(table, projection, { only });
+      handles = done.handles;
+      this.noticed = undefined;
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      if (this.noticed !== text) {
+        this.noticed = text;
+        this.onNotice?.(`tree handles unavailable: ${text}`);
+      }
+    }
+    if (seq !== this.refreshSeq) return;
+    this.table = table;
+    this.apply(data, projection, handles);
+  }
+
+  /**
+   * After a fold, unfold or filter change: entries that just became visible
+   * and have no handle yet get one, like the rows a page shows. Known handles
+   * are read back; only newcomers are written.
+   */
+  private fillVisible(): void {
+    const table = this.table;
+    const projection = this.projection;
+    if (table === undefined || projection === undefined) return;
+    const missing = new Set(this.visibleRows().filter((row) => !row.entry.contextOnly && !this.handles.has(row.entry.path)).map((row) => row.entry.path));
+    if (missing.size === 0) return;
+    if (this.filling) { this.refill = true; return; }
+    this.filling = true;
+    void (async () => {
+      try {
+        const { handles } = await assignShownHandles(table, projection, { only: missing });
+        if (this.projection === projection) {
+          this.handles = new Map([...this.handles, ...handles]);
+          this.onHandles?.();
+        }
+      } catch { /* the next refresh reports a table that cannot be read */ }
+      this.filling = false;
+      if (this.refill) { this.refill = false; this.fillVisible(); }
+    })();
+  }
+
+  private apply(data: TreeViewData, projection: TreeProjection, handles: ReadonlyMap<string, string>): void {
     this.data = data;
-    this.projection = projectTreeView(data.root, data.anchor.anchor, data.anchor.depth, data.brain, data.anchor);
+    this.projection = projection;
+    this.handles = handles;
     this.refreshFacts();
     this.selectAfter(this.selectedIndex);
   }
@@ -227,9 +305,8 @@ export class TreeView implements Component, Focusable {
   }
 
   /** The rows the cursor walks: the tree, flattened, with folded directories standing for their subtrees. */
-  private buildRows(): Row[] {
+  private buildRows(projection = this.projection): Row[] {
     const rows: Row[] = [];
-    const projection = this.projection;
     if (projection === undefined) return rows;
     const walk = (entry: TreeEntry, level: number, last: boolean[]): void => {
       if (level > projection.depth) return;
@@ -262,8 +339,8 @@ export class TreeView implements Component, Focusable {
     return rows.filter((row) => !row.entry.directory && this.isPinned(row.entry));
   }
 
-  private visibleRows(): Row[] {
-    const rows = this.buildRows();
+  private visibleRows(projection = this.projection): Row[] {
+    const rows = this.buildRows(projection);
     const query = this.filterInput.getValue().trim();
     if (query.length === 0) return rows;
     return fuzzyFilter(rows, query, (row) => row.entry.name);
@@ -337,6 +414,11 @@ export class TreeView implements Component, Focusable {
   }
 
   handleInput(data: string): void {
+    this.handleKey(data);
+    this.fillVisible();
+  }
+
+  private handleKey(data: string): void {
     if (this.filtering) {
       this.filterInput.focused = this.focused;
       if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
@@ -469,7 +551,7 @@ export class TreeView implements Component, Focusable {
 
   private renderRow(row: Row, width: number, selected: boolean): string[] {
     const cursor = selected ? tokens.accent("▌") : " ";
-    const handle = this.data?.agentHandles?.get(row.entry.path);
+    const handle = this.handles.get(row.entry.path);
     // One cell between the handle and the name, so `F9` and `F10` line up: a
     // column that shifts at the tenth file is a column you cannot read down.
     const handleText = handle === undefined ? "" : `${handle.padEnd(3)} `;
@@ -515,7 +597,7 @@ export class TreeView implements Component, Focusable {
 
   private renderDetail(entry: TreeEntry, width: number): string[] {
     const lines: string[] = [];
-    const handle = this.data?.agentHandles?.get(entry.path);
+    const handle = this.handles.get(entry.path);
     const shownHandle = handle ?? "—";
     const rel = this.data === undefined ? entry.path : relative(resolve(this.data.root), entry.path);
     const mtime = this.mtimeOf(entry.path);
@@ -567,7 +649,7 @@ export class TreeView implements Component, Focusable {
       usable.push(`\`read ${name(entry.path, handle)}\``);
       // Widening from one file to what holds it is the move the tree makes natural.
       const parentPath = resolve(entry.path, "..");
-      usable.push(`\`tree ${name(parentPath, this.data?.agentHandles?.get(parentPath))}\` shows its directory`);
+      usable.push(`\`tree ${name(parentPath, this.handles.get(parentPath))}\` shows its directory`);
     }
     usable.push("`pin` keeps it", "`p` pins or unpins it as you");
     lines.push(padLine(` ${tokens.faint(usable.join(" · "))}`, width));

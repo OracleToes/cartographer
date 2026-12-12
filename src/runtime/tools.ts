@@ -22,7 +22,7 @@ import { getOrThrow } from "@earendil-works/pi-durable/env";
 import type { CartoBrain, Attachment, PinnedEphemeral } from "../domain/records.js";
 import type { PromptItem } from "../ui/prompt-handles.js";
 import { findByHandle, handleOf } from "../domain/handles.js";
-import { completeListings, projectTreeView, renderTreeBlock, shownEntries } from "./project-tree.js";
+import { assignShownHandles, projectTreeView, renderTreeBlock } from "./project-tree.js";
 import { treeKey, type TreeHandleLookup } from "./tree-handles.js";
 import { treeLabel } from "../domain/state-block.js";
 import type { BrainStore } from "./brain-store.js";
@@ -55,11 +55,6 @@ export interface ToolSession {
   pending: PendingWrite[];
   /** Where the `tree` tool last looked: the person's Tree view follows it. It is not a default for the next call. */
   tree: { anchor: string; depth: number; limit?: number; offset?: number };
-  /**
-   * Paths to the handles the table gave them, as this session met them: a
-   * display mirror for the views, never consulted to resolve a handle.
-   */
-  handleMirror?: Map<string, string>;
   /** Set by the collapse tool; the host ends the generation and rebuilds when the run settles. */
   collapseRequested: string | null;
   /** Who triggered the pending collapse request (`agent` tool call vs forced `automatic` limit). */
@@ -207,16 +202,15 @@ function refusedTreeHandle(found: Exclude<TreeHandleLookup, { state: "active" }>
 /**
  * The handle of a file or directory, assigned when this is its first touch;
  * undefined for a path outside the project, inside `.brain` or `.git`, or one
- * that cannot be keyed. The session's display mirror learns it too.
+ * that cannot be keyed.
  */
-async function handleOfTouched(root: string, brain: BrainStore, session: ToolSession, absolute: string, kind: "file" | "dir" = "file"): Promise<string | undefined> {
+async function handleOfTouched(root: string, brain: BrainStore, absolute: string, kind: "file" | "dir" = "file"): Promise<string | undefined> {
   try {
     // A path that is not on the disk gets no handle: nothing is there to name.
     try { lstatSync(absolute); } catch { return undefined; }
     const key = treeKey(root, absolute);
     if (key.split("/").some((part) => part === ".brain" || part === ".git")) return undefined;
     const [handle] = await (await brain.treeHandles(root)).assign([absolute], kind);
-    if (handle !== undefined) (session.handleMirror ??= new Map()).set(absolute, handle);
     return handle;
   } catch {
     return undefined;
@@ -224,12 +218,12 @@ async function handleOfTouched(root: string, brain: BrainStore, session: ToolSes
 }
 
 /** The handle of the file a tool just served, found through the package env's own path rule. */
-async function handleOfPathArg(root: string, brain: BrainStore, session: ToolSession, scoped: ToolExecutionApi, path: string, context: Parameters<NonNullable<ToolExecutionApi["env"]>["absolutePath"]>[1]): Promise<string | undefined> {
+async function handleOfPathArg(root: string, brain: BrainStore, scoped: ToolExecutionApi, path: string, context: Parameters<NonNullable<ToolExecutionApi["env"]>["absolutePath"]>[1]): Promise<string | undefined> {
   try {
     const env = scoped.env;
     if (env === undefined) return undefined;
     const normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-    return await handleOfTouched(root, brain, session, getOrThrow(await env.absolutePath(normalized, context)));
+    return await handleOfTouched(root, brain, getOrThrow(await env.absolutePath(normalized, context)));
   } catch {
     return undefined;
   }
@@ -317,7 +311,7 @@ function scopedRead(root: string, session: ToolSession, brain: BrainStore): Tool
           return { output: [{ type: "text", text: "This is an image, but vision is not enabled for the current model. Configure a vision-capable model before reading it." }], isError: true };
         }
       }
-      return withHandleNote(result, await handleOfPathArg(root, brain, session, scoped, path, context));
+      return withHandleNote(result, await handleOfPathArg(root, brain, scoped, path, context));
     },
   });
 }
@@ -337,13 +331,13 @@ function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readO
     async execute(args, api, context) {
       const scoped = fileToolApi(api, root, session.pathScope ?? "strict");
       const path = await fileToolPath(root, pathOf(args), brain);
-      if (!readOnly()) return withHandleNote(await base.execute({ ...args, path }, scoped, context), await handleOfPathArg(root, brain, session, scoped, path, context));
+      if (!readOnly()) return withHandleNote(await base.execute({ ...args, path }, scoped, context), await handleOfPathArg(root, brain, scoped, path, context));
       const env = scoped.env;
       if (env === undefined) throw new Error("edit needs the project environment");
       const normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
       const absolute = getOrThrow(await env.absolutePath(normalized, context));
       if (!scratchWriteAllowed(root, absolute)) refuseWhenReadOnly(true);
-      return withHandleNote(await base.execute({ ...args, path: absolute }, scoped, context), await handleOfTouched(root, brain, session, absolute));
+      return withHandleNote(await base.execute({ ...args, path: absolute }, scoped, context), await handleOfTouched(root, brain, absolute));
     },
   });
 }
@@ -371,7 +365,7 @@ function createFile(envRoot: string, session: ToolSession, brain: BrainStore, re
       if (getOrThrow(await env.exists(absolute, context))) {
         throw new Error(`${path} already exists, and creating a file never overwrites one. Change it with \`edit\`, or choose a path that is free.`);
       }
-      return withHandleNote(await write.execute({ ...args, path: absolute }, scoped, context), await handleOfTouched(envRoot, brain, session, absolute));
+      return withHandleNote(await write.execute({ ...args, path: absolute }, scoped, context), await handleOfTouched(envRoot, brain, absolute));
     },
   });
 }
@@ -624,7 +618,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
             );
           }
           if (args.action === "pin") assertPinnableFile(root, filePath);
-          const touched = byPath ? await handleOfTouched(root, brain, session, filePath) : undefined;
+          const touched = byPath ? await handleOfTouched(root, brain, filePath) : undefined;
           await brain.apply(
             { kind: "file.pin", path: target, pinned: args.action === "pin" ? "agent" : null },
             api.now(),
@@ -722,22 +716,8 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         const projection = projectTreeView(root, anchor, depth, await brain.read(), { ...session.tree, offset });
         // Every entry shown gets its handle from the project table, in display
         // order, and is kept for good: the same handle on any later call.
-        const table = await brain.treeHandles(root);
-        const shown = shownEntries(projection.entry, projection.depth);
-        const assigned = await table.assign(shown.map((entry) => entry.path), shown.map((entry) => (entry.directory ? "dir" : "file")));
-        const handles = new Map(shown.map((entry, index) => [entry.path, assigned[index]!] as const));
-        // A directory this scan listed whole shows what it holds now: a known
-        // child it did not find, that is gone from the disk, is retired. What
-        // the scan did not look at (below the depth, past the budget, paged
-        // out, unreadable) is never judged, and the disk has the last word.
-        for (const { dir, found } of completeListings(projection.scanned, projection.depth)) {
-          const seen = new Set(found);
-          const absent = (await table.activeChildren(dir)).filter((path) => !seen.has(path));
-          if (absent.length > 0) await table.retireMissing(absent);
-        }
+        const { handles } = await assignShownHandles(await brain.treeHandles(root), projection);
         const block = renderTreeBlock(projection, handles);
-        const mirror = session.handleMirror ??= new Map();
-        for (const [path, handle] of handles) mirror.set(path, handle);
         session.tree = { anchor: block.root, depth: block.depth, offset: block.page.offset,
           ...(session.tree.limit === undefined ? {} : { limit: session.tree.limit }) };
         const shownRoot = treeLabel(block.root, root);

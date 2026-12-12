@@ -23,6 +23,7 @@ import { lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { handleOf } from "../domain/handles.js";
+import type { ProjectHandles } from "./tree-handles.js";
 import type { CartoBrain } from "../domain/records.js";
 import { baseIgnoreChain, deeperIgnoreChain, isIgnored, type IgnoreChain } from "./gitignore.js";
 
@@ -201,9 +202,9 @@ export function atlasAttachedPaths(brain: CartoBrain, root: string): Map<string,
 /**
  * Every file and directory the tree shows, by the handle it was given.
  *
- * The agent's handles come from the project table (`tree-handles.ts`), not
- * from here. This is only a view's own numbering (the Tree view's preview),
- * and the display mirror of table handles the session keeps for the UI.
+ * Handles shown to anyone come from the project table (`tree-handles.ts`),
+ * not from here. This is only a plain numbering of one projection, kept for
+ * the preview (which has no table) and for `projectTreeBlock`'s rendering.
  */
 export type TreeHandles = ReadonlyMap<string, string>;
 
@@ -254,6 +255,58 @@ export function completeListings(scanned: TreeEntry, depth: number): Array<{ dir
   };
   walk(scanned, 1);
   return listings;
+}
+
+export interface ShownHandleOptions {
+  /** Assign only these paths (what a view actually shows). The agent's `tree` leaves this out and assigns everything its result shows. */
+  only?: ReadonlySet<string>;
+}
+
+/**
+ * Give the entries a projection shows their project handles, in display order,
+ * and retire what a completely-listed directory no longer holds. The agent's
+ * `tree` and the person's Tree view both go through this, so a browse and a
+ * `tree` call number the same paths the same way.
+ *
+ * A path new to the table gets a number only if it is on the disk now: a scan
+ * can be a second old, and a file that was deleted and retired must not be
+ * handed a fresh number from it. Paths already known cost one read and no
+ * write lock. Returns the handles by path.
+ */
+export async function assignShownHandles(
+  table: ProjectHandles,
+  projection: TreeProjection,
+  options: ShownHandleOptions = {},
+): Promise<{ handles: Map<string, string> }> {
+  const shown = shownEntries(projection.entry, projection.depth).filter((entry) => options.only === undefined || options.only.has(entry.path));
+  const kinds = shown.map((entry) => (entry.directory ? "dir" as const : "file" as const));
+  const known = await table.knownHandles(shown.map((entry) => entry.path), kinds);
+  const handles = new Map<string, string>();
+  const fresh: number[] = [];
+  known.forEach((handle, index) => {
+    if (handle !== undefined) handles.set(shown[index]!.path, handle);
+    else if (onDisk(shown[index]!.path)) fresh.push(index);
+  });
+  if (fresh.length > 0) {
+    const assigned = await table.assign(fresh.map((index) => shown[index]!.path), fresh.map((index) => kinds[index]!));
+    fresh.forEach((index, at) => handles.set(shown[index]!.path, assigned[at]!));
+  }
+  // A directory this scan listed whole shows what it holds now: a known child
+  // it did not find, that is gone from the disk, is retired. What the scan did
+  // not look at (below the depth, past the budget, paged out, unreadable) is
+  // never judged, and the disk has the last word.
+  // Always a read per directory (an indexed range query); a write only for a child that is absent. Whoever assigned the child, and whenever, it is judged by this scan.
+  for (const { dir, found } of completeListings(projection.scanned, projection.depth)) {
+    const seen = new Set(found);
+    const absent = (await table.activeChildren(dir)).filter((path) => !seen.has(path));
+    if (absent.length > 0) await table.retireMissing(absent);
+  }
+  return { handles };
+}
+
+/** Whether a path is there now (a dangling link still is an entry). */
+function onDisk(path: string): boolean {
+  try { lstatSync(path); return true; } catch { return false; }
 }
 
 /**

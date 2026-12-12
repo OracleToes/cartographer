@@ -89,7 +89,7 @@ import { formatArchiveSummary, formatCollapseHistory, readCollapseLog } from "..
 import { restoreEphemeral } from "../runtime/live-session.js";
 import { scanSkills, skillRoots, toggledSkills } from "../runtime/skills.js";
 import { SkillsView } from "./skills-view.js";
-import { bashTool as cartoBashTool, cartoInstructions, liveStaleMarks } from "../runtime/carto-extension.js";
+import { bashTool as cartoBashTool, cartoInstructions, liveStaleMarks, pinnedFileHandles } from "../runtime/carto-extension.js";
 import { projectTreeView, type TreeEntry } from "../runtime/project-tree.js";
 import { isMarkerMessage, isStateBlockMessage, isStateBlockText, splitContextMessages, stripLegacyMarkers, STATE_BLOCK_MARKER, type MessageLike as BlockMessageLike } from "../domain/state-block.js";
 import type { BrainStore } from "../runtime/brain-store.js";
@@ -563,6 +563,37 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     return sidecar.ephemeralItems === undefined ? state.session.state.headEphemera ?? new Map() : new Map(sidecar.ephemeralItems.map(({ handle, item }) => [handle, item]));
   };
 
+  /** Refresh the Tree view from the project's handle table: what it shows is numbered there, by anyone. */
+  // One refresh at a time; calls that arrive meanwhile collapse into one more run with the newest Brain.
+  let treeLoading: Promise<void> | undefined;
+  let treeNoticed = "";
+  let treeQueued: Awaited<ReturnType<BrainStore["read"]>> | undefined;
+  const loadTreeView = (brainState: Awaited<ReturnType<BrainStore["read"]>>): Promise<void> => {
+    if (treeLoading !== undefined) {
+      treeQueued = brainState;
+      return treeLoading;
+    }
+    treeLoading = (async () => {
+      let next: typeof brainState | undefined = brainState;
+      while (next !== undefined) {
+        treeQueued = undefined;
+        const data = { root: options.root, anchor: state.session.state.tree, brain: next };
+        try {
+          await treeView.setDataWithHandles(data, await brain.treeHandles(options.root));
+          treeNoticed = "";
+        } catch (error) {
+          // No table (closed database, lock): the tree still shows, without handles, and says so.
+          treeView.setData(data);
+          const text = errorText(error);
+          if (text !== treeNoticed) pushStatus(`tree handles unavailable: ${text}`);
+          treeNoticed = text;
+        }
+        next = treeQueued;
+      }
+    })().finally(() => { treeLoading = undefined; });
+    return treeLoading;
+  };
+
   const syncContextView = async (brainState: Awaited<ReturnType<BrainStore["read"]>>) => {
     const session = state.session;
     // The generation whose store these entries are in: an item's pin id is built
@@ -712,9 +743,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       toolWorkItems,
       handles,
       stateMessages,
-      // The agent's stable handles this session has met, so a pinned file is
-      // named by the handle the agent was given (§5.4), else by its path.
-      treeHandles: Object.fromEntries(state.session.state.handleMirror ?? []),
+      // A pinned file is named by its project handle from the table (§5.4), else by its path.
+      treeHandles: Object.fromEntries(await pinnedFileHandles(brain, options.root, brainState.files)),
     });
     if (sidebar.setContextSections(contextView.promptSections())) tui.requestRender();
   };
@@ -753,7 +783,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     } else if (view === "ledger") {
       ledgerView.setData(brainState);
     } else if (view === "tree") {
-      treeView.setData({ root: options.root, anchor: state.session.state.tree, brain: brainState, agentHandles: state.session.state.handleMirror });
+      await loadTreeView(brainState);
     } else if (view === "context") {
       await syncContextView(brainState);
     } else if (view === "skills") {
@@ -789,7 +819,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     } else if (state.view === "ledger") {
       ledgerView.setData(await brain.read());
     } else if (state.view === "tree") {
-      treeView.setData({ root: options.root, anchor: state.session.state.tree, brain: await brain.read(), agentHandles: state.session.state.handleMirror });
+      await loadTreeView(await brain.read());
     }
     focusCurrent();
     await refreshSidebar();
@@ -826,12 +856,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     tui.requestRender();
   });
   contextView.onBack = () => void switchToView("chat");
+  treeView.onNotice = (text) => pushStatus(text);
+  treeView.onHandles = () => tui.requestRender();
   treeView.onBack = () => void switchToView("chat");
   treeView.onPage = (offset) => {
     state.session.state.tree = { ...state.session.state.tree, offset };
     void (async () => {
       const fresh = await brain.read();
-      treeView.setData({ root: options.root, anchor: state.session.state.tree, brain: fresh, agentHandles: state.session.state.handleMirror });
+      await loadTreeView(fresh);
       await syncContextView(fresh);
       await refreshSidebar();
       tui.requestRender();
@@ -926,7 +958,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       await refreshArchive();
       await rebuildTranscript();
       await refreshSidebar();
-      if (state.view === "tree") treeView.setData({ root: options.root, anchor: state.session.state.tree, brain: await brain.read(), agentHandles: state.session.state.handleMirror });
+      if (state.view === "tree") await loadTreeView(await brain.read());
       if (state.view === "context") await syncContextView(await brain.read());
       tui.requestRender();
     });
@@ -1007,7 +1039,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const fresh = await brain.read();
     if (state.view === "atlas") atlasView.setData(fresh, liveStaleMarks(fresh, options.root));
     if (state.view === "ledger") ledgerView.setData(fresh);
-    if (state.view === "tree") treeView.setData({ root: options.root, anchor: state.session.state.tree, brain: fresh, agentHandles: state.session.state.handleMirror });
+    if (state.view === "tree") await loadTreeView(fresh);
     if (state.view === "context") await syncContextView(fresh);
   };
 
@@ -1775,9 +1807,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       // Tree annotations and the agent's anchor follow the same drain, not
       // just the slower filesystem refresh timer.
       if (state.layer === "context" && state.view === "tree") {
-        const treeSig = `${brainSig}|${JSON.stringify(state.session.state.tree)}|${JSON.stringify([...(state.session.state.handleMirror ?? [])])}`;
+        const treeSig = `${brainSig}|${JSON.stringify(state.session.state.tree)}`;
         if (treeSig !== shownTreeSig) {
-          treeView.setData({ root: options.root, anchor: state.session.state.tree, brain: brainState, agentHandles: state.session.state.handleMirror });
+          await loadTreeView(brainState);
           shownTreeSig = treeSig;
           tui.requestRender();
         }
@@ -3598,8 +3630,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (state.view === "tree") {
       void brain
         .read()
-        .then((brainState) => {
-          treeView.setData({ root: options.root, anchor: state.session.state.tree, brain: brainState, agentHandles: state.session.state.handleMirror });
+        .then(async (brainState) => {
+          await loadTreeView(brainState);
           tui.requestRender();
         })
         .catch(() => undefined);

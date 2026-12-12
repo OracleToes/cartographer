@@ -47,6 +47,12 @@ export interface ProjectHandles {
    * directory) is retired and takes a fresh number.
    */
   assign(paths: readonly string[], kinds: TreeKind | readonly TreeKind[]): Promise<string[]>;
+  /**
+   * The active handle of each path, in the order given, when it has one of the
+   * given kind; undefined otherwise. Read-only: a hot refresh that finds every
+   * path known takes no write lock.
+   */
+  knownHandles(paths: readonly string[], kinds: TreeKind | readonly TreeKind[]): Promise<Array<string | undefined>>;
   /** Absolute paths of the active entries directly inside a directory, whatever the disk now holds. */
   activeChildren(dir: string): Promise<string[]>;
   /** The active handle of a path, if it has one. */
@@ -73,6 +79,9 @@ const COUNTER_TABLE = "CREATE TABLE IF NOT EXISTS tree_counter (prefix TEXT PRIM
 const schemaReady = new WeakMap<SqliteDatabase, Promise<void>>();
 
 interface Row { handle: string; kind: TreeKind; path: string; retired: number }
+
+/** The key range `[lo, hi)` holding exactly what is under a directory key: `/` is 0x2F and `0` is 0x30, so this uses the path index and never a pattern match. */
+const underRange = (key: string): [string, string] => [`${key}/`, `${key}0`];
 
 /** The table's key for a path: relative to the root, `/`-separated, `.` for the root. Throws outside the root. */
 export function treeKey(root: string, path: string): string {
@@ -127,7 +136,7 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
   const retireUnder = async (tx: SqliteExecutor, key: string): Promise<string[]> => {
     const rows = key === "."
       ? await tx.all<Row>("SELECT handle, kind, path, retired FROM tree_handle WHERE retired = 0 AND path != '.'")
-      : await tx.all<Row>("SELECT handle, kind, path, retired FROM tree_handle WHERE retired = 0 AND path LIKE ? ESCAPE '\\'", `${key.replace(/[\\%_]/g, "\\$&")}/%`);
+      : await tx.all<Row>("SELECT handle, kind, path, retired FROM tree_handle WHERE retired = 0 AND path >= ? AND path < ?", ...underRange(key));
     for (const row of rows) await tx.run("UPDATE tree_handle SET retired = 1 WHERE handle = ?", row.handle);
     return rows.map((row) => row.handle);
   };
@@ -146,7 +155,30 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
       return retired;
     });
 
+  /** The active row of each key that has one, read without a write lock, a chunk of keys per query. */
+  const activeRows = async (keys: readonly string[]): Promise<Map<string, Row>> => {
+    const found = new Map<string, Row>();
+    for (let start = 0; start < keys.length; start += 400) {
+      const chunk = keys.slice(start, start + 400);
+      const rows = await database.all<Row>(
+        `SELECT handle, kind, path, retired FROM tree_handle WHERE retired = 0 AND path IN (${chunk.map(() => "?").join(",")})`,
+        ...chunk,
+      );
+      for (const row of rows) found.set(row.path, row);
+    }
+    return found;
+  };
+  const kindAt = (kinds: TreeKind | readonly TreeKind[], index: number): TreeKind => (typeof kinds === "string" ? kinds : kinds[index]!);
+
   return {
+    knownHandles: async (paths, kinds) => {
+      const keys = paths.map((path) => treeKey(root, path));
+      const rows = await activeRows(keys);
+      return keys.map((key, index) => {
+        const row = rows.get(key);
+        return row !== undefined && row.kind === kindAt(kinds, index) ? row.handle : undefined;
+      });
+    },
     assign: async (paths, kinds) => {
       if (Array.isArray(kinds) && kinds.length !== paths.length) throw new Error("assign needs one kind per path, or a single kind.");
       if (paths.some((path) => path.trim() === "")) throw new Error("assign needs a path; an empty one would name the project root.");
@@ -155,6 +187,9 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
         const kind = typeof kinds === "string" ? kinds : (kinds as readonly TreeKind[])[index];
         if (key === "." && kind === "file") throw new Error("The project root is a directory; it cannot be assigned a file handle.");
       });
+      // Everything already known: answer from a read, and leave the write lock alone.
+      const rows = await activeRows(keys);
+      if (keys.every((key, index) => rows.get(key)?.kind === kindAt(kinds, index))) return keys.map((key) => rows.get(key)!.handle);
       return database.transaction(async (tx) => {
         const handles: string[] = [];
         for (const [index, key] of keys.entries()) {
@@ -180,10 +215,7 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
       const key = treeKey(root, dir);
       const rows = key === "."
         ? await database.all<Row>("SELECT handle, kind, path, retired FROM tree_handle WHERE retired = 0 AND path != '.'")
-        : await database.all<Row>(
-          "SELECT handle, kind, path, retired FROM tree_handle WHERE retired = 0 AND path LIKE ? ESCAPE '\\'",
-          `${key.replace(/[\\%_]/g, "\\$&")}/%`,
-        );
+        : await database.all<Row>("SELECT handle, kind, path, retired FROM tree_handle WHERE retired = 0 AND path >= ? AND path < ?", ...underRange(key));
       const prefix = key === "." ? "" : `${key}/`;
       return rows.filter((row) => !row.path.slice(prefix.length).includes("/")).map((row) => resolve(root, row.path));
     },

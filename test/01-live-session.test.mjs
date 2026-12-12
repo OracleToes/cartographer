@@ -314,9 +314,9 @@ test("the tree is addressable: a directory handle anchors it, a file handle does
     // ask it, rather than hard-coding a number the rendering decides (§5.4).
     await assert.rejects(byName.tree.execute({ handle: "D1" }, api, {}), /unknown handle/, "before any tree call a handle is unknown");
     await byName.tree.execute({}, api, {});
-    const block = session.handleMirror;
-    const dirHandle = [...block].find(([path]) => path.endsWith("src"))?.[1];
-    const fileHandle = [...block].find(([path]) => /\.(ts|md|json)$/.test(path))?.[1];
+    const table = await brain.treeHandles(root);
+    const dirHandle = await table.handleOfPath(join(root, "src"));
+    const fileHandle = await table.handleOfPath(join(root, "src", "verify-me.ts"));
     assert.ok(dirHandle !== undefined && fileHandle !== undefined, "the tree handed out both kinds");
 
     const moved = await byName.tree.execute({ handle: dirHandle }, api, {});
@@ -350,7 +350,7 @@ test("pin by path on a symlinked root: one pin per file, the person's pin is the
     const pinned = await tools.pin.execute({ action: "pin", handle: "src/b.ts" }, api, {});
     assert.match(textOf(pinned), /^src\/b\.ts \(F\d+\) is pinned/, "the reply echoes the path as typed, with its handle");
     await tools.tree.execute({ anchor: "src", depth: 1 }, api, {});
-    const handle = session.handleMirror.get(join(alias, "src", "b.ts"));
+    const handle = await (await brain.treeHandles(alias)).handleOfPath(join(alias, "src", "b.ts"));
     await tools.pin.execute({ action: "pin", handle }, api, {});
     const files = (await brain.read()).files;
     assert.deepEqual(files.map((f) => f.path).sort(), [join(alias, "src", "b.ts"), join(alias, "src", "verify-me.ts")].sort());

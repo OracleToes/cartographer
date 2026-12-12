@@ -327,20 +327,18 @@ export function staleHandles(brain: CartoBrain, root: string): string[] {
 }
 
 /** The stable handle of each pinned file that has one, by the pin's own path. A file with none, or outside the project, is left out. */
-async function pinnedFileHandles(
-  options: CartoExtensionOptions,
+export async function pinnedFileHandles(
+  brain: BrainStore,
+  root: string,
   files: ReadonlyArray<{ path: string }>,
 ): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   if (files.length === 0) return found;
-  const table = await options.brain.treeHandles(options.root);
+  const table = await brain.treeHandles(root);
   for (const file of files) {
     try {
       const handle = await table.handleOfPath(file.path);
-      if (handle !== undefined) {
-        found.set(file.path, handle);
-        (options.session.handleMirror ??= new Map()).set(file.path, handle);
-      }
+      if (handle !== undefined) found.set(file.path, handle);
     } catch { /* outside the project: named by path */ }
   }
   return found;
@@ -360,7 +358,7 @@ export async function gatherStateInput(
 ): Promise<StateBlockInput> {
   const brain = await options.brain.read();
   const { transcriptTokens, toolWorkTokens, systemTokens, frozenHeadTokens } = splitContextMessages(visibleMessages);
-  const fileHandles = await pinnedFileHandles(options, brain.files);
+  const fileHandles = await pinnedFileHandles(options.brain, options.root, brain.files);
   const visibleItems = liveItems ?? options.session.liveEphemera;
   const pinned: Array<{ handle: string; author: "user" | "agent"; key?: string }> = [];
   // Pinned ephemera are in the head like anything else that was pinned (§3.2,

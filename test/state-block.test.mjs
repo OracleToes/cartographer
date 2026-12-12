@@ -420,13 +420,12 @@ test("renderLiveStateBlock fires observe once; gatherStateInput fires nothing, w
       person: "OracleToes", contextWindow: 40_960, collapseWarningPercent: 75, paused: false, pending: [],
       tree: { anchor: join(root, "missing"), depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-cb",
       lastReportedInput: undefined, desiredMaxOutput: 4000, work: newGenerationWork(), rebuiltAutomatically: false,
-      toolWorkAtLastReport: 0, toolWorkAtLastRequest: 5, handleMirror: undefined, lastStateBlock: undefined,
+      toolWorkAtLastReport: 0, toolWorkAtLastRequest: 5, lastStateBlock: undefined,
     };
     const options = { root, brain: { read: async () => emptyBrain() }, session, markdownPath: join(root, "snap.md") };
-    const before = { handles: session.handleMirror, last: session.lastStateBlock, work: structuredClone(session.work), base: session.toolWorkAtLastRequest };
+    const before = { last: session.lastStateBlock, work: structuredClone(session.work), base: session.toolWorkAtLastRequest };
 
     const gathered = await gatherStateInput(options, []);
-    assert.equal(session.handleMirror, before.handles);
     assert.equal(session.lastStateBlock, before.last);
     assert.deepEqual(session.work, before.work);
     assert.equal(session.toolWorkAtLastRequest, before.base);
