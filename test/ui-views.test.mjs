@@ -20,7 +20,7 @@ import { AtlasView } from "../dist/ui/atlas-view.js";
 import { LedgerView } from "../dist/ui/ledger-view.js";
 import { emptyBrain } from "../dist/domain/records.js";
 import { applyWrite } from "../dist/domain/brain.js";
-import { promptHandles, promptItemsOf, toolRowHandle } from "../dist/ui/prompt-handles.js";
+import { contextResultFooter, contextResultRows, promptHandles, promptItemsOf, toolRowHandle, transcriptResultText } from "../dist/ui/prompt-handles.js";
 import { personChatBindings } from "../dist/domain/chat-identity.js";
 import { renderStateBlock } from "../dist/domain/state-block.js";
 import { JumpOverlay, JUMP_TARGETS } from "../dist/ui/jump.js";
@@ -709,6 +709,40 @@ test("the context view shows kept blocks and deltas in the body where they sit, 
   const onlyBlock = make([{ id: 2, entry: 2, order: -2, text: block }]);
   assert.equal(total(kept) - total(onlyBlock), estimateTokens(delta));
   assert.equal(total(onlyBlock), total(alone), "one kept block weighs what the stand-alone tail did");
+});
+
+test("the context view shows a result's footer as its own row under the result, counted once", () => {
+  const footer = "<carto-state-delta>\ncontext fill: ~9%\n</carto-state-delta>";
+  const FOOTED = { cartoFooter: { version: 5 } };
+  const footed = [{ type: "text", text: `file body\n${footer}` }];
+  const plainContent = [{ type: "text", text: "file body" }];
+  // The function app.ts calls for each tool result.
+  const build = (content, details) => {
+    const row = contextResultRows({ role: "toolResult", toolCallId: "c1", content, ...(details === undefined ? {} : { details }) }, { generation: "g", id: 3, entry: 3, callNames: new Map([["c1", { name: "read", path: "f" }]]) });
+    const stateMessages = row.footer === undefined ? [] : [row.footer];
+    const view = new ContextView();
+    view.setData({
+      brain: emptyBrain(), systemPrompt: "You are Carto.", tools: [],
+      transcriptMessages: [],
+      toolWorkItems: [row.item],
+      stateMessages,
+    });
+    return view;
+  };
+  const withFooter = build(footed, FOOTED);
+  const body = withFooter.promptSections()[1].nodes;
+  assert.deepEqual(body.map((node) => node.kind), ["result", "state"], "the footer row sits directly under its result");
+  assert.ok(!body[0].body.includes("carto-state-delta"), "the result row has no footer");
+  assert.equal(body[1].label, "state footer · current");
+  assert.equal(body[1].body, footer);
+  assert.equal(body[1].tokens, estimateTokens(footer));
+  const total = (view) => Number(plain(view.render(120).join("\n")).match(/~([\d,]+) tok/)?.[1].replace(/,/g, ""));
+  const without = build(plainContent, undefined);
+  assert.deepEqual(without.promptSections()[1].nodes.map((node) => node.kind), ["result"], "no cartoFooter, no footer row");
+  assert.equal(total(withFooter) - total(without), estimateTokens(footer), "the footer is counted once in the header");
+  // Footer-shaped text in a result with no cartoFooter is the result's own output.
+  assert.equal(contextResultFooter(footed, {}), undefined);
+  assert.equal(transcriptResultText(footed, FOOTED), "file body", "the transcript still shows no footer");
 });
 
 test("the context view is the prefill: head, body, tail, every entry folds and starts closed", () => {

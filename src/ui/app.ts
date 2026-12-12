@@ -116,7 +116,7 @@ import { ArchiveView } from "./archive-view.js";
 import { TreeView } from "./tree-view.js";
 import { rawPalette, surfaceLine, tokens } from "./tokens.js";
 import { Column, Fill, Inset, margin, PaneScrollView, Row, type Viewport } from "./frame.js";
-import { contextResultText, transcriptResultText, promptHandles, promptItemsOf, wireOrdered, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
+import { contextResultRows, transcriptResultText, promptHandles, promptItemsOf, wireOrdered, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
 import { enablePromptPathCompletion } from "./prompt-completion.js";
 
 export interface CartoTuiOptions extends LiveSessionOptions {
@@ -668,26 +668,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         }
       } else if (role === "toolResult") {
         {
-          // One result is one item: its text parts are one message to the model.
-          const toolText = contextResultText(message.content, (message as Record<string, unknown>).details);
-          // A result names the call it answers, and the call names the tool
-          // and what it was pointed at: that is how the sweep, and a pin, know
-          // a result is a `read`'s and of what file (§5.5).
-          const callId = toolCallIdOf(message);
-          const call = callId === undefined ? undefined : callNames.get(callId);
-          toolWorkItems.push({
-            id: ephemeralItemId(generation, id, "r"),
-            entry: i,
-            // A result answers the call that precedes it, so it sits after
-            // every part of the entry it answers.
-            order: Number.MAX_SAFE_INTEGER,
-            kind: "toolResult",
-            output: toolText,
-            tool: call?.name,
-            ...(callId === undefined || call === undefined
-              ? {}
-              : { payload: { callId, ...(call.name === undefined ? {} : { tool: call.name }), ...(call.path === undefined ? {} : { path: call.path }) } }),
-          });
+          const row = contextResultRows(message as Record<string, unknown>, { generation, id, entry: i, callNames });
+          toolWorkItems.push(row.item);
+          if (row.footer !== undefined) stateMessages.push(row.footer);
         }
       }
     }

@@ -62,6 +62,8 @@ export interface ContextStateMessage {
   /** Within its entry: a block carried by a person's message precedes that message. */
   order: number;
   text: string;
+  /** The footer a tool result carries: a row of its own directly under that result, labelled "state footer". */
+  footer?: boolean | undefined;
 }
 
 export interface ContextDialogueMessage {
@@ -715,7 +717,7 @@ export class ContextView implements Component, Focusable {
           id: `state-${String(message.id)}`,
           handle: "B",
           kind: "state",
-          label: `${delta ? "state delta" : "state block"}${index === states.length - 1 ? " · current" : " · history"}`,
+          label: `${message.footer === true ? "state footer" : delta ? "state delta" : "state block"}${index === states.length - 1 ? " · current" : " · history"}`,
           summary: oneLine(message.text),
           body: message.text,
           real: message.text,

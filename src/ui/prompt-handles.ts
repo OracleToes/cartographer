@@ -18,10 +18,11 @@
 
 /** One item the prompt holds, in prompt order. */
 import { userText } from "../domain/chat-identity.js";
-import { stripFooterParts } from "../domain/state-footer.js";
+import { footerOfParts, stripFooterParts } from "../domain/state-footer.js";
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
 import { ephemeralItemId } from "../runtime/collapse.js";
+import type { ContextStateMessage, ContextWorkItem } from "./context-view.js";
 
 export interface PromptItem {
   kind: "person" | "call" | "result" | "reasoning" | "text";
@@ -216,6 +217,44 @@ export function contextResultText(content: unknown, details: unknown): string {
   const parts = Array.isArray(content) ? (stripFooterParts(content, { details }) as unknown[]) : [];
   const texts = parts.flatMap((part) => (isObject(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []));
   return [...texts, ...(parts.some((part) => isObject(part) && part.type === "image") ? ["[image]"] : [])].join("\n");
+}
+
+/** The state footer a tool result carries, for its own Context row under the result; undefined when its details hold no `cartoFooter`. */
+export function contextResultFooter(content: unknown, details: unknown): string | undefined {
+  return footerOfParts(content, { details });
+}
+
+/**
+ * The Context view's rows for one tool result: the result itself (text without
+ * its footer) and, when its details carry `cartoFooter`, the footer as a row of
+ * its own that sorts directly under the result.
+ */
+export function contextResultRows(
+  message: Record<string, unknown>,
+  at: { generation: string; id: string | number; entry: number; callNames: ReadonlyMap<string, { name: string; path?: string }> },
+): { item: ContextWorkItem; footer: ContextStateMessage | undefined } {
+  // One result is one item: its text parts are one message to the model.
+  const footerText = contextResultFooter(message.content, message.details);
+  // A result names the call it answers, and the call names the tool
+  // and what it was pointed at: that is how the sweep, and a pin, know
+  // a result is a `read`'s and of what file (§5.5).
+  const callId = typeof message.toolCallId === "string" ? message.toolCallId : undefined;
+  const call = callId === undefined ? undefined : at.callNames.get(callId);
+  const item: ContextWorkItem = {
+    id: ephemeralItemId(at.generation, at.id, "r"),
+    entry: at.entry,
+    // A result answers the call that precedes it, so it sits after every part of the entry it answers.
+    order: Number.MAX_SAFE_INTEGER,
+    kind: "toolResult",
+    output: contextResultText(message.content, message.details),
+    tool: call?.name,
+    ...(callId === undefined || call === undefined
+      ? {}
+      : { payload: { callId, ...(call.name === undefined ? {} : { tool: call.name }), ...(call.path === undefined ? {} : { path: call.path }) } }),
+  };
+  // The footer rides on this result and the model receives it: its own row right under the result.
+  const footer = footerText === undefined ? undefined : { id: `${String(at.id)}-footer`, entry: at.entry, order: Number.MAX_SAFE_INTEGER + 1, text: footerText, footer: true };
+  return { item, footer };
 }
 
 /** A tool result's output as the transcript card shows it: text parts concatenated (the state footer left off), `[image]` on its own line. */
