@@ -75,7 +75,8 @@ test("userName is validated like every other config field", () => {
 test("the instructions name the person, and never the old words", () => {
   const text = cartoInstructions("OracleToes");
   assert.match(text, /kept for OracleToes\./);
-  assert.match(text, /U is OracleToes's messages/);
+  assert.match(text, /OracleToes's messages are Chat records[^.]*C3 \[OracleToes\]/);
+  assert.doesNotMatch(text, /\bU is\b|, U\)/, "there is no U handle");
   assert.match(text, /plain text[^.\n]*(?:thinking|reasoning)[^.\n]*OracleToes[^.\n]*(?:does not|doesn't|cannot|can't) read/i);
   assert.match(text, /OracleToes[^.\n]*\b(?:hears|reads|receives)\b[^.\n]*`chat`/i);
   assert.doesNotMatch(text, OLD_WORDS);

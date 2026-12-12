@@ -1,4 +1,4 @@
-import { leadingBlockPart, personChatBindings, userText } from "../domain/chat-identity.js";
+import { leadingBlockPart, personChatBindings, stampHandleOf, userText } from "../domain/chat-identity.js";
 /**
  * The workspace (§8).
  *
@@ -116,7 +116,7 @@ import { ArchiveView } from "./archive-view.js";
 import { TreeView } from "./tree-view.js";
 import { rawPalette, surfaceLine, tokens } from "./tokens.js";
 import { Column, Fill, Inset, margin, PaneScrollView, Row, type Viewport } from "./frame.js";
-import { contextResultRows, transcriptResultText, promptHandles, promptItemsOf, wireOrdered, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
+import { contextResultRows, transcriptResultText, ephemeralHandleOf, promptHandles, promptItemsOf, wireOrdered, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
 import { enablePromptPathCompletion } from "./prompt-completion.js";
 
 export interface CartoTuiOptions extends LiveSessionOptions {
@@ -668,7 +668,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         if (textContent && !isStateBlockMessage(message as BlockMessageLike)) {
           // The entry number is the order; the id may be composite for other
           // kinds, so the view is told where the body sits rather than guessing.
-          transcriptMessages.push({ id, targetId: ephemeralItemId(generation, id, "x0"), entry: i, order: -1, role, text: textContent, timestamp: ts, recordId: personBindings.get(id) ?? null });
+          transcriptMessages.push({ id, targetId: ephemeralItemId(generation, id, "x0"), entry: i, order: -1, role, text: textContent, timestamp: ts, recordId: personBindings.get(id) ?? null, ...(stampHandleOf(message.content) === undefined ? {} : { handle: stampHandleOf(message.content) }) });
         }
       } else if (role === "assistant") {
         const content = Array.isArray(message.content) ? (message.content as unknown[]) : [];
@@ -712,7 +712,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const previewItems = new Map<string, import("../domain/records.js").PinnedEphemeral>();
     for (const item of promptItems) {
       if (item.item === undefined) continue;
-      const handle = item.kind === "person" ? promptItemHandles.person(item.key) : item.kind === "result" ? promptItemHandles.result(item.key) : promptItemHandles.ephemeral(item.key);
+      const handle = ephemeralHandleOf(promptItemHandles, item);
       if (handle !== undefined) previewItems.set(handle, item.item);
     }
     // A timer refresh may have begun before a mark was written. Read the Brain
@@ -1596,7 +1596,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           const text = userText(message.content);
           if (isStateBlockText(text) || text.trim().length === 0) continue;
           const t = timestampOf(message);
-          person.push({ key: id, entry: { kind: "person", text } });
+          // The message's own Chat handle, as stamped when it was admitted.
+          const stamped = stampHandleOf(message.content);
+          person.push({ key: id, entry: { kind: "person", text, ...(stamped === undefined ? {} : { handle: stamped }) } });
           landedTexts.push({ text, t });
         } else if (role === "assistant" && Array.isArray(message.content)) {
           const parts = message.content as unknown[];
@@ -1613,15 +1615,15 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       }
       const handles = promptHandles(promptItems, state.session.state.headEphemeraCount ?? 0);
       // Now that the items are numbered, each row takes its own: a person's
-      // line is `U1`, a card is the `X` of the item it renders, and a result is
+      // line is its Chat `C` (or the `X` of a restored message), a card is the `X` of the item it renders, and a result is
       // the `R` or `S` of the result it is.
       const handleFor = (key: string): { handle?: string } => {
         const handle = handles.ephemeral(key);
         return handle === undefined ? {} : { handle };
       };
       for (const item of person) {
-        const handle = handles.person(String(item.key));
-        if (handle !== undefined && item.entry.kind === "person") item.entry.handle = handle;
+        const handle = handles.ephemeral(String(item.key));
+        if (handle !== undefined && item.entry.kind === "person" && item.entry.handle === undefined) item.entry.handle = handle;
       }
 
       // The working, as cards: reasoning, plain model text, and tool calls, in
@@ -1717,7 +1719,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         if (id === undefined) {
           item.entry = { ...item.entry, sourceId: ephemeralItemId(state.session.generation, item.key, "x0") };
         } else {
-          item.entry = { ...item.entry, recordId: id, mark: brainState.chat.find((record) => record.id === id)?.mark };
+          // An older entry has no stamp: its bound record's handle is its handle.
+          const bound = item.entry.handle === undefined ? handleOf(brainState.handles, "chat", id) : undefined;
+          item.entry = { ...item.entry, recordId: id, mark: brainState.chat.find((record) => record.id === id)?.mark, ...(bound === undefined ? {} : { handle: bound }) };
         }
       }
 

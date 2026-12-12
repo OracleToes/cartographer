@@ -456,7 +456,7 @@ test("the agent pins live ephemera by visible handles and carries them across co
       fauxToolCall("read", { path: "src/verify-me.ts" }, { id: "read-for-pin" }),
       fauxToolCall("bash", { command: "printf shell-result" }, { id: "bash-for-pin" }),
     ], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage(["U1", "X1", "X2", "X3", "R1", "S1"].map((handle) => fauxToolCall("pin", { handle, action: "pin" }, { id: `pin-${handle}` })), { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage(["X1", "X2", "X3", "R1", "S1"].map((handle) => fauxToolCall("pin", { handle, action: "pin" }, { id: `pin-${handle}` })), { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "sleep-after-pin" })], { stopReason: "toolUse" })),
   ]);
   const options = { root, brain, models, model: ref, person: "OracleToes" };
@@ -467,7 +467,7 @@ test("the agent pins live ephemera by visible handles and carries them across co
     // Handles are minted by the live items at each request; the block kept at
     // the start cannot list items made after it, but `pin` resolves them all.
     const pins = (await brain.read()).ephemera;
-    assert.deepEqual(pins.map((item) => item.kind).sort(), ["personMessage", "plainText", "readResult", "reasoning", "toolCall", "toolResult"]);
+    assert.deepEqual(pins.map((item) => item.kind).sort(), ["plainText", "readResult", "reasoning", "toolCall", "toolResult"]);
     assert.ok(pins.every((item) => item.pinned === "agent"));
     const reading = pins.find((item) => item.kind === "readResult");
     assert.equal(reading.entity.path, "src/verify-me.ts");
@@ -485,12 +485,12 @@ test("the agent pins live ephemera by visible handles and carries them across co
     const outcome = await collapseLiveSession(session, options, "person collapse");
     session = outcome.session;
     const after = (await brain.read()).ephemera;
-    assert.equal(after.length, 6);
+    assert.equal(after.length, 5);
     assert.equal(after.find((item) => item.id === reading.id).text, "updated file\n");
     assert.equal(after.find((item) => item.id === kept.id).pinned, "user");
     const archivedIds = new Set((await brain.readArchive()).items.map((item) => item.id));
     assert.ok(after.every((item) => !archivedIds.has(item.id)));
-    assert.equal(session.state.headEphemera.size, 6);
+    assert.equal(session.state.headEphemera.size, 5);
     faux.setResponses([
       factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "sleep-in-new-generation" })], { stopReason: "toolUse" })),
     ]);

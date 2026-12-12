@@ -1,4 +1,4 @@
-import { leadingBlockPart, personChatBindings, userText, withoutBlockPart } from "../domain/chat-identity.js";
+import { leadingBlockPart, personChatBindings, personStamp, userText, withoutBlockPart } from "../domain/chat-identity.js";
 /**
  * The live session (§4, §5.7).
  *
@@ -71,6 +71,7 @@ import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, isStateBlockText, splitCo
 import { estimateContextTokens } from "../domain/estimate.js";
 import { createJobTable, type JobTable } from "./jobs.js";
 import { headEphemeraHandles } from "../ui/context-view.js";
+import { handleOf } from "../domain/handles.js";
 import { promptItemsOf } from "../ui/prompt-handles.js";
 import { readProjectSettings, writeProjectSettings, type ProjectSettings } from "./workspace.js";
 import { skillPageMessage, type Skill } from "./skills.js";
@@ -486,7 +487,8 @@ async function renderPersonTurnFor(session: LiveSession): Promise<{ text: string
  */
 function withPersonText<T extends string | Array<{ type: string; text?: string }>>(content: T, text: string): T {
   if (typeof content === "string") return text as T;
-  const lead = leadingBlockPart(content) === undefined ? [] : [content[0]!];
+  // Carto's own leading parts (the block or delta, then the handle stamp) stay as they were.
+  const lead = content.slice(0, content.length - withoutBlockPart(content).length);
   let inserted = false;
   const rest = content.slice(lead.length).flatMap((part) => {
     if (part.type !== "text") return [part];
@@ -496,6 +498,19 @@ function withPersonText<T extends string | Array<{ type: string; text?: string }
   });
   if (!inserted) rest.unshift({ type: "text", text });
   return [...lead, ...rest] as T;
+}
+
+/** The handle stamp for a person's Chat record in this generation, or undefined when the record has no handle (it is gone). */
+async function stampFor(session: LiveSession, recordId: string): Promise<string | undefined> {
+  // Admission never throws: an unreadable Brain sends the message without a stamp.
+  try {
+    const brain = await session.brain.read();
+    const record = brain.chat.find((candidate) => candidate.id === recordId);
+    const handle = record === undefined ? undefined : handleOf(brain.handles, "chat", recordId);
+    return record === undefined || handle === undefined ? undefined : personStamp(handle, session.state.person, record.createdAt);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Admit an input without treating it as the person's new word; the one path every input takes. */
@@ -541,9 +556,16 @@ async function admitInputNow(
   const idle = !isStart && options.block === true
     && (await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT))?.run === undefined;
   const rendered = isStart ? await renderBlockFor(session) : idle ? await renderPersonTurnFor(session) : undefined;
-  const content: UserInput = rendered === undefined ? text
+  // The person's message carries its Chat handle, written here once as a part of
+  // the stored entry (the same header the head gives that record), so the model
+  // knows what to call it from the moment it arrives and every later request
+  // repeats the same bytes. Readers of the person's words skip it.
+  const stamp = isStart || recordId === undefined ? undefined : await stampFor(session, recordId);
+  const said: UserInput = stamp === undefined ? text
+    : [{ type: "text", text: stamp }, ...(typeof text === "string" ? [{ type: "text" as const, text }] : text)];
+  const content: UserInput = rendered === undefined ? said
     : isStart ? rendered.text
-    : [{ type: "text", text: `${rendered.text}\n\n` }, ...(typeof text === "string" ? [{ type: "text" as const, text }] : text)];
+    : [{ type: "text", text: `${rendered.text}\n\n` }, ...(typeof said === "string" ? [{ type: "text" as const, text: said }] : said)];
   const blockData = rendered?.snapshot === undefined ? {} : blockEntryData(rendered.snapshot);
   const entry = isStart
     ? rendered?.snapshot === undefined ? undefined : { kind: STATE_BLOCK_ENTRY_KIND, data: blockData as never }

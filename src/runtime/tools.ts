@@ -111,7 +111,12 @@ const ExistingHandle = str({ minLength: 1, description: "A handle from your cont
 
 const normalizeHandle = (handle: string): string => handle.trim().toUpperCase();
 
+/** `U` handles are gone: a person's message is its Chat record, named by its `C`. */
+const retiredPersonHandle = (handle: string): string =>
+  `${normalizeHandle(handle)} is not a handle any more: the person's messages are Chat records and carry their C handle (for example C3). Use that handle with mark, or as an atlas attachment (kind "record"); a Chat record cannot be pinned.`;
+
 function resolveKnown(brain: CartoBrain, handle: string, kinds: readonly string[], what: string): { kind: string; id: string } {
+  if (/^U\d+$/.test(normalizeHandle(handle))) throw new Error(retiredPersonHandle(handle));
   const found = findByHandle(brain.handles, normalizeHandle(handle));
   if (found === undefined || !kinds.includes(found.kind)) {
     throw new Error(
@@ -164,6 +169,7 @@ function resolveAttachment(
     return { kind: "file", path: attachment.path };
   }
   const found = findByHandle(current.handles, normalizeHandle(attachment.handle));
+  if (/^U\d+$/.test(normalizeHandle(attachment.handle))) throw new Error(retiredPersonHandle(attachment.handle));
   if (found === undefined) {
     throw new Error(
       `No record has the handle ${normalizeHandle(attachment.handle)}. Attach by the handle of a record in your context, or give a file path with \`kind: "file"\`.`,
@@ -537,7 +543,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "pin",
       description:
-        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files (or a project path; the reply notes its handle, and \`unpin\` also accepts a retired handle), X for working, U for messages, and R or S for results. A D handle cannot be pinned. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse; other pinned items retain their text. Only ${them} can remove a pin ${them} placed.`,
+        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files (or a project path; the reply notes its handle, and \`unpin\` also accepts a retired handle), X for working and R or S for results. A D handle cannot be pinned, and neither can a C: ${them}'s messages and your own Chat stay until marked, so there is nothing to pin. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse; other pinned items retain their text. Only ${them} can remove a pin ${them} placed.`,
       parameters: obj({
         action: oneOf(["pin", "unpin"] as const),
         handle: ExistingHandle,
@@ -549,6 +555,10 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         // a file means "read it again every collapse", which is how the head
         // holds the file rather than a quotation of a read of it.
         const named = normalizeHandle(args.handle);
+        if (/^U\d+$/.test(named)) throw new Error(retiredPersonHandle(named));
+        if (findByHandle(current.handles, named)?.kind === "chat") {
+          throw new Error(`${named} is a Chat record. Chat records stay until marked for archive or delete, so there is nothing to pin or unpin; use \`mark\` to retire one.`);
+        }
         const item = session.headEphemera?.get(named) ?? session.liveEphemera?.get(named);
         if (item !== undefined) {
           // A request's handle names the exact item shown in that request, not

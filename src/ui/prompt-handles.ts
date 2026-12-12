@@ -3,13 +3,17 @@
  *
  * Brain records are handled by the Brain's own table (`A`, `L`, `C`). Everything
  * else in the prompt is ephemeral — reasoning, the agent's plain text, tool
- * calls, their results, the person's messages — and has no record to hold a
- * handle, so its number comes from its position in the prompt. `X` is one
- * ephemeral item, `U` is a person's message, and `R` is a tool call's result,
- * with `S` for the shell, because a bash result is quoted far more than it is
- * cited. Every one of them counts in prompt order, so a handle means the same
- * thing in the transcript and in the Context view, which show one prompt two
- * ways.
+ * calls, their results — and has no record to hold a handle, so its number
+ * comes from its position in the prompt. `X` is one ephemeral item and `R` is a
+ * tool call's result, with `S` for the shell, because a bash result is quoted
+ * far more than it is cited. Every one of them counts in prompt order, so a
+ * handle means the same thing in the transcript and in the Context view, which
+ * show one prompt two ways.
+ *
+ * The person's message is its Chat record, so its handle is that record's `C`:
+ * it is stamped on the message when it is admitted and read back from there.
+ * Only a message that is not a Chat record (a restored item, a skill's page) is
+ * an ephemeral item and takes an `X`.
  *
  * A result is its own item and its own handle: it arrives in the prefill as a
  * message of its own (§5.2), and pinning it pins the result rather than the call
@@ -17,7 +21,7 @@
  */
 
 /** One item the prompt holds, in prompt order. */
-import { userText } from "../domain/chat-identity.js";
+import { stampHandleOf, userText } from "../domain/chat-identity.js";
 import { footerOfParts, stripFooterParts } from "../domain/state-footer.js";
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
@@ -28,6 +32,10 @@ export interface PromptItem {
   kind: "person" | "call" | "result" | "reasoning" | "text";
   /** The view's own row id, which is what a handle is looked up by. */
   key: string;
+  /** For a person's message: the `C` handle it was stamped with, when it carries one. */
+  handle?: string | undefined;
+  /** For a person's message that is no Chat record (restored, a skill's page): it counts as `X`. */
+  numbered?: boolean | undefined;
   /** Stable sweep identity and content, when this is a landed item. */
   item?: PinnedEphemeral | undefined;
   /** For a result: the tool that produced it. `bash` takes `S`; everything else `R`. */
@@ -36,6 +44,7 @@ export interface PromptItem {
 
 export interface PromptContextEntry {
   id?: number | undefined;
+  kind?: string | undefined;
   model?: unknown;
   partKeys?: readonly string[] | undefined;
 }
@@ -115,7 +124,10 @@ export function promptItemsOf(given: readonly PromptContextEntry[], generation: 
     if (message.role === "user") {
       const text = userText(message.content);
       if (!text.trim() || isStateBlockText(text)) continue;
-      items.push({ kind: "person", key: String(id), item: make("x0", "personMessage", text) });
+      // A restored item or a skill's page is not a Chat record, so it is an ephemeral item like any other.
+      const numbered = entry.kind === "carto.restored" || entry.kind === "carto.skill";
+      const stamped = stampHandleOf(message.content);
+      items.push({ kind: "person", key: String(id), item: make("x0", "personMessage", text), ...(stamped === undefined ? {} : { handle: stamped }), ...(numbered ? { numbered } : {}) });
     } else if (message.role === "assistant" && Array.isArray(message.content)) {
       message.content.forEach((part: unknown, index: number) => {
         if (!object(part)) return;
@@ -146,8 +158,6 @@ export function promptItemsOf(given: readonly PromptContextEntry[], generation: 
 export interface PromptHandles {
   /** `X1`, `X2`… for one ephemeral item, by its row id. */
   ephemeral: (key: string) => string | undefined;
-  /** `U1`, `U2`… for one of the person's messages, by its row id. */
-  person: (key: string) => string | undefined;
   /** `R1` for a tool result, `S1` for a shell result, by the result's row id. */
   result: (key: string) => string | undefined;
   /**
@@ -174,21 +184,20 @@ export function toolRowHandle(handles: PromptHandles, callKey: string, resultKey
   return (resultKey === undefined ? undefined : handles.result(resultKey)) ?? handles.ephemeral(callKey);
 }
 
+/** The ephemeral handle (`X`, `R`, `S`) a prompt item is addressed by; undefined for a person's message that is a Chat record. */
+export function ephemeralHandleOf(handles: PromptHandles, item: PromptItem): string | undefined {
+  return item.kind === "result" ? handles.result(item.key) : handles.ephemeral(item.key);
+}
+
 export function promptHandles(items: readonly PromptItem[], headEphemera = 0): PromptHandles {
   const ephemeral = new Map<string, string>();
-  const person = new Map<string, string>();
   const results = new Map<string, string>();
   let nextEphemeral = headEphemera;
-  let nextPerson = 0;
   let nextResult = 0;
   let nextShell = 0;
   for (const item of items) {
-    if (item.kind === "person") {
-      nextPerson += 1;
-      person.set(item.key, `U${nextPerson}`);
-      if (item.item !== undefined) person.set(item.item.id, `U${nextPerson}`);
-      continue;
-    }
+    // A person's message is a Chat record and holds its `C`, not a number here.
+    if (item.kind === "person" && item.numbered !== true) continue;
     if (item.kind === "result") {
       const shell = item.tool === "bash";
       if (shell) nextShell += 1;
@@ -204,7 +213,6 @@ export function promptHandles(items: readonly PromptItem[], headEphemera = 0): P
   }
   return {
     ephemeral: (key) => ephemeral.get(key),
-    person: (key) => person.get(key),
     result: (key) => results.get(key),
     pin: pinHandle,
   };

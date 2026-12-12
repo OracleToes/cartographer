@@ -1,9 +1,8 @@
 /**
- * Generation-local handles (§5.4).
+ * Record handles (§5.4).
  *
- * A handle is short, type-prefixed, and stable within one live generation.
- * A collapse rebuilds the table from 1; nothing about a handle survives a
- * collapse. The agent and the person refer to records by handle; a tool
+ * A handle is short, type-prefixed, and assigned once: its number survives a
+ * collapse and is never reused (the counters only grow). The agent and the person refer to records by handle; a tool
  * parameter that names a record takes a handle, and an unknown handle is an
  * explicit error at the call site — this module never guesses.
  */
@@ -35,19 +34,6 @@ function locate(brain: CartoBrain): Located[] {
   // Collapse-time convention: creation order, ties broken by id (§5.4) —
   // order is a convention at rebuild, not a product requirement.
   return located.sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id));
-}
-
-/** Build a fresh handle table from the records in creation order. Used at collapse. */
-export function rebuildHandles(brain: CartoBrain): HandleTable {
-  const counters: Record<string, number> = {};
-  const entries: RecordHandle[] = [];
-  for (const record of locate(brain)) {
-    const prefix = PREFIX[record.kind];
-    const next = (counters[prefix] ?? 0) + 1;
-    counters[prefix] = next;
-    entries.push({ kind: record.kind, id: record.id, handle: `${prefix}${next}`, timestamp: record.createdAt });
-  }
-  return { counters, entries };
 }
 
 /**

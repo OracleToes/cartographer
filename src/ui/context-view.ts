@@ -72,6 +72,8 @@ export interface ContextDialogueMessage {
   targetId?: string | undefined;
   /** Exact Chat identity, or null when the live entry cannot be safely matched. */
   recordId?: string | null | undefined;
+  /** The Chat handle the message was stamped with, when it carries one. */
+  handle?: string | undefined;
   /**
    * The context entry this message is, and where it sits in the body. A message
    * id can be a composite (`"7-0"` for a chat call's part), so the order comes
@@ -681,12 +683,11 @@ export class ContextView implements Component, Focusable {
         });
       }
     }
-    let personCount = 0;
+    let personIndex = 0;
     for (const message of data.transcriptMessages) {
       if (message.role !== "user") continue;
-      personCount += 1;
       // A mark placed on the live line lands on the record it was.
-      const chatRecord = recordOfLine.get(personCount - 1);
+      const chatRecord = recordOfLine.get(personIndex++);
       const chatMark = chatRecord?.mark;
       candidates.push({
         key: message.entry ?? Number.MAX_SAFE_INTEGER,
@@ -694,7 +695,8 @@ export class ContextView implements Component, Focusable {
         order: message.order ?? -1,
         node: {
           id: `msg-${String(message.id)}`,
-          handle: `U${personCount}`,
+          // The person's message is its Chat record: the stamped handle, else the bound record's (an older entry has no stamp).
+          handle: message.handle ?? (chatRecord === undefined ? "" : handleOf(handles, "chat", chatRecord.id) ?? ""),
           kind: "person",
           label: "you",
           summary: oneLine(message.text),
@@ -747,7 +749,7 @@ export class ContextView implements Component, Focusable {
     if (data.handles !== undefined) {
       for (const node of body) {
         const rowId = node.id.replace(/^(work|msg)-/, "");
-        const handle = node.kind === "person" ? data.handles.person(rowId) : data.handles.ephemeral(rowId);
+        const handle = data.handles.ephemeral(rowId);
         if (handle !== undefined) node.handle = handle;
       }
     }

@@ -463,12 +463,14 @@ test("person message: the first carries a full block (no baseline), the second a
     await run(session, "second words");
     const [one, two] = (await personEntries(session)).map((entry) => entry.model[0].content);
     assert.match(one[0].text, /^<carto-state>\n/, "no baseline: a full block");
-    assert.equal(one[1].text, "first words");
+    assert.match(one[1].text, /^C1 \[OracleToes\] — /, "then the Chat stamp");
+    assert.equal(one[2].text, "first words");
     assert.match(two[0].text, /^<carto-state-delta>\n[\s\S]*<\/carto-state-delta>\n\n$/, "a delta part, with a separator");
     assert.doesNotMatch(two[0].text, /live items:/, "a delta has no live item list");
     assert.doesNotMatch(two[0].text, /channel:/, "and no channel line");
     assert.match(two[0].text, /pinned-after\.ts/, "it reports the change since the last footer");
-    assert.equal(two[1].text, "second words");
+    assert.match(two[1].text, /^C2 \[OracleToes\] — /);
+    assert.equal(two[2].text, "second words");
     assert.equal(userText(two), "second words");
     const entries = await personEntries(session);
     assert.ok(entries[1].data.cartoFooter && entries[1].data.chatRecordId, "the entry holds the snapshot and the Chat identity");

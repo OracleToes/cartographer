@@ -104,7 +104,7 @@ export function previewTranscript(width = 110): string {
 
   const transcript = new PreviewTranscript();
   transcript.setEntries([
-    { kind: "person", text: "the collapse still rebuilds from the brain but the transcript loses the tool cards. look at how the cards are keyed.", handle: "U1" },
+    { kind: "person", text: "the collapse still rebuilds from the brain but the transcript loses the tool cards. look at how the cards are keyed.", handle: "C1" },
     {
       kind: "agent",
       text: "Found it. The cards were keyed by the live attempt, so a rebuild replaced them instead of folding them. They are keyed by the context entry now.",
