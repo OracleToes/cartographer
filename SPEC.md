@@ -1105,9 +1105,10 @@ writes a thing down when it learns it and pins and unpins before each collapse;
 and it works in a six-step loop (look, plan, build, use it, record, tidy), with a
 collapse after planning, after each build, and after each tidy. It repeats steps 3
 to 6 for each step of the plan, and after a collapse resumes from the Ledger, not
-from step 1. The prompt says
-nothing about step size beyond "one small change", and it leaves the advice on
-when and why to use a tool out of the tool descriptions.
+from step 1. The prompt asks
+the agent to split the work into steps it can build and check one at a time, and
+to build only the next step. It gives no step size beyond that, and it leaves
+the advice on when and why to use a tool out of the tool descriptions.
 
 **A tool names its target by handle** (§5.4). That is the addressing scheme every
 tool shares, and it is why every item in the context carries one. A file may also
@@ -1203,9 +1204,10 @@ enforces against `bash`.
 
 **Atomic is an intention, not a mechanism.** Nothing enforces it, and no tool
 refuses a change for being too large. It is what the agent is asked to aim at:
-the prompt asks for one small change, such as one function, one value changed, one chunk removed, or one small file added,
-because a small change is one the agent can describe, verify, and undo, and a
-large one is not.
+the prompt asks the agent to split the work into steps it can build and check
+one at a time, and to build only the next step. It names no size for a step,
+because a step the agent can check on its own is one it can describe, verify,
+and undo, and a larger one is not.
 
 Because it is an intention, it is checked by reading the work, not by the tools.
 Neither the spec nor the runtime supplies a size limit to enforce in its place.
