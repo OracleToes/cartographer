@@ -265,7 +265,7 @@ immediately (§4.1).
 - It holds swept ephemeral items and Brain records marked for archive.
 - It holds unpinned items for one collapse period. An item archived during a
   collapse or between collapses is deleted at the next collapse, unless
-  it is pinned or restored.
+  it is pinned, restored, or a Chat record (see the next bullet).
 - An archived Chat record, the person's or the agent's, has no grace period. It
   remains until the person deletes it or restores it.
 - A pinned item in the archive remains until it is unpinned or restored.
