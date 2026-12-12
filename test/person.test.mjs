@@ -81,6 +81,8 @@ test("the instructions name the person, and never the old words", () => {
   assert.doesNotMatch(text, /\bU is\b|, U\)/, "there is no U handle");
   assert.doesNotMatch(text, OLD_WORDS);
   assert.equal(text.split("Then call `collapse`").length - 1, 3, "plan, build and tidy each name the collapse call");
+  assert.ok(text.includes("\n3. Build: take the next step of the plan and build only that step. Read a file before you edit it. Then call `collapse`, so you check the work with fresh eyes.\n"), "step 3 is exact");
+  assert.ok(text.includes("\n\nRepeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.\n\nIf OracleToes asks"), "the repeat paragraph is exact and set apart by blank lines");
 });
 
 test("the state block names the person on pending, pins and marks", () => {
