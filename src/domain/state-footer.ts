@@ -27,12 +27,12 @@ import {
 export const STATE_FOOTER_OPEN = "<carto-state-delta>";
 export const STATE_FOOTER_CLOSE = "</carto-state-delta>";
 
-export const SNAPSHOT_VERSION = 4;
+export const SNAPSHOT_VERSION = 5;
 
 /** What the footer diffs. Plain JSON: no functions, no Maps; key order is fixed by `buildSnapshot`. */
 export interface StateSnapshot {
   version: typeof SNAPSHOT_VERSION;
-  /** handle, then the reason as the block words it (guidance included). */
+  /** handle (a file's path for file drift: tree handles are not stable), then the reason as the block words it (guidance included). */
   stale: Array<{ handle: string; why: string }>;
   jobs: Array<{
     handle: string;
@@ -88,7 +88,7 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
     version: SNAPSHOT_VERSION,
     stale: input.stale.map((item) => {
       const guidance = staleGuidance(item.kind, capabilities);
-      return { handle: item.handle, why: `${item.why}${guidance === undefined ? "" : `; ${guidance}`}` };
+      return { handle: item.key ?? item.handle, why: `${item.why}${guidance === undefined ? "" : `; ${guidance}`}` };
     }),
     jobs: (input.jobs ?? []).map((job) => ({
       handle: job.handle,
@@ -99,7 +99,7 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
       unreadLines: job.unreadLines,
     })),
     marks: input.marks.map((mark) => ({ handle: mark.handle, action: mark.action, author: authorName(mark.author, input.person) })),
-    pins: input.pinned.map((pin) => ({ handle: pin.handle, author: authorName(pin.author, input.person) })),
+    pins: input.pinned.map((pin) => ({ handle: pin.key ?? pin.handle, author: authorName(pin.author, input.person) })),
     writes: input.pending.map((write) => ({
       handle: input.resolveHandle(write.kind, write.id) ?? `${write.kind} (handle unavailable)`,
       word: pendingWord(write, input.person),

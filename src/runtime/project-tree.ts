@@ -226,6 +226,39 @@ export function treeHandlesOf(details: unknown): TreeHandles | undefined {
   return map;
 }
 
+/**
+ * The handle map that counts in a stored context: the one from the `tree` call
+ * latest in call order among the newest assistant message that has a stored map, read
+ * from its stored result. Stored order of results does not matter (parallel
+ * calls commit in finish order). The live session applies the same rule
+ * (`commitTreeRound`), so a reopen agrees with what ran.
+ */
+export function latestRoundTreeHandles(messages: readonly unknown[]): TreeHandles | undefined {
+  type Part = { type?: unknown; id?: unknown; name?: unknown };
+  const obj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object";
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!obj(message) || message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    const ids = (message.content as Part[]).filter((p) => obj(p) && p.type === "toolCall" && p.name === "tree" && typeof p.id === "string").map((p) => p.id as string);
+    if (ids.length === 0) continue;
+    const found = new Map<string, TreeHandles>();
+    for (let next = index + 1; next < messages.length; next += 1) {
+      const later = messages[next];
+      if (!obj(later)) continue;
+      if (later.role === "assistant") break;
+      if (later.role !== "toolResult" || later.toolName !== "tree" || typeof later.toolCallId !== "string") continue;
+      const handles = treeHandlesOf(later.details);
+      if (handles !== undefined && !found.has(later.toolCallId)) found.set(later.toolCallId, handles);
+    }
+    for (let i = ids.length - 1; i >= 0; i -= 1) {
+      const handles = found.get(ids[i]!);
+      if (handles !== undefined) return handles;
+    }
+    // This round stored no map (its calls failed): the newest earlier round with one counts.
+  }
+  return undefined;
+}
+
 export function treeHandles(entry: TreeEntry, depth: number): TreeHandles {
   const handles = new Map<string, string>();
   let files = 0;

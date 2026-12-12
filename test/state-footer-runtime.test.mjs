@@ -399,3 +399,26 @@ test("footer: after a reordered parallel round, pinning S1 pins call a's output,
     assert.doesNotMatch(pinned[0].text, /OUT_[BC]/);
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
+
+test("footer: a tree call that moves a pinned file off the page gives no pin line, in its footer or the next", async () => {
+  const { root, brain, cleanup } = await fixture();
+  mkdirSync(join(root, "a")); mkdirSync(join(root, "b"));
+  writeFileSync(join(root, "a", "x.ts"), "x\n"); writeFileSync(join(root, "b", "y.ts"), "y\n");
+  const { models, captured, ref } = setup([
+    round(call("tree", { anchor: "a", depth: 1 }, "t1")),
+    round(call("pin", { action: "pin", handle: "F1" }, "p1")),
+    // The tree call is earlier in call order than a faster last call, and renumbers F1 to another file.
+    round(call("tree", { anchor: "b", depth: 1 }, "t2"), call("chat", { text: "hi" }, "c1")),
+    round(call("chat", { text: "again" }, "c2")),
+    round(call("sleep", {}, "end")),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    const at = (n, id) => footerOf(results(captured[n]).find((m) => m.toolCallId === id));
+    const own = at(3, "c1"), next = at(4, "c2");
+    assert.ok(own && next, "both footers exist");
+    assert.doesNotMatch(own, /pin/i, "the round's footer: a relabel is not a pin change");
+    assert.doesNotMatch(next, /pin/i, "and neither is the next");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});

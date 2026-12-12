@@ -130,7 +130,8 @@ export interface StateBlockInput {
    * (§5.5). The reason belongs to the entry, so the block does not put one
    * sentence on three different facts.
    */
-  stale: Array<{ handle: string; why: string; kind?: StaleKind }>;
+  /** `key`: what the footer names it by when `handle` is a tree handle (a file's path), so a renumbering is no change. */
+  stale: Array<{ handle: string; why: string; kind?: StaleKind; key?: string }>;
   /** Tools available to this context; absent means the existing direct tool set. */
   capabilities?: readonly StateCapability[];
   /** Handles for the write-resolution of pending entries (the Brain's table). */
@@ -138,7 +139,7 @@ export interface StateBlockInput {
   /** Whether live Brain contains any file pins. */
   hasFilePins?: boolean;
   /** Every record carrying a pin marker, as handle + who placed it, in template order. */
-  pinned: Array<{ handle: string; author: "user" | "agent" }>;
+  pinned: Array<{ handle: string; author: "user" | "agent"; key?: string }>;
   /** Live body items addressable by the pin tool, in prompt order. */
   working?: Array<{ handle: string; kind: string }>;
   /** Every entry carrying a mark, with its action and its author (§4.1). */

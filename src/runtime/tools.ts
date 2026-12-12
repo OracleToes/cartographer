@@ -60,6 +60,13 @@ export interface ToolSession {
    * an unknown handle, since the agent never saw one.
    */
   treeHandles?: TreeHandles;
+  /**
+   * Maps from `tree` calls of the round in flight, by call id. A call does not
+   * replace `treeHandles` itself: `commitTreeRound` does, once the round is
+   * done, so the map in force is the latest-in-call-order call's, and every
+   * handle used within the round resolves against the map as the round began.
+   */
+  treePending?: Map<string, TreeHandles>;
   /** Set by the collapse tool; the host ends the generation and rebuilds when the run settles. */
   collapseRequested: string | null;
   /** Who triggered the pending collapse request (`agent` tool call vs forced `automatic` limit). */
@@ -188,6 +195,19 @@ const errorOutput = (text: string): ToolExecutionResult => ({ output: [{ type: "
  * result is the only place their handles come from. Nothing here scans for
  * handles the agent was never shown: before any `tree` call there are none.
  */
+/**
+ * End of a round: the `tree` call latest in call order (`callIds`, in order)
+ * that produced a map becomes `session.treeHandles`; pending maps are dropped.
+ */
+export function commitTreeRound(session: ToolSession, callIds: readonly string[]): void {
+  const pending = session.treePending;
+  if (pending === undefined) return;
+  for (let index = callIds.length - 1; index >= 0; index -= 1) {
+    const handles = pending.get(callIds[index]!);
+    if (handles !== undefined) { session.treeHandles = handles; pending.clear(); return; }
+  }
+}
+
 function treePathOf(session: ToolSession, handle: string): string | undefined {
   if (session.treeHandles === undefined) return undefined;
   const wanted = canonicalTreeHandle(handle);
@@ -614,7 +634,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "tree",
       description:
-        "List the project's files and directories as a tree, returned as this result. Optional `anchor` (a path) or `handle` (a `D` handle from an earlier tree result) picks the directory, default the project root; `depth` is how many levels below it (default 2); `offset` pages from the first page (default 0). Omitted arguments always mean those defaults, not the previous call's. Scans stop at depth 64 or 2000 encountered entries; >= sizes are partial. Long listings page: use the offset in the page note, or anchor at a directory. Files and directories carry `F`/`D` handles you can pass to `read`, `edit`, `pin`, and `tree`; they name entries of your most recent `tree` result, so a new `tree` call replaces them. Atlas handles attached to files are shown beside them. Pages may change as the filesystem changes.",
+        "List the project's files and directories as a tree, returned as this result. Optional `anchor` (a path) or `handle` (a `D` handle from an earlier tree result) picks the directory, default the project root; `depth` is how many levels below it (default 2); `offset` pages from the first page (default 0). Omitted arguments always mean those defaults, not the previous call's. Scans stop at depth 64 or 2000 encountered entries; >= sizes are partial. Long listings page: use the offset in the page note, or anchor at a directory. Files and directories carry `F`/`D` handles you can pass to `read`, `edit`, `pin`, and `tree`; they name entries of your most recent `tree` result, so a new `tree` call replaces them, from the next round on (handles used in the same round as a `tree` call still mean the previous result's). Atlas handles attached to files are shown beside them. Pages may change as the filesystem changes.",
       parameters: obj({
         handle: opt(str({ description: "A directory's handle from your latest tree result, such as D2. The tree anchors there." })),
         anchor: opt(str()),
@@ -622,7 +642,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         offset: opt(int({ description: "A non-negative, zero-based offset into the scanned entries; use the next offset in the page note to see another page." })),
       }),
       replay: "safe",
-      execute: async (args) => {
+      execute: async (args, api) => {
         // A directory is addressable by the handle the tree gave it (§5.4), the
         // same way a file is: the tree is one place, and a handle reaches it.
         const named = args.handle === undefined ? undefined : treePathOf(session, args.handle);
@@ -645,9 +665,11 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         session.tree = { anchor: block.root, depth: block.depth, offset: block.page.offset,
           ...(session.tree.limit === undefined ? {} : { limit: session.tree.limit }) };
         // This result's handles are the ones `read`, `edit`, `pin`, and `tree`
-        // resolve from now on; they are also stored in the result's details so
-        // a reopened session can restore them (`treeHandlesOf`).
-        session.treeHandles = block.handles;
+        // resolve from the next round on; they are also stored in the result's
+        // details so a reopened session can restore them (`treeHandlesOf`).
+        // They wait for the round's end (`commitTreeRound`): parallel calls
+        // finish in any order, and the map that counts is the latest call's.
+        (session.treePending ??= new Map()).set(api.callId, block.handles);
         const shownRoot = treeLabel(block.root, root);
         return {
           output: [

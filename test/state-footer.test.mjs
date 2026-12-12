@@ -47,7 +47,7 @@ test("snapshot is plain JSON and round-trips", () => {
   assert.deepEqual(JSON.parse(JSON.stringify(s)), s);
   assert.equal(JSON.stringify(s), JSON.stringify(snap()));
   assert.equal("tree" in s, false, "the snapshot holds no tree");
-  assert.equal(s.version, 4);
+  assert.equal(s.version, 5);
 });
 
 test("no baseline gives one reset line, not a dump", () => {
@@ -91,6 +91,15 @@ test("pins appear, change, removed", () => {
   assert.deepEqual(delta({ pinned: [] }, {}), ["pin: L2 · placed by OracleToes"]);
   assert.deepEqual(delta({}, { pinned: [{ handle: "L2", author: "agent" }] }), ["pin changed: L2 · placed by you"]);
   assert.deepEqual(delta({}, { pinned: [] }), ["pin removed: L2"]);
+});
+
+test("a file pin or stale entry is named by its path: a renumbered tree handle is no change", () => {
+  const path = "/p/src/a.ts";
+  const a = input({ pinned: [{ handle: "F1", author: "user", key: path }], stale: [{ handle: "F1", key: path, why: "pinned file is missing or inaccessible", kind: "file-unavailable" }] });
+  const b = input({ pinned: [{ handle: "F7", author: "user", key: path }], stale: [{ handle: "F7", key: path, why: "pinned file is missing or inaccessible", kind: "file-unavailable" }] });
+  const { text } = renderFooter(b, buildSnapshot(a));
+  assert.doesNotMatch(text, /pin|stale/);
+  assert.match(renderFooter(input({ pinned: [] }), buildSnapshot(a)).text, /pin removed: \/p\/src\/a\.ts/);
 });
 
 test("writes appear and clear", () => {

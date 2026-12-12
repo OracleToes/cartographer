@@ -40,13 +40,13 @@ import { projectContext } from "../domain/projection.js";
 import { estimateTokens } from "../domain/estimate.js";
 import { pinnedFileTexts, pinnedFileTextsCached, type PinnedTextCache } from "./collapse.js";
 import { buildSnapshot, parseSnapshot, renderFooter, type StateSnapshot } from "../domain/state-footer.js";
-import type { TreeHandles } from "./project-tree.js";
+import { latestRoundTreeHandles, type TreeHandles } from "./project-tree.js";
 import { scratchHolds, ensureScratchForCommand, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
 import { RoundTerminateTask } from "./round-terminate-task.js";
 import { createSleepTask } from "./sleep-task.js";
 import { TreeReadTask } from "./tree-read-task.js";
-import { createTools, type ToolSession } from "./tools.js";
+import { commitTreeRound, createTools, type ToolSession } from "./tools.js";
 import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
 import { summarizeJobs, type JobTable } from "./jobs.js";
@@ -242,14 +242,14 @@ function staleMarksFor(
   markdownPath: string,
   treeHandles: TreeHandles,
   liveItems: ReadonlyMap<string, import("../domain/records.js").PinnedEphemeral> | undefined,
-): { items: Array<{ handle: string; why: string; kind: StaleKind }> } {
-  const items: Array<{ handle: string; why: string; kind: StaleKind }> = [];
+): { items: Array<{ handle: string; why: string; kind: StaleKind; key?: string }> } {
+  const items: Array<{ handle: string; why: string; kind: StaleKind; key?: string }> = [];
   for (const mark of liveStaleMarks(brain, root)) {
     items.push({ handle: mark.label, why: "an attached file is newer, missing, or inaccessible; this note may be stale", kind: "atlas" });
   }
   const pinDrift = staleFileHandles(brain, root, markdownPath, treeHandles);
   for (const drift of pinDrift) {
-    items.push({ handle: drift.handle, why: drift.why, kind: drift.modified ? "file-modified" : "file-unavailable" });
+    items.push({ handle: drift.handle, why: drift.why, kind: drift.modified ? "file-modified" : "file-unavailable", key: drift.key });
   }
   for (const drift of staleReadResultHandles(brain, root, session.pathScope ?? "strict")) {
     const handle = [...(session.headEphemera ?? new Map()), ...(liveItems ?? new Map())].find(([, item]) => item.id === drift.id)?.[0]
@@ -269,10 +269,10 @@ function staleFileHandles(
   root: string,
   markdownPath: string,
   treeHandles: TreeHandles,
-): Array<{ handle: string; why: string; modified: boolean }> {
+): Array<{ handle: string; why: string; modified: boolean; key: string }> {
   if (brain.files.length === 0) return [];
   const snapshotMtime = statMtimeSafe(markdownPath);
-  const drifted: Array<{ handle: string; why: string; modified: boolean }> = [];
+  const drifted: Array<{ handle: string; why: string; modified: boolean; key: string }> = [];
   for (const file of brain.files) {
     let real: string | null = null;
     try { real = resolvePinnedFile(root, file.path); } catch { /* inaccessible pins are stale */ }
@@ -281,9 +281,9 @@ function staleFileHandles(
     for (const [path, named] of treeHandles) if (path === file.path) handle = named;
     const label = handle ?? file.path;
     if (mtime === null) {
-      drifted.push({ handle: label, why: "pinned file is missing or inaccessible", modified: false });
+      drifted.push({ handle: label, why: "pinned file is missing or inaccessible", modified: false, key: file.path });
     } else if (snapshotMtime !== null && mtime > snapshotMtime + 50) {
-      drifted.push({ handle: label, why: "pinned copy in head may be older than disk", modified: true });
+      drifted.push({ handle: label, why: "pinned copy in head may be older than disk", modified: true, key: file.path });
     }
   }
   return drifted.sort((left, right) => left.handle.localeCompare(right.handle));
@@ -335,7 +335,7 @@ export async function gatherStateInput(
   const { transcriptTokens, toolWorkTokens, systemTokens, frozenHeadTokens } = splitContextMessages(visibleMessages);
   const treeHandles: TreeHandles = options.session.treeHandles ?? new Map();
   const visibleItems = liveItems ?? options.session.liveEphemera;
-  const pinned: Array<{ handle: string; author: "user" | "agent" }> = [];
+  const pinned: Array<{ handle: string; author: "user" | "agent"; key?: string }> = [];
   // Pinned ephemera are in the head like anything else that was pinned (§3.2,
   // §5.1), so the block lists them by handle with who kept them.
   for (const item of brain.ephemera) {
@@ -353,7 +353,7 @@ export async function gatherStateInput(
     for (const file of brain.files) {
       let handle: string | undefined;
       for (const [path, named] of treeHandles) if (path === file.path) handle = named;
-      pinned.push({ handle: handle ?? file.path, author: file.pinned });
+      pinned.push({ handle: handle ?? file.path, author: file.pinned, key: file.path });
     }
   }
   const marks: MarkLine[] = [];
@@ -766,7 +766,8 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           // the agent can name what the round made, siblings included. Failures
           // still come from `messages` (the previous completed round).
           const live = await liveItemsOf(options, calls, now());
-          // The map goes to gather directly; the session's own is left to `beforeRequest`.
+          // Footers name files by path, not by F handle, so a `tree` call in
+          // this round (which renumbers them once it commits) changes nothing.
           const input = await gatherStateInput(options, messages, live);
           const footer = renderFooter(input, options.session.footerBaseline);
           const bounded = withFooterText((result.output ?? []) as ResultContent, footer.text, call.name === "bash" ? "tail" : "head");
@@ -807,6 +808,14 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           // not appended here: the payload stays a stable prefix. Only a legacy
           // marker is dropped, so an old store never sends a literal one.
           const visible = stripLegacyMarkers(request.messages);
+          // One source of truth for the F/D map: what the context being sent
+          // holds (the same rule a reopen applies), so a round cut short by a
+          // stop, which never reaches `afterTools`, still agrees. The messages
+          // are the pre-round state for the round this request starts.
+          const sent = latestRoundTreeHandles(visible);
+          if (sent === undefined) delete options.session.treeHandles;
+          else options.session.treeHandles = sent;
+          options.session.treePending?.clear();
           await options.session.refreshHeadEphemera?.();
           const live = await liveItemsOf(options);
           if (live !== undefined) options.session.liveEphemera = live;
@@ -894,6 +903,8 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           const entry = await api.entry(assistant, context);
           const answer = entry?.model?.[0];
           if (answer?.role !== "assistant") return undefined;
+          // The round's `tree` maps take effect now, the latest call's in call order.
+          commitTreeRound(options.session, answer.content.filter((part) => part.type === "toolCall").map((part) => part.id));
           const calls = answer.content.filter((part) => part.type === "toolCall").map((part) => part.name);
           const terminating = (name: string): boolean => name === "sleep" || name === "collapse";
           if (!calls.some(terminating) || calls.every(terminating)) return undefined;
