@@ -2168,7 +2168,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       if (flat.body.trim() === STATE_BLOCK_MARKER) continue;
       lines.push("", `#${flat.id} ${flat.kind} · role ${flat.role} · ${flat.timestamp === undefined ? "?" : new Date(flat.timestamp).toISOString()}`, flat.body);
     }
-    lines.push("", "## archive (waiting out grace)", formatArchiveSummary(archiveState));
+    lines.push("", "## archive", formatArchiveSummary(archiveState));
     const text = lines.join("\n");
     const result = await copyWithFallback(text, "session");
     pushStatus(`session: ${result.where}; ${describeFallback(result)} (${text.split("\n").length} lines)`);

@@ -256,19 +256,77 @@ test("items archived between collapses expire at the next collapse, while new sw
     fakeGeneration(root, generation, 1_700_000_100);
     const store = await openBrain(":memory:");
     try {
-      const record = (id) => ({ id, author: "user", text: id, createdAt: at(1), updatedAt: at(1) });
-      await store.apply({ kind: "chat.record", record: record("immediate") }, at(1));
-      await store.applyRecordAction({ kind: "chat", id: "immediate", action: "archive", generation, now: at(2) });
+      const entry = (id) => ({ id, kind: "note", text: id, status: "open", answer: null, createdAt: at(1), updatedAt: at(1) });
+      await store.apply({ kind: "ledger.upsert", entry: entry("immediate") }, at(1));
+      await store.applyRecordAction({ kind: "ledger", id: "immediate", action: "archive", generation, now: at(2) });
       await store.archiveEphemeral({ id: "ephemeral-now", layer: "ephemeral", ephemeral: { kind: "plainText", text: "archived now" } }, generation, at(2));
-      await store.apply({ kind: "chat.record", record: record("new-sweep") }, at(1));
-      await store.apply({ kind: "mark.set", target: "chat", id: "new-sweep", action: "archive", author: "user" }, at(2));
+      await store.apply({ kind: "ledger.upsert", entry: entry("new-sweep") }, at(1));
+      await store.apply({ kind: "mark.set", target: "ledger", id: "new-sweep", action: "archive", author: "user" }, at(2));
       const report = await collapse(root, store);
-      assert.deepEqual(new Set(report.dropped), new Set(["record:chat:immediate", "ephemeral-now"]));
+      assert.deepEqual(new Set(report.dropped), new Set(["record:ledger:immediate", "ephemeral-now"]));
       const remaining = (await store.readArchive()).items;
       assert.deepEqual(remaining.map((item) => item.record?.value.id), ["new-sweep"], "the current collapse's sweep is not dropped immediately");
       const next = await collapse(root, store);
-      assert.deepEqual(next.dropped, ["record:chat:new-sweep"]);
+      assert.deepEqual(next.dropped, ["record:ledger:new-sweep"]);
       assert.equal((await store.readArchive()).items.length, 0, "the expired item is actually removed");
+    } finally {
+      await store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("archived Chat records, the person's and the agent's, never expire unpinned", async () => {
+  const root = tempRoot();
+  try {
+    const generation = "gen-20261116T020000Z-live0ac";
+    fakeGeneration(root, generation, 1_700_000_100);
+    const store = await openBrain(":memory:");
+    try {
+      const chat = (id, author) => ({ id, author, text: id, createdAt: at(1), updatedAt: at(1) });
+      // One archived between collapses, one swept by a collapse.
+      await store.apply({ kind: "chat.record", record: chat("person-said", "user") }, at(1));
+      await store.applyRecordAction({ kind: "chat", id: "person-said", action: "archive", generation, now: at(2) });
+      await store.apply({ kind: "chat.record", record: chat("agent-said", "agent") }, at(1));
+      await store.apply({ kind: "mark.set", target: "chat", id: "agent-said", action: "archive", author: "agent" }, at(2));
+      await store.archiveEphemeral({ id: "ephemeral-beside", layer: "ephemeral", ephemeral: { kind: "plainText", text: "still has grace" } }, generation, at(2));
+      const first = await collapse(root, store);
+      assert.deepEqual(first.dropped, ["ephemeral-beside"], "only the ephemeral item is reported dropped");
+      for (let n = 0; n < 2; n += 1) {
+        assert.deepEqual((await collapse(root, store)).dropped, [], "an archived Chat record is never reported dropped");
+      }
+      const left = (await store.readArchive()).items;
+      assert.deepEqual(left.map((item) => item.id).sort(), ["record:chat:agent-said", "record:chat:person-said"]);
+      assert.ok(left.every((item) => item.pinned === undefined && item.mark === undefined), "they stay unpinned and unmarked");
+    } finally {
+      await store.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the person's delete still removes an archived Chat record, marked or now", async () => {
+  const root = tempRoot();
+  try {
+    const generation = "gen-20261116T020000Z-live0ad";
+    fakeGeneration(root, generation, 1_700_000_100);
+    const store = await openBrain(":memory:");
+    try {
+      const chat = (id, author) => ({ id, author, text: id, createdAt: at(1), updatedAt: at(1) });
+      for (const [id, author] of [["marked", "user"], ["now", "agent"]]) {
+        await store.apply({ kind: "chat.record", record: chat(id, author) }, at(1));
+        await store.applyRecordAction({ kind: "chat", id, action: "archive", generation, now: at(2) });
+      }
+      // `d`: a delete mark the next collapse applies.
+      await store.applyArchive({ kind: "mark", id: "record:chat:marked", action: "delete", author: "user" });
+      const report = await collapse(root, store);
+      assert.deepEqual(report.deleted, ["record:chat:marked"]);
+      assert.deepEqual(report.dropped, [], "a delete is not reported as expiry");
+      // `dd`: the drop the archive view applies now.
+      await store.applyArchive({ kind: "drop", id: "record:chat:now" });
+      assert.deepEqual((await store.readArchive()).items, [], "both are gone for good");
     } finally {
       await store.close();
     }
