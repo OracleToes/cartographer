@@ -1116,7 +1116,7 @@ test("a pinned read result is refreshed at the collapse, and says so when the fi
 const collapseFieldsSession = (root, generation) => ({ person: "OracleToes", pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation, readOnly: false });
 const toolsFor = (root, store, session) => {
   const tools = createTools({ root, brain: store, session });
-  return { collapseTool: tools.find((tool) => tool.name === "collapse"), pinTool: tools.find((tool) => tool.name === "pin") };
+  return { collapseTool: tools.find((tool) => tool.name === "collapse"), pinTool: tools.find((tool) => tool.name === "pin"), ledgerTool: tools.find((tool) => tool.name === "ledger"), markTool: tools.find((tool) => tool.name === "mark") };
 };
 const fields = (extra) => ({ message: "Collapsing.", next: "Build the parser.", keep: [], archive: [], ...extra });
 
@@ -1199,6 +1199,44 @@ test("collapse `next` owns one Ledger record, updated in place across collapses"
     assert.equal(twice.ledger.length, 1, "the second collapse updates the record, not a new one");
     assert.equal(twice.ledger[0].text, "Next: The work is done.");
     assert.equal(handleOf(twice.handles, "ledger", twice.ledger[0].id), handle, "the record keeps its handle");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the next-step record cannot be edited or marked by the agent, and the head labels it", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    fakeGeneration(root, "gen-20261116T020000Z-ownednext", 1_700_000_100);
+    store = await openBrain(":memory:");
+    const { handleOf } = await import("../dist/domain/handles.js");
+    const session = collapseFieldsSession(root, "gen-20261116T020000Z-ownednext");
+    const { collapseTool, ledgerTool, markTool } = toolsFor(root, store, session);
+    await collapseTool.execute(fields({ next: "Write the lexer." }), { now: () => at(2), callId: "collapse-1" }, {});
+    const before = await store.read();
+    const handle = handleOf(before.handles, "ledger", before.ledger[0].id);
+    const pending = [...session.pending];
+
+    await assert.rejects(
+      ledgerTool.execute({ handle, kind: "progress", text: "Step 1 DONE", status: "open" }, { now: () => at(3), callId: "ledger-1" }, {}),
+      { message: `${handle} is the next step, set by \`collapse\`. Write your notes in a new Ledger record (leave \`handle\` out), and name the next step in \`collapse\`'s \`next\`.` },
+    );
+    for (const action of ["archive", "delete", "none"]) {
+      await assert.rejects(
+        markTool.execute({ handle, action }, { now: () => at(3), callId: `mark-${action}` }, {}),
+        (error) => error.message.includes("set by `collapse`") && error.message.includes("cannot be marked"),
+        `mark ${action} is refused`,
+      );
+    }
+    assert.deepEqual(await store.read(), before, "nothing changed");
+    assert.deepEqual(session.pending, pending, "no write was recorded");
+
+    const report = await collapse(root, store);
+    const head = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
+    assert.ok(head.includes(`${handle} [next (set by collapse)] Next: Write the lexer.`), "the head labels it with its handle");
+    assert.equal(head.includes("[progress · open]"), false, "no kind or status on that line");
   } finally {
     if (store !== undefined) await store.close();
     rmSync(root, { recursive: true, force: true });

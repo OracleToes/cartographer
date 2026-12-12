@@ -20,6 +20,12 @@ import { personName } from "./person.js";
 import { estimateTokens } from "./estimate.js";
 import type { CartoBrain, PinnedEphemeral } from "./records.js";
 
+/**
+ * The one Ledger record `collapse`'s `next` owns. The id never changes, so
+ * the record keeps one L handle, and every collapse updates it in place.
+ */
+export const NEXT_LEDGER_ID = "ledger:collapse-next";
+
 export type ProjectionPartId = "atlas" | "ledger" | "chat" | "files" | "ephemera";
 
 export interface ProjectionPart {
@@ -135,9 +141,8 @@ export function projectContext(
   if (brain.ledger.length > 0) {
     ledger.push("Ledger — what you are working on");
     for (const entry of brain.ledger) {
-      ledger.push(
-        `${partOf("ledger", entry.id)} [${entry.kind} · ${entry.status}] ${entry.text} — ${iso(entry.updatedAt)}`,
-      );
+      const label = entry.id === NEXT_LEDGER_ID ? "next (set by collapse)" : `${entry.kind} · ${entry.status}`;
+      ledger.push(`${partOf("ledger", entry.id)} [${label}] ${entry.text} — ${iso(entry.updatedAt)}`);
       if (entry.answer !== null) {
         ledger.push(`  → answered: ${entry.answer.text}`);
       }
