@@ -47,7 +47,7 @@ test("snapshot is plain JSON and round-trips", () => {
   assert.deepEqual(JSON.parse(JSON.stringify(s)), s);
   assert.equal(JSON.stringify(s), JSON.stringify(snap()));
   assert.equal("tree" in s, false, "the snapshot holds no tree");
-  assert.equal(s.version, 3);
+  assert.equal(s.version, 4);
 });
 
 test("no baseline gives one reset line, not a dump", () => {
@@ -191,4 +191,45 @@ test("split and strip round trip", () => {
   const mid = `${text}\nmore`;
   assert.equal(stripFooter(mid), mid);
   assert.equal(stripFooter(`says ${STATE_FOOTER_OPEN} inline ${STATE_FOOTER_CLOSE}`), `says ${STATE_FOOTER_OPEN} inline ${STATE_FOOTER_CLOSE}`);
+});
+
+const item = (handle, kind) => ({ handle, kind });
+
+test("new items appear in one line with the block's kind words", () => {
+  const lines = delta({ working: [item("U1", "person")] }, { working: [item("U1", "person"), item("R7", "result"), item("S8", "bash"), item("X9", "reasoning")] });
+  assert.deepEqual(lines, ["new items: R7 result · S8 bash · X9 reasoning"]);
+});
+
+test("items that went away are listed by handle", () => {
+  const lines = delta({ working: [item("X4", "reasoning"), item("R1", "result")] }, { working: [item("R1", "result")] });
+  assert.deepEqual(lines, ["gone items: X4"]);
+});
+
+test("renumbering reads as gone plus new, keyed on handle and kind", () => {
+  const lines = delta({ working: [item("R1", "result"), item("R2", "result")] }, { working: [item("R1", "result")] });
+  assert.deepEqual(lines, ["gone items: R2"]);
+  assert.deepEqual(delta({ working: [item("X1", "reasoning")] }, { working: [item("X1", "text")] }), ["new items: X1 text", "gone items: X1"]);
+});
+
+test("more than 30 new items are capped with a count", () => {
+  const many = Array.from({ length: 35 }, (_, i) => item(`R${i + 1}`, "result"));
+  const [line, ...rest] = delta({ working: [] }, { working: many });
+  assert.equal(rest.length, 0);
+  assert.equal(line.split(" · ").length, 31);
+  assert.ok(line.startsWith("new items: R1 result · R2 result"));
+  assert.ok(line.endsWith("R30 result · … 5 more"));
+});
+
+test("unchanged items add no line", () => {
+  const working = [item("R1", "result"), item("X2", "reasoning")];
+  assert.deepEqual(delta({ working }, { working }), []);
+  assert.deepEqual(delta({}, {}), []);
+});
+
+test("a version 3 snapshot resets the baseline; items must be well formed", () => {
+  const old = { ...snap(), version: 3 };
+  delete old.items;
+  assert.deepEqual(diffSnapshots(old, snap()), [FOOTER_BASELINE_RESET]);
+  assert.equal(parseSnapshot({ ...snap(), items: [{ handle: "R1" }] }), undefined);
+  assert.equal(parseSnapshot({ ...snap(), items: undefined }), undefined);
 });

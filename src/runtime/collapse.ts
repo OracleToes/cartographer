@@ -32,6 +32,8 @@ import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlit
 import { writeBackOf, type BrainStore } from "./brain-store.js";
 import { applyArchiveMarks, withoutMark, type ArchivedItem, type ArchivedRecord, type EphemeralKind, type IncomingItem } from "../domain/archive.js";
 import type { PinnedEphemeral } from "../domain/records.js";
+import { isStateBlockText } from "../domain/state-block.js";
+import { userText, withoutBlockPart } from "../domain/chat-identity.js";
 import { applyWrite, type BrainWrite } from "../domain/brain.js";
 import { assertFileScope, isImageFile, lexicalProjectPath, readProjectSettings, resolvePinnedFile, resolveReadReference } from "./workspace.js";
 import { contextDirectory, orderProjection, removeSnapshot, snapshotPaths, writeSnapshot, type SnapshotPart } from "./projection-files.js";
@@ -302,7 +304,8 @@ export async function readGenerationEphemera(storePath: string, generation: stri
           const callMessage = callMessages.get(callId);
           if (callMessage !== undefined) model = [callMessage, message];
         } else if (message?.role === "user") {
-          model = [message];
+          // Restored without the block the message once carried: that was a past state.
+          model = [{ ...message, content: withoutBlockPart(message.content) }];
         }
         incoming.push({
           id: ephemeralItemId(generation, id, part.key),
@@ -493,10 +496,16 @@ export function ephemeralPartsOf(entry: StoredEntry, tool: string | undefined, k
   }
   // A person's message is the one kind that is somebody's words rather than the
   // model's own: restoring it puts a message back, so it is not `plainText`.
+  // A kept state block is Carto's own message, rebuilt fresh in the next store:
+  // it is not the person's, and archiving it would only bury real items.
+  // A person's message may carry the block that started its run as a leading
+  // part: that part is Carto's, so the person's words are read without it.
+  const personText = role === "user" ? userText(entry.model?.find((message) => message.role === "user")?.content) : undefined;
+  if (personText !== undefined && isStateBlockText(personText)) return parts;
   const kind: EphemeralKind = role === "user" ? "personMessage" : "plainText";
   // A user message can contain multiple text blocks, but is one Chat line and
   // one selectable contribution. Its recorded text concatenates those blocks.
-  const values = role === "user" ? [text.join("")] : text;
+  const values = personText !== undefined ? [personText] : text;
   for (const [index, value] of values.entries()) if (value.trim()) parts.push({ key: `x${index}`, value: { kind, text: value } });
   return parts;
 }

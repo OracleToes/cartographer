@@ -1,4 +1,4 @@
-import { personChatBindings, userText } from "../domain/chat-identity.js";
+import { leadingBlockPart, personChatBindings, userText, withoutBlockPart } from "../domain/chat-identity.js";
 /**
  * The live session (§4, §5.7).
  *
@@ -66,8 +66,9 @@ import {
 } from "./collapse-log.js";
 import { createStreamFreeze, type StreamFreeze } from "./stream-freeze.js";
 import { RestDoc } from "./sleep-task.js";
+import { STATE_BLOCK_ENTRY_KIND, blockEntryData, blockSnapshotOf } from "../domain/state-footer.js";
 import { createModelTelemetry } from "./model-telemetry.js";
-import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, splitContextMessages } from "../domain/state-block.js";
+import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, isStateBlockText, splitContextMessages } from "../domain/state-block.js";
 import { estimateContextTokens } from "../domain/estimate.js";
 import { createJobTable, type JobTable } from "./jobs.js";
 import { headEphemeraHandles } from "../ui/context-view.js";
@@ -311,12 +312,23 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         }
       }
     }
-    // The newest footer-carrying result of this generation is the baseline the
-    // next footer diffs against; a new generation has none.
-    for (let index = prior.length - 1; index >= 0; index -= 1) {
-      const message = prior[index];
-      const snapshot = message?.role === "toolResult" ? footerSnapshotOf(message.details) : undefined;
-      if (snapshot !== undefined) { state.footerBaseline = snapshot; break; }
+    // The newest of a footer-carrying result and a kept full block is the
+    // baseline the next footer diffs against; a new generation has none. A
+    // block's snapshot rides in its entry's data. A block without one (an
+    // `onYield` continuation cannot attach data) ends the walk with no
+    // baseline: the next footer says "baseline reset" once, which is honest.
+    // Re-gathering would not be equivalent: it describes now, not the block.
+    const view = await conversation.context(BACKGROUND_CONTEXT);
+    for (let index = view.entries.length - 1; index >= 0; index -= 1) {
+      const entry = view.entries[index];
+      const message = entry?.model?.[0];
+      if (message?.role === "toolResult") {
+        const snapshot = footerSnapshotOf(message.details);
+        if (snapshot !== undefined) { state.footerBaseline = snapshot; break; }
+      } else if (message?.role === "user" && (leadingBlockPart(message.content) !== undefined || isStateBlockText(inputText(message.content)))) {
+        state.footerBaseline = blockSnapshotOf(entry?.data);
+        break;
+      }
     }
     // The newest `tree` result of this generation names the handles the agent
     // has seen; without one, an F/D handle stays unknown.
@@ -417,7 +429,7 @@ export async function submitInput(session: LiveSession, text: UserInput, whenBus
   // a collapse is admitted without passing here, so it is recorded once.
   const said = inputText(text);
   let recordId: string | undefined;
-  if (said.trim().length > 0 && said.trim() !== STATE_BLOCK_MARKER) {
+  if (said.trim().length > 0 && !isStateBlockText(said)) {
     recordId = `chat:person:${randomUUID()}`;
     const at = session.now();
     await session.brain.apply(
@@ -425,7 +437,7 @@ export async function submitInput(session: LiveSession, text: UserInput, whenBus
       at,
     );
   }
-  return admitInput(session, text, whenBusy, recordId);
+  return admitInput(session, text, whenBusy, recordId, { block: true });
 }
 
 /**
@@ -458,8 +470,64 @@ export async function submitSkillInput(session: LiveSession, skill: Skill, text:
   return submitInput(session, text, whenBusy);
 }
 
+/**
+ * A fresh full block for an admission, or `undefined` when this session has no
+ * renderer. The renderer itself never throws (it falls back to a block that
+ * says state is unavailable).
+ */
+async function renderBlockFor(session: LiveSession): Promise<{ text: string; snapshot?: import("../domain/state-footer.js").StateSnapshot | undefined } | undefined> {
+  return session.state.renderBlock?.();
+}
+
+/**
+ * A user message's content with the person's text replaced: the first text part
+ * after any leading block part, which is kept as it was. Other parts survive.
+ */
+function withPersonText<T extends string | Array<{ type: string; text?: string }>>(content: T, text: string): T {
+  if (typeof content === "string") return text as T;
+  const lead = leadingBlockPart(content) === undefined ? [] : [content[0]!];
+  let inserted = false;
+  const rest = content.slice(lead.length).flatMap((part) => {
+    if (part.type !== "text") return [part];
+    if (inserted) return [];
+    inserted = true;
+    return [{ type: "text", text }];
+  });
+  if (!inserted) rest.unshift({ type: "text", text });
+  return [...lead, ...rest] as T;
+}
+
 /** Admit an input without treating it as the person's new word; the one path every input takes. */
-async function admitInput(session: LiveSession, text: UserInput, whenBusy: "steer" | "followUp", recordId?: string) {
+async function admitInput(
+  session: LiveSession,
+  text: UserInput,
+  whenBusy: "steer" | "followUp",
+  recordId?: string,
+  options: { block?: boolean } = {},
+) {
+  // The model sees a fresh full block wherever a run starts, kept in the body
+  // as real text so every later request sends the same bytes. A start with no
+  // person message (resume, a collapse's restart) IS the block: the marker is
+  // only the request for one. A person's message that finds the agent idle
+  // carries its block inside its own entry, as a separate leading text part:
+  // placed together by construction (a separate queued entry could land rounds
+  // before its message), while the Chat record and every reading of the
+  // person's words skip that part. A message that arrives during a run brings
+  // none: the run already holds a block and the footers keep the model current
+  // to the last round, which is exactly as fresh as a block rendered now.
+  // Never throws: a failed render becomes a block that says state is unavailable.
+  const isStart = text === STATE_BLOCK_MARKER;
+  const idle = !isStart && options.block === true
+    && (await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT))?.run === undefined;
+  const rendered = isStart || idle ? await renderBlockFor(session) : undefined;
+  const content: UserInput = rendered === undefined ? text
+    : isStart ? rendered.text
+    : [{ type: "text", text: `${rendered.text}\n\n` }, ...(typeof text === "string" ? [{ type: "text" as const, text }] : text)];
+  const blockData = rendered?.snapshot === undefined ? {} : blockEntryData(rendered.snapshot);
+  const entry = isStart
+    ? rendered?.snapshot === undefined ? undefined : { kind: STATE_BLOCK_ENTRY_KIND, data: blockData as never }
+    : recordId === undefined && rendered?.snapshot === undefined ? undefined
+    : { kind: "carto.user", data: { ...(recordId === undefined ? {} : { chatRecordId: recordId }), ...blockData } as never };
   // Admit the message and invalidate the rest in one commit. Whichever of a
   // wake or this message reaches the session line first wins; a crash cannot
   // leave an admitted message alongside an eligible old wake.
@@ -477,7 +545,12 @@ async function admitInput(session: LiveSession, text: UserInput, whenBusy: "stee
         cursor = page.next;
       } while (cursor !== undefined);
     }
-    const id = await session.conversation.admit(tx, { type: "input", content: text, whenBusy, ...(recordId === undefined ? {} : { entry: { kind: "carto.user", data: { chatRecordId: recordId } } }) });
+    const id = await session.conversation.admit(tx, {
+      type: "input",
+      content,
+      whenBusy,
+      ...(entry === undefined ? {} : { entry }),
+    });
     rest.active = null;
     rest.legacyAllowed = false;
     return { id, oldTasks };
@@ -603,17 +676,7 @@ export async function editLiveWork(session: LiveSession, snapshot: LiveWorkEdit,
       });
       if (!inserted) message.content.unshift({ type: "text", text });
     } else if (snapshot.kind === "person" && message?.role === "user") {
-      if (typeof message.content === "string") message.content = text;
-      else {
-        let inserted = false;
-        message.content = message.content.flatMap<(typeof message.content)[number]>((part) => {
-          if (part.type !== "text") return [part];
-          if (inserted) return [];
-          inserted = true;
-          return [{ type: "text" as const, text }];
-        });
-        if (!inserted) message.content.unshift({ type: "text", text });
-      }
+      message.content = withPersonText(message.content, text);
     } else if (message?.role === "assistant") {
       const part = message.content[item?.partKeys?.indexOf(snapshot.partKey) ?? -1];
       if (snapshot.kind === "reasoning" && part?.type === "thinking") part.thinking = text;
@@ -757,17 +820,7 @@ export async function editLiveChat(session: LiveSession, snapshot: LiveChatEdit,
     const message = messages[0];
     let partJson: string | undefined;
     if (snapshot.record.author === "user" && message?.role === "user") {
-      if (typeof message.content === "string") message.content = edited.value.text;
-      else {
-        let inserted = false;
-        message.content = message.content.flatMap<(typeof message.content)[number]>((part) => {
-          if (part.type !== "text") return [part];
-          if (inserted) return [];
-          inserted = true;
-          return [{ type: "text" as const, text: edited.value.text }];
-        });
-        if (!inserted) message.content.unshift({ type: "text", text: edited.value.text });
-      }
+      message.content = withPersonText(message.content, edited.value.text);
     } else if (snapshot.record.author === "agent" && message?.role === "assistant") {
       const part = message.content.find((item) => item.type === "toolCall" && item.name === "chat" && item.id === snapshot.record.id.slice(5));
       if (part?.type !== "toolCall") throw new Error("The Chat call disappeared.");
@@ -1214,9 +1267,9 @@ async function unansweredInputs(session: LiveSession): Promise<Array<{ content: 
       const record = submission === undefined ? undefined : await submission.status(BACKGROUND_CONTEXT);
       if (record === undefined || record.type !== "input" || record.entry === undefined) continue;
       const message = view.entries.find((entry) => entry.id === record.entry)?.model?.[0];
-      if (message?.role !== "user" || inputText(message.content).trim() === STATE_BLOCK_MARKER) continue;
+      if (message?.role !== "user" || isStateBlockText(inputText(message.content))) continue;
       const recordId = bindings.get(record.entry);
-      carried.push({ content: message.content, whenBusy: "followUp", ...(recordId === undefined ? {} : { recordId }) });
+      carried.push({ content: withoutBlockPart(message.content), whenBusy: "followUp", ...(recordId === undefined ? {} : { recordId }) });
     }
   }
   const inbox = await session.harness.snapshot(InboxDoc, session.conversation.id, BACKGROUND_CONTEXT);
@@ -1224,7 +1277,10 @@ async function unansweredInputs(session: LiveSession): Promise<Array<{ content: 
     if (item.mode === "write") continue;
     const data = item.entry?.data as { chatRecordId?: unknown } | undefined;
     const recordId = typeof data?.chatRecordId === "string" ? data.chatRecordId : undefined;
-    carried.push({ content: item.content as unknown as UserInput, whenBusy: item.mode, ...(recordId === undefined ? {} : { recordId }) });
+    // A queued wake's block or delta is Carto's own, not a person's word; the
+    // block a person's message carried is rebuilt fresh for the new generation.
+    if (isStateBlockText(inputText(item.content))) continue;
+    carried.push({ content: withoutBlockPart(item.content as unknown as UserInput), whenBusy: item.mode, ...(recordId === undefined ? {} : { recordId }) });
   }
   return carried;
 }
@@ -1318,7 +1374,8 @@ export async function collapseLiveSession(
     // The person's own words are never held back by a pause, which only stops
     // the agent starting on its own; a state block is that, so it waits.
     if (carry.length === 0 && !paused) await admitInput(next, STATE_BLOCK_MARKER, "followUp");
-    for (const input of carry) await admitInput(next, input.content, input.whenBusy, input.recordId);
+    // The carried words start the run, so the first brings a fresh block with it.
+    for (const [index, input] of carry.entries()) await admitInput(next, input.content, input.whenBusy, input.recordId, { block: index === 0 });
     resumed = carry.length > 0 || !paused;
   }
   const reportedTotal =
@@ -1392,5 +1449,6 @@ export async function switchSessionModel(
     contextWindow: resolved.contextWindow,
   };
 }
+
 
 

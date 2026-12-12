@@ -2,13 +2,13 @@
  * The Carto extension: the frozen projection as a byte-stable section, the
  * product tools, and the hooks that carry the state block (§5.3, §5.7).
  *
- * The block is appended to every request as a trailing user-role message and
- * never persisted: `beforeRequest` strips the markers the transcript
- * legitimately holds and appends a fresh block; `onYield` continues a
- * tool-free answer with a byte-sized marker, which is how a turn that ends
- * silently still starts the next one. The model sees exactly one current block
- * at the tail; the store keeps only markers; markers die with the generation's
- * store at collapse. Blocks never accumulate.
+ * The block is not appended per request: it is rendered where a run starts and
+ * kept in the body as real text, so the prompt prefix never changes. `onYield`
+ * continues a tool-free answer with a fresh block, which is how a turn that
+ * ends silently still starts the next one; a person's message, a resume, a
+ * post-collapse start and a sleep wake each bring theirs (live-session,
+ * sleep-task). Blocks die with the generation's store at collapse. An old
+ * store's byte-sized marker is still stripped from every payload.
  */
 import { readFile } from "node:fs/promises";
 import { boundOutput } from "@earendil-works/chord/output";
@@ -26,32 +26,32 @@ import { latestToolFailures, type StaleKind } from "../domain/state-engine.js";
 import type { CartoBrain } from "../domain/records.js";
 import {
   COLLAPSE_WARNING_PERCENT,
-  STATE_BLOCK_MARKER,
-  appendStateBlock,
+  STATE_BLOCK_CLOSE,
+  STATE_BLOCK_OPEN,
   contextFillPercent,
   estimateSerialized,
   renderStateBlock,
   splitContextMessages,
-  stripStateBlocks,
+  stripLegacyMarkers,
   type MarkLine,
   type StateBlockInput,
 } from "../domain/state-block.js";
 import { projectContext } from "../domain/projection.js";
 import { estimateTokens } from "../domain/estimate.js";
 import { pinnedFileTexts, pinnedFileTextsCached, type PinnedTextCache } from "./collapse.js";
-import { parseSnapshot, renderFooter, type StateSnapshot } from "../domain/state-footer.js";
+import { buildSnapshot, parseSnapshot, renderFooter, type StateSnapshot } from "../domain/state-footer.js";
 import type { TreeHandles } from "./project-tree.js";
 import { scratchHolds, ensureScratchForCommand, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
 import { RoundTerminateTask } from "./round-terminate-task.js";
-import { SleepTask } from "./sleep-task.js";
+import { createSleepTask } from "./sleep-task.js";
 import { TreeReadTask } from "./tree-read-task.js";
 import { createTools, type ToolSession } from "./tools.js";
 import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
 import { summarizeJobs, type JobTable } from "./jobs.js";
 import { enabledSkills } from "./skills.js";
-import { promptHandles } from "../ui/prompt-handles.js";
+import { promptHandles, type PromptItem } from "../ui/prompt-handles.js";
 
 /**
  * The system prompt (§7): the tools describe themselves, so this carries only
@@ -62,7 +62,7 @@ import { promptHandles } from "../ui/prompt-handles.js";
 export function cartoInstructions(person: string): string {
   return [
     `You are Carto: the working attention on one project, kept for ${person}. Plain text without a tool call is your own thinking, ${person} does not read it; **${person} only hears you through \`chat\`**, so say what matters there plainly, once.`,
-    `Every visible item carries a handle: H is this prompt, Y tools, A/L/C Brain records, U is ${person}'s messages, X your working, B the \`<carto-state>\` block, F files and D directories from your latest \`tree\` result, J persistent jobs, R/S tool and shell results, and P pins. The opening \`<carto-frozen-context>\` contains the frozen Brain projection, not a new message from ${person}. A line \`⟂ N lines\` (or \`⟂ 1 line\`) before a pinned file's or Chat record's text is Carto's own count of the lines that follow, not part of the text. Each request ends with \`<carto-state>\` showing mode, fullness, session-observed writes, staleness, jobs, skills, pins, and marks. The project tree is not in it: call \`tree\`, which returns it as that call's result; its F/D handles stay valid until your next \`tree\` call. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
+    `Every visible item carries a handle: H is this prompt, Y tools, A/L/C Brain records, U is ${person}'s messages, X your working, B the \`<carto-state>\` block, F files and D directories from your latest \`tree\` result, J persistent jobs, R/S tool and shell results, and P pins. The opening \`<carto-frozen-context>\` contains the frozen Brain projection, not a new message from ${person}. A line \`⟂ N lines\` (or \`⟂ 1 line\`) before a pinned file's or Chat record's text is Carto's own count of the lines that follow, not part of the text. A \`<carto-state>\` block starts a run and shows mode, fullness, session-observed writes, staleness, jobs, skills, pins, and marks as they stood then; after it, changes arrive as a \`<carto-state-delta>\` footer on the last tool result of a round or as a delta turn when you are continued. The newest block or delta is current; older ones are history and may be out of date. Handles of items that appear later (new X, R, S, U) are listed in those footers under \`new items\`, and \`gone items\` names handles that no longer exist. The project tree is not in it: call \`tree\`, which returns it as that call's result; its F/D handles stay valid until your next \`tree\` call. The Brain is live; the head is frozen until rebuilt. The write list is not exhaustive.`,
     `Read ${person}'s words as given. A question is a request for information — an answer, never permission to create, change, or fix. A statement is said to be in shared context: it asks for no action and no acknowledgement. An assertion that might be wrong earns verification and a plain word — being wrong earns an answer, not a change. Your inference of what ${person} wants is a draft, and it is yours.`,
     `Think before you move. When given a task, map the problem and its steps into a loose graph in Atlas: goals linked to steps down to atomic leaves attached to the files they touch, working leaves before stems with no rigid order beyond that. Keep Ledger light and live: your active leaf, open questions, what is solved, and current progress.`,
     `Build in small, atomic steps: one function, one line, one value change, or one focused chunk at a time. When adding a file, \`create\` minimal boilerplate or a skeleton first, then grow it incrementally with \`edit\` so each step is easy to read, run, and judge. Update your existing Atlas or Ledger handle in place as you go, for nearly every change, so a collapse at any moment (even mid-step) leaves your progress, solved pieces, and next move intact.`,
@@ -127,8 +127,29 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
    * baseline the next footer diffs against. Undefined at a new generation.
    */
   footerBaseline?: StateSnapshot | undefined;
+  /**
+   * Render a fresh full block for a run start and make its snapshot the footer
+   * baseline. The caller persists the text as a real entry (and its snapshot in
+   * the entry's data, `FOOTER_DETAILS_KEY`). Never throws: a failed render
+   * yields a minimal block that says state is unavailable, so a run still starts.
+   * Set by `createCartoExtension`.
+   */
+  renderBlock?: () => Promise<RenderedBlock>;
+  /**
+   * The turn a continuation or a wake starts with: a compact delta (the footer
+   * format, as a user turn) when a baseline exists to diff against, else a
+   * full block. Never throws. Set by `createCartoExtension`.
+   */
+  renderTurnStart?: () => Promise<RenderedBlock>;
   /** The conversation's committed model context, for the footer's size estimates; set by the host. */
   readContextMessages?: () => Promise<readonly import("../domain/state-block.js").MessageLike[]>;
+}
+
+/** A block rendered for admission: the text to keep, and the snapshot the next footer diffs against. */
+export interface RenderedBlock {
+  text: string;
+  /** Absent only for the fallback block, which reports no state to diff against. */
+  snapshot?: StateSnapshot;
 }
 
 /** What one generation has done, counted from the hooks, for the bound on automatic collapse. */
@@ -562,6 +583,19 @@ export function footerSnapshotOf(details: unknown): StateSnapshot | undefined {
   return parseSnapshot((details as Record<string, unknown>)[FOOTER_DETAILS_KEY]);
 }
 
+async function liveItemsOf(options: CartoExtensionOptions, uncommitted: readonly PromptItem[] = []): Promise<Map<string, import("../domain/records.js").PinnedEphemeral> | undefined> {
+  if (options.session.loadPromptItems === undefined) return undefined;
+  const items = [...await options.session.loadPromptItems(), ...uncommitted];
+  const handles = promptHandles(items, options.session.headEphemeraCount ?? 0);
+  const live = new Map<string, import("../domain/records.js").PinnedEphemeral>();
+  for (const item of items) {
+    if (item.item === undefined) continue;
+    const handle = item.kind === "person" ? handles.person(item.key) : item.kind === "result" ? handles.result(item.key) : handles.ephemeral(item.key);
+    if (handle !== undefined) live.set(handle, item.item);
+  }
+  return live;
+}
+
 export function createCartoExtension(given: CartoExtensionOptions) {
   const options: CartoExtensionOptions = given.pinnedCache === undefined ? { ...given, pinnedCache: new Map() } : given;
   // pi rebuilds the provider body from whatever `beforeRequest` returns; the
@@ -569,6 +603,58 @@ export function createCartoExtension(given: CartoExtensionOptions) {
   // widens what the compiler can prove, never what is sent.
   const asPiMessages = (messages: readonly unknown[]): readonly Message[] => messages as readonly Message[];
   const now = () => options.now?.() ?? Date.now();
+  // What a run start reports, rendered where the run starts and kept in the
+  // body as real text, so every later request sends the same bytes. It reads
+  // the committed context (no request payload exists yet) and sets the footer
+  // baseline from the same input, so the first footer reports changes since it.
+  const gatherForAdmission = async (): Promise<StateBlockInput> => {
+    const session = options.session;
+    await session.refreshHeadEphemera?.();
+    const read = session.readContextMessages;
+    const committed = stripLegacyMarkers(read === undefined ? [] : await read());
+    // No request exists yet, and the committed context holds no system message,
+    // so the stable prompt and the frozen head are counted from their sources;
+    // otherwise a fresh start would report an empty window. The tool schemas
+    // are not counted (a provider report corrects this from the first answer).
+    const head = await readFile(options.markdownPath, "utf8").catch(() => "");
+    const messages = committed.some((message) => message.role === "system")
+      ? committed
+      : [{ role: "system", content: cartoInstructions(session.person), sections: { "carto-context": head } }, ...committed];
+    const input = await gatherStateInput(options, messages, await liveItemsOf(options));
+    if (session.work.requests === 0) session.work.startFill = contextFillPercent(input);
+    return input;
+  };
+  const kept = (input: StateBlockInput, text: string): RenderedBlock => {
+    const snapshot = buildSnapshot(input);
+    options.session.lastStateBlock = text;
+    options.session.footerBaseline = snapshot;
+    return { text, snapshot };
+  };
+  // A failed render must not stop a run from starting: a person's word, a
+  // post-collapse restart and a wake all depend on this.
+  const unavailable = (error: unknown): RenderedBlock => ({
+    text: `${STATE_BLOCK_OPEN}\nstate unavailable: it could not be read (${error instanceof Error ? error.message : String(error)}); the next tool result's footer reports what it can\n${STATE_BLOCK_CLOSE}`,
+  });
+  const renderBlock = async (): Promise<RenderedBlock> => {
+    try {
+      const input = await gatherForAdmission();
+      return kept(input, renderStateBlock(input));
+    } catch (error) {
+      return unavailable(error);
+    }
+  };
+  const renderTurnStart = async (): Promise<RenderedBlock> => {
+    try {
+      const baseline = options.session.footerBaseline;
+      if (baseline === undefined) return await renderBlock();
+      const input = await gatherForAdmission();
+      return kept(input, renderFooter(input, baseline).text);
+    } catch (error) {
+      return unavailable(error);
+    }
+  };
+  options.session.renderBlock = renderBlock;
+  options.session.renderTurnStart = renderTurnStart;
   return defineExtension({
     name: "carto",
     // A rest is durable, so its task is part of what this extension installs;
@@ -576,7 +662,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
     // `TreeReadTask` is no longer started (`tree` returns its page and does not
     // end the turn), but a stored session may hold an unfinished instance, and
     // pi-durable blocks a task whose definition is missing: it stays installed.
-    tasks: [SleepTask, TreeReadTask, RoundTerminateTask],
+    tasks: [createSleepTask(renderTurnStart), TreeReadTask, RoundTerminateTask],
     sections: [
       /**
        * The instructions, first: §5.1 puts the system prompt ahead of the tools
@@ -650,21 +736,21 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           // the calls not yet committed, placeholder results ("history ends before
           // this call completed", isError). Neither is real: gather sees the
           // context before this round, so attention names the previous round.
-          const committed = stripStateBlocks(await read());
+          const committed = stripLegacyMarkers(await read());
           const own = committed.findLastIndex((message) => message.role === "assistant" && Array.isArray(message.content)
             && (message.content as ReadonlyArray<{ type?: unknown; id?: unknown }>).some((part) => part?.type === "toolCall" && part.id === call.id));
           const messages = own < 0 ? committed : committed.slice(0, own);
-          let live: Map<string, import("../domain/records.js").PinnedEphemeral> | undefined;
-          if (options.session.loadPromptItems !== undefined) {
-            const items = await options.session.loadPromptItems();
-            const handles = promptHandles(items, options.session.headEphemeraCount ?? 0);
-            live = new Map();
-            for (const item of items) {
-              if (item.item === undefined) continue;
-              const handle = item.kind === "person" ? handles.person(item.key) : item.kind === "result" ? handles.result(item.key) : handles.ephemeral(item.key);
-              if (handle !== undefined) live.set(handle, item.item);
-            }
-          }
+          // The result this hook is footing is not committed yet, but it will be
+          // the newest result in prompt order, so its handle is known now: the
+          // agent can name what it just made. Failures still come from `messages`
+          // (the previous completed round), never from this placeholder.
+          const ownResult: PromptItem = {
+            kind: "result",
+            key: `own:${call.id}`,
+            tool: call.name,
+            item: { id: `own:${call.id}`, kind: call.name === "read" ? "readResult" : "toolResult", text: "", createdAt: now(), pinned: "agent" },
+          };
+          const live = await liveItemsOf(options, [ownResult]);
           // The map goes to gather directly; the session's own is left to `beforeRequest`.
           const input = await gatherStateInput(options, messages, live);
           const footer = renderFooter(input, options.session.footerBaseline);
@@ -702,29 +788,18 @@ export function createCartoExtension(given: CartoExtensionOptions) {
             if (!found) throw new Error("A context edit is awaiting recovery; reopen the session before requesting the model.");
             await options.brain.finishPendingEdit(pending.operation);
           }
-          const visible = stripStateBlocks(request.messages);
+          // The block is a kept entry of the body (rendered where a run starts),
+          // not appended here: the payload stays a stable prefix. Only a legacy
+          // marker is dropped, so an old store never sends a literal one.
+          const visible = stripLegacyMarkers(request.messages);
           await options.session.refreshHeadEphemera?.();
-          if (options.session.loadPromptItems !== undefined) {
-            const items = await options.session.loadPromptItems();
-            const handles = promptHandles(items, options.session.headEphemeraCount ?? 0);
-            const live = new Map<string, import("../domain/records.js").PinnedEphemeral>();
-            for (const item of items) {
-              if (item.item === undefined) continue;
-              const handle = item.kind === "person" ? handles.person(item.key) : item.kind === "result" ? handles.result(item.key) : handles.ephemeral(item.key);
-              if (handle !== undefined) live.set(handle, item.item);
-            }
-            options.session.liveEphemera = live;
-          }
+          const live = await liveItemsOf(options);
+          if (live !== undefined) options.session.liveEphemera = live;
           // Only an actual request sets the accounting baseline. UI previews
           // also render the state block and must not change an in-flight one.
           options.session.toolWorkAtLastRequest = splitContextMessages(visible).toolWorkTokens;
-          const block = await renderLiveStateBlock(options, visible, (input) => {
-            const work = options.session.work;
-            if (work.requests === 0) work.startFill = contextFillPercent(input);
-            work.requests += 1;
-          });
-          options.session.lastStateBlock = block;
-          const messages = appendStateBlock(visible, block, now());
+          options.session.work.requests += 1;
+          const messages: unknown[] = [...visible];
           // The one-shot plain-text nudge (§2.3 enforcement): a final answer
           // that leaked into text instead of `chat` gets exactly one reminder
           // at the next request boundary. It is wire-only — never persisted —
@@ -766,7 +841,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
             }
           }
         },
-        onYield: (message) => {
+        onYield: async (message) => {
           const session = options.session;
           // A collapse already asked for ends the run; the host rebuilds and resumes.
           if (session.collapseRequested !== null) return undefined;
@@ -780,7 +855,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
             session.collapseTrigger = "automatic";
             return undefined;
           }
-          return { kind: "continue", continue: STATE_BLOCK_MARKER };
+          return { kind: "continue", continue: (await renderTurnStart()).text };
         },
         afterTools: async (assistant, results, api, context) => {
           // The baseline is what was committed: the round's last result, when
@@ -833,3 +908,4 @@ export function createCartoExtension(given: CartoExtensionOptions) {
     ],
   });
 }
+

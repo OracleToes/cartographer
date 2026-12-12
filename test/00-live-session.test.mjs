@@ -58,8 +58,19 @@ const fauxSetup = () => {
 
 const textOf = (message) => typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("");
 const resultOf = (messages, id) => messages.find((m) => m.role === "toolResult" && m.toolCallId === id);
-const blockOf = (messages) => messages.find((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("<carto-state>"));
+const blockOf = (messages) => {
+  for (const message of messages) {
+    if (message.role !== "user") continue;
+    const text = typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).find((part) => part.includes("<carto-state>\n"));
+    if (typeof text === "string" && text.includes("<carto-state>\n")) return { ...message, content: text.slice(text.indexOf("<carto-state>")) };
+  }
+  return undefined;
+};
 const flatten = (messages) => JSON.stringify(messages);
+/** Every kept state text (a full block or a compact delta) in a payload, standing alone or leading a message. */
+const stateTextsOf = (messages) => messages.filter((message) => message.role === "user").flatMap((message) =>
+  (typeof message.content === "string" ? [message.content] : message.content.map((part) => part.text ?? ""))
+    .flatMap((text) => { const at = text.search(/<carto-state(-delta)?>/); return at >= 0 && text.slice(0, at).replace(/^<carto-frozen-context>[\s\S]*<\/carto-frozen-context>\s*/, "").trim() === "" ? [text.slice(at)] : []; }));
 
 // Every case owns its own temp project, Brain, harness and faux provider.
 // Running the independent cases concurrently avoids a long serial tail.
@@ -111,7 +122,7 @@ test("manual Pi compaction is declined without rewriting the transcript or calli
   }
 });
 
-test("the continuation loop: a text-only answer is continued with a marker, stripped on the next request", async () => {
+test("the continuation loop: a text-only answer is continued with a real block, kept in place in later requests", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
@@ -124,15 +135,23 @@ test("the continuation loop: a text-only answer is continued with a marker, stri
     const settled = await submission.wait(BACKGROUND_CONTEXT);
     assert.equal(settled.status, "done");
     assert.equal(captured.length, 2, "the text-only answer triggered exactly one continuation");
-    // The continuation request carries the block, no marker anywhere.
-    const continuationBlock = blockOf(captured[1]);
-    assert.ok(continuationBlock);
+    // The continuation request carries a real block, no marker anywhere; it is
+    // the last message, because the continuation is the newest entry.
+    const states = stateTextsOf(captured[1]);
+    assert.equal(states.length, 2, "the start's block and the continuation's delta, both in place");
+    assert.match(states[0], /^<carto-state>\n/, "a person's message starts with the full block");
+    assert.match(states[1], /^<carto-state-delta>\n/, "a continuation carries the compact delta");
+    assert.doesNotMatch(states[1], /channel:/, "a delta has no channel line");
+    const continuationBlock = { content: states[1] };
+    // Only the one-shot plain-text nudge trails; it is wire-only and never stored.
+    assert.equal(textOf(captured[1].at(-2)), states[1]);
+    assert.match(captured[1].at(-1).content, /your last answer was plain text/);
     assert.ok(!flatten(captured[1]).includes(STATE_BLOCK_MARKER));
-    // The transcript holds the marker, not the block: the store keeps markers only.
+    // The store holds the block as real text, never the marker.
     const transcript = await session.conversation.context(BACKGROUND_CONTEXT);
     const raw = JSON.stringify(transcript.entries);
-    assert.ok(raw.includes(STATE_BLOCK_MARKER), "the store kept the byte-sized marker");
-    assert.ok(!raw.includes("<carto-state>\\ncontext:"), "the store never held the block");
+    assert.ok(!raw.includes(STATE_BLOCK_MARKER), "no marker is stored any more");
+    assert.deepEqual(stateTextsOf(transcript.messages), states, "the kept texts are the texts the request sent");
   } finally {
     await closeLiveSession(session);
     await cleanup();
@@ -234,7 +253,7 @@ test("the nudge accounting resets when a settled run ends and a person speaks ag
   }
 });
 
-test("a turn records chat, reads, and writes Atlas with marker-free trailing state", async () => {
+test("a turn records chat, reads, and writes Atlas with one kept block", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
@@ -264,19 +283,17 @@ test("a turn records chat, reads, and writes Atlas with marker-free trailing sta
     ]);
     assert.ok(session.state.pending.some((item) => item.kind === "chat" && item.action === "record" && item.id === "chat:call-1"));
     assert.equal(captured.length, 2);
+    // The one block was rendered where the run started, before the person's
+    // message; it stays in place, byte for byte, and nothing trails the payload.
     const firstBlock = blockOf(captured[0]);
     assert.ok(firstBlock);
-    assert.equal(captured[0].at(-1), firstBlock);
+    assert.notEqual(captured[0].at(-1), firstBlock, "the block is not a trailing message");
     assert.match(firstBlock.content, /session-observed writes \(not exhaustive\): none/);
     assert.ok(!flatten(captured[0]).includes(STATE_BLOCK_MARKER));
-    const secondBlock = blockOf(captured[1]);
-    assert.ok(secondBlock);
     assert.match(flatten(captured[1]), /export const answer = 42/);
-    assert.match(secondBlock.content, /session-observed writes \(not exhaustive\):/);
-    assert.match(secondBlock.content, /C2 · said to OracleToes/);
-    assert.equal(captured[1].filter((message) => typeof message.content === "string" && message.content.includes("<carto-state>")).length, 1);
+    assert.deepEqual(stateTextsOf(captured[1]), stateTextsOf(captured[0]), "the later request sends the same single block");
+    assert.deepEqual(blockOf(captured[1]), firstBlock, "the later request sends the same block");
     assert.ok(!flatten(captured[1]).includes(STATE_BLOCK_MARKER));
-    assert.match(secondBlock.content, /A1 · written/);
   } finally {
     await closeLiveSession(session);
     await cleanup();
@@ -297,10 +314,12 @@ test("committed tool errors remain visible with the real result handle until a l
     const submission = await submitInput(session, "inspect the files");
     assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
     assert.equal(captured.length, 4);
-    for (const messages of [captured[1], captured[2]]) {
-      assert.match(blockOf(messages).content, /Last completed tool round: `read` failed \(R1\)/);
-      assert.equal(messages.filter((message) => typeof message.content === "string" && message.content.includes("<carto-state>")).length, 1);
-    }
+    // The failure is the footer's business now (an attention line on the round's
+    // last result, kept); the one block is not re-rendered.
+    const blocks = (messages) => stateTextsOf(messages).length;
+    assert.equal(blocks(captured[1]), 1);
+    assert.equal(blocks(captured[2]), 2, "the text-only answer's continuation kept a delta of its own");
+    assert.match(flatten(captured[2]), /Last completed tool round: `read` failed \(R1\)/);
     assert.doesNotMatch(blockOf(captured[3]).content, /Last completed tool round/);
   } finally {
     await closeLiveSession(session);
@@ -420,7 +439,7 @@ test("llama-swap wire payload carries read images as data URLs", async () => {
     assert.equal(requests.length, 2);
     const parts = requests[1].messages.flatMap((message) => Array.isArray(message.content) ? message.content : []);
     assert.ok(parts.some((part) => part.type === "image_url" && part.image_url.url === `data:image/png;base64,${png.toString("base64")}`));
-    assert.ok(requests[1].messages.some((message) => typeof message.content === "string" && message.content.includes("vision: enabled")));
+    assert.ok(requests[1].messages.some((message) => (typeof message.content === "string" ? message.content : message.content.map((part) => part.text ?? "").join("")).includes("vision: enabled")));
   } finally {
     if (session) await closeLiveSession(session);
     await new Promise((resolve) => server.close(resolve));
@@ -445,8 +464,8 @@ test("the agent pins live ephemera by visible handles and carries them across co
   try {
     const submission = await submitInput(session, "keep this line");
     assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
-    const block = blockOf(captured[1]).content;
-    for (const handle of ["U1", "X1", "X2", "X3", "R1", "S1"]) assert.ok(block.includes(`${handle} ·`), `${handle} appears in the state block`);
+    // Handles are minted by the live items at each request; the block kept at
+    // the start cannot list items made after it, but `pin` resolves them all.
     const pins = (await brain.read()).ephemera;
     assert.deepEqual(pins.map((item) => item.kind).sort(), ["personMessage", "plainText", "readResult", "reasoning", "toolCall", "toolResult"]);
     assert.ok(pins.every((item) => item.pinned === "agent"));

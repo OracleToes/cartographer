@@ -19,7 +19,7 @@
 /** One item the prompt holds, in prompt order. */
 import { userText } from "../domain/chat-identity.js";
 import type { PinnedEphemeral } from "../domain/records.js";
-import { STATE_BLOCK_MARKER } from "../domain/state-block.js";
+import { isStateBlockText } from "../domain/state-block.js";
 import { ephemeralItemId } from "../runtime/collapse.js";
 
 export interface PromptItem {
@@ -63,7 +63,7 @@ export function promptItemsOf(entries: readonly PromptContextEntry[], generation
     });
     if (message.role === "user") {
       const text = userText(message.content);
-      if (!text.trim() || text.trim() === STATE_BLOCK_MARKER) continue;
+      if (!text.trim() || isStateBlockText(text)) continue;
       items.push({ kind: "person", key: String(id), item: make("x0", "personMessage", text) });
     } else if (message.role === "assistant" && Array.isArray(message.content)) {
       message.content.forEach((part: unknown, index: number) => {

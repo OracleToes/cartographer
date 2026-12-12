@@ -1,4 +1,4 @@
-import { personChatBindings, userText } from "../domain/chat-identity.js";
+import { leadingBlockPart, personChatBindings, userText } from "../domain/chat-identity.js";
 /**
  * The workspace (§8).
  *
@@ -89,9 +89,9 @@ import { formatArchiveSummary, formatCollapseHistory, readCollapseLog } from "..
 import { restoreEphemeral } from "../runtime/live-session.js";
 import { scanSkills, skillRoots, toggledSkills } from "../runtime/skills.js";
 import { SkillsView } from "./skills-view.js";
-import { bashTool as cartoBashTool, cartoInstructions, liveStaleMarks, renderLiveStateBlock } from "../runtime/carto-extension.js";
+import { bashTool as cartoBashTool, cartoInstructions, liveStaleMarks } from "../runtime/carto-extension.js";
 import { projectTreeView, type TreeEntry } from "../runtime/project-tree.js";
-import { isMarkerMessage, splitContextMessages, stripStateBlocks, STATE_BLOCK_MARKER, type MessageLike as BlockMessageLike } from "../domain/state-block.js";
+import { isMarkerMessage, isStateBlockMessage, isStateBlockText, splitContextMessages, stripLegacyMarkers, STATE_BLOCK_MARKER, type MessageLike as BlockMessageLike } from "../domain/state-block.js";
 import type { BrainStore } from "../runtime/brain-store.js";
 import { handleOf } from "../domain/handles.js";
 
@@ -111,7 +111,7 @@ import { TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript,
 import { AtlasView } from "./atlas-view.js";
 import { LedgerView } from "./ledger-view.js";
 import { JobsView } from "./jobs-view.js";
-import { ContextView, type ContextDialogueMessage, type ContextToolItem, type ContextWorkItem } from "./context-view.js";
+import { ContextView, type ContextDialogueMessage, type ContextStateMessage, type ContextToolItem, type ContextWorkItem } from "./context-view.js";
 import { ArchiveView } from "./archive-view.js";
 import { TreeView } from "./tree-view.js";
 import { rawPalette, surfaceLine, tokens } from "./tokens.js";
@@ -588,9 +588,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const projectionText = await readFile(state.session.markdownPath, "utf8").catch(() => undefined);
 
     const entries = (await sessionTranscript(state.session)) as unknown as ContextEntryLike[];
-    // The payload the request would carry: the transcript, markers stripped,
-    // exactly as beforeRequest builds it. The view shows this, never a guess.
-    const messages = stripStateBlocks(
+    // The payload the request would carry: the transcript, legacy markers
+    // stripped, exactly as beforeRequest builds it (kept blocks stay in it). The view shows this, never a guess.
+    const messages = stripLegacyMarkers(
       entries
         .map(messageOf)
         .filter((message): message is MessageLike => message !== undefined) as unknown as BlockMessageLike[],
@@ -600,6 +600,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       .catch(() => brainState.chat.map((record) => record.id));
     const personBindings = personChatBindings(entries, brainState.chat, new Set(headIdsForContext));
     const transcriptMessages: ContextDialogueMessage[] = [];
+    const stateMessages: ContextStateMessage[] = [];
     const toolWorkItems: ContextWorkItem[] = [];
 
     // A tool's name is not on its result, only the call's id; walking the calls
@@ -628,8 +629,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const id = entry.id ?? i;
       const ts = message.timestamp;
       if (role === "user") {
+        // A block may be a message of its own or the leading part of a person's
+        // message; either way it is a row of the body, not the person's words.
+        const kept = leadingBlockPart(message.content) ?? (isStateBlockMessage(message as BlockMessageLike) && !isMarkerMessage(message as BlockMessageLike) ? userText(message.content) : undefined);
+        if (kept !== undefined) stateMessages.push({ id, entry: i, order: -2, text: kept });
         const textContent = userText(message.content);
-        if (textContent && !isMarkerMessage(message as BlockMessageLike)) {
+        if (textContent && !isStateBlockMessage(message as BlockMessageLike)) {
           // The entry number is the order; the id may be composite for other
           // kinds, so the view is told where the body sits rather than guessing.
           transcriptMessages.push({ id, targetId: ephemeralItemId(generation, id, "x0"), entry: i, order: -1, role, text: textContent, timestamp: ts, recordId: personBindings.get(id) ?? null });
@@ -699,13 +704,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const handle = item.kind === "person" ? promptItemHandles.person(item.key) : item.kind === "result" ? promptItemHandles.result(item.key) : promptItemHandles.ephemeral(item.key);
       if (handle !== undefined) previewItems.set(handle, item.item);
     }
-    const stateBlock = await renderLiveStateBlock(
-      { root: options.root, brain, session: state.session.state, jobs, markdownPath: state.session.markdownPath },
-      messages,
-      undefined,
-      previewItems,
-    );
-
     // A timer refresh may have begun before a mark was written. Read the Brain
     // again immediately before drawing, so that stale refresh cannot hide it.
     brainState = await brain.read();
@@ -733,7 +731,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       transcriptMessages,
       toolWorkItems,
       handles,
-      stateBlockText: stateBlock,
+      stateMessages,
       // The numbering of the agent's latest `tree` result, so a pinned file is
       // named by the handle the agent was given (§5.4), else by its path.
       treeHandles: Object.fromEntries(state.session.state.treeHandles ?? []),
@@ -1584,7 +1582,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         const role = typeof message.role === "string" ? message.role : "";
         if (role === "user") {
           const text = userText(message.content);
-          if (text.trim() === STATE_BLOCK_MARKER || text.trim().length === 0) continue;
+          if (isStateBlockText(text) || text.trim().length === 0) continue;
           const t = timestampOf(message);
           person.push({ key: id, entry: { kind: "person", text } });
           landedTexts.push({ text, t });

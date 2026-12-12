@@ -12,7 +12,8 @@ import { dirname, resolve } from "node:path";
 import type { Archive } from "../domain/archive.js";
 import { flattenEntry, truncateDumpText, type ContextDumpEntry } from "../domain/dump.js";
 import type { CartoBrain } from "../domain/records.js";
-import { STATE_BLOCK_MARKER } from "../domain/state-block.js";
+import { isStateBlockText } from "../domain/state-block.js";
+import { leadingBlockPart, withoutBlockPart } from "../domain/chat-identity.js";
 
 export type CollapseTrigger = "agent" | "automatic" | "person";
 
@@ -75,10 +76,15 @@ export function brainCountsOf(brain: CartoBrain): CollapseBrainCounts {
 export function collectCollapseBodyEntries(entries: readonly unknown[]): ContextDumpEntry[] {
   const out: ContextDumpEntry[] = [];
   for (const raw of entries) {
-    const flat = flattenEntry(raw as { kind?: string; id?: number; model?: unknown });
+    // The block a person's message carried is Carto's, not part of what they said.
+    const entry = raw as { kind?: string; id?: number; model?: unknown };
+    const first = Array.isArray(entry.model) ? (entry.model[0] as { role?: unknown; content?: unknown } | undefined) : undefined;
+    const flat = flattenEntry(first?.role === "user" && leadingBlockPart(first.content) !== undefined
+      ? { ...entry, model: [{ ...first, content: withoutBlockPart(first.content) }] }
+      : entry);
     if (flat === undefined) continue;
     if (flat.role === "system") continue;
-    if (flat.body.trim() === STATE_BLOCK_MARKER) continue;
+    if (flat.role === "user" && isStateBlockText(flat.body)) continue;
     const cap = flat.role === "toolResult" || flat.role === "tool" ? MAX_TOOL_RESULT_CHARS : MAX_GENERIC_ENTRY_CHARS;
     out.push({ ...flat, body: truncateDumpText(flat.body, cap) });
   }

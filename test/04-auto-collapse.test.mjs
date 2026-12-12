@@ -20,6 +20,7 @@ import { RunActivity } from "../dist/ui/run-activity.js";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
+import { isStateBlockText, userText } from "../dist/domain/chat-identity.js";
 import { runHeadless } from "../dist/runtime/headless.js";
 import {
   closeLiveSession,
@@ -57,7 +58,14 @@ const collapseCall = (factory, message = "Collapsing context and continuing from
 // A provider that refuses the request: the scripted factory throws, and faux turns that into the error message pi sees.
 const overflow = (factory) => factory(() => { throw new Error(OVERFLOW); });
 const flat = (messages) => JSON.stringify(messages);
-const blockOf = (messages) => messages.find((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("<carto-state>"));
+const blockOf = (messages) => {
+  for (const message of messages) {
+    if (message.role !== "user") continue;
+    const text = typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).find((part) => part.includes("<carto-state>\n"));
+    if (typeof text === "string" && text.includes("<carto-state>\n")) return { ...message, content: text.slice(text.indexOf("<carto-state>")) };
+  }
+  return undefined;
+};
 const textOf = (message) => typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("");
 
 /** Open, send one line, wait for the whole chain of runs to end. */
@@ -77,7 +85,7 @@ const carryOut = async (session, opts) => {
   return outcome;
 };
 const userTexts = async (session) =>
-  (await session.conversation.context(BACKGROUND_CONTEXT)).messages.filter((message) => message.role === "user").map(textOf).filter((text) => !text.includes("<carto-state>"));
+  (await session.conversation.context(BACKGROUND_CONTEXT)).messages.filter((message) => message.role === "user").map((message) => userText(message.content)).filter((text) => !isStateBlockText(text));
 
 describe("automatic collapse", { concurrency: 4 }, () => {
   test("Ctrl-X can stop an autonomously resumed post-collapse run", async () => {

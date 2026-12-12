@@ -8,7 +8,8 @@
  *   definitions, then the Brain (atlas, ledger, chat) and the pinned material;
  * - **body** is the live context in the order it occurred: the person's
  *   messages, reasoning, tool calls, and their results, one entry at a time;
- * - **tail** is the state block, which is always current (§5.6).
+ * - **tail** appears only in a stand-alone frame; a live context keeps its state
+ *   blocks and deltas in the body, where they were placed (§5.6).
  *
  * Everything carries its generation-local handle (§5.4), because the handle is
  * how the agent addresses the item and how the person talks about it. The
@@ -52,6 +53,15 @@ export interface ContextToolItem {
   name: string;
   description: string;
   parameters: unknown;
+}
+
+/** A kept state message of the body: a full block or a compact delta, where it sits in the context. */
+export interface ContextStateMessage {
+  id: string | number;
+  entry: number;
+  /** Within its entry: a block carried by a person's message precedes that message. */
+  order: number;
+  text: string;
 }
 
 export interface ContextDialogueMessage {
@@ -115,7 +125,14 @@ export interface ContextViewData {
    * rows itself, which is right for a frame that stands alone.
    */
   handles?: PromptHandles | undefined;
-  stateBlockText: string;
+  /**
+   * The state blocks and deltas kept in the body. When given, they are rows of
+   * the body in their own places and there is no tail: nothing is appended per
+   * request, so nothing is "always current". Absent only in a stand-alone frame.
+   */
+  stateMessages?: ContextStateMessage[] | undefined;
+  /** A stand-alone frame's block, shown as a tail when there are no `stateMessages`. */
+  stateBlockText?: string | undefined;
   /**
    * The name the agent calls the person. Used only where this view renders a
    * head of its own (no frozen bytes to show), so the words match the agent's.
@@ -411,7 +428,9 @@ export class ContextView implements Component, Focusable {
       estimateTokens(this.headText(this.data)) +
       estimateSerialized(this.data.transcriptMessages) +
       estimateSerialized(this.data.toolWorkItems) +
-      estimateTokens(this.data.stateBlockText)
+      (this.data.stateMessages === undefined
+        ? estimateTokens(this.data.stateBlockText ?? "")
+        : this.data.stateMessages.reduce((sum, message) => sum + estimateTokens(message.text), 0))
     );
   }
 
@@ -684,6 +703,26 @@ export class ContextView implements Component, Focusable {
         },
       });
     }
+    // A kept block or delta is a row of the body where it sits; the newest one
+    // is the current report, older ones are history.
+    const states = data.stateMessages ?? [];
+    states.forEach((message, index) => {
+      const delta = message.text.trimStart().startsWith("<carto-state-delta>");
+      candidates.push({
+        key: message.entry,
+        order: message.order,
+        node: {
+          id: `state-${String(message.id)}`,
+          handle: "B",
+          kind: "state",
+          label: `${delta ? "state delta" : "state block"}${index === states.length - 1 ? " · current" : " · history"}`,
+          summary: oneLine(message.text),
+          body: message.text,
+          real: message.text,
+          tokens: estimateTokens(message.text),
+        },
+      });
+    });
     const body = candidates.sort((left, right) => left.key - right.key || left.order - right.order).map((entry) => entry.node);
     // A pin placed since the freeze is not in the head, so it has no row there.
     // The item it pins is a body row right now, so that row carries the pin and
@@ -720,16 +759,16 @@ export class ContextView implements Component, Focusable {
       ...data.brain.files.filter((file) => !shownFiles.has(file.path === "" ? "." : file.path)).map((file) => treeHandle(file.path === "" ? "." : file.path)),
       ...pendingPins.map((node) => node.handle),
     ];
-    const tail: PromptNode[] = [
+    const tail: PromptNode[] = data.stateMessages !== undefined ? [] : [
       {
         id: "state-block",
         handle: "B",
         kind: "state",
         label: "state block",
-        summary: oneLine(data.stateBlockText),
-        body: data.stateBlockText,
-        real: data.stateBlockText,
-        tokens: estimateTokens(data.stateBlockText),
+        summary: oneLine(data.stateBlockText ?? ""),
+        body: data.stateBlockText ?? "",
+        real: data.stateBlockText ?? "",
+        tokens: estimateTokens(data.stateBlockText ?? ""),
         ...(waiting.length === 0 ? {} : { marked: `pin on collapse · ${waiting.join(", ")}` }),
       },
     ];
@@ -737,7 +776,7 @@ export class ContextView implements Component, Focusable {
     return [
       { title: "head", subtitle: "frozen · grouped for prefix reuse", nodes: head },
       { title: "body", subtitle: "the live context, in the order it occurred", nodes: body },
-      { title: "tail", subtitle: "the state block · always current", nodes: tail },
+      ...(data.stateMessages !== undefined ? [] : [{ title: "tail", subtitle: "the state block", nodes: tail }]),
     ];
   }
 

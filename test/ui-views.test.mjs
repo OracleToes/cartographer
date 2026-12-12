@@ -14,6 +14,7 @@ import { previewArchive, previewContext, previewTranscript, previewTree } from "
 import { TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, orderTranscript } from "../dist/ui/transcript.js";
 import { lengthLine, projectContext } from "../dist/domain/projection.js";
 import { ContextView } from "../dist/ui/context-view.js";
+import { estimateTokens } from "../dist/domain/estimate.js";
 import { ArchiveView } from "../dist/ui/archive-view.js";
 import { AtlasView } from "../dist/ui/atlas-view.js";
 import { LedgerView } from "../dist/ui/ledger-view.js";
@@ -678,6 +679,36 @@ test("every item in the prompt carries its own handle, and a bash result takes S
   const shown = plain(transcript.render(80).join("\n"));
   assert.ok(shown.includes("U1"), "a person's line carries its handle");
   assert.ok(shown.includes("S1"), "a card carries the handle of the item it is");
+});
+
+test("the context view shows kept blocks and deltas in the body where they sit, with no tail and totals that match the payload", () => {
+  const block = "<carto-state>\n[EDIT MODE]\n</carto-state>";
+  const delta = "<carto-state-delta>\ncontext fill: ~9%\n</carto-state-delta>";
+  const make = (stateMessages) => {
+    const view = new ContextView();
+    view.setData({
+      brain: emptyBrain(), systemPrompt: "You are Carto.", tools: [],
+      transcriptMessages: [{ id: 2, entry: 2, order: -1, role: "user", text: "show me the prompt" }, { id: 6, entry: 6, order: -1, role: "user", text: "again" }],
+      toolWorkItems: [],
+      stateBlockText: block,
+      ...(stateMessages === undefined ? {} : { stateMessages }),
+    });
+    return view;
+  };
+  const kept = make([{ id: 2, entry: 2, order: -2, text: block }, { id: 5, entry: 5, order: 0, text: delta }]);
+  const sections = kept.promptSections();
+  assert.deepEqual(sections.map((section) => section.title), ["head", "body"], "nothing is appended per request, so there is no tail");
+  const states = sections[1].nodes.filter((node) => node.kind === "state");
+  assert.deepEqual(states.map((node) => node.label), ["state block · history", "state delta · current"]);
+  const order = sections[1].nodes.map((node) => node.kind === "state" ? node.label.slice(0, 11) : node.kind);
+  assert.deepEqual(order, ["state block", "person", "state delta", "person"], "each sits where it was placed: a block before the message it came with");
+  const alone = make(undefined);
+  assert.deepEqual(alone.promptSections().map((section) => section.title), ["head", "body", "tail"], "a stand-alone frame keeps its one block as a tail");
+  // The header total counts exactly the kept texts: adding a delta adds its tokens, and a block is not counted twice.
+  const total = (view) => Number(plain(view.render(120).join("\n")).match(/~([\d,]+) tok/)?.[1].replace(/,/g, ""));
+  const onlyBlock = make([{ id: 2, entry: 2, order: -2, text: block }]);
+  assert.equal(total(kept) - total(onlyBlock), estimateTokens(delta));
+  assert.equal(total(onlyBlock), total(alone), "one kept block weighs what the stand-alone tail did");
 });
 
 test("the context view is the prefill: head, body, tail, every entry folds and starts closed", () => {

@@ -12,8 +12,8 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { boundOutput } from "@earendil-works/chord/output";
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { handleOf } from "../dist/domain/handles.js";
-import { closeLiveSession, collapseLiveSession, openLiveSession, submitInput, waitForRunEnd } from "../dist/runtime/live-session.js";
-import { FOOTER_BASELINE_RESET, STATE_FOOTER_CLOSE, STATE_FOOTER_OPEN } from "../dist/domain/state-footer.js";
+import { closeLiveSession, collapseLiveSession, openLiveSession, resumeSession, submitInput, waitForRunEnd } from "../dist/runtime/live-session.js";
+import { FOOTER_BASELINE_RESET, SNAPSHOT_VERSION, STATE_FOOTER_CLOSE, STATE_FOOTER_OPEN } from "../dist/domain/state-footer.js";
 import { prepareScratch } from "../dist/runtime/paths.js";
 import { withFooterText } from "../dist/runtime/carto-extension.js";
 import { pinnedFileTextsCached, pinnedFileTexts } from "../dist/runtime/collapse.js";
@@ -57,7 +57,7 @@ test("footer: one per round on the last call, byte-stable across requests and re
     assert.equal(footerOf(r2[0]), undefined, "the first call (still running when the last finished) carries no footer");
     const first = footerOf(r2[1]);
     assert.ok(first && first.endsWith(STATE_FOOTER_CLOSE), "the last call carries the footer");
-    assert.ok(first.includes(FOOTER_BASELINE_RESET), "the first footer of a generation has no baseline");
+    assert.ok(!first.includes(FOOTER_BASELINE_RESET), "the first footer diffs against the block the run started with");
     for (const m of results(captured[2])) assert.equal((textOf(m).match(new RegExp(STATE_FOOTER_OPEN, "g")) ?? []).length, m.toolCallId === "a2" || m.toolCallId === "b1" ? 1 : 0);
     const r3 = results(captured[2]);
     assert.equal(textOf(r3[1]), textOf(r2[1]), "round 1 result bytes identical in request 3");
@@ -79,7 +79,7 @@ test("footer: one per round on the last call, byte-stable across requests and re
   }
 });
 
-test("footer: after a reopen the next footer diffs against the rehydrated baseline, a new generation starts from none", async () => {
+test("footer: after a reopen the next footer diffs against the rehydrated baseline, a new generation starts from none until its first block", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, captured, ref } = setup([
     round(call("chat", { text: "one" }, "a1")),
@@ -107,7 +107,109 @@ test("footer: after a reopen the next footer diffs against the rehydrated baseli
     assert.equal(session.state.footerBaseline, undefined);
     await run(session, "fresh");
     const fresh = results(captured[5]).find((m) => m.toolCallId === "c1");
-    assert.ok(footerOf(fresh)?.includes(FOOTER_BASELINE_RESET), "a new generation starts with the baseline-reset line");
+    assert.ok(footerOf(fresh) !== undefined && !footerOf(fresh).includes(FOOTER_BASELINE_RESET), "a new generation's first footer diffs against the block its first message brought");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("footer: the first footer after a block reports what changed since that block, with no baseline-reset line", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const handle = handleOf((await brain.read()).handles, "atlas", "n1");
+  const { models, captured, ref } = setup([
+    round(call("mark", { handle, action: "archive" }, "m1")),
+    round(call("sleep", {}, "s1")),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    const footer = footerOf(results(captured[1])[0]);
+    assert.ok(footer, "the round's result carries a footer");
+    assert.ok(!footer.includes(FOOTER_BASELINE_RESET), "the block was the baseline");
+    assert.match(footer, new RegExp(`${handle}.*archive`), "the mark made after the block is reported");
+    assert.ok(!footer.includes("stale"), "what the block already said is not repeated");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("footer: a reopen takes its baseline from a kept block's entry when that is the newest, and from nothing for a continuation's", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = setup([round(call("sleep", {}, "s1"))]);
+  const options = { root, brain, models, model: ref, person: "OracleToes" };
+  let session = await openLiveSession(options);
+  try {
+    const started = await resumeSession(session);
+    await started.submission.wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    const entries = (await session.conversation.context(BACKGROUND_CONTEXT)).entries;
+    const block = entries.find((entry) => entry.kind === "carto.state");
+    assert.ok(block, "the block is a kept entry of its own kind");
+    const rendered = block.data.cartoFooter;
+    assert.equal(rendered.version, SNAPSHOT_VERSION, "its data holds the snapshot the baseline was set from");
+    // The run's own sleep result carries a newer footer, which wins on reopen.
+    await closeLiveSession(session);
+    session = await openLiveSession(options);
+    assert.notDeepEqual(session.state.footerBaseline, undefined);
+    // Make a block the newest entry: the reopen then recovers it from its data.
+    await session.conversation.submit({ type: "write", entry: { kind: "carto.state", data: block.data, model: [{ role: "user", content: textOf(block.model[0]), timestamp: 1 }] } }, BACKGROUND_CONTEXT);
+    await closeLiveSession(session);
+    session = await openLiveSession(options);
+    assert.deepEqual(session.state.footerBaseline, rendered, "a reopen recovers it from the block's entry");
+    // A person's message that carries its block as a leading part recovers it the same way.
+    const distinct = { ...rendered, mode: "read only" };
+    await session.conversation.submit({ type: "write", entry: { kind: "carto.user", data: { cartoFooter: distinct }, model: [{ role: "user", content: [{ type: "text", text: textOf(block.model[0]) }, { type: "text", text: "hello" }], timestamp: 1 }] } }, BACKGROUND_CONTEXT);
+    await closeLiveSession(session);
+    session = await openLiveSession(options);
+    assert.deepEqual(session.state.footerBaseline, distinct, "a block carried by a message is recovered from the message's entry");
+    // An `onYield` continuation cannot attach entry data, so a block without
+    // any (written the same way here) that is the newest leaves no baseline.
+    await session.conversation.submit({ type: "write", entry: { kind: "test.continuation", model: [{ role: "user", content: textOf(block.model[0]), timestamp: 1 }] } }, BACKGROUND_CONTEXT);
+    await closeLiveSession(session);
+    session = await openLiveSession(options);
+    assert.equal(session.state.footerBaseline, undefined, "an unrecoverable newest block means one honest reset, not a stale baseline");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("footer: a round's footer lists the handles of what that round just made, including its own result", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([
+    round(call("bash", { command: "echo one" }, "b1")),
+    round(call("bash", { command: "echo two" }, "b2")),
+    round(call("sleep", {}, "s1")),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    const first = footerOf(results(captured[1])[0]);
+    assert.match(first, /new items: .*\bX\d+ toolCall\b.*\bS1 toolResult\b/, "round 1's own result is named in round 1's footer");
+    const second = footerOf(results(captured[2]).find((m) => m.toolCallId === "b2"));
+    assert.match(second, /new items: .*\bS2 toolResult\b/, "and round 2's in round 2's");
+    assert.ok(!/\bS1 toolResult\b/.test(second), "S1 was announced once, in the footer before");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("footer: a turn start is a compact delta when a baseline exists and a full block when it does not", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = setup([round(call("sleep", {}, "s1"))]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    session.state.footerBaseline = undefined;
+    const full = await session.state.renderTurnStart();
+    assert.match(full.text, /^<carto-state>\n/, "nothing to diff against: the whole picture");
+    assert.deepEqual(session.state.footerBaseline, full.snapshot, "and it becomes the baseline");
+    const delta = await session.state.renderTurnStart();
+    assert.match(delta.text, /^<carto-state-delta>\n/);
+    assert.ok(!delta.text.includes(FOOTER_BASELINE_RESET), "it diffs against the block just kept");
+    assert.doesNotMatch(delta.text, /channel:/, "a delta has no channel line");
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();

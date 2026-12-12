@@ -27,7 +27,7 @@ import {
 export const STATE_FOOTER_OPEN = "<carto-state-delta>";
 export const STATE_FOOTER_CLOSE = "</carto-state-delta>";
 
-export const SNAPSHOT_VERSION = 3;
+export const SNAPSHOT_VERSION = 4;
 
 /** What the footer diffs. Plain JSON: no functions, no Maps; key order is fixed by `buildSnapshot`. */
 export interface StateSnapshot {
@@ -51,6 +51,8 @@ export interface StateSnapshot {
   pathScope: "strict" | "relaxed";
   vision: boolean | null;
   skills: Array<{ name: string; description: string }>;
+  /** Live body items the pin tool can address, in prompt order; keyed by handle + kind. */
+  items: Array<{ handle: string; kind: string }>;
   scratch: { state: "off"; reason: string } | { state: "on"; dir: string } | null;
 }
 
@@ -75,6 +77,7 @@ export function parseSnapshot(value: unknown): StateSnapshot | undefined {
     (v.pathScope === "strict" || v.pathScope === "relaxed") &&
     (v.vision === null || typeof v.vision === "boolean") &&
     listOf(v.skills, (i) => isStr(i.name) && isStr(i.description)) &&
+    listOf(v.items, (i) => isStr(i.handle) && isStr(i.kind)) &&
     (scratch === null || (isObj(scratch) && ((scratch.state === "off" && isStr(scratch.reason)) || (scratch.state === "on" && isStr(scratch.dir)))));
   return ok ? (value as unknown as StateSnapshot) : undefined;
 }
@@ -105,6 +108,7 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
     pathScope: input.pathScope === "relaxed" ? "relaxed" : "strict",
     vision: input.vision ?? null,
     skills: (input.skills ?? []).map((skill) => ({ name: skill.name, description: skill.description })),
+    items: (input.working ?? []).map((item) => ({ handle: item.handle, kind: item.kind })),
     scratch:
       input.scratch === undefined ? null
       : !input.scratch.on ? { state: "off", reason: input.scratch.reason }
@@ -161,6 +165,32 @@ function onlyIn(a: readonly string[], b: readonly string[]): string[] {
   return out;
 }
 
+/** At most this many items are named on a `new items:` / `gone items:` line; the rest become `… N more`. */
+export const FOOTER_ITEM_CAP = 30;
+
+function itemLine(label: string, parts: readonly string[]): string[] {
+  if (parts.length === 0) return [];
+  const shown = parts.slice(0, FOOTER_ITEM_CAP).join(" · ");
+  const more = parts.length - FOOTER_ITEM_CAP;
+  return [`${label}${shown}${more > 0 ? ` · … ${more} more` : ""}`];
+}
+
+/**
+ * Live items, keyed by handle + kind. Handles are numbered by prompt position
+ * per letter, so removing an item from the middle renumbers the ones after it:
+ * the old handle then reads as gone and the shifted one as new. That is the
+ * honest report, since the agent's old handles no longer mean what they did.
+ */
+function diffItems(prev: StateSnapshot["items"], next: StateSnapshot["items"]): string[] {
+  const key = (i: { handle: string; kind: string }): string => `${i.handle}\u0000${i.kind}`;
+  const before = new Set(prev.map(key));
+  const after = new Set(next.map(key));
+  return [
+    ...itemLine("new items: ", next.filter((i) => !before.has(key(i))).map((i) => `${i.handle} ${i.kind}`)),
+    ...itemLine("gone items: ", prev.filter((i) => !after.has(key(i))).map((i) => i.handle)),
+  ];
+}
+
 export function diffSnapshots(stored: StateSnapshot | undefined, next: StateSnapshot): string[] {
   // A baseline of an unknown shape or version is no baseline.
   const prev = parseSnapshot(stored);
@@ -208,6 +238,7 @@ export function diffSnapshots(stored: StateSnapshot | undefined, next: StateSnap
     else if (old.description !== s.description) out.push(`skill changed: ${skillText(s)}`);
   }
   for (const s of prev.skills) if (!nextSkills.has(s.name)) out.push(`skill off: ${s.name}`);
+  out.push(...diffItems(prev.items, next.items));
   if (!sameJson(prev.scratch, next.scratch)) {
     out.push(
       next.scratch === null ? "scratch: cleared"
@@ -250,4 +281,18 @@ export function splitFooter(text: string): { body: string; footer: string | unde
 
 export function stripFooter(text: string): string {
   return splitFooter(text).body;
+}
+
+/** The entry kind of a kept full block; its `data` holds the snapshot, so a reopen can rebaseline. */
+export const STATE_BLOCK_ENTRY_KIND = "carto.state";
+
+/** The `data` a kept block's entry carries. */
+export function blockEntryData(snapshot: StateSnapshot): { cartoFooter: StateSnapshot } {
+  return { cartoFooter: snapshot };
+}
+
+/** The snapshot a kept block's entry carries, if it has one (a continuation's does not). */
+export function blockSnapshotOf(data: unknown): StateSnapshot | undefined {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return undefined;
+  return parseSnapshot((data as Record<string, unknown>).cartoFooter);
 }

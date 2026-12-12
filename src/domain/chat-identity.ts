@@ -1,10 +1,42 @@
 import type { ChatRecord } from "./records.js";
 
-/** Text from either form of a Pi user message. Non-text attachments remain in Pi. */
+/**
+ * Whether text is Carto's own state message: a full block, a compact delta, or
+ * the legacy byte-sized marker an older store holds. Never the person's words.
+ */
+export function isStateBlockText(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed === "<carto-state/>" || trimmed.startsWith("<carto-state>") || trimmed.startsWith("<carto-state-delta>");
+}
+
+const partText = (part: unknown): string | undefined =>
+  part !== null && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string"
+    ? (part as { text: string }).text
+    : undefined;
+
+/**
+ * A person's message may carry the block that started its run as a separate
+ * leading text part, so the two can never be placed apart. That part is
+ * Carto's, not the person's: every reading of the person's words skips it.
+ * A message that is only a block (one part, or a string) is a block message.
+ */
+export function leadingBlockPart(content: unknown): string | undefined {
+  if (!Array.isArray(content) || content.length < 2) return undefined;
+  const text = partText(content[0]);
+  return text !== undefined && isStateBlockText(text) ? text : undefined;
+}
+
+/** The content without its leading block part, if it has one. */
+export function withoutBlockPart<T>(content: T): T {
+  return leadingBlockPart(content) === undefined ? content : (content as unknown as unknown[]).slice(1) as unknown as T;
+}
+
+/** Text from either form of a Pi user message, without a leading block part. Non-text attachments remain in Pi. */
 export function userText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
-  return content.flatMap((part: unknown) => {
+  content = withoutBlockPart(content);
+  return (content as unknown[]).flatMap((part: unknown) => {
     if (part === null || typeof part !== "object") return [];
     const value = part as { type?: unknown; text?: unknown };
     return value.type === "text" && typeof value.text === "string" ? [value.text] : [];

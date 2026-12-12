@@ -1,11 +1,11 @@
 /**
  * The state block (§5.3, §5.7, §6.1).
  *
- * Injected as the trailing user-role message on every request and never
- * persisted; the Pi store accumulates only markers, which die with the
- * generation's store at collapse. The model sees exactly one current block,
- * identified by its shape — the same delimiters every time — which the
- * system prompt describes once. The block reports current observations and
+ * Rendered where a run starts (a person's message, a continuation, a resume,
+ * a wake) and kept in the body as real text, so every later request sends the
+ * same bytes; what changes afterwards rides in the tool results' footers
+ * (state-footer.ts). A block is identified by its shape — the same delimiters
+ * every time — which the system prompt describes once. The block reports current observations and
  * gives condition-specific guidance; it is not a static workflow checklist.
  *
  * It is also the continuation (§5.7): a run that ends without a tool call ends,
@@ -38,12 +38,15 @@
  * Empty sections say `none` rather than lying by omission, and nothing is
  * omitted. Guidance is attached only to observations that call for it.
  */
+import { isStateBlockText, userText } from "./chat-identity.js";
 import { estimateSerialized, estimateTokens } from "./estimate.js";
+
+export { isStateBlockText };
 import { staleGuidance, type StaleKind, type StateCapability } from "./state-engine.js";
 
 export const STATE_BLOCK_OPEN = "<carto-state>";
 export const STATE_BLOCK_CLOSE = "</carto-state>";
-/** The byte-sized user message an `onYield` continuation appends; strips out of every outgoing payload. */
+/** What older sessions stored for a turn the block itself started; still stripped from every outgoing payload. Today the full block is kept instead. */
 export const STATE_BLOCK_MARKER = "<carto-state/>";
 
 export interface PendingWrite {
@@ -398,25 +401,22 @@ export function splitContextMessages(messages: readonly MessageLike[]): {
   return { systemTokens, transcriptTokens, toolWorkTokens, frozenHeadTokens };
 }
 
+function messageText(message: MessageLike): string | undefined {
+  return message.role === "user" && (typeof message.content === "string" || Array.isArray(message.content)) ? userText(message.content) : undefined;
+}
+
+/** The legacy byte-sized marker older sessions stored for a turn the block itself started. */
 export function isMarkerMessage(message: MessageLike): boolean {
-  if (message.role !== "user") return false;
-  if (typeof message.content === "string") return message.content.trim() === STATE_BLOCK_MARKER;
-  if (Array.isArray(message.content)) {
-    const text = (message.content as ReadonlyArray<{ type?: unknown; text?: unknown }>)
-      .filter((part) => part?.type === "text" && typeof part.text === "string")
-      .map((part) => part.text as string)
-      .join("");
-    return text.trim() === STATE_BLOCK_MARKER;
-  }
-  return false;
+  return messageText(message)?.trim() === STATE_BLOCK_MARKER;
 }
 
-/** Drop every marker user message from a payload. The block itself is appended after this. */
-export function stripStateBlocks<T extends MessageLike>(messages: readonly T[]): T[] {
+/** A user message that is the state block (kept in the body) or the legacy marker: not the person's words. */
+export function isStateBlockMessage(message: MessageLike): boolean {
+  const text = messageText(message);
+  return text !== undefined && isStateBlockText(text);
+}
+
+/** Drop legacy marker user messages from a payload: a stored marker must never reach the model as a literal. */
+export function stripLegacyMarkers<T extends MessageLike>(messages: readonly T[]): T[] {
   return messages.filter((message) => !isMarkerMessage(message));
-}
-
-/** Strip markers, then append the block as the trailing user message. */
-export function appendStateBlock(messages: readonly MessageLike[], block: string, now: number): MessageLike[] {
-  return [...stripStateBlocks(messages), { role: "user", content: block, timestamp: now }];
 }

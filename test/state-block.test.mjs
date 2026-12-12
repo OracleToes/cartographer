@@ -9,10 +9,10 @@ import { estimateTokens } from "../dist/domain/estimate.js";
 import { emptyBrain } from "../dist/domain/records.js";
 import {
   STATE_BLOCK_MARKER,
-  appendStateBlock,
+  isStateBlockMessage,
   renderStateBlock,
   splitContextMessages,
-  stripStateBlocks,
+  stripLegacyMarkers,
 } from "../dist/domain/state-block.js";
 import { latestToolFailures } from "../dist/domain/state-engine.js";
 import { gatherStateInput, newGenerationWork, renderLiveStateBlock } from "../dist/runtime/carto-extension.js";
@@ -153,15 +153,27 @@ test("the after-collapse line predicts the fill a collapse now would leave", () 
   );
 });
 
-test("marker messages are dropped from payloads; everything else survives", () => {
+test("legacy marker messages are dropped from payloads; kept blocks and everything else survive", () => {
   const messages = [
     { role: "user", content: "a real person message" },
     { role: "user", content: STATE_BLOCK_MARKER },
     { role: "user", content: [{ type: "text", text: STATE_BLOCK_MARKER }] },
     { role: "assistant", content: [{ type: "text", text: "reasoning" }] },
+    { role: "user", content: "<carto-state>\n[EDIT MODE]\n</carto-state>" },
   ];
-  const stripped = stripStateBlocks(messages);
-  assert.deepEqual(stripped, [messages[0], messages[3]], "ordinary conversation survives unchanged");
+  const stripped = stripLegacyMarkers(messages);
+  assert.deepEqual(stripped, [messages[0], messages[3], messages[4]], "only the old marker goes; a kept block stays on the wire");
+});
+
+test("isStateBlockMessage: the legacy marker or a message that starts with the block; never the person's words", () => {
+  const block = renderStateBlock(input());
+  assert.ok(isStateBlockMessage({ role: "user", content: STATE_BLOCK_MARKER }));
+  assert.ok(isStateBlockMessage({ role: "user", content: [{ type: "text", text: STATE_BLOCK_MARKER }] }));
+  assert.ok(isStateBlockMessage({ role: "user", content: block }));
+  assert.ok(isStateBlockMessage({ role: "user", content: [{ type: "text", text: `  ${block}` }] }));
+  assert.ok(!isStateBlockMessage({ role: "user", content: "please explain the <carto-state> block" }));
+  assert.ok(!isStateBlockMessage({ role: "user", content: "hello" }));
+  assert.ok(!isStateBlockMessage({ role: "assistant", content: block }));
 });
 
 test("splitContextMessages attributes system, tool work and transcript additively", () => {
@@ -204,19 +216,6 @@ test("splitContextMessages splits the frozen head out of systemTokens, and the s
   assert.match(block, /space: system and tools ~5,152 · frozen head ~23,300 · transcript ~3,800 ·/);
   // Without a split figure the line is unchanged.
   assert.match(renderStateBlock(input()), /space: system and tools ~5,900 · transcript/);
-});
-
-test("appendStateBlock strips markers and leaves the block last", () => {
-  const block = "<carto-state>\ncontext: test\n</carto-state>";
-  const messages = [
-    { role: "user", content: "hello" },
-    { role: "user", content: STATE_BLOCK_MARKER },
-  ];
-  const appended = appendStateBlock(messages, block, 1_700_000_000_000);
-  assert.equal(appended.length, 2);
-  assert.equal(appended[0].role, "user");
-  assert.equal(appended[1].content, block);
-  assert.equal(appended[1].timestamp, 1_700_000_000_000);
 });
 
 test("state guidance is conditional and capability-aware", () => {

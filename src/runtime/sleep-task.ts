@@ -20,6 +20,13 @@
 import { defineDoc, defineTask } from "@earendil-works/pi-durable";
 
 import { STATE_BLOCK_MARKER } from "../domain/state-block.js";
+import { STATE_BLOCK_ENTRY_KIND, blockEntryData, type StateSnapshot } from "../domain/state-footer.js";
+
+/** What a wake admits: a compact delta (or a full block when there is no baseline), and the snapshot kept with the entry. */
+export interface WakeBlock {
+  text: string;
+  snapshot?: StateSnapshot | undefined;
+}
 
 /** The one timed rest allowed to resume this conversation. */
 export const RestDoc = defineDoc<{ active: number | null; legacyAllowed: boolean }>({
@@ -41,7 +48,16 @@ export const RestCallDoc = defineDoc<{ handled: boolean }>({
   checkpointWhen: () => true,
 });
 
-export const SleepTask = defineTask<
+/**
+ * The rest task, built around the way its wake gets a block. A task definition
+ * is static, so the session builds its own with a renderer closed over that
+ * session: the wake calls it when it fires, never earlier, so a late wake is
+ * not stale. Stored tasks carry only the name and version, so `SleepTask`
+ * (no renderer) is what `sleep` creates and the session's instance is what runs.
+ * Without a renderer a wake admits the legacy marker, which is stripped from
+ * every payload.
+ */
+export const createSleepTask = (render?: () => Promise<WakeBlock>) => defineTask<
   { seconds: number; tracked?: boolean },
   { phase: "rest" | "wake" },
   { restedAt: number },
@@ -60,6 +76,8 @@ export const SleepTask = defineTask<
     },
     wake: async (task, runtime, context) => {
       const conversation = await runtime.conversation(runtime.conversationId, context);
+      // Rendered now, at fire time.
+      const block = render === undefined ? undefined : await render();
       await runtime.commit(async (tx) => {
         const rest = await tx.doc(RestDoc, runtime.conversationId);
         // Legacy tasks created before RestDoc existed may still be sleeping
@@ -68,7 +86,12 @@ export const SleepTask = defineTask<
         if (active && conversation !== undefined) {
           // Admission and completion are the same durable commit: neither a
           // crash nor a retry can commit one without the other.
-          await conversation.admit(tx, { type: "input", content: STATE_BLOCK_MARKER, whenBusy: "followUp" });
+          await conversation.admit(tx, {
+            type: "input",
+            content: block === undefined ? STATE_BLOCK_MARKER : block.text,
+            whenBusy: "followUp",
+            ...(block?.snapshot === undefined ? {} : { entry: { kind: STATE_BLOCK_ENTRY_KIND, data: blockEntryData(block.snapshot) as never } }),
+          });
         }
         if (active) {
           rest.active = null;
@@ -88,3 +111,5 @@ export const SleepTask = defineTask<
     );
   },
 });
+
+export const SleepTask = createSleepTask();
