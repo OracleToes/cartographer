@@ -1,0 +1,389 @@
+import "./agent-reminder.mjs";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+
+import { openBrain } from "../dist/runtime/brain-store.js";
+import { HandleNumbering, advanceBase, parseResultStamp, resultStamp, stampOfResult } from "../dist/domain/item-handles.js";
+import { flattenEntry } from "../dist/domain/dump.js";
+import { STATE_FOOTER_CLOSE, STATE_FOOTER_OPEN, stripFooterParts, withoutResultFooter } from "../dist/domain/state-footer.js";
+import { ContextView } from "../dist/ui/context-view.js";
+import { estimateTokens } from "../dist/domain/estimate.js";
+import { emptyBrain } from "../dist/domain/records.js";
+import { contextResultRows } from "../dist/ui/prompt-handles.js";
+import { personStamp } from "../dist/domain/chat-identity.js";
+import { applyOmitNow, interruptRun, closeLiveSession, collapseLiveSession, editLiveWork, openLiveSession, readLiveWorkEdit, sessionTranscript, submitInput, waitForRunEnd } from "../dist/runtime/live-session.js";
+import { ephemeralItemId, generationPaths } from "../dist/runtime/collapse.js";
+import { withFooterText } from "../dist/runtime/carto-extension.js";
+import { contextResultText, promptHandles, promptItemsOf, transcriptResultText } from "../dist/ui/prompt-handles.js";
+
+const fixture = async () => {
+  const root = mkdtempSync(join(tmpdir(), "carto-stable-"));
+  mkdirSync(join(root, ".brain"), { recursive: true });
+  const brain = await openBrain(":memory:");
+  return { root, brain, cleanup: async () => { await brain.close().catch(() => undefined); rmSync(root, { recursive: true, force: true }); } };
+};
+const setup = (script) => {
+  const faux = fauxProvider({ provider: "faux-stable", models: [{ id: "m", contextWindow: 100_000 }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const captured = [];
+  faux.setResponses(script.map((build) => (context) => { captured.push(structuredClone(context.messages)); return build(context); }));
+  return { models, captured, ref: { provider: "faux-stable", modelId: "m" } };
+};
+const textOf = (message) => typeof message.content === "string" ? message.content : message.content.filter((p) => p.type === "text").map((p) => p.text).join("");
+const results = (messages) => messages.filter((m) => m.role === "toolResult");
+const footerOf = (message) => { const t = textOf(message); const i = t.indexOf(STATE_FOOTER_OPEN); return i < 0 ? undefined : t.slice(i); };
+const call = (name, args, id) => fauxToolCall(name, args, { id });
+const round = (...parts) => () => fauxAssistantMessage(parts, { stopReason: "toolUse" });
+const run = async (session, text) => { const s = await submitInput(session, text); await s.wait(BACKGROUND_CONTEXT); await waitForRunEnd(session); };
+const STAMP = /^([RS]\d+) \[([^\]\n]*)\] — answers call (X\d+)\n$/;
+const handlesOf = async (session) => {
+  const items = promptItemsOf(await sessionTranscript(session), session.generation, session.state.handleBase);
+  return new Map(items.filter((item) => item.item !== undefined && item.handle !== undefined && !(item.kind === "person" && item.numbered !== true)).map((item) => [item.item.id, item.handle]));
+};
+
+test("a result's first text part is its stamp: handle, tool and the call it answers, recorded in its details", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([round(call("bash", { command: "echo hi" }, "b1")), round(call("sleep", {}, "s1"))]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    const result = results(captured[1])[0];
+    const first = result.content[0];
+    assert.equal(first.type, "text");
+    assert.deepEqual(parseResultStamp(first.text), { handle: "S1", tool: "bash", call: "X1" });
+    assert.match(first.text, STAMP);
+    assert.match(textOf(result), /^S1 \[bash\] — answers call X1\nhi\n/, "the tool's own text follows on its own line");
+    const stored = results((await session.conversation.context(BACKGROUND_CONTEXT)).messages)[0];
+    assert.equal(stored.details.cartoStamp, first.text, "the exact stamp text is what gates stripping it");
+    assert.equal(stampOfResult(stored.content, stored.details).handle, "S1");
+    // a result that only looks like a stamp, with no details to say so, is its own text
+    assert.equal(stampOfResult([{ type: "text", text: first.text }], {}), undefined);
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("parallel calls finishing out of order get handles in call order, and a reopened session agrees with the live one", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([
+    round(call("bash", { command: "sleep 0.5; echo A" }, "a"), call("read", { path: "f.txt" }, "r"), call("bash", { command: "echo C" }, "c")),
+    round(call("sleep", {}, "end")),
+  ]);
+  writeFileSync(join(root, "f.txt"), "file text");
+  let session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    const stamps = results(captured[1]).map((m) => [m.toolCallId, textOf(m).split("\n")[0]]);
+    assert.deepEqual(stamps, [["a", "S1 [bash] — answers call X1"], ["r", "R1 [read] — answers call X2"], ["c", "S2 [bash] — answers call X3"]], "call order, although a finished last");
+    const live = await handlesOf(session);
+    await closeLiveSession(session);
+    session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+    assert.deepEqual([...await handlesOf(session)], [...live], "every item has the same handle after a reopen");
+    const stored = results((await session.conversation.context(BACKGROUND_CONTEXT)).messages).slice(0, 3).map((m) => textOf(m).split("\n")[0]);
+    assert.deepEqual(stored, stamps.map(([, stamp]) => stamp));
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("removing an item (the person's omit) shifts no other handle, and its number is not handed out again", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([
+    round(fauxText("note one"), call("bash", { command: "echo one" }, "b1")),
+    round(fauxText("note two"), call("bash", { command: "echo two" }, "b2")),
+    round(call("bash", { command: "echo three" }, "b3")),
+    round(call("sleep", {}, "end")),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    const before = await handlesOf(session);
+    const entries = await sessionTranscript(session);
+    const first = entries.find((entry) => entry.model?.[0]?.role === "assistant");
+    const gone = ephemeralItemId(session.generation, first.id, "x0");
+    assert.ok(before.has(gone), "the first round's text is X1");
+    assert.equal(before.get(gone), "X1");
+    assert.equal(await applyOmitNow(session, gone), true);
+    const after = await handlesOf(session);
+    assert.ok(!after.has(gone), "it is out of the prompt");
+    for (const [id, handle] of before) if (id !== gone) assert.equal(after.get(id), handle, `${id} kept ${handle}`);
+    // a later footer reports it as gone and renumbers nothing; the next item takes a fresh number
+    const next = promptItemsOf(await sessionTranscript(session), session.generation, session.state.handleBase);
+    assert.ok(!next.some((item) => item.handle === "X1"));
+    assert.ok(next.some((item) => item.handle === "S3"), "the last bash result is still S3");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("a pinned result keeps its S handle in the head after a collapse, with its text unstamped, and new numbers do not reuse old ones", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([
+    round(call("bash", { command: "echo KEEP_ME" }, "b1")),
+    round(call("bash", { command: "echo throwaway" }, "b2")),
+    round(call("pin", { action: "pin", handle: "S1" }, "p1")),
+    round(call("sleep", {}, "end")),
+    round(call("bash", { command: "echo fresh" }, "n1")),
+    round(call("sleep", {}, "end2")),
+  ]);
+  const options = { root, brain, models, model: ref, person: "OracleToes" };
+  let session = await openLiveSession(options);
+  try {
+    await run(session, "go");
+    const pinned = (await brain.read()).ephemera.filter((item) => item.pinned);
+    assert.equal(pinned.length, 1);
+    assert.equal(pinned[0].handle, "S1", "the pin carries the handle it landed with");
+    assert.doesNotMatch(pinned[0].text, /answers call/, "the pin's body is the output, not the stamp");
+    assert.match(pinned[0].text, /KEEP_ME/);
+    const used = session.state.handleBase;
+    session.state.collapseRequested = "test";
+    session = (await collapseLiveSession(session, options, "test collapse")).session;
+    const head = readFileSync(generationPaths(root, session.generation).markdown, "utf8");
+    assert.match(head, /^S1 \[toolResult\] .*KEEP_ME/m, "the head names it S1, not X");
+    assert.doesNotMatch(head, /answers call/);
+    assert.deepEqual(session.state.handleBase, { X: 4, R: 2, S: 2 }, `the base moved above everything the first generation used (from ${JSON.stringify(used)})`);
+    assert.deepEqual([...session.state.headEphemera.keys()], ["S1"]);
+    await run(session, "again");
+    const fresh = results(captured.at(-1)).find((m) => m.toolCallId === "n1");
+    assert.match(textOf(fresh), /^S3 \[bash\] — answers call X5\n/, "numbers continue after the collapse: S1, S2 and X1..X4 are never given twice");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("a final plain-text turn is named by the next delta", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([
+    () => fauxAssistantMessage([fauxText("thinking out loud, no tool")], { stopReason: "stop" }),
+    round(call("sleep", {}, "end")),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    assert.equal(captured.length, 2, "the plain-text turn was continued");
+    const delta = captured[1].filter((m) => m.role === "user").map(textOf).find((t) => t.startsWith("<carto-state-delta>"));
+    assert.ok(delta, "the continuation is a delta");
+    assert.match(delta, /your output: X1 text\n/, "its X is named by the next delta");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("the request prefix is byte-stable across rounds: every request extends the one before", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([
+    round(call("bash", { command: "echo 1" }, "b1"), call("bash", { command: "sleep 0.3; echo 2" }, "b2")),
+    round(call("bash", { command: "echo 3" }, "b3")),
+    round(call("bash", { command: "echo 4" }, "b4")),
+    round(call("sleep", {}, "end")),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    assert.equal(captured.length, 4);
+    for (let i = 1; i < captured.length; i += 1) {
+      const before = captured[i - 1].map((m) => JSON.stringify(m));
+      const now = captured[i].map((m) => JSON.stringify(m));
+      assert.ok(now.length > before.length, `request ${i + 1} adds to request ${i}`);
+      assert.deepEqual(now.slice(0, before.length), before, `request ${i + 1} extends request ${i} byte for byte`);
+    }
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("mark on an X, R or S handle says ephemeral items leave at a collapse and mark is for Brain records", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([
+    round(call("bash", { command: "echo x" }, "b1")),
+    round(call("mark", { handle: "S1", action: "delete" }, "m1"), call("mark", { handle: "r2", action: "archive" }, "m2"), call("mark", { handle: "X1", action: "none" }, "m3")),
+    round(call("sleep", {}, "end")),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    for (const [id, handle] of [["m1", "S1"], ["m2", "R2"], ["m3", "X1"]]) {
+      const reply = results(captured[2]).find((m) => m.toolCallId === id);
+      assert.equal(reply.isError, true);
+      const text = textOf(reply);
+      assert.match(text, new RegExp(`${handle} is an ephemeral item`));
+      assert.match(text, /leaves the context at a collapse/);
+      assert.match(text, /`mark` is for Brain records/);
+    }
+    assert.equal((await brain.read()).ephemera.length, 0, "nothing was marked or pinned");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("an old session with unstamped results opens, shows derived handles, and new items never collide with them", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const old = () => ({ role: "assistant", content: [{ type: "toolCall", id: "old-call", name: "read", arguments: { path: "x" } }], api: "faux", provider: "faux-stable", model: "m", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "toolUse", timestamp: 1 });
+  const { models, captured, ref } = setup([round(call("read", { path: "f.txt" }, "new-call")), round(call("sleep", {}, "end"))]);
+  writeFileSync(join(root, "f.txt"), "new text");
+  let session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await session.conversation.submit({ type: "write", entry: { kind: "test.old", model: [old()] } }, BACKGROUND_CONTEXT);
+    await session.conversation.submit({ type: "write", entry: { kind: "test.old-result", model: [{ role: "toolResult", toolCallId: "old-call", toolName: "read", content: [{ type: "text", text: "old text" }], isError: false, timestamp: 2 }] } }, BACKGROUND_CONTEXT);
+    await closeLiveSession(session);
+    session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+    const items = promptItemsOf(await sessionTranscript(session), session.generation, session.state.handleBase);
+    assert.deepEqual(items.map((item) => item.handle), ["X1", "R1"], "the old call and its unstamped result take derived handles");
+    await run(session, "go");
+    const fresh = results(captured[1]).find((m) => m.toolCallId === "new-call");
+    assert.match(textOf(fresh), /^R2 \[read\] — answers call X2\n/, "the new result continues after the old ones");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("readers strip the stamp: pins, the transcript, the context view, the dump, the editor and a restore payload", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, captured, ref } = setup([round(call("bash", { command: "echo BODY" }, "b1")), round(call("sleep", {}, "end"))]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    const entries = await sessionTranscript(session);
+    const entry = entries.find((item) => item.model?.[0]?.role === "toolResult");
+    const message = entry.model[0];
+    assert.match(message.content[0].text, STAMP);
+    assert.equal(transcriptResultText(message.content, message.details), "BODY\n", "the transcript");
+    assert.equal(contextResultText(message.content, message.details), "BODY\n", "the context view's row text");
+    assert.doesNotMatch(flattenEntry(entry).body, /answers call/, "the dump");
+    assert.equal(stripFooterParts(message.content, { details: message.details }).map((p) => p.text).join(""), "BODY\n");
+    const copy = withoutResultFooter(message);
+    assert.doesNotMatch(JSON.stringify(copy), /answers call|cartoStamp|carto-state-delta/, "what a restore or archive keeps");
+    // gated on the details: the same text with no details is output, not a stamp
+    assert.match(transcriptResultText(message.content, {}), /answers call/);
+    // the editor never shows it, and writing back keeps it first
+    const id = ephemeralItemId(session.generation, entry.id, "r");
+    const snapshot = await readLiveWorkEdit(session, id);
+    assert.equal(snapshot.text, "BODY\n");
+    await editLiveWork(session, snapshot, "EDITED");
+    const stored = (await session.conversation.context(BACKGROUND_CONTEXT)).messages.find((m) => m.role === "toolResult");
+    assert.match(stored.content[0].text, STAMP, "the stamp is still the first part");
+    assert.equal(stored.content[1].text.startsWith("EDITED"), true);
+    assert.equal(footerOf(stored)?.endsWith(STATE_FOOTER_CLOSE), true, "and the footer is still last");
+    assert.equal((await readLiveWorkEdit(session, id)).text, "EDITED");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("the stamp survives a head cut and a tail cut, and the cut result still fits pi-durable's bound", () => {
+  const footer = `${STATE_FOOTER_OPEN}\ncontext fill: 1%\n${STATE_FOOTER_CLOSE}`;
+  const stamp = resultStamp("R3", "read", "X9");
+  const joined = (r) => r.content.filter((p) => p.type === "text").map((p) => p.text).join("");
+  const head = withFooterText([{ type: "text", text: ("0123456789".repeat(10) + "\n").repeat(1500) }], footer, "head", stamp);
+  assert.equal(head.content[0].text, stamp, "head cut: the stamp is its own first part");
+  assert.ok(joined(head).endsWith(footer));
+  assert.ok(Buffer.byteLength(joined(head)) <= 50 * 1024 && joined(head).split("\n").length <= 2000, "head cut: pi-durable would cut nothing more");
+  assert.ok(head.diagnostic, "and the cut is reported");
+  const lines = Array.from({ length: 60_000 }, (_, i) => String(i + 1)).join("\n") + "\n";
+  const tail = withFooterText([{ type: "text", text: lines }], footer, "tail", stamp);
+  assert.equal(tail.content[0].text, stamp, "tail cut: the stamp is not what is cut");
+  assert.ok(joined(tail).includes("\n60000\n") && joined(tail).endsWith(footer));
+  assert.ok(Buffer.byteLength(joined(tail)) <= 50 * 1024 && joined(tail).split("\n").length <= 2000);
+  // one huge line is cut to the byte, so a stamp left out of the room kept for it would push the total over the bound
+  for (const retain of ["head", "tail"]) {
+    const huge = withFooterText([{ type: "text", text: "y".repeat(200_000) }], footer, retain, stamp);
+    assert.equal(huge.content[0].text, stamp);
+    assert.ok(Buffer.byteLength(joined(huge)) <= 50 * 1024, `${retain}: stamp and footer fit with the cut body in the limit`);
+    assert.ok(Buffer.byteLength(joined(huge)) > 50 * 1024 - 300, `${retain}: and the room is not wasted`);
+  }
+  const plain = withFooterText([{ type: "text", text: "small" }], undefined, "head", stamp);
+  assert.deepEqual(plain.content, [{ type: "text", text: stamp }, { type: "text", text: "small" }], "a stamp with no footer");
+  assert.deepEqual(withFooterText([{ type: "image", data: "x", mimeType: "image/png" }], undefined, "head", stamp).content[0], { type: "text", text: stamp });
+});
+
+test("numbering is a function of the raw log: calls are reserved in call order, an omitted entry keeps its numbers, a base lifts them", () => {
+  const assistant = (id, ...parts) => ({ id, kind: "pi.assistant", model: [{ role: "assistant", content: parts }] });
+  const call = (id, name) => ({ type: "toolCall", id, name, arguments: {} });
+  const entries = [
+    assistant(1, { type: "thinking", thinking: "t" }, call("a", "bash"), call("b", "read")),
+    // an omitted entry: the contribution is empty, the raw model is what numbers it
+    { ...assistant(2, { type: "text", text: "gone" }, call("c", "read")), model: [], rawModel: assistant(2, { type: "text", text: "gone" }, call("c", "read")).model },
+    assistant(3, call("d", "bash")),
+  ];
+  const numbering = new HandleNumbering({ X: 10, R: 5, S: 0 });
+  for (const entry of entries) numbering.feed(entry);
+  numbering.feed(entries[0]);
+  assert.equal(numbering.partHandle(1, "t0"), "X11");
+  assert.deepEqual(numbering.callHandles(1, "a"), { x: "X12", result: "S1", tool: "bash" });
+  assert.deepEqual(numbering.callHandles(1, "b"), { x: "X13", result: "R6", tool: "read" });
+  assert.equal(numbering.partHandle(2, "x0"), "X14", "the omitted entry's numbers stay taken");
+  assert.equal(numbering.callHandles(2, "c").result, "R7");
+  assert.equal(numbering.callHandles(3, "d").result, "S2");
+  assert.deepEqual(numbering.totals(), { X: 16, R: 7, S: 2 });
+  assert.deepEqual(advanceBase({ X: 1, R: 9, S: 0 }, ["X4", "R2", "S3"]), { X: 4, R: 9, S: 3 }, "a base only rises");
+  // handles over the same items agree between the transcript's reader and the numbering
+  const items = promptItemsOf(entries, "g", { X: 10, R: 5, S: 0 });
+  assert.deepEqual(promptHandles(items).ephemeral(items.find((item) => item.kind === "call").key), "X12");
+});
+
+test("an interrupted call's result is stamped too, and a footer already delivered is not repeated in the next delta", async () => {
+  const { root, brain, cleanup } = await fixture();
+  writeFileSync(join(root, "a.txt"), "hello\n");
+  const { models, captured, ref } = setup([
+    round(call("bash", { command: "sleep 5; echo slow" }, "a"), call("read", { path: "a.txt" }, "b")),
+    round(call("sleep", {}, "end")),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    const submitted = await submitInput(session, "go");
+    setTimeout(() => void interruptRun(session), 900);
+    await submitted.wait(BACKGROUND_CONTEXT).catch(() => undefined);
+    await waitForRunEnd(session);
+    const stored = results((await session.conversation.context(BACKGROUND_CONTEXT)).messages);
+    const aborted = stored.find((m) => m.toolCallId === "a");
+    assert.ok(aborted, "the interrupted call has a result");
+    assert.match(textOf(aborted), /^S1 \[bash\] — answers call X1\n/, "it carries the handle the footer names for it");
+    const footer = footerOf(stored.find((m) => m.toolCallId === "b"));
+    assert.match(footer, /your output: X1 call bash → S1 · X2 call read → R1/);
+    // afterTools never ran, but the baseline is the footer that was committed
+    await run(session, "again");
+    const delta = captured[1].filter((m) => m.role === "user").map(textOf).filter((t) => t.includes("<carto-state-delta>")).at(-1) ?? "";
+    assert.doesNotMatch(delta, /your output: X1|X2 call read/, "X1 and X2 were named once already");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("an omitted result is gone: no handle, no call-to-result arrow, named in gone items, absent from live items", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = setup([round(call("bash", { command: "echo one" }, "b1")), round(call("sleep", {}, "end"))]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    await run(session, "go");
+    const entries = await sessionTranscript(session);
+    const result = entries.find((entry) => entry.model?.[0]?.role === "toolResult");
+    assert.equal(await applyOmitNow(session, ephemeralItemId(session.generation, result.id, "r")), true);
+    const items = promptItemsOf(await sessionTranscript(session), session.generation, session.state.handleBase);
+    assert.ok(!items.some((item) => item.kind === "result" && item.item?.entity?.callId === "b1"), "the stand-in is no item");
+    assert.ok(!items.some((item) => item.handle === "S1"));
+    const delta = (await session.state.renderTurnStart()).text;
+    assert.match(delta, /gone items: S1\b/);
+    assert.ok(!/→ S1/.test(delta));
+    session.state.footerBaseline = undefined;
+    assert.doesNotMatch((await session.state.renderTurnStart()).text, /S1 · /, "and the block's live items do not list it");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+test("the context view counts and shows the stamps the model receives: a result's and a person's", () => {
+  const stamp = resultStamp("R3", "read", "X9");
+  const build = (item, messages = []) => {
+    const view = new ContextView();
+    view.setData({ brain: emptyBrain(), systemPrompt: "s", tools: [], transcriptMessages: messages, toolWorkItems: item === undefined ? [] : [item] });
+    return view.promptSections()[1].nodes;
+  };
+  const row = (withStamp) => contextResultRows({ role: "toolResult", toolCallId: "c1", content: [...(withStamp ? [{ type: "text", text: stamp }] : []), { type: "text", text: "file body" }], ...(withStamp ? { details: { cartoStamp: stamp } } : {}) }, { generation: "g", id: 3, entry: 3, callNames: new Map([["c1", { name: "read" }]]) }).item;
+  const [stamped] = build(row(true));
+  const [bare] = build(row(false));
+  assert.equal(stamped.body, "file body", "the human view stays the output");
+  assert.equal(stamped.real, `${stamp}file body`, "the real view is what the model receives");
+  assert.equal(stamped.tokens - bare.tokens, estimateTokens(`${stamp}file body`) - estimateTokens("file body"));
+  assert.ok(stamped.tokens > bare.tokens);
+  const c = personStamp("C3", "OracleToes", 1_700_000_000_000);
+  const [person] = build(undefined, [{ id: 1, entry: 1, order: -1, role: "user", text: "hello there", handle: "C3", stamp: c }]);
+  assert.equal(person.real, `${c}hello there`);
+  assert.equal(person.tokens, estimateTokens(`${c}hello there`));
+});
+
+test("a skill page is named as Carto's, not as the agent's output", async () => {
+  const { renderFooter } = await import("../dist/domain/state-footer.js");
+  const text = renderFooter({
+    person: "O", contextWindow: 0, lastReportedInput: 0, systemTokens: 0, transcriptTokens: 0, toolWorkTokens: 0, toolWorkSince: 0,
+    sizes: { atlas: 0, ledger: 0, chat: 0, ephemera: 0 }, pending: [], pinned: [], marks: [], stale: [], resolveHandle: () => undefined, mode: "edit", pathScope: "strict",
+    working: [{ handle: "X1", kind: "reasoning" }, { handle: "X2", kind: "personMessage" }],
+  }, undefined).text;
+  assert.match(text, /^your output: X1 reasoning$/m);
+  assert.match(text, /^added by Carto: X2 skill page or restored message$/m);
+});

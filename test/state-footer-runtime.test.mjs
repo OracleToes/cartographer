@@ -178,7 +178,7 @@ test("footer: a reopen takes its baseline from a kept block's entry when that is
   }
 });
 
-test("footer: a round's footer lists the handles of what that round just made, including its own result", async () => {
+test("footer: a round's footer names its own output handles and the call-to-result mapping, and no new-items list", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, captured, ref } = setup([
     round(call("bash", { command: "echo one" }, "b1")),
@@ -189,10 +189,12 @@ test("footer: a round's footer lists the handles of what that round just made, i
   try {
     await run(session, "go");
     const first = footerOf(results(captured[1])[0]);
-    assert.match(first, /new items: .*\bX\d+ toolCall\b.*\bS1 toolResult\b/, "round 1's own result is named in round 1's footer");
+    assert.ok(!first.includes("new items"), "the positional list is gone");
+    assert.match(first, /your output: X1 call bash → S1\b/, "round 1 names its own call and the handle its result carries");
+    assert.match(textOf(results(captured[1])[0]), /^S1 \[bash\] — answers call X1\n/, "and the result carries that handle, first");
     const second = footerOf(results(captured[2]).find((m) => m.toolCallId === "b2"));
-    assert.match(second, /new items: .*\bS2 toolResult\b/, "and round 2's in round 2's");
-    assert.ok(!/\bS1 toolResult\b/.test(second), "S1 was announced once, in the footer before");
+    assert.match(second, /your output: X2 call bash → S2\b/, "round 2 names its own");
+    assert.ok(!/\bX1\b/.test(second), "X1 was named once, in the footer before");
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
@@ -274,7 +276,8 @@ test("footer: a large file read keeps its head and still ends in the footer, thr
     await run(session, "go");
     const read = results(captured[1])[0];
     // pi-durable renders diagnostics (here the cut's own warning) as a final <harness> part after the output.
-    const [output, harness] = read.content;
+    const [stamp, output, harness] = read.content;
+    assert.match(stamp.text, /^R1 \[read\] — answers call X1\n$/, "the stamp is its own first part and survives the cut");
     assert.ok(output.text.startsWith("0123456789"), "head kept");
     assert.ok(output.text.endsWith(STATE_FOOTER_CLOSE), "footer survived pi-durable's bound");
     assert.ok(Buffer.byteLength(output.text) <= 50 * 1024);
@@ -333,7 +336,8 @@ test("footer: attention names the previous completed round's failure once, and n
   }
 });
 
-const newItems = (footer) => (footer.match(/new items: (.*)/)?.[1] ?? "").split(" · ").map((s) => s.trim()).filter(Boolean);
+const ownLine = (footer) => (footer.match(/your output: (.*)/)?.[1] ?? "").split(" · ").map((s) => s.trim()).filter(Boolean);
+const stampOf = (message) => textOf(message).split("\n")[0];
 const roundOf = async (calls, extra = []) => {
   const { root, brain, cleanup } = await fixture();
   const { models, captured, ref } = setup([round(...calls), round(call("chat", { text: "z" }, "z1")), round(call("sleep", {}, "end")), ...extra]);
@@ -348,11 +352,11 @@ test("footer: three parallel bash calls, the first finishing last, name S1 S2 S3
     await run(session, "go");
     const r = results(captured[1]);
     assert.deepEqual(r.map((m) => m.toolCallId), ["a", "b", "c"]);
-    const first = newItems(footerOf(r[2]));
-    assert.ok(first.includes("S1 toolResult") && first.includes("S2 toolResult") && first.includes("S3 toolResult"), first.join(" | "));
+    assert.deepEqual(r.map(stampOf), ["S1 [bash] — answers call X1", "S2 [bash] — answers call X2", "S3 [bash] — answers call X3"], "handles are in call order, though a finished last");
+    assert.deepEqual(ownLine(footerOf(r[2])), ["X1 call bash → S1", "X2 call bash → S2", "X3 call bash → S3"]);
     const next = footerOf(results(captured[2]).find((m) => m.toolCallId === "z1"));
     assert.ok(next, "the next round has a footer");
-    assert.doesNotMatch(newItems(next).join(" | "), /\bS[123]\b/, "the next footer does not re-announce them");
+    assert.doesNotMatch(ownLine(next).join(" | "), /\bS[123]\b|\bX[123]\b/, "the next footer does not re-announce them");
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
@@ -364,8 +368,8 @@ test("footer: mixed read and bash calls are numbered per letter in call order, a
     writeFileSync(join(root, "package.json"), "{}");
     await run(session, "go");
     const footer = footerOf(results(captured[1]).find((m) => m.toolCallId === "c"));
-    const named = newItems(footer).filter((i) => /^[SR]\d+ /.test(i));
-    assert.deepEqual(named, ["S1 toolResult", "R1 readResult", "S2 toolResult"]);
+    assert.deepEqual(ownLine(footer), ["X1 call bash → S1", "X2 call read → R1", "X3 call bash → S2"]);
+    assert.deepEqual(results(captured[1]).map(stampOf), ["S1 [bash] — answers call X1", "R1 [read] — answers call X2", "S2 [bash] — answers call X3"]);
     session.state.footerBaseline = undefined;
     await run(session, "again");
     const block = captured.at(-1).map(textOf).find((t) => t.includes("live items:"));
@@ -381,7 +385,8 @@ test("footer: a single-call round names its own result as before", async () => {
   const { session, captured, cleanup } = await roundOf([call("bash", { command: "echo one" }, "a")]);
   try {
     await run(session, "go");
-    assert.deepEqual(newItems(footerOf(results(captured[1])[0])).filter((i) => /^S\d/.test(i)), ["S1 toolResult"]);
+    assert.deepEqual(ownLine(footerOf(results(captured[1])[0])), ["X1 call bash → S1"]);
+    assert.equal(stampOf(results(captured[1])[0]), "S1 [bash] — answers call X1");
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 

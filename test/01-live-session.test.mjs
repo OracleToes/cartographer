@@ -382,9 +382,9 @@ test("the tree result's footer carries no tree lines, and the tool is not an end
     for (const [index, id] of [[1, "footer-tree"], [2, "footer-tree-2"]]) {
       const text = captured[index].find((m) => m.toolCallId === id).content.map((part) => part.text).join("");
       const { body, footer } = splitFooter(text);
-      assert.match(body, /^tree: \. \(depth 2\)/);
+      assert.match(body, /^R\d+ \[tree\] — answers call X\d+\ntree: \. \(depth 2\)/, "the stamp, then the tree");
       assert.ok(footer !== undefined, "the footer is on the tree result");
-      assert.doesNotMatch(footer, /tree|src\//);
+      assert.doesNotMatch(footer, /src\/|\bF\d|\bD\d|depth/, "no tree lines (the own-output line names the call, not its page)");
     }
     // the second footer is a delta against the first: a repeated tree is no change
     const second = captured[2].find((m) => m.toolCallId === "footer-tree-2").content.map((part) => part.text).join("");

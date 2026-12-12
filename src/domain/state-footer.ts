@@ -16,6 +16,7 @@
  * There is deliberately no channel line here.
  */
 import { staleGuidance, type StateCapability } from "./state-engine.js";
+import { STAMP_DETAILS_KEY, carriesStamp, handleNumber, stripStampParts } from "./item-handles.js";
 import {
   authorName,
   contextFillLines,
@@ -27,7 +28,7 @@ import {
 export const STATE_FOOTER_OPEN = "<carto-state-delta>";
 export const STATE_FOOTER_CLOSE = "</carto-state-delta>";
 
-export const SNAPSHOT_VERSION = 5;
+export const SNAPSHOT_VERSION = 6;
 
 /** What the footer diffs. Plain JSON: no functions, no Maps; key order is fixed by `buildSnapshot`. */
 export interface StateSnapshot {
@@ -53,6 +54,8 @@ export interface StateSnapshot {
   skills: Array<{ name: string; description: string }>;
   /** Live body items the pin tool can address, in prompt order; keyed by handle + kind. */
   items: Array<{ handle: string; kind: string }>;
+  /** The highest `X` number the agent has been told of (a block lists every item; a footer names the output since): what the next footer starts after. */
+  named: number;
   scratch: { state: "off"; reason: string } | { state: "on"; dir: string } | null;
 }
 
@@ -78,6 +81,7 @@ export function parseSnapshot(value: unknown): StateSnapshot | undefined {
     (v.vision === null || typeof v.vision === "boolean") &&
     listOf(v.skills, (i) => isStr(i.name) && isStr(i.description)) &&
     listOf(v.items, (i) => isStr(i.handle) && isStr(i.kind)) &&
+    Number.isFinite(v.named) &&
     (scratch === null || (isObj(scratch) && ((scratch.state === "off" && isStr(scratch.reason)) || (scratch.state === "on" && isStr(scratch.dir)))));
   return ok ? (value as unknown as StateSnapshot) : undefined;
 }
@@ -109,6 +113,7 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
     vision: input.vision ?? null,
     skills: (input.skills ?? []).map((skill) => ({ name: skill.name, description: skill.description })),
     items: (input.working ?? []).map((item) => ({ handle: item.handle, kind: item.kind })),
+    named: Math.max(0, ...(input.working ?? []).filter((item) => item.handle.startsWith("X")).map((item) => handleNumber(item.handle))),
     scratch:
       input.scratch === undefined ? null
       : !input.scratch.on ? { state: "off", reason: input.scratch.reason }
@@ -165,29 +170,49 @@ function onlyIn(a: readonly string[], b: readonly string[]): string[] {
   return out;
 }
 
-/** At most this many items are named on a `new items:` / `gone items:` line; the rest become `… N more`. */
-export const FOOTER_ITEM_CAP = 30;
-
-function itemLine(label: string, parts: readonly string[]): string[] {
-  if (parts.length === 0) return [];
-  const shown = parts.slice(0, FOOTER_ITEM_CAP).join(" · ");
-  const more = parts.length - FOOTER_ITEM_CAP;
-  return [`${label}${shown}${more > 0 ? ` · … ${more} more` : ""}`];
-}
-
 /**
- * Live items, keyed by handle + kind. Handles are numbered by prompt position
- * per letter, so removing an item from the middle renumbers the ones after it:
- * the old handle then reads as gone and the shifted one as new. That is the
- * honest report, since the agent's old handles no longer mean what they did.
+ * Items that are gone: a handle in the last footer's snapshot that is not live
+ * any more (the person omitted it). Handles are stable and never reused, so a
+ * handle on this line is simply no longer there; nothing else is renumbered.
+ * What is new is not listed here: a result carries its own handle, and the
+ * agent's own output is named by `ownOutputLine`.
  */
 function diffItems(prev: StateSnapshot["items"], next: StateSnapshot["items"]): string[] {
   const key = (i: { handle: string; kind: string }): string => `${i.handle}\u0000${i.kind}`;
-  const before = new Set(prev.map(key));
   const after = new Set(next.map(key));
+  const gone = prev.filter((i) => !after.has(key(i))).map((i) => i.handle);
+  return gone.length === 0 ? [] : [`gone items: ${gone.join(" · ")}`];
+}
+
+/** One live item as the footer may name it: its handle and kind, a call's tool and the handle of its result. */
+export interface OwnItem {
+  handle: string;
+  kind: string;
+  tool?: string | undefined;
+  result?: string | undefined;
+}
+
+const OWN_WORD: Record<string, string> = { reasoning: "reasoning", plainText: "text" };
+
+/**
+ * The agent's own output this footer names (`your output: X7 reasoning · X8
+ * text · X9 call read → R3`): every `X` item numbered above what an earlier
+ * footer or block already named. Model output cannot carry a stamp (changing
+ * its bytes would break the server's cache), so it is named here, once, in the
+ * round it appeared in; a final plain-text turn has no footer and is named by
+ * the next one. Not positional and not capped: each handle is named once.
+ * A message Carto added (a skill's page, a restored message) is not the agent's
+ * output and is named on a line of its own.
+ */
+export function ownOutputLine(items: readonly OwnItem[] | undefined, named: number): string[] {
+  const fresh = (items ?? []).filter((item) => item.handle.startsWith("X") && handleNumber(item.handle) > named && item.kind !== "toolResult" && item.kind !== "readResult");
+  const word = (item: OwnItem): string =>
+    item.kind === "toolCall" ? `call ${item.tool ?? "?"}${item.result === undefined ? "" : ` → ${item.result}`}` : OWN_WORD[item.kind] ?? item.kind;
+  const own = fresh.filter((item) => item.kind !== "personMessage");
+  const added = fresh.filter((item) => item.kind === "personMessage");
   return [
-    ...itemLine("new items: ", next.filter((i) => !before.has(key(i))).map((i) => `${i.handle} ${i.kind}`)),
-    ...itemLine("gone items: ", prev.filter((i) => !after.has(key(i))).map((i) => i.handle)),
+    ...(own.length === 0 ? [] : [`your output: ${own.map((item) => `${item.handle} ${word(item)}`).join(" · ")}`]),
+    ...(added.length === 0 ? [] : [`added by Carto: ${added.map((item) => `${item.handle} skill page or restored message`).join(" · ")}`]),
   ];
 }
 
@@ -266,6 +291,7 @@ export function renderFooter(input: StateBlockInput, prev: StateSnapshot | undef
     ...afterCollapseLine,
     ...attention,
     ...diffSnapshots(prev, snapshot),
+    ...ownOutputLine(input.working, parseSnapshot(prev)?.named ?? 0),
     STATE_FOOTER_CLOSE,
   ].join("\n");
   return { text, snapshot };
@@ -312,6 +338,11 @@ const carriesFooter = (details: unknown): boolean =>
  * footer comes back unchanged (same reference).
  */
 export function stripFooterParts<T>(content: T, known?: KnownDetails): T {
+  // A result's stamp is Carto's too: it goes the same way, gated on the same details.
+  if (known !== undefined) {
+    const unstamped = stripStampParts(content, known.details);
+    if (unstamped !== content) return stripFooterParts(unstamped, known);
+  }
   if (known !== undefined && !carriesFooter(known.details)) return content;
   if (typeof content === "string") return stripFooter(content) as unknown as T;
   if (!Array.isArray(content) || !content.some((part) => isTextPart(part) && splitFooter(part.text).footer !== undefined)) return content;
@@ -348,11 +379,11 @@ export function withoutResultFooter<T>(message: T): T {
   if (message === null || typeof message !== "object" || (message as { role?: unknown }).role !== "toolResult") return message;
   const value = message as { content?: unknown; details?: unknown };
   const content = stripFooterParts(value.content, { details: value.details });
-  const hasSnapshot = carriesFooter(value.details);
+  const hasSnapshot = carriesFooter(value.details) || carriesStamp(value.details);
   if (content === value.content && !hasSnapshot) return message;
   const copy: Record<string, unknown> = { ...value, content };
   if (hasSnapshot) {
-    const { cartoFooter: _footer, ...rest } = value.details as Record<string, unknown>;
+    const { cartoFooter: _footer, [STAMP_DETAILS_KEY]: _stamp, ...rest } = value.details as Record<string, unknown>;
     if (Object.keys(rest).length === 0) delete copy.details; else copy.details = rest;
   }
   return copy as unknown as T;

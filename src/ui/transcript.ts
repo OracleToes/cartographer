@@ -141,7 +141,7 @@ export function frozenTranscript(
         ...(record === undefined ? {} : { recordId: record.id, mark: record.mark }),
       });
     } else if (row.kind === "ephemera") {
-      const match = /^X\d+ \[([^\]]+)\] ?(.*)$/.exec(header);
+      const match = /^[XRS]\d+ \[([^\]]+)\] ?(.*)$/.exec(header);
       const kind = match?.[1];
       const content = [match?.[2] ?? "", ...lines].join("\n");
       const item = frozenItems.get(row.key);

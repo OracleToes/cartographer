@@ -22,6 +22,8 @@ interface Located {
   kind: HandleKind;
   id: RecordId;
   createdAt: number;
+  /** A pinned ephemeral item's own handle (`R3`): the one it had where it landed. */
+  own?: string;
 }
 
 function locate(brain: CartoBrain): Located[] {
@@ -29,7 +31,7 @@ function locate(brain: CartoBrain): Located[] {
   for (const entry of brain.ledger) located.push({ kind: "ledger", id: entry.id, createdAt: entry.createdAt });
   for (const record of brain.chat) located.push({ kind: "chat", id: record.id, createdAt: record.createdAt });
   for (const node of brain.atlas) located.push({ kind: "atlas", id: node.id, createdAt: node.createdAt });
-  for (const item of brain.ephemera) located.push({ kind: "ephemera", id: item.id, createdAt: item.createdAt });
+  for (const item of brain.ephemera) located.push({ kind: "ephemera", id: item.id, createdAt: item.createdAt, ...(item.handle === undefined ? {} : { own: item.handle }) });
 
   // Collapse-time convention: creation order, ties broken by id (§5.4) —
   // order is a convention at rebuild, not a product requirement.
@@ -52,6 +54,13 @@ export function reconcileHandles(brain: CartoBrain): CartoBrain {
 
   const newcomers = located.filter((record) => !handled.has(`${record.kind}:${record.id}`));
   for (const record of newcomers) {
+    // A pinned item keeps the handle it landed with: assigned once by the
+    // generation's numbering, not by this table's counter, which is why this
+    // table does not move the counters for it (the collapse advances them).
+    if (record.own !== undefined) {
+      entries.push({ kind: record.kind, id: record.id, handle: record.own, timestamp: record.createdAt });
+      continue;
+    }
     const prefix = PREFIX[record.kind];
     const next = (counters[prefix] ?? 0) + 1;
     counters[prefix] = next;

@@ -72,6 +72,7 @@ import { estimateContextTokens } from "../domain/estimate.js";
 import { createJobTable, type JobTable } from "./jobs.js";
 import { headEphemeraHandles } from "../ui/context-view.js";
 import { handleOf } from "../domain/handles.js";
+import { HandleNumbering, STAMP_DETAILS_KEY, baseOf, resultStamp, stripStampParts } from "../domain/item-handles.js";
 import { promptItemsOf } from "../ui/prompt-handles.js";
 import { readProjectSettings, writeProjectSettings, type ProjectSettings } from "./workspace.js";
 import { skillPageMessage, type Skill } from "./skills.js";
@@ -188,7 +189,6 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   // the raw text, where a pinned file's or a Chat record's lines could match).
   const sidecar = await readFile(paths.sidecar, "utf8").then((text) => JSON.parse(text) as { ephemeralItems?: Array<{ handle: string; item: import("../domain/records.js").PinnedEphemeral }> }).catch(() => ({ ephemeralItems: undefined }));
   const headHandles = sidecar.ephemeralItems !== undefined ? new Set(sidecar.ephemeralItems.map((entry) => entry.handle)) : headEphemeraHandles(frozenText);
-  const headEphemeraCount = Math.max(0, ...[...headHandles].map((handle) => Number(handle.slice(1)) || 0));
   const openingBrain = await options.brain.read();
   const headEphemera = new Map(openingBrain.handles.entries.flatMap((entry) => {
     if (entry.kind !== "ephemera" || !headHandles.has(entry.handle)) return [];
@@ -222,7 +222,8 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     ...(options.scratch === undefined ? {} : { scratch: options.scratch }),
     skills: projectSettings.skills,
     generation,
-    headEphemeraCount,
+    // Where this generation's X/R/S numbering starts: the counters the last collapse left (never moved mid-generation).
+    handleBase: baseOf(openingBrain.handles.counters),
     headEphemera,
     lastReportedInput: undefined,
     desiredMaxOutput: options.models.getModel(modelRef.provider, modelRef.modelId)?.maxTokens ?? 0,
@@ -365,14 +366,13 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         return { kind: "collapse", reason, trigger: resolvedTrigger };
       },
     };
-    state.loadPromptItems = async () => promptItemsOf(await sessionTranscript(session), generation);
+    state.loadPromptItems = async () => promptItemsOf(await sessionTranscript(session), generation, state.handleBase);
     state.refreshHeadEphemera = async () => {
       // Apply-now may explicitly re-freeze the head. Adopt its identities at
       // the next request boundary, never halfway through the preceding call.
       const snapshot = await readFile(paths.sidecar, "utf8").then((text) => JSON.parse(text) as { ephemeralItems?: Array<{ handle: string; item: import("../domain/records.js").PinnedEphemeral }> }).catch(() => ({ ephemeralItems: undefined }));
       if (snapshot.ephemeralItems === undefined) return; // legacy or temporarily unreadable sidecar
       state.headEphemera = new Map(snapshot.ephemeralItems.map(({ handle, item }) => [handle, item]));
-      state.headEphemeraCount = Math.max(0, ...snapshot.ephemeralItems.map(({ handle }) => Number(handle.slice(1)) || 0));
     };
     await recoverContextEdit(session);
     harness.resume();
@@ -712,14 +712,17 @@ export async function editLiveWork(session: LiveSession, snapshot: LiveWorkEdit,
     if (snapshot.kind === "result" && message?.role === "toolResult") {
       // The editor showed the content without its state footer; the stored one stays on the end.
       const stored = appendFooter(text, footerOfParts(message.content, { details: message.details }));
+      // The result's stamp stays first: the editor never showed it and the agent still reads it.
+      const stampPart = stripStampParts(message.content, message.details) === message.content ? undefined : message.content.find((part) => part.type === "text");
       let inserted = false;
-      message.content = message.content.flatMap<(typeof message.content)[number]>((part) => {
+      const edited = message.content.filter((part) => part !== stampPart).flatMap<(typeof message.content)[number]>((part) => {
         if (part.type !== "text") return [part];
         if (inserted) return [];
         inserted = true;
         return [{ type: "text" as const, text: stored }];
       });
-      if (!inserted) message.content.unshift({ type: "text", text: stored });
+      if (!inserted) edited.unshift({ type: "text", text: stored });
+      message.content = stampPart === undefined ? edited : [stampPart, ...edited];
     } else if (snapshot.kind === "person" && message?.role === "user") {
       message.content = withPersonText(message.content, text);
     } else if (message?.role === "assistant") {
@@ -1203,6 +1206,18 @@ export async function restoreEphemeral(session: LiveSession, item: ArchivedItem)
         if (result?.role === "toolResult") result.toolCallId = id;
       }
     }
+    // A restored result is stored with the stamp it would have had if it had landed now:
+    // the numbers the log gives the restored call and its result are the next ones.
+    const [restoredCall, restoredResult] = saved;
+    if (restoredCall?.role === "assistant" && restoredResult?.role === "toolResult" && restoredCall.content[0]?.type === "toolCall") {
+      const numbering = new HandleNumbering(session.state.handleBase);
+      for (const entry of await sessionTranscript(session)) numbering.feed({ id: entry.id, kind: entry.kind, model: entry.rawModel });
+      const next = numbering.totals();
+      const shell = restoredCall.content[0].name === "bash";
+      const stamp = resultStamp(`${shell ? "S" : "R"}${next[shell ? "S" : "R"] + 1}`, restoredCall.content[0].name, `X${next.X + 1}`);
+      restoredResult.content = [{ type: "text", text: stamp }, ...restoredResult.content];
+      restoredResult.details = { ...(typeof restoredResult.details === "object" && restoredResult.details !== null ? restoredResult.details : {}), [STAMP_DETAILS_KEY]: stamp };
+    }
     model = saved;
   } else if (ephemeral.kind === "personMessage") {
     model = [{ role: "user", content: ephemeral.text, timestamp: Date.now() }];
@@ -1253,7 +1268,7 @@ export async function sessionTranscript(session: LiveSession) {
       : undefined;
     const chatId = current?.role === "user" ? chatIds.get(String(entry.id)) : undefined;
     const data = chatId === undefined ? entry.data : { ...(entry.data !== null && typeof entry.data === "object" && !Array.isArray(entry.data) ? entry.data : {}), chatRecordId: chatId };
-    return { ...entry, data, model, partKeys };
+    return { ...entry, data, model, rawModel: entry.model, partKeys };
   });
 }
 

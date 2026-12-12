@@ -68,8 +68,9 @@ export interface ToolSession {
   skills?: string[];
   /** The generation this context belongs to; recorded on context-sourced pins. */
   generation: string;
-  /** The frozen head's X namespace, and the items exposed in the last request. */
-  headEphemeraCount?: number;
+  /** Where this generation's `X`/`R`/`S` numbering starts: every number an earlier generation used is at or below it. */
+  handleBase?: import("../domain/item-handles.js").HandleBase;
+  /** The frozen head's pinned items by the handle they landed with, and the items exposed in the last request. */
   headEphemera?: Map<string, PinnedEphemeral>;
   liveEphemera?: Map<string, PinnedEphemeral>;
   loadPromptItems?: () => Promise<PromptItem[]>;
@@ -653,13 +654,16 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "mark",
       description:
-        `Mark a Brain record by handle (at least 1 character) for \`archive\` or \`delete\` at the next collapse, or \`none\` to withdraw your own mark. Use this to retire finished task-leaves and obsolete notes so the Brain stays sharp; when marking for \`delete\`, tell ${them} in \`chat\` first. Only ${them} can withdraw a mark ${them} placed.`,
+        `Mark a Brain record (A, L or C) by handle (at least 1 character) for \`archive\` or \`delete\` at the next collapse, or \`none\` to withdraw your own mark. Use this to retire finished task-leaves and obsolete notes so the Brain stays sharp; when marking for \`delete\`, tell ${them} in \`chat\` first. X, R and S items are ephemeral and leave the context at a collapse (\`collapse\`), so \`mark\` does not take them. Only ${them} can withdraw a mark ${them} placed.`,
       parameters: obj({
         handle: ExistingHandle,
         action: oneOf(["archive", "delete", "none"] as const),
       }),
       replay: "safe",
       execute: async (args, api) => {
+        if (/^[XRS]\d+$/.test(normalizeHandle(args.handle))) {
+          throw new Error(`${normalizeHandle(args.handle)} is an ephemeral item: it leaves the context at a collapse (\`collapse\`), and \`mark\` is for Brain records (A, L, C). Use \`pin\` to keep it through the collapse.`);
+        }
         const current = await brain.read();
         const target = resolveRecord(current, args.handle);
         // Withdrawing a mark the person placed is refused by the Brain (§4.1),

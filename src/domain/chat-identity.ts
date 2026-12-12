@@ -51,6 +51,12 @@ export function stampHandleOf(content: unknown): string | undefined {
   return text === undefined ? undefined : STAMP.exec(text)?.[1];
 }
 
+/** The stamp line a person's message carries, as sent, or undefined when it has none. */
+export function stampTextOf(content: unknown): string | undefined {
+  if (stampHandleOf(content) === undefined) return undefined;
+  return partText((content as unknown[])[leadingBlockPart(content) === undefined ? 0 : 1]);
+}
+
 /**
  * The content without Carto's own leading parts: the block or delta, then the
  * handle stamp, whichever the message carries. What is left is the person's.

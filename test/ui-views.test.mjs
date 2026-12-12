@@ -651,25 +651,27 @@ test("every item in the prompt carries its own handle, and a bash result takes S
   // spends no number here), an ephemeral item is `X`, and a
   // tool result is an item of its own — `R`, or `S` when the shell produced it,
   // because a result is what gets pinned and quoted, not the call that asked.
+  // The handles were given when each item landed; promptHandles only reads them, so a gap (an omitted item) stays a gap.
   const handles = promptHandles([
     { kind: "person", key: "1", handle: "C1" },
-    { kind: "reasoning", key: "2-0" },
-    { kind: "call", key: "2-1" },
-    { kind: "result", key: "3" },
-    { kind: "call", key: "4-0" },
-    { kind: "result", key: "5", tool: "bash" },
-    { kind: "text", key: "2-2" },
+    { kind: "reasoning", key: "2-0", handle: "X1" },
+    { kind: "call", key: "2-1", handle: "X2" },
+    { kind: "result", key: "3", handle: "R1" },
+    { kind: "call", key: "4-0", handle: "X5" },
+    { kind: "result", key: "5", tool: "bash", handle: "S1" },
+    { kind: "text", key: "2-2", handle: "X4" },
   ]);
   assert.equal(handles.person, undefined, "there is no U numbering any more");
   assert.equal(handles.ephemeral("1"), undefined, "a person's message holds its C, not an X");
   assert.equal(handles.ephemeral("2-0"), "X1");
   assert.equal(handles.ephemeral("2-1"), "X2");
   assert.equal(handles.result("3"), "R1", "a tool result has a handle like any other item");
-  assert.equal(handles.ephemeral("2-2"), "X4", "and the other items are still counted in prompt order");
+  assert.equal(handles.ephemeral("2-2"), "X4", "an item keeps the number it landed with, whatever is missing before it");
   assert.equal(handles.result("5"), "S1", "a bash result is the subdivision of R that gets quoted");
   assert.equal(toolRowHandle(handles, "2-1", "3"), "R1", "the completed row uses the result entry, not the call entry");
   assert.equal(toolRowHandle(handles, "4-0", "5"), "S1", "a completed shell row uses its S handle");
   assert.equal(toolRowHandle(handles, "2-1"), "X2", "a call without a result retains its own handle");
+  assert.equal(toolRowHandle(handles, "4-0"), "X5");
 
   // The transcript draws them: a person's line, a card, and a tool row that
   // carries the handle of the result it holds.
@@ -715,7 +717,7 @@ test("the context view shows kept blocks and deltas in the body where they sit, 
 
 test("the context view shows a result's footer as its own row under the result, counted once", () => {
   const footer = "<carto-state-delta>\ncontext fill: ~9%\n</carto-state-delta>";
-  const FOOTED = { cartoFooter: { version: 5 } };
+  const FOOTED = { cartoFooter: { version: 6 } };
   const footed = [{ type: "text", text: `file body\n${footer}` }];
   const plainContent = [{ type: "text", text: "file body" }];
   // The function app.ts calls for each tool result.

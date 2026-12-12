@@ -141,7 +141,7 @@ export interface StateBlockInput {
   /** Every record carrying a pin marker, as handle + who placed it, in template order. */
   pinned: Array<{ handle: string; author: "user" | "agent"; key?: string }>;
   /** Live body items addressable by the pin tool, in prompt order. */
-  working?: Array<{ handle: string; kind: string }>;
+  working?: Array<{ handle: string; kind: string; tool?: string | undefined; result?: string | undefined }>;
   /** Every entry carrying a mark, with its action and its author (§4.1). */
   marks: MarkLine[];
   /** Persistent piped jobs currently held in host RAM; omitted from the block when empty. */

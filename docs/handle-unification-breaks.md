@@ -12,3 +12,13 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 4 | If the person's Chat record is gone at admission, or the Brain can't be read, the message goes in unstamped and silently has no handle | low | person-C builder |
 | 5 | The `app.ts` transcript wiring (stamped C, else bound C, else none) has no unit test; only the renderers are covered | ~20% | person-C builder |
 | 6 | A stamp goes stale if its Chat record is deleted mid-generation (the entry is never re-rendered) | by design | person-C builder |
+| 7 | The streaming card in the TUI numbers from the visible items, so with the newest item omitted it can show a number already taken (preview label only) | low | stable-handles verifier |
+| 8 | `readGenerationHandleTotals` skips entries before the newest head row while live numbering counts all; a future mid-generation head reset could let a number be reused | low | stable-handles verifier |
+| 9 | A pin without a `handle` (pre-change data, re-pinned by the person) is re-lettered from the Brain counters and could collide with a live X | low, old data | stable-handles verifier |
+| 10 | An old live generation reopened under the new code re-derives handles from call order, so numbers told under the positional scheme may change once | low, at upgrade | stable-handles verifier |
+| 11 | Per-result log scan: in-memory, rebuilt from scratch after a reopen; adds ~7% at round 300 of a long generation (the per-round growth itself is older) | medium, small | stable-handles builder/verifier |
+| 12 | Collapse assumes Brain X/R/S counters are unchanged mid-generation; a future writer bumping them would break never-reused | unlikely | stable-handles builder |
+| 13 | An omitted result leaves pi-durable's stand-in ("Tool result unavailable…") with no handle; its call stays and an earlier footer still reads `X3 call bash → S1` (S1 is in `gone items`) | likely when omitting a result alone, wording only | stable-handles verifier (2nd) |
+| 14 | A restored call without its result gets the same unstamped stand-in, while its reserved handle stays live and an attention line says `bash failed (S4)` | low | stable-handles verifier (2nd) |
+| 15 | `restart_limit` results stay unstamped (pi-durable stops hooks there); untested | low | stable-handles builder |
+| 16 | The footer baseline now advances in afterTool; a footer hook replayed after a crash before commit would already have advanced it | unlikely | stable-handles builder |

@@ -34,6 +34,7 @@ import { applyArchiveMarks, withoutMark, type ArchivedItem, type ArchivedRecord,
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
 import { userText, withoutBlockPart } from "../domain/chat-identity.js";
+import { HandleNumbering, advanceBase, baseOf, type HandleBase } from "../domain/item-handles.js";
 import { withoutResultFooter } from "../domain/state-footer.js";
 import { applyWrite, type BrainWrite } from "../domain/brain.js";
 import { assertFileScope, isImageFile, lexicalProjectPath, readProjectSettings, resolvePinnedFile, resolveReadReference } from "./workspace.js";
@@ -322,6 +323,32 @@ export async function readGenerationEphemera(storePath: string, generation: stri
       }
     }
     return incoming;
+  } finally {
+    await database.close().catch(() => undefined);
+  }
+}
+
+/**
+ * The last `X`/`R`/`S` number a generation's store used (§5.4): its base plus
+ * every item its log numbered, an omitted one included. The next generation's
+ * numbering starts above this, so a number is never given twice, whatever was
+ * swept or pinned. A missing or empty store used nothing.
+ */
+export async function readGenerationHandleTotals(storePath: string, base: HandleBase): Promise<HandleBase> {
+  if (!existsSync(storePath)) throw new Error(`Live generation store is missing: ${storePath}`);
+  const database = await openNodeSqliteDatabase(storePath, { mode: "read-only" });
+  try {
+    const table = await database.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'live_entries'");
+    if (table === undefined) return base;
+    const rows = await database.all<{ id: string; head: number | null; record: string }>("SELECT id, head, record FROM live_entries ORDER BY id");
+    const newestHead = rows.reduce<number>((latest, row) => (row.head === null ? latest : Math.max(latest, Number(row.id))), 0);
+    const numbering = new HandleNumbering(base);
+    for (const row of rows) {
+      if (Number(row.id) < newestHead) continue;
+      const entry = JSON.parse(row.record) as StoredEntry;
+      numbering.feed({ id: row.id, kind: entry.kind, model: entry.model });
+    }
+    return numbering.totals();
   } finally {
     await database.close().catch(() => undefined);
   }
@@ -714,6 +741,9 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
     writes.push({ write: { kind: "ephemeral.delete-mark", id, marked: false }, now });
     if (pins.has(id)) writes.push({ write: { kind: "ephemeral.unpin", id }, now });
   }
+  // The next generation numbers its items above every number this one used.
+  const used = await readGenerationHandleTotals(live.store, baseOf(refreshed.handles.counters));
+  writes.push({ write: { kind: "handles.advance", counters: advanceBase(used, refreshed.ephemera.flatMap((item) => (item.handle === undefined ? [] : [item.handle]))) }, now });
   for (const record of leaving) {
     writes.push({ write: { kind: "mark.clear", target: record.kind, id: record.id }, now });
     writes.push({ write: { kind: "delete", target: record.kind, id: record.id }, now });

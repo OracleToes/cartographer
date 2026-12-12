@@ -57,6 +57,8 @@ const fauxSetup = () => {
 
 
 const textOf = (message) => typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("");
+// A result's first text part is Carto's stamp (`R1 [tree] — answers call X1`); the tool's own text is what follows.
+const unstamped = (text) => text.replace(/^[RS]\d+ \[[^\]\n]*\] — answers call X\d+\n/, "");
 const resultOf = (messages, id) => messages.find((m) => m.role === "toolResult" && m.toolCallId === id);
 const blockOf = (messages) => {
   for (const message of messages) {
@@ -359,8 +361,9 @@ test("vision reads survive the request and archive, while image pins are refused
     assert.equal((await (await submitInput(session, "inspect pixel")).wait(BACKGROUND_CONTEXT)).status, "done");
     assert.match(blockOf(captured[0]).content, /vision: enabled/);
     const image = captured[2].find((m) => m.role === "toolResult" && m.toolCallId === "image-read");
-    assert.equal(image.content[0].type, "image");
-    assert.equal(image.content[0].data, png.toString("base64"));
+    const picture = image.content.find((part) => part.type === "image");
+    assert.ok(picture, "the image part is still sent, after the stamp");
+    assert.equal(picture.data, png.toString("base64"));
     assert.match(flatten(captured[3]), /image results cannot be pinned yet/);
     assert.match(flatten(captured[3]), /image pins are not supported yet/);
     assert.equal((await brain.read()).files.length, 0);
@@ -526,12 +529,12 @@ test("a tree call returns its page in the result, does not end the run, and a se
     assert.equal(settled.status, "done");
     await waitForRunEnd(session);
     assert.equal(captured.length, 4, "the tree calls did not end the run: every round continued in the same run");
-    const first = textOf(resultOf(captured[1], "call-tree-1"));
+    const first = unstamped(textOf(resultOf(captured[1], "call-tree-1")));
     assert.match(first, /^tree: src \(depth 1\)\n/, "the first result is the tree at src");
     assert.match(first, /verify-me\.ts.*\bF1\b/, "its files carry handles");
     // F1 of the first result is what `read` resolved.
     assert.match(textOf(resultOf(captured[2], "call-read-f1")), /answer = 42/);
-    const second = textOf(resultOf(captured[3], "call-tree-2"));
+    const second = unstamped(textOf(resultOf(captured[3], "call-tree-2")));
     assert.match(second, /^tree: \. \(depth 2\)\n/);
     assert.equal(session.state.tree.anchor, realpathSync(root));
     // No state block carries a tree.
@@ -892,7 +895,8 @@ test("work restores retain their actual Pi messages and tool result pairing", as
     const call = restored[1].model[0].content[0];
     assert.notEqual(call.id, "original-call");
     assert.equal(restored[2].model[0].toolCallId, call.id);
-    assert.equal(restored[2].model[0].content[0].text, "edited result");
+    assert.match(restored[2].model[0].content[0].text, /^R\d+ \[read\] — answers call X\d+\n$/, "a restored result is stamped too");
+    assert.equal(restored[2].model[0].content[1].text, "edited result");
   } finally {
     await closeLiveSession(session);
     await cleanup();
@@ -1065,11 +1069,10 @@ for (const legacySidecar of [false, true]) {
         session = await openLiveSession(options);
       }
       assert.deepEqual([...session.state.headEphemera.keys()], ["X1"], "only the Pinned part's own item is a head handle");
-      assert.equal(session.state.headEphemeraCount, 1, "the lookalike X9 does not raise the count");
+      assert.equal(session.state.handleBase.X, 1, "the lookalike X9 does not raise the base: it is the Brain's counter");
       if (!legacySidecar) {
         await session.state.refreshHeadEphemera();
-        assert.equal(session.state.headEphemeraCount, 1, "a refresh from the sidecar agrees with the opening count");
-        assert.deepEqual([...session.state.headEphemera.keys()], ["X1"]);
+        assert.deepEqual([...session.state.headEphemera.keys()], ["X1"], "a refresh from the sidecar agrees with the opening head");
       }
     } finally {
       await closeLiveSession(session);

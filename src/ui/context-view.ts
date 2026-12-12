@@ -74,6 +74,8 @@ export interface ContextDialogueMessage {
   recordId?: string | null | undefined;
   /** The Chat handle the message was stamped with, when it carries one. */
   handle?: string | undefined;
+  /** The stamp line itself, as the model receives it ahead of the words. */
+  stamp?: string | undefined;
   /**
    * The context entry this message is, and where it sits in the body. A message
    * id can be a composite (`"7-0"` for a chat call's part), so the order comes
@@ -101,6 +103,8 @@ export interface ContextWorkItem {
   name?: string | undefined;
   args?: string | undefined;
   output?: string | undefined;
+  /** For a result: the stamp line it carries as its first text part, as the model receives it. */
+  stamp?: string | undefined;
   text?: string | undefined;
   /** For a result: the row id of the call it answers, so it can take that call's handle. */
   callId?: string | undefined;
@@ -274,7 +278,7 @@ export function parseProjection(text: string): FrozenEntry[] {
     atlas: /^(A\d+) /,
     ledger: /^(L\d+) /,
     chat: /^(C\d+) /,
-    ephemera: /^(X\d+) /,
+    ephemera: /^([XRS]\d+) /,
   };
   const all = text.split("\n");
   for (let at = 0; at < all.length; at += 1) {
@@ -341,7 +345,7 @@ export function parseProjection(text: string): FrozenEntry[] {
 export function headEphemeraHandles(text: string): Set<string> {
   return new Set(
     parseProjection(text)
-      .filter((entry) => entry.kind === "ephemera" && /^X\d+ \[(?:toolCall|reasoning|plainText|readResult|toolResult|personMessage)\]/.test(entry.lines[0] ?? ""))
+      .filter((entry) => entry.kind === "ephemera" && /^[XRS]\d+ \[(?:toolCall|reasoning|plainText|readResult|toolResult|personMessage)\]/.test(entry.lines[0] ?? ""))
       .map((entry) => entry.key),
   );
 }
@@ -675,7 +679,8 @@ export class ContextView implements Component, Focusable {
             label: "result",
             summary: oneLine(item.output ?? ""),
             body: item.output ?? "",
-            tokens: estimateTokens(item.output ?? ""),
+            ...(item.stamp === undefined ? {} : { real: `${item.stamp}${item.output ?? ""}` }),
+            tokens: estimateTokens(`${item.stamp ?? ""}${item.output ?? ""}`),
             target: { part: "tool-work", id: String(item.id) },
             pinned: item.pinned,
             payload: item.payload,
@@ -701,7 +706,8 @@ export class ContextView implements Component, Focusable {
           label: "you",
           summary: oneLine(message.text),
           body: message.text,
-          tokens: estimateTokens(message.text),
+          ...(message.stamp === undefined ? {} : { real: `${message.stamp}${message.text}` }),
+          tokens: estimateTokens(`${message.stamp ?? ""}${message.text}`),
           target: chatRecord === undefined ? { part: "transcript", id: message.targetId ?? message.id } : { part: "chat", id: chatRecord.id },
           ...(chatMark === undefined ? {} : { marked: `${chatMark.action} on collapse · ${chatMark.author === "user" ? (data.person ?? "you") : "agent"}` }),
         },
