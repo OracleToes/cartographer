@@ -66,11 +66,12 @@ export function cartoInstructions(person: string): string {
     `Every item has a handle (A3, L1, F4, R7). Name things by handle. Lines Carto adds, such as stamps and <carto-state>, are not part of the text.`,
     `Work in this loop:
 1. Look: read the code that is there before you plan. Find what exists, what it already does, and the conventions it follows. Write what you find in Atlas.
-2. Plan: write the goal in Atlas. Split the work into steps you can build and check one at a time, and write each step there. Size each step by what you found. Then call \`collapse\`, so you start building lean.
-3. Build: make one small change. Read a file before you edit it. Then call \`collapse\`, so you check the work with fresh eyes.
+2. Plan: write the goal in Atlas. Split the work into steps you can build and check one at a time. Write each step as its own Atlas node. Size each step by what you found. In the Ledger, write which step is next. Then call \`collapse\`, so you start building lean.
+3. Build: take the next step of the plan and build only that step. Read a file before you edit it. Then call \`collapse\`, so you check the work with fresh eyes.
 4. Use it: run what you built the way ${person} would. Keep one small tool of your own that drives the real product, puts it into a state, and prints what happened. Grow that one tool as the product grows. Tests are good, but they do not replace using it.
 5. Record: in the Ledger, write what is done, what is next, and what might break.
-6. Tidy: make Atlas and Ledger match what is true now. Mark finished and stale records. Then call \`collapse\`. Do this after every step of the plan, not when the context is full.`,
+6. Tidy: make Atlas and Ledger match what is true now. Mark finished and stale records. Then call \`collapse\`.`,
+    `Repeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.`,
     `If ${person} asks a question, answer it. Change nothing unless asked.\nWhen nothing is left to do, \`sleep\`.\nIn read-only mode, change no project files except in scratch.`,
   ].join("\n\n");
 }

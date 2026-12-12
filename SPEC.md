@@ -1103,7 +1103,9 @@ It is also where the things that cannot be enforced are said: the person sees
 only what the agent sends through `chat` and its plain text is private; the agent
 writes a thing down when it learns it and pins and unpins before each collapse;
 and it works in a six-step loop (look, plan, build, use it, record, tidy), with a
-collapse after planning, after each build, and after each tidy. The prompt says
+collapse after planning, after each build, and after each tidy. It repeats steps 3
+to 6 for each step of the plan, and after a collapse resumes from the Ledger, not
+from step 1. The prompt says
 nothing about step size beyond "one small change", and it leaves the advice on
 when and why to use a tool out of the tool descriptions.
 
