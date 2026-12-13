@@ -4,7 +4,7 @@ Feature branch: `feature/state-footer` (started 2026-12-11, merged to `main` 202
 
 Items are listed for the breaking phase, which runs only when Momo asks. Likelihoods are the planner's estimates unless noted.
 
-Verified against main 2026-12-12 (89788bc; handle-unification, stable-tree-handles and state-footer all merged): #1, #20, #50 and #51 were removed — fixed or no longer real. Numbers are not reused; the gaps below are those removals.
+Verified against main 2026-12-12 (89788bc; handle-unification, stable-tree-handles and state-footer all merged): #1, #20, #50 and #51 were removed — fixed or no longer real. #7 (the nudge as a trailing user message) was removed 2026-12-13 on `feature/nudge-final-only`: the nudge is now kept in its continuation; see `docs/nudge-final-only-breaks.md`. Numbers are not reused; the gaps below are those removals.
 
 | # | Way it could break | Likelihood | Source |
 |---|---|---|---|
@@ -13,7 +13,6 @@ Verified against main 2026-12-12 (89788bc; handle-unification, stable-tree-handl
 | 4 | A later change to the footer format leaves old stored footers in the old format (no cache harm) | ~10% | planner |
 | 5 | A queued follow-up block is rendered at admit time, so it can be minutes stale when it fires | ~40% | planner |
 | 6 | Reopening without a persisted snapshot gives wrong deltas (baseline reset) | ~20% | planner |
-| 7 | The plain-text nudge is still a trailing user message: it breaks the cache once per leak and may drop reasoning on Qwen-style templates | ~30%, minor | planner |
 | 8 | The head grows with the environment part, so the after-collapse prediction drifts | ~25% | planner |
 | 9 | Old sessions with stored markers break if the legacy marker strip is removed | ~15% | planner |
 | 10 | Plain-text leaks mid-run without a per-round channel reminder: the nudge is one-shot per run | 30–40% on small local models | planner |
