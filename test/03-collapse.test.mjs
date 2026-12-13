@@ -15,11 +15,11 @@ import { createTools } from "../dist/runtime/tools.js";
 import { compile } from "@earendil-works/pi-schema";
 import { assertPinnableFile } from "../dist/runtime/workspace.js";
 import { collapse, discoverGenerations, reconcileGenerations, recoverCollapse, generationPaths, rewriteHeadSnapshot } from "../dist/runtime/collapse.js";
-import { orderProjection, writeSnapshot } from "../dist/runtime/projection-files.js";
+import { orderProjection, partHash, writeSnapshot } from "../dist/runtime/projection-files.js";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { readGenerationEphemera } from "../dist/runtime/collapse.js";
 import { NEXT_LEDGER_ID, projectContext } from "../dist/domain/projection.js";
-import { parseProjection } from "../dist/ui/context-view.js";
+import { ContextView, parseProjection } from "../dist/ui/context-view.js";
 import { frozenTranscript } from "../dist/ui/transcript.js";
 
 const at = (n) => 1_700_000_000_000 + n * 1_000;
@@ -60,8 +60,8 @@ function headBrain() {
   brain = applyWrite(brain, { kind: "chat.record", record: said("c2", 2) }, 5);
   return applyWrite(brain, { kind: "file.pin", path: "keep.txt", pinned: "user" }, 6);
 }
-function freezeHead(root, generation, brain, previous) {
-  const paths = writeSnapshot(root, generation, orderProjection(projectContext(brain, new Map([["keep.txt", BIG]]), PERSON), previous), at(1));
+function freezeHead(root, generation, brain, previous, files = new Map([["keep.txt", BIG]])) {
+  const paths = writeSnapshot(root, generation, orderProjection(projectContext(brain, files, PERSON), previous), at(1));
   const sidecar = JSON.parse(readFileSync(paths.sidecar, "utf8"));
   return { text: readFileSync(paths.markdown, "utf8"), units: sidecar.units, chat: sidecar.chat, ids: sidecar.parts.map((part) => part.id) };
 }
@@ -80,7 +80,7 @@ test("stable-first head: a first collapse has the default order", () => {
   }
 });
 
-test("stable-first head: a changed Atlas goes after an unchanged pinned file (through the collapse's own sidecar read)", () => {
+test("stable-first head: a changed Atlas goes after an unchanged pinned file (rewriteHeadSnapshot reads the sidecar)", () => {
   const root = tempRoot();
   try {
     writeFileSync(join(root, "keep.txt"), BIG);
@@ -127,10 +127,15 @@ test("stable-first head: a changed next record does not move the rest of the Led
     const brain = applyWrite(headBrain(), { kind: "ledger.upsert", entry: nextStep("next v1", 7) }, 7);
     const head = freezeHead(root, "g1", brain, g0.units);
     assert.deepEqual(head.ids, ["atlas", "ledger", "chat", "files", "ledger"]);
-    const goalLine = g0.text.indexOf("the goal");
-    assert.equal(head.text.slice(0, goalLine), g0.text.slice(0, goalLine), "the Atlas and the Ledger up to the goal are the same bytes");
-    assert.ok(head.text.indexOf("the goal") < head.text.indexOf(BIG) && head.text.indexOf(BIG) < head.text.indexOf("next v1"));
-    assert.match(head.text, /\n\nLedger — continued\nL2 \[next \(set by collapse\)\] next v1/);
+    // The old head's parts, and its Ledger without the next record: the whole
+    // stable region, the full L1 line included, is the old bytes.
+    const [atlas, ledger, chat, files] = g0.text.split("\n\n");
+    const [title, goal, oldNext] = ledger.split("\n");
+    assert.match(goal, /^L1 \[goal · open\] the goal — \S+$/);
+    assert.match(oldNext, /^L2 \[next \(set by collapse\)\] next v0 /);
+    const newNext = projectContext(brain, new Map([["keep.txt", BIG]]), PERSON).text.split("\n").find((line) => line.startsWith("L2 "));
+    assert.match(newNext, /^L2 \[next \(set by collapse\)\] next v1 — /);
+    assert.equal(head.text, [atlas, `${title}\n${goal}`, chat, files, `Ledger — continued\n${newNext}`].join("\n\n"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -157,6 +162,223 @@ test("stable-first head: across three collapses the shared beginning grows and h
     assert.deepEqual(keys, ["C1", "C2", "C3", "C4", "C5"]);
     const rows = frozenTranscript(head.text, brain, head.chat, new Map(), PERSON).filter((row) => row.handle?.startsWith("C"));
     assert.deepEqual(rows.map((row) => [row.handle, row.recordId, row.text]), [1, 2, 3, 4, 5].map((n) => [`C${n}`, `c${n}`, `words of c${n}`]));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stable-first head: an edited Chat record and every later one go to the changed region, in conversation order", () => {
+  const root = tempRoot();
+  try {
+    let brain = headBrain();
+    brain = applyWrite(brain, { kind: "chat.record", record: said("c3", 3) }, 7);
+    brain = applyWrite(brain, { kind: "chat.record", record: said("c4", 4) }, 8);
+    const g0 = freezeHead(root, "g0", brain, []);
+    brain = applyWrite(brain, { kind: "chat.update", id: "c2", text: "words of c2, edited", updatedAt: at(9) }, 9);
+    const head = freezeHead(root, "g1", brain, g0.units);
+    assert.deepEqual(head.ids, ["atlas", "ledger", "chat", "files", "chat"]);
+    // The stable region is the old head up to the end of C1, then the file.
+    const c1End = g0.text.indexOf("\nC2 ");
+    assert.equal(head.text.slice(0, c1End), g0.text.slice(0, c1End), "everything up to the end of C1 is the old bytes");
+    const fileStart = g0.text.indexOf("\n\nPinned files — ");
+    assert.equal(head.text.slice(c1End, c1End + g0.text.length - fileStart), g0.text.slice(fileStart), "the unchanged file follows C1");
+    assert.match(head.text, /\n\nChat — continued\nC2 \[you\] [^\n]*\n⟂ 1 line\nwords of c2, edited\nC3 [^\n]*\n⟂ 1 line\nwords of c3\nC4 [^\n]*\n⟂ 1 line\nwords of c4$/);
+    assert.deepEqual(head.chat, ["c1", "c2", "c3", "c4"]);
+    const rows = frozenTranscript(head.text, brain, head.chat, new Map(), PERSON).filter((row) => row.handle?.startsWith("C"));
+    assert.deepEqual(rows.map((row) => [row.handle, row.recordId, row.text]),
+      [["C1", "c1", "words of c1"], ["C2", "c2", "words of c2, edited"], ["C3", "c3", "words of c3"], ["C4", "c4", "words of c4"]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stable-first head: Chat split around other groups still pairs each head record with its transcript id", () => {
+  const root = tempRoot();
+  try {
+    let brain = applyWrite(headBrain(), { kind: "chat.record", record: said("c3", 3) }, 7);
+    const g0 = freezeHead(root, "g0", brain, []);
+    brain = applyWrite(brain, { kind: "atlas.upsert", node: headNote(`${"x".repeat(400)} v1`, 8) }, 8);
+    const g1 = freezeHead(root, "g1", brain, g0.units);
+    assert.deepEqual(g1.ids, ["ledger", "chat", "files", "atlas"], "the Atlas left Brain order");
+    // C2 edited, and a record said since the freeze that the head leaves out (handed on).
+    brain = applyWrite(brain, { kind: "chat.update", id: "c2", text: "words of c2, edited", updatedAt: at(9) }, 9);
+    brain = applyWrite(brain, { kind: "chat.record", record: said("c4", 4) }, 10);
+    const held = new Set(["c1", "c2", "c3"]);
+    const paths = writeSnapshot(root, "g2", orderProjection(projectContext(brain, new Map([["keep.txt", BIG]]), PERSON, { chat: held }), g1.units), at(1));
+    const text = readFileSync(paths.markdown, "utf8");
+    const sidecar = JSON.parse(readFileSync(paths.sidecar, "utf8"));
+    assert.deepEqual(sidecar.parts.map((part) => part.id), ["ledger", "chat", "files", "atlas", "chat"]);
+    assert.deepEqual(parseProjection(text).filter((entry) => entry.kind === "chat").map((entry) => [entry.key, entry.continued === true]),
+      [["C1", false], ["C2", true], ["C3", true]]);
+    assert.deepEqual(sidecar.chat, ["c1", "c2", "c3"]);
+    const rows = frozenTranscript(text, brain, sidecar.chat, new Map(), PERSON).filter((row) => row.handle?.startsWith("C"));
+    assert.deepEqual(rows.map((row) => [row.handle, row.recordId, row.text]),
+      [["C1", "c1", "words of c1"], ["C2", "c2", "words of c2, edited"], ["C3", "c3", "words of c3"]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stable-first head: a deletion that joins two stable runs keeps the bytes up to the first change", () => {
+  const root = tempRoot();
+  try {
+    const note = (id, text, t) => ({ id, title: `map ${id}`, text, links: [], attachments: [], createdAt: 1, updatedAt: t });
+    let brain = emptyBrain();
+    brain = applyWrite(brain, { kind: "atlas.upsert", node: note("a1", "first v0", 1) }, 1);
+    brain = applyWrite(brain, { kind: "atlas.upsert", node: note("a2", "second v0", 1) }, 1);
+    brain = applyWrite(brain, { kind: "ledger.upsert", entry: { id: "l1", kind: "goal", text: "the goal", status: "open", answer: null, createdAt: 2, updatedAt: 2 } }, 2);
+    brain = applyWrite(brain, { kind: "ledger.upsert", entry: nextStep("next v0", 3) }, 3);
+    let head = freezeHead(root, "g0", brain, [], new Map());
+    // Change A1, then L2, then A2: the head becomes L1, A1, L2, A2, each group split.
+    for (const [round, write] of [
+      { kind: "atlas.upsert", node: note("a1", "first v1", 4) },
+      { kind: "ledger.upsert", entry: nextStep("next v1", 5) },
+      { kind: "atlas.upsert", node: note("a2", "second v1", 6) },
+    ].entries()) {
+      brain = applyWrite(brain, write, 4 + round);
+      head = freezeHead(root, `g${round + 1}`, brain, head.units, new Map());
+    }
+    assert.deepEqual(head.ids, ["ledger", "atlas", "ledger", "atlas"]);
+    const [l1, , l2, a2] = head.text.split("\n\n");
+    // A1 leaves: the stable L1 and L2 are one Ledger part again, and A2 is the first Atlas part.
+    brain = applyWrite(brain, { kind: "delete", target: "atlas", id: "a1" }, 8);
+    const joined = freezeHead(root, "g4", brain, head.units, new Map());
+    assert.deepEqual(joined.ids, ["ledger", "atlas"], "not the default order (Atlas first)");
+    assert.equal(joined.text.slice(0, l1.length), l1, "the bytes up to the end of L1 are the old ones");
+    const body = (part) => part.split("\n").slice(1).join("\n");
+    assert.equal(joined.text, `${l1}\n${body(l2)}\n\nAtlas — what you understand about the project\n${body(a2)}`);
+    assert.doesNotMatch(joined.text, /— continued/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stable-first head: a sidecar written before units existed gives the default order", () => {
+  const root = tempRoot();
+  try {
+    writeFileSync(join(root, "keep.txt"), BIG);
+    let brain = headBrain();
+    const paths = writeSnapshot(root, "g0", projectContext(brain, new Map([["keep.txt", BIG]]), PERSON), at(1));
+    const old = JSON.parse(readFileSync(paths.sidecar, "utf8"));
+    delete old.units;
+    chmodSync(paths.sidecar, 0o644);
+    writeFileSync(paths.sidecar, JSON.stringify(old));
+    brain = applyWrite(brain, { kind: "atlas.upsert", node: headNote(`${"x".repeat(400)} v1`, 7) }, 7);
+    rewriteHeadSnapshot(root, "g0", brain, PERSON, at(7));
+    const text = readFileSync(paths.markdown, "utf8");
+    const sidecar = JSON.parse(readFileSync(paths.sidecar, "utf8"));
+    assert.deepEqual(sidecar.parts.map((part) => part.id), ["atlas", "ledger", "chat", "files"]);
+    assert.equal(text, projectContext(brain, new Map([["keep.txt", BIG]]), PERSON, { chat: new Set(["c1", "c2"]) }).text);
+    assert.equal(sidecar.units.length, 6, "the rewritten sidecar records its units");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("stable-first head: pinned items are units; a changed one goes after the unchanged ones under a continued title", () => {
+  const root = tempRoot();
+  try {
+    const pin = (id, text) => ({ kind: "ephemeral.pin", item: { id, kind: "plainText", text, createdAt: 4, pinned: "user" } });
+    let brain = applyWrite(headBrain(), pin("x-one", "first kept"), 7);
+    brain = applyWrite(brain, pin("x-two", "second kept"), 8);
+    const g0 = freezeHead(root, "g0", brain, []);
+    assert.deepEqual(g0.ids, ["atlas", "ledger", "chat", "files", "ephemera"]);
+    brain = applyWrite(brain, pin("x-one", "first kept, edited"), 9);
+    brain = applyWrite(brain, { kind: "atlas.upsert", node: headNote(`${"x".repeat(400)} v1`, 10) }, 10);
+    const head = freezeHead(root, "g1", brain, g0.units);
+    assert.deepEqual(head.ids, ["ledger", "chat", "files", "ephemera", "atlas", "ephemera"]);
+    const handles = new Map(projectContext(brain, new Map(), PERSON).ephemeralItems.map(({ handle, item }) => [item.id, handle]));
+    assert.match(head.text, new RegExp(`\\n\\nPinned — what ${PERSON} kept in front of you\\n${handles.get("x-two")} \\[plainText\\] second kept\\n\\nAtlas — `));
+    assert.ok(head.text.endsWith(`\n\nPinned — continued\n${handles.get("x-one")} [plainText] first kept, edited`));
+    const ledgerAt = g0.text.indexOf("Ledger — ");
+    const atlasStart = head.text.indexOf("\n\nAtlas — ");
+    const stableOld = g0.text.slice(ledgerAt).replace(`\n${handles.get("x-one")} [plainText] first kept`, "");
+    assert.equal(head.text.slice(0, atlasStart), stableOld, "the stable region is the old bytes without the edited item");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** A head with every group split in two: all its units unchanged, in a crafted previous order. */
+function splitHead() {
+  let brain = emptyBrain();
+  for (const n of [1, 2]) {
+    brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: `a${n}`, title: `map ${n}`, text: `note ${n}`, links: [], attachments: [], createdAt: n, updatedAt: n } }, n);
+    brain = applyWrite(brain, { kind: "ledger.upsert", entry: { id: `l${n}`, kind: "goal", text: `goal ${n}`, status: "open", answer: null, createdAt: n, updatedAt: n } }, n);
+    brain = applyWrite(brain, { kind: "file.pin", path: `f${n}.txt`, pinned: "user" }, n);
+    brain = applyWrite(brain, { kind: "ephemeral.pin", item: { id: `x${n}`, kind: "plainText", text: `kept ${n}`, createdAt: n, pinned: "user" } }, n);
+  }
+  brain = applyWrite(brain, { kind: "chat.record", record: said("c1", 1) }, 3);
+  const projection = projectContext(brain, new Map([["f1.txt", "file one\nAtlas — continued"], ["f2.txt", "file two"]]), PERSON);
+  const unit = (part, key) => projection.units.find((candidate) => candidate.part === part && candidate.key === key);
+  const order = [unit("atlas", "a1"), unit("ledger", "l1"), unit("files", "f1.txt"), unit("ephemera", "x1"), unit("chat", "c1"),
+    unit("atlas", "a2"), unit("ledger", "l2"), unit("files", "f2.txt"), unit("ephemera", "x2")];
+  const previous = order.map((candidate) => ({ part: candidate.part, key: candidate.key, hash: partHash(candidate) }));
+  return { brain, projection: orderProjection(projection, previous) };
+}
+
+test("parseProjection reads a continued part of every group", () => {
+  const { projection } = splitHead();
+  assert.deepEqual(projection.parts.map((part) => part.id), ["atlas", "ledger", "files", "ephemera", "chat", "atlas", "ledger", "files", "ephemera"]);
+  for (const title of ["Atlas — continued", "Ledger — continued", "Pinned files — continued", "Pinned — continued"]) {
+    assert.ok(projection.text.includes(`\n\n${title}\n`), title);
+  }
+  const entries = parseProjection(projection.text);
+  assert.deepEqual(entries.map((entry) => [entry.kind, entry.continued === true]), [
+    ["atlas", false], ["ledger", false], ["files", false], ["ephemera", false], ["chat", false],
+    ["atlas", true], ["ledger", true], ["files", true], ["ephemera", true],
+  ]);
+  assert.deepEqual(entries.filter((entry) => entry.kind !== "ephemera").map((entry) => entry.key), ["A1", "L1", "f1.txt", "C1", "A2", "L2", "f2.txt"]);
+  // A file's text that looks like a continued title is still the file's text.
+  assert.deepEqual(entries.find((entry) => entry.key === "f1.txt").body, ["file one", "Atlas — continued"]);
+  assert.deepEqual(entries.find((entry) => entry.key === "f2.txt").body, ["file two"]);
+  assert.deepEqual(entries.filter((entry) => entry.kind === "atlas").map((entry) => entry.body), [["  note 1"], ["  note 2"]]);
+});
+
+test("the Context view lists the head rows in the head's own order, continued parts named", () => {
+  const { brain, projection } = splitHead();
+  const headEphemera = new Map(projection.ephemeralItems.map(({ handle, item }) => [handle, item]));
+  const view = new ContextView();
+  view.setData({ brain, projectionText: projection.text, headEphemera, systemPrompt: "system", tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "" });
+  const rows = view.promptSections()[0].nodes.slice(1);
+  assert.deepEqual(rows.map((node) => node.kind), ["atlas", "ledger", "files", "ephemera", "chat", "atlas", "ledger", "files", "ephemera"]);
+  assert.deepEqual(rows.map((node) => node.label.endsWith(" — continued")), [false, false, false, false, false, true, true, true, true]);
+  assert.equal(rows[5].label, "atlas — continued");
+  assert.deepEqual(rows.filter((node) => node.target !== undefined).map((node) => node.target.id),
+    ["a1", "l1", "f1.txt", "x1", "c1", "a2", "l2", "f2.txt", "x2"]);
+});
+
+test("stable-first head: the real collapse puts unchanged records first", async () => {
+  const root = tempRoot();
+  try {
+    writeFileSync(join(root, "keep.txt"), BIG);
+    fakeGeneration(root, "gen-20261116T020000Z-live0sf", 1_700_000_100);
+    const store = await openBrain(":memory:");
+    try {
+      await store.apply({ kind: "atlas.upsert", node: headNote(`${"x".repeat(400)} v0`, 1) }, at(1));
+      await store.apply({ kind: "ledger.upsert", entry: { id: "l1", kind: "goal", text: "the goal", status: "open", answer: null, createdAt: 2, updatedAt: 2 } }, at(2));
+      await store.apply({ kind: "chat.record", record: said("c1", 1) }, at(3));
+      await store.apply({ kind: "chat.record", record: said("c2", 2) }, at(4));
+      await store.apply({ kind: "chat.record", record: said("c3", 3) }, at(4));
+      await store.apply({ kind: "file.pin", path: "keep.txt", pinned: "user" }, at(5));
+      const first = await collapse(root, store, { now: () => at(100), person: PERSON });
+      const before = readFileSync(generationPaths(root, first.generation).markdown, "utf8");
+      assert.deepEqual(before.split("\n\n").map((part) => part.split("\n")[0].split(" — ")[0]), ["Atlas", "Ledger", "Chat", "Pinned files"]);
+      await store.apply({ kind: "atlas.upsert", node: headNote(`${"x".repeat(400)} v1`, at(101)) }, at(101));
+      await store.apply({ kind: "chat.update", id: "c2", text: "words of c2, edited", updatedAt: at(102) }, at(102));
+      const second = await collapse(root, store, { now: () => at(200), person: PERSON });
+      const paths = generationPaths(root, second.generation);
+      const after = readFileSync(paths.markdown, "utf8");
+      const sidecar = JSON.parse(readFileSync(paths.sidecar, "utf8"));
+      assert.deepEqual(sidecar.parts.map((part) => part.id), ["ledger", "chat", "files", "atlas", "chat"]);
+      const [, ledger, chat, files] = before.split("\n\n");
+      const c1 = chat.slice(0, chat.indexOf("\nC2 "));
+      assert.ok(after.startsWith([ledger, c1].join("\n\n") + "\n\n" + files + "\n\nAtlas — "), "the old Ledger, C1 and the file, byte for byte, then the changed Atlas");
+      assert.match(after, /\n\nChat — continued\nC2 [^\n]*\n⟂ 1 line\nwords of c2, edited\nC3 [^\n]*\n⟂ 1 line\nwords of c3$/);
+      assert.deepEqual(sidecar.chat, ["c1", "c2", "c3"]);
+    } finally {
+      await store.close();
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

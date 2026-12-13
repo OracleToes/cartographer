@@ -29,15 +29,34 @@ export function partHash(part: { text: string }): string {
  * and new units, in the default order. The server reuses the identical
  * beginning of the head, so an unchanged unit is never placed behind a changed
  * one. No previous units (a first collapse, or an old sidecar): the default order.
+ *
+ * Chat is the exception: its units are always in conversation order. Only the
+ * leading run of Chat records that are unchanged and still in conversation
+ * order is stable. From the first Chat record that changed, was removed or was
+ * inserted, every later Chat record goes to the changed region, so an edited
+ * record is never read after the messages that followed it.
  */
 export function orderProjection(projection: Projection, previous: readonly SnapshotUnit[]): Projection {
   const id = (unit: { part: string; key: string }) => `${unit.part}\u0000${unit.key}`;
   const current = new Map(projection.units.map((unit) => [id(unit), unit]));
+  // The stable run of Chat: position by position, the previous head's Chat
+  // units and the current ones (in conversation order) must name the same
+  // record with the same bytes. The first mismatch ends the run.
+  const chatNow = projection.units.filter((unit) => unit.part === "chat");
+  const chatBefore = previous.filter((old) => old.part === "chat");
+  const stableChat = new Set<ProjectionUnit>();
+  for (let at = 0; at < chatNow.length && at < chatBefore.length; at += 1) {
+    const unit = chatNow[at];
+    const old = chatBefore[at];
+    if (unit === undefined || old === undefined || unit.key !== old.key || partHash(unit) !== old.hash) break;
+    stableChat.add(unit);
+  }
   const placed = new Set<ProjectionUnit>();
   const stable: ProjectionUnit[] = [];
   for (const old of previous) {
     const unit = current.get(id(old));
     if (unit === undefined || placed.has(unit) || partHash(unit) !== old.hash) continue;
+    if (unit.part === "chat" && !stableChat.has(unit)) continue;
     stable.push(unit);
     placed.add(unit);
   }
