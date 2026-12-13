@@ -11,7 +11,7 @@ import { createModelTelemetry } from "../dist/runtime/model-telemetry.js";
 import { Registry, stopCommand } from "../dist/ui/commands.js";
 import { RunActivity } from "../dist/ui/run-activity.js";
 import { previewArchive, previewContext, previewTranscript, previewTree } from "../dist/ui/preview.js";
-import { TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, orderTranscript } from "../dist/ui/transcript.js";
+import { NO_CHAT_RECORD_YET, TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, orderTranscript } from "../dist/ui/transcript.js";
 import { lengthLine, projectContext } from "../dist/domain/projection.js";
 import { ContextView } from "../dist/ui/context-view.js";
 import { estimateTokens } from "../dist/domain/estimate.js";
@@ -2333,7 +2333,7 @@ test("the Context view's `chat` call row is its Chat record once written: `p` pi
   const bound = view.nodeFor("chat", "chat:call-1");
   assert.equal(bound?.kind, "call", "the call row acts on the record");
   assert.equal(bound.pinned, "user", "and wears the record's pin");
-  assert.match(plain(view.render(100).join("\n")), new RegExp(`P ${bound.handle.trim()} OracleToes`), "the badge is drawn");
+  assert.match(plain(view.render(100).join("\n")), /P C1 OracleToes/, "the badge names the record's C handle, not the call's X");
   assert.equal(view.nodeFor("tool-work", "gen:1:call-1"), undefined, "the call item is not a target of its own");
   const pressed = [];
   view.onTogglePin = (part, id) => pressed.push(`${part}:${id}`);
@@ -3148,4 +3148,40 @@ test("the person's `p` on a Chat record: pins it and withdraws the agent's mark,
   const before = brain;
   assert.deepEqual(await toggleChatPin(store, "c-gone", 5), { status: "that Chat record is no longer in the Brain", changed: false });
   assert.equal(brain, before, "nothing was written");
+});
+
+test("the transcript's agent Chat block: bound, `p` pins the record; with no record yet, `p` refuses and pins nothing, and marks still reach the call", () => {
+  const transcript = new TranscriptView();
+  const pins = [];
+  const refused = [];
+  const marks = [];
+  transcript.onTogglePin = (part, id) => pins.push(`${part}:${id}`);
+  transcript.onPinRefused = (reason) => refused.push(reason);
+  transcript.onDelete = (part, id) => marks.push(`${part}:${id}`);
+  transcript.setEntries([
+    { kind: "agent", text: "plain, no record yet", sourceId: "gen:1:t9" },
+    { kind: "tool", id: "ctx-5-0", name: "chat", args: "{}", sourceId: "gen:5:t0", resultId: "gen:5:r0", turn: 5 },
+    { kind: "agent", text: "in a round, no record yet", sourceId: "gen:5:t0", turn: 5 },
+    { kind: "agent", text: "bound", recordId: "c-b", handle: "C4" },
+  ]);
+  transcript.render(120);
+  assert.ok(transcript.startSelecting());
+  transcript.handleInput("g");
+  const seen = new Map();
+  for (let step = 0; step < 12; step += 1) {
+    const text = transcript.selectedText();
+    const before = refused.length;
+    transcript.pinSelected();
+    if (!seen.has(text)) seen.set(text, refused.length > before ? "refused" : pins.at(-1));
+    transcript.handleInput("j");
+  }
+  assert.equal(seen.get("plain, no record yet"), "refused", "an unbound block outside a round refuses");
+  assert.equal(seen.get("in a round, no record yet"), "refused", "an unbound block inside a round refuses");
+  assert.equal(seen.get("bound"), "chat:c-b", "a bound block toggles its record");
+  assert.ok(refused.every((reason) => reason === NO_CHAT_RECORD_YET));
+  assert.ok(!pins.includes("tool-work:gen:1:t9") && !pins.includes("tool-work:gen:5:t0"), "no chat call item is pinned");
+
+  transcript.handleInput("g");
+  transcript.markSelected("delete");
+  assert.deepEqual(marks, ["tool-work:gen:1:t9"], "a mark on an unbound block still reaches the call");
 });

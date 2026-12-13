@@ -206,6 +206,8 @@ export interface PromptNode {
   payload?: { callId: string; tool?: string | undefined; path?: string | undefined } | undefined;
   /** Who keeps this entry in the head, for an entry the person pinned. */
   pinned?: "user" | "agent" | undefined;
+  /** The handle the pin badge names, when it is not the row's own: a `chat` call row pins its record's `C` (§3.2). */
+  pinHandle?: string | undefined;
   /** Estimated token cost of this entry as the model receives it. */
   tokens: number;
 }
@@ -687,7 +689,7 @@ export class ContextView implements Component, Focusable {
             body: item.args ?? "",
             tokens: estimateTokens(callText),
             ...(chatRecord !== undefined
-              ? { target: { part: "chat" as const, id: chatRecord.id }, pinned: chatRecord.pinned, ...mark(chatRecord.mark) }
+              ? { target: { part: "chat" as const, id: chatRecord.id }, pinned: chatRecord.pinned, pinHandle: handleOf(handles, "chat", chatRecord.id), ...mark(chatRecord.mark) }
               : {
                 target: { part: "tool-work" as const, id: String(item.id) },
                 pinned: item.pinned,
@@ -1106,7 +1108,7 @@ export class ContextView implements Component, Focusable {
     const pinned =
       node.pinned === undefined
         ? ""
-        : ` ${tokens.pin(`P ${node.handle.trim()} ${node.pinned === "user" ? who : "agent"}`)} `;
+        : ` ${tokens.pin(`P ${(node.pinHandle ?? node.handle).trim()} ${node.pinned === "user" ? who : "agent"}`)} `;
     const clippedName = truncateToWidth(name, NAME_COLUMN, "…");
     const paddedName = `${clippedName}${" ".repeat(Math.max(1, NAME_COLUMN - visibleWidth(clippedName)))}`;
     // Put the pending action before the name and preview so it survives narrow panes.

@@ -1331,7 +1331,8 @@ pinned file as it stands, read again at every collapse. The agent's own Chat
 said since the freeze is a `chat` call row in the Context view; once the call
 wrote its Chat record, the row is that record: `p` pins the record, the row
 shows the record's pin, and `a`, `d` and `u` mark it. Before the record exists,
-`p` there says so and pins nothing. Atlas and Ledger
+`p` there says so and pins nothing. The row's pin badge names the record's `C`
+handle. The transcript's agent Chat block does the same. Atlas and Ledger
 records have no pin outside the archive, so `p` is not theirs. The person's press
 unpins a pin whoever placed it, and the file's pin is keyed by the same path the
 agent's `pin` writes, so one file is one pin. In the Context view, Atlas, and

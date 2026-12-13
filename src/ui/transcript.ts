@@ -64,7 +64,10 @@ import { RecordControls, type RecordAction } from "./record-controls.js";
 export type BlockTarget = { part: "chat" | "tool-work" | "ephemera"; id: string };
 
 /** A block the keys can select: where it was drawn, and what it is. */
-type Selectable = { key: string; target?: BlockTarget; text: string; start: number; end: number; /** A landed plain-text card can be promoted to Chat (§2.3). */ promotable?: boolean };
+type Selectable = { key: string; target?: BlockTarget; text: string; start: number; end: number; /** A landed plain-text card can be promoted to Chat (§2.3). */ promotable?: boolean; /** An agent Chat block with no Chat record yet: its target is the `chat` call, which `p` must not pin (§3.2). */ unboundChat?: true };
+
+/** What `p` says on a Chat block or row that has no Chat record yet: there is nothing to pin (§3.2). */
+export const NO_CHAT_RECORD_YET = "this has no Chat record yet, so it cannot be pinned";
 
 type CardBase = {
   /** Stable across rebuilds while it lives: `ctx-<entryId>-<part>` landed, `live-<attempt>-<part>` in flight. */
@@ -344,6 +347,8 @@ export class TranscriptView implements Component, Focusable {
 
   /** `p` on the selected card (same signature as the Context view's); on a Chat block it pins the record (§3.2). */
   onTogglePin?: (part: BlockTarget["part"], id: string) => void;
+  /** `p` on a Chat block with no Chat record yet: nothing is pinned, and the person is told why. */
+  onPinRefused?: (reason: string) => void;
   onArchive?: (part: BlockTarget["part"], id: string, now: boolean) => void;
   onDelete?: (part: BlockTarget["part"], id: string, now: boolean) => void;
   onWithdrawMark?: (part: BlockTarget["part"], id: string) => void;
@@ -446,7 +451,15 @@ export class TranscriptView implements Component, Focusable {
 
   /** Pin or unpin the selected card or Chat block, the act `p` performs; the palette calls this. */
   pinSelected(): void {
-    const target = this.selectedBlock()?.target;
+    const block = this.selectedBlock();
+    // A Chat block before its record exists targets the live item (the `chat`
+    // call, or the person's line) for marks. Pinning that item would not hold
+    // the words against the agent, so `p` refuses, as the Context view does.
+    if (block?.unboundChat === true) {
+      this.onPinRefused?.(NO_CHAT_RECORD_YET);
+      return;
+    }
+    const target = block?.target;
     if (target?.part === "tool-work" || target?.part === "ephemera" || target?.part === "chat") this.onTogglePin?.(target.part, target.id);
   }
 
@@ -925,7 +938,7 @@ export class TranscriptView implements Component, Focusable {
         if (entry.mark !== undefined) pushMarkLines(entry.mark);
       }
       this.ranges.push({ id: key, start, end: lines.length, header: start, kind: "chat" });
-      this.selectables.push({ key: `chatblock:${key}`, ...(target === undefined ? {} : { target }), text: entry.text, start, end: lines.length });
+      this.selectables.push({ key: `chatblock:${key}`, ...(target === undefined ? {} : { target }), ...(target?.part === "tool-work" ? { unboundChat: true as const } : {}), text: entry.text, start, end: lines.length });
     };
     /** One completed model round: its calls, results and Chat, folded into a compact card. */
     const pushTurn = (segment: TranscriptEntry[]) => {
@@ -1011,7 +1024,9 @@ export class TranscriptView implements Component, Focusable {
         const key = entry.recordId !== undefined ? `chat:${entry.recordId}`
           : (entry.kind === "person" || entry.kind === "agent") && entry.sourceId !== undefined
             ? `${entry.kind}:${entry.sourceId}` : `message:${index}`;
-        this.selectables.push({ key, ...(target === undefined ? {} : { target }), text: entry.text, start, end: lines.length });
+        // A person's line with no record is an ephemeral line and keeps its pin;
+        // an agent's block with no record is a `chat` call whose record is still to come.
+        this.selectables.push({ key, ...(target === undefined ? {} : { target }), ...(entry.kind === "agent" && target?.part === "tool-work" ? { unboundChat: true as const } : {}), text: entry.text, start, end: lines.length });
       } else {
         const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
         for (const line of wrapTextWithAnsi(`${text}`, width - 3)) lines.push(`  ${line}`);
