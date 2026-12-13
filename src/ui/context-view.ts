@@ -248,6 +248,8 @@ export interface FrozenEntry {
    * they sit in the head (indented).
    */
   body: string[];
+  /** Set when the entry sits under a `<group> — continued` title: a later part of its group (§5.1). */
+  continued?: true;
 }
 
 /**
@@ -265,6 +267,8 @@ export interface FrozenEntry {
 export function parseProjection(text: string): FrozenEntry[] {
   const entries: FrozenEntry[] = [];
   let region: FrozenEntry["kind"] | undefined;
+  /** Whether the part being read has a `— continued` title. */
+  let continued = false;
   let current: FrozenEntry | undefined;
   /** Entries read without a length line: the indent of their text is to be removed. */
   const legacy = new Set<FrozenEntry>();
@@ -274,6 +278,12 @@ export function parseProjection(text: string): FrozenEntry[] {
     [/^Chat — what you and .* have said to each other$/, "chat"],
     [/^Pinned files — read again at this collapse$/, "files"],
     [/^Pinned — what .* kept in front of you$/, "ephemera"],
+    // A later part of a kind the head already began (§5.1's stable-first order).
+    [/^Atlas — continued$/, "atlas"],
+    [/^Ledger — continued$/, "ledger"],
+    [/^Chat — continued$/, "chat"],
+    [/^Pinned files — continued$/, "files"],
+    [/^Pinned — continued$/, "ephemera"],
   ];
   const HEADER: Partial<Record<FrozenEntry["kind"], RegExp>> = {
     atlas: /^(A\d+) /,
@@ -287,6 +297,7 @@ export function parseProjection(text: string): FrozenEntry[] {
     const heading = REGIONS.find(([pattern]) => pattern.test(line));
     if (heading !== undefined) {
       region = heading[1];
+      continued = line.endsWith(" — continued");
       current = undefined;
       continue;
     }
@@ -309,7 +320,7 @@ export function parseProjection(text: string): FrozenEntry[] {
     } else if (region !== undefined) {
       const match = HEADER[region]?.exec(line);
       if (match !== null && match !== undefined && match[1] !== undefined) {
-        current = { key: match[1], kind: region, lines: [line], body: [] };
+        current = { key: match[1], kind: region, lines: [line], body: [], ...(continued ? { continued: true as const } : {}) };
         entries.push(current);
         continue;
       }
@@ -323,11 +334,11 @@ export function parseProjection(text: string): FrozenEntry[] {
     const counted = /^⟂ (\d+) lines?$/.exec(all[at + 1] ?? "");
     const end = counted === null ? -1 : at + 2 + Number(counted[1]);
     if (end >= 0 && end <= all.length) {
-      entries.push({ key, kind: region, lines: all.slice(at, end), body: all.slice(at + 2, end) });
+      entries.push({ key, kind: region, lines: all.slice(at, end), body: all.slice(at + 2, end), ...(continued ? { continued: true as const } : {}) });
       current = undefined;
       at = end - 1;
     } else {
-      current = { key, kind: region, lines: [line], body: [] };
+      current = { key, kind: region, lines: [line], body: [], ...(continued ? { continued: true as const } : {}) };
       legacy.add(current);
       entries.push(current);
     }
@@ -490,8 +501,6 @@ export class ContextView implements Component, Focusable {
       });
     });
 
-    const fixedHeadLength = head.length;
-
     // A row for what the head holds that the Brain no longer does, or holds
     // differently: the head is frozen, so the model still reads it. Nothing here
     // is listed for what the head does NOT hold: this view is the context as it
@@ -542,9 +551,6 @@ export class ContextView implements Component, Focusable {
         ...(entry.kind === "ephemera" && at?.pinned !== undefined ? { pinned: at.pinned } : {}),
       };
     };
-    const of = (kind: FrozenEntry["kind"]) => frozen.filter((entry) => entry.kind === kind) as Array<FrozenEntry & { kind: "atlas" | "ledger" | "chat" | "ephemera" }>;
-    for (const entry of of("atlas")) head.push(frozenRecord(entry));
-    for (const entry of of("ledger")) head.push(frozenRecord(entry));
     // A Chat record is in the context once (§2.3). One in the frozen head is
     // listed here. The person's words said since the freeze are the live body
     // rows below, which act on the record; the agent's own are in the body as
@@ -552,7 +558,6 @@ export class ContextView implements Component, Focusable {
     // neither is listed here.
     const liveSaid = data.transcriptMessages.filter((message) => message.role === "user");
     const recordOfLine = new Map<number, ChatRecord>();
-    for (const entry of of("chat")) head.push(frozenRecord(entry));
     for (const chat of data.brain.chat) {
       const handle = handleOf(handles, "chat", chat.id);
       if (chat.author !== "user" || (handle !== undefined && frozenKeys.has(handle))) continue;
@@ -561,19 +566,18 @@ export class ContextView implements Component, Focusable {
         (message.recordId === chat.id || (message.recordId === undefined && message.text === chat.text)));
       if (line !== -1) recordOfLine.set(line, chat);
     }
-    // Pinned files come before pinned ephemera in the head (§5.1). The head
-    // holds the file as the collapse read it: those lines are the row, in both
-    // views. A file pinned since then is not in the head and has no row here;
-    // the state's pins line says a pin is waiting.
+    // The head holds a pinned file as the collapse read it: those lines are the
+    // row, in both views. A file pinned since then is not in the head and has no
+    // row here; the state's pins line says a pin is waiting.
     const pinnedFiles = new Map(data.brain.files.map((file) => [file.path === "" ? "." : file.path, file]));
     const treeHandle = (path: string) => data.treeHandles?.[path === "." ? "" : path] ?? data.treeHandles?.[path] ?? path;
     const shownFiles = new Set<string>();
-    for (const entry of frozen.filter((candidate) => candidate.kind === "files")) {
+    const fileRow = (entry: FrozenEntry): PromptNode => {
       shownFiles.add(entry.key);
       const file = pinnedFiles.get(entry.key);
       const { summary, body } = readable(entry);
       const real = entry.lines.join("\n");
-      head.push({
+      return {
         id: `file-${file?.path ?? entry.key}`,
         handle: treeHandle(entry.key),
         kind: "files",
@@ -589,17 +593,16 @@ export class ContextView implements Component, Focusable {
         ...(file === undefined
           ? { marked: "unpinned since the freeze · leaves the head at the next collapse" }
           : { pinned: file.pinned }),
-      } satisfies PromptNode);
+      } satisfies PromptNode;
+    };
+    // The rows are in the order the head holds its entries, not sorted by kind:
+    // a collapse puts unchanged records first, so a group can be split into
+    // several parts (§5.1). A row in a later part of its group says so, as the
+    // part's `— continued` title does to the model.
+    for (const entry of frozen) {
+      const node = entry.kind === "files" ? fileRow(entry) : frozenRecord(entry as FrozenEntry & { kind: "atlas" | "ledger" | "chat" | "ephemera" });
+      head.push(entry.continued === true ? { ...node, label: `${node.label} — continued` } : node);
     }
-    // Pinned ephemera come after Chat in the head (§5.1), each under its own
-    // handle, because they are what the person kept in front of the agent.
-    for (const entry of of("ephemera")) head.push(frozenRecord(entry));
-    // The projection can reorder whole regions to keep stable bytes first.
-    // Show their actual frozen order rather than sorting the view by kind.
-    const frozenOrder = new Map(frozen.map((entry, index) => [entry.lines.join("\n"), index]));
-    const projectionNodes = head.splice(fixedHeadLength);
-    projectionNodes.sort((a, b) => (frozenOrder.get(a.real ?? "") ?? Number.MAX_SAFE_INTEGER) - (frozenOrder.get(b.real ?? "") ?? Number.MAX_SAFE_INTEGER));
-    head.push(...projectionNodes);
 
     // ── body ────────────────────────────────────────────────────────────────
     // The body is never sorted by kind: the person's messages, the reasoning, the
@@ -787,7 +790,7 @@ export class ContextView implements Component, Focusable {
     ];
 
     return [
-      { title: "head", subtitle: "frozen · grouped for prefix reuse", nodes: head },
+      { title: "head", subtitle: "frozen · unchanged entries first, for prefix reuse", nodes: head },
       { title: "body", subtitle: "the live context, in the order it occurred", nodes: body },
       ...(data.stateMessages !== undefined ? [] : [{ title: "tail", subtitle: "the state block", nodes: tail }]),
     ];

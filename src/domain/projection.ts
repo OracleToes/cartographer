@@ -35,6 +35,21 @@ export interface ProjectionPart {
   tokens: number;
 }
 
+/**
+ * One record of the head, as it is rendered: an Atlas note, a Ledger record, a
+ * Chat record, a pinned file or a pinned item. It is the unit a collapse
+ * compares with the previous head and moves (§5.1): a unit whose bytes did not
+ * change stays in the stable region at the front. A part is a run of units of
+ * one kind under one title line.
+ */
+export interface ProjectionUnit {
+  part: ProjectionPartId;
+  /** The record's storage id (a pinned file's path). It is never shown to the model. */
+  key: string;
+  /** The unit's own lines, joined by newlines, without the part's title line. */
+  text: string;
+}
+
 export interface Projection {
   /** Stable, human-readable snapshot of the Brain at the freeze. */
   text: string;
@@ -51,6 +66,64 @@ export interface Projection {
   chatIds: string[];
   /** Frozen identities allow a head item to be re-pinned after unpinning and restart. */
   ephemeralItems?: Array<{ handle: string; item: PinnedEphemeral }>;
+  /** The head's units, in the order the text holds them. */
+  units: ProjectionUnit[];
+  /** The title line of the first part of each kind. A later part of the same kind has `<label> — continued`. */
+  titles: Record<ProjectionPartId, string>;
+}
+
+const LABELS: Record<ProjectionPartId, string> = {
+  atlas: "Atlas",
+  ledger: "Ledger",
+  chat: "Chat",
+  files: "Pinned files",
+  ephemera: "Pinned",
+};
+
+/** The title line of a second or later part of one kind (§5.1). */
+export const continuedTitle = (id: ProjectionPartId): string => `${LABELS[id]} — continued`;
+
+const EMPTY_HEAD =
+  "(the Brain is empty: nothing recorded yet. Write what you learn about the project, and the plan you are working to.)";
+
+/**
+ * Render the head from its units, in the order given. Consecutive units of one
+ * kind make one part. The first part of a kind has the kind's title; a later
+ * part has the continued title. Units join with one newline, parts with a blank
+ * line. A unit's bytes never depend on its position, and a title depends only
+ * on whether an earlier part of the same kind exists, so the same units in the
+ * same order give the same bytes at every collapse (§5.1).
+ */
+export function assembleProjection(base: Pick<Projection, "titles" | "ephemeralItems">, units: readonly ProjectionUnit[]): Projection {
+  const parts: ProjectionPart[] = [];
+  const seen = new Set<ProjectionPartId>();
+  let run: ProjectionUnit[] = [];
+  const flush = () => {
+    const first = run[0];
+    if (first === undefined) return;
+    const title = seen.has(first.part) ? continuedTitle(first.part) : base.titles[first.part];
+    seen.add(first.part);
+    parts.push(makePart(first.part, LABELS[first.part], [title, ...run.map((unit) => unit.text)]));
+    run = [];
+  };
+  for (const unit of units) {
+    if (run[0] !== undefined && run[0].part !== unit.part) flush();
+    run.push(unit);
+  }
+  flush();
+  const sizes: Record<ProjectionPartId, number> = { atlas: 0, ledger: 0, chat: 0, files: 0, ephemera: 0 };
+  for (const part of parts) sizes[part.id] += part.tokens;
+  return {
+    text: parts.length === 0 ? EMPTY_HEAD : parts.map((part) => part.text).join("\n\n"),
+    parts,
+    total: parts.reduce((sum, part) => sum + part.tokens, 0),
+    sizes,
+    // In the order the head holds them: a reader pairs the head's Chat entries with these by position.
+    chatIds: units.filter((unit) => unit.part === "chat").map((unit) => unit.key),
+    ...(base.ephemeralItems === undefined ? {} : { ephemeralItems: base.ephemeralItems }),
+    units: [...units],
+    titles: base.titles,
+  };
 }
 
 /** What a caller may choose about the head it is building. */
@@ -118,98 +191,77 @@ export function projectContext(
   const partOf = (kind: Parameters<typeof handleOf>[1], id: string) =>
     handleOf(handles, kind, id) ?? "?";
 
-  const atlas: string[] = [];
-  if (brain.atlas.length > 0) {
-    atlas.push("Atlas — what you understand about the project");
-    for (const node of brain.atlas) {
-      atlas.push(
-        `${partOf("atlas", node.id)} ${node.title} — ${iso(node.updatedAt)}${node.stale ? " · [stale: the file changed after this note]" : ""}`,
+  // Each record is one unit (§5.1): its lines, under its handle, never the
+  // part's title. A unit holds nothing that changes from one collapse to the
+  // next unless the record itself changed: no count, no position, no fill.
+  const units: ProjectionUnit[] = [];
+  const unit = (part: ProjectionPartId, key: string, lines: string[]) => units.push({ part, key, text: lines.join("\n") });
+
+  for (const node of brain.atlas) {
+    const lines = [
+      `${partOf("atlas", node.id)} ${node.title} — ${iso(node.updatedAt)}${node.stale ? " · [stale: the file changed after this note]" : ""}`,
+      `  ${node.text}`,
+    ];
+    for (const link of node.links) lines.push(`  link: ${resolveHandle(brain, link)}`);
+    for (const attachment of node.attachments) {
+      lines.push(
+        attachment.kind === "file"
+          ? `  attach: ${attachment.path}`
+          : `  attach: ${resolveHandle(brain, attachment.id)}`,
       );
-      atlas.push(`  ${node.text}`);
-      for (const link of node.links) atlas.push(`  link: ${resolveHandle(brain, link)}`);
-      for (const attachment of node.attachments) {
-        atlas.push(
-          attachment.kind === "file"
-            ? `  attach: ${attachment.path}`
-            : `  attach: ${resolveHandle(brain, attachment.id)}`,
-        );
-      }
     }
+    unit("atlas", node.id, lines);
   }
 
-  const ledger: string[] = [];
-  if (brain.ledger.length > 0) {
-    ledger.push("Ledger — what you are working on");
-    for (const entry of brain.ledger) {
-      const label = entry.id === NEXT_LEDGER_ID ? "next (set by collapse)" : `${entry.kind} · ${entry.status}`;
-      ledger.push(`${partOf("ledger", entry.id)} [${label}] ${entry.text} — ${iso(entry.updatedAt)}`);
-      if (entry.answer !== null) {
-        ledger.push(`  → answered: ${entry.answer.text}`);
-      }
-    }
+  for (const entry of brain.ledger) {
+    const label = entry.id === NEXT_LEDGER_ID ? "next (set by collapse)" : `${entry.kind} · ${entry.status}`;
+    const lines = [`${partOf("ledger", entry.id)} [${label}] ${entry.text} — ${iso(entry.updatedAt)}`];
+    if (entry.answer !== null) lines.push(`  → answered: ${entry.answer.text}`);
+    unit("ledger", entry.id, lines);
   }
 
   // Chat is the conversation (§2.3), and the head holds all of it (§5.1): the
   // person's words and the agent's own, in the order they were said, each under
   // its handle. A record the person or the agent deleted is not here, and one
   // marked for archive left the Brain before this was built.
-  const chat: string[] = [];
   const held = brain.chat.filter((record) => choices.chat === undefined || choices.chat.has(record.id));
-  if (held.length > 0) {
-    chat.push(`Chat — what you and ${person} have said to each other`);
-    for (const record of held) {
-      const speaker = record.author === "user" ? person : record.author === "system" ? "system" : "you";
-      chat.push(`${partOf("chat", record.id)} [${speaker}] — ${iso(record.createdAt)}`);
-      chat.push(lengthLine(record.text), record.text);
-    }
-  }
-
-  // Pinned ephemera come after Chat in the head (§5.1): what the person kept in
-  // front of the agent, each item under its own handle. They are not Brain
-  // records, so they are not part of the Atlas or the Ledger part; they are the
-  // whole content of their own part, and their size is reported as `ephemera`.
-  const ephemera: string[] = [];
-  const pinned = brain.ephemera.filter((item) => item.pinned !== undefined);
-  if (pinned.length > 0) {
-    ephemera.push(`Pinned — what ${person} kept in front of you`);
-    pinned.forEach((item, index) => {
-      ephemera.push(`${partOf("ephemera", item.id) ?? `E${index + 1}`} [${item.kind}] ${item.text}`);
-    });
+  for (const record of held) {
+    const speaker = record.author === "user" ? person : record.author === "system" ? "system" : "you";
+    unit("chat", record.id, [`${partOf("chat", record.id)} [${speaker}] — ${iso(record.createdAt)}`, lengthLine(record.text), record.text]);
   }
 
   // Pinned files sit between Chat and pinned ephemera (§5.1), each under the
   // handle the tree gave it: a pin does not rename a file (§5.4). The text is
   // what the file held when the collapse read it, which is why this region
   // changes at a collapse and never in between (§5.5).
-  const files: string[] = [];
-  if (brain.files.length > 0) {
-    files.push("Pinned files — read again at this collapse");
-    for (const file of brain.files) {
-      const text = fileTexts.get(file.path);
-      const path = file.path === "" ? "." : file.path;
-      // `F12 src/a.ts`: the same handle the tree shows, the path beside it (§5.4).
-      // A stale pin has no live handle, so it keeps the bare path.
-      const handle = file.stale === true ? undefined : choices.fileHandles?.get(file.path);
-      const name = handle === undefined ? path : `${handle} ${path}`;
-      const stale = file.stale === true ? " · [stale: the file is gone or has changed since this pin]" : "";
-      files.push(`${name} · pinned by ${file.pinned === "user" ? person : "you"}${stale}`);
-      if (text === undefined) files.push("  (this file could not be read at the collapse)");
-      else files.push(lengthLine(text), text);
-    }
+  for (const file of brain.files) {
+    const text = fileTexts.get(file.path);
+    const path = file.path === "" ? "." : file.path;
+    // `F12 src/a.ts`: the same handle the tree shows, the path beside it (§5.4).
+    // A stale pin has no live handle, so it keeps the bare path.
+    const handle = file.stale === true ? undefined : choices.fileHandles?.get(file.path);
+    const name = handle === undefined ? path : `${handle} ${path}`;
+    const stale = file.stale === true ? " · [stale: the file is gone or has changed since this pin]" : "";
+    const lines = [`${name} · pinned by ${file.pinned === "user" ? person : "you"}${stale}`];
+    if (text === undefined) lines.push("  (this file could not be read at the collapse)");
+    else lines.push(lengthLine(text), text);
+    unit("files", file.path, lines);
   }
 
-  const parts: ProjectionPart[] = [];
-  if (atlas.length > 0) parts.push(makePart("atlas", "Atlas", atlas));
-  if (ledger.length > 0) parts.push(makePart("ledger", "Ledger", ledger));
-  if (chat.length > 0) parts.push(makePart("chat", "Chat", chat));
-  if (files.length > 0) parts.push(makePart("files", "Pinned files", files));
-  if (ephemera.length > 0) parts.push(makePart("ephemera", "Pinned", ephemera));
+  // Pinned ephemera come last in the head (§5.1): what the person kept in
+  // front of the agent, each item under its own handle. They are not Brain
+  // records, so they are not part of the Atlas or the Ledger part; they are the
+  // whole content of their own part, and their size is reported as `ephemera`.
+  const pinned = brain.ephemera.filter((item) => item.pinned !== undefined);
+  for (const item of pinned) unit("ephemera", item.id, [`${partOf("ephemera", item.id)} [${item.kind}] ${item.text}`]);
 
-  const text =
-    parts.length === 0
-      ? "(the Brain is empty: nothing recorded yet. Write what you learn about the project, and the plan you are working to.)"
-      : parts.map((part) => part.text).join("\n\n");
-  const sizes: Record<ProjectionPartId, number> = { atlas: 0, ledger: 0, chat: 0, files: 0, ephemera: 0 };
-  for (const part of parts) sizes[part.id] = part.tokens;
-  return { text, parts, total: parts.reduce((sum, part) => sum + part.tokens, 0), sizes, chatIds: held.map((record) => record.id), ephemeralItems: pinned.flatMap((item) => { const handle = handleOf(handles, "ephemera", item.id); return handle === undefined ? [] : [{ handle, item }]; }) };
+  const titles: Record<ProjectionPartId, string> = {
+    atlas: "Atlas — what you understand about the project",
+    ledger: "Ledger — what you are working on",
+    chat: `Chat — what you and ${person} have said to each other`,
+    files: "Pinned files — read again at this collapse",
+    ephemera: `Pinned — what ${person} kept in front of you`,
+  };
+  const ephemeralItems = pinned.flatMap((item) => { const handle = handleOf(handles, "ephemera", item.id); return handle === undefined ? [] : [{ handle, item }]; });
+  return assembleProjection({ titles, ephemeralItems }, units);
 }

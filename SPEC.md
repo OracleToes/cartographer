@@ -307,9 +307,10 @@ is deleted as a whole, so everything it held is gone rather than hidden. This is
 what makes a real deletion possible at all; it is not an optimisation.
 
 A new generation starts with the stable instructions and tool definitions,
-followed by a fresh projection of the Brain. The longest unchanged projection
-prefix stays in place; other unchanged regions precede changed regions. Changed
-and deleted content cannot remain in the old prefix. A provider can reuse only
+followed by a fresh projection of the Brain. The parts of the projection that
+did not change go first, in the order the previous head held them; the parts
+that changed or are new go after them (§5.1). Changed and deleted content cannot
+remain in the old prefix. A provider can reuse only
 an identical token prefix it still has cached, so even unchanged material after
 the first difference may need to be read again. A marker-only start or resume
 keeps the frozen projection before the body even when no persistent user message
@@ -348,10 +349,11 @@ A collapse:
    record marked for archive, into the archive;
 3. deletes ephemeral items chosen for deletion, every Brain record marked for
    delete, and every unpinned archive item past its grace period;
-4. places every record the Brain holds into the new context's head (§5.1), in
-   order, clustered by type, and returns every entry marked for restore to its
-   place in the context;
-5. places pinned ephemera and pinned files into the head, after Chat.
+4. places every record the Brain holds into the new context's head, in the
+   order §5.1 gives, and returns every entry marked for restore to its place in
+   the context;
+5. places pinned files and pinned ephemera into the head, in the same order
+   (§5.1).
 
 Brain records not marked for archive are never moved. No Brain record is deleted
 by a collapse; only a delete deletes.
@@ -484,10 +486,29 @@ it landed (§5.3).
 ### 5.1 Head
 
 The head starts with the system instructions and tool definitions, then the
-Brain projection grouped into Atlas, Ledger, Chat, pinned files and pinned
-ephemera. Each group's internal order is preserved. At collapse, unchanged
-groups are kept ahead of changed groups where this does not shorten the old
-unchanged prefix. This order is frozen for the generation. For the local
+Brain projection. The projection has five groups: Atlas, Ledger, Chat, pinned
+files and pinned ephemera. The default order is that group order, each group in
+its own order. The unit of the head is one record: an Atlas note, a Ledger
+record, a Chat record, a pinned file or a pinned item. At collapse, a unit whose
+rendered bytes are identical to the previous head's goes first, in the previous
+head's order; changed and new units go after all of them, in the default order.
+So one new Chat record or the collapse's own `next` Ledger record does not move
+the rest of its group. A group can therefore be split into several runs. A run
+of units of one group sits under the group's title; a later run of the same
+group has the title `<group> — continued` (for example `Chat — continued`).
+
+Chat is always in conversation order. Its stable units are the longest leading
+run of Chat records that are unchanged and still in conversation order. From the
+first Chat record that changed, was removed or was inserted, every later Chat
+record goes after the stable units, in conversation order. An edited message is
+therefore never read after the messages that followed it. A new record at the end
+of the conversation leaves all older Chat stable.
+
+A unit's bytes do not depend on its position, on a count or on another unit. A
+unit changes when its record changes, and also when what it shows is read again
+at the collapse: a pinned file's text and a pinned `read` result follow the file
+on disk, and an Atlas note's stale mark follows its files. This order is frozen
+for the generation. For the local
 OpenAI-compatible providers, the instructions and tools form the system turn;
 the projection is prefixed to the first user turn, so servers can checkpoint the
 stable system independently. The projection is context, not a person's message.
