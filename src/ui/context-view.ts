@@ -115,6 +115,12 @@ export interface ContextWorkItem {
   tool?: string | undefined;
   /** The entity a pin on this item records: the call, its tool, and the path a `read` read. */
   payload?: { callId: string; tool?: string | undefined; path?: string | undefined } | undefined;
+  /**
+   * For a `chat` call: the id of the Chat record the call writes. The record
+   * may not exist yet (the call is running, or it failed); the view looks it up
+   * in the Brain, and the row acts on the record only when it is there (§3.2).
+   */
+  chatRecordId?: string | undefined;
 }
 
 export interface ContextViewData {
@@ -192,12 +198,20 @@ export interface PromptNode {
   real?: string;
   /** Where a mark on this node lands. Absent for the parts of the prompt the person cannot remove. */
   target?: MarkTarget;
+  /**
+   * Where `p` lands when it is not `target`: a `chat` call with no Chat record,
+   * which has no pin to offer; or a person's line with no Chat record, whose
+   * pin keeps its ephemeral `X`, as the transcript's does (§5.4).
+   */
+  pinTarget?: MarkTarget;
   /** The marked action already recorded on it, if any. */
   marked?: string;
   /** What a pin on this row records, for an item that came from a tool call. */
   payload?: { callId: string; tool?: string | undefined; path?: string | undefined } | undefined;
   /** Who keeps this entry in the head, for an entry the person pinned. */
   pinned?: "user" | "agent" | undefined;
+  /** The handle the pin badge names, when it is not the row's own: a `chat` call row pins its record's `C` (§3.2). */
+  pinHandle?: string | undefined;
   /** Estimated token cost of this entry as the model receives it. */
   tokens: number;
 }
@@ -385,7 +399,7 @@ export class ContextView implements Component, Focusable {
   onCollapse?: () => void;
   /** Fired on `u` over an entry that names a Brain record: withdraw the mark on it (§4.1). */
   onWithdrawMark?: (partId: string, itemId: string | number) => void;
-  /** Fired on `p`: pins an ephemeral item or unpins a file. A Brain entry has no pin on this layer (§3.2). */
+  /** Fired on `p`: pins an ephemeral item or a Chat record, or unpins a file. Atlas and Ledger have no pin on this layer (§3.2). */
   onTogglePin?: (partId: string, itemId: string | number) => void;
   /**
    * Bring a rendered line range into view. The view lives in a scroll pane, so
@@ -524,7 +538,10 @@ export class ContextView implements Component, Focusable {
       if (id === undefined) return undefined;
       if (kind === "atlas") return data.brain.atlas.find((node) => node.id === id) === undefined ? undefined : { id, mark: data.brain.atlas.find((node) => node.id === id)?.mark };
       if (kind === "ledger") return data.brain.ledger.find((entry) => entry.id === id) === undefined ? undefined : { id, mark: data.brain.ledger.find((entry) => entry.id === id)?.mark };
-      if (kind === "chat") return data.brain.chat.find((record) => record.id === id) === undefined ? undefined : { id, mark: data.brain.chat.find((record) => record.id === id)?.mark };
+      if (kind === "chat") {
+        const record = data.brain.chat.find((candidate) => candidate.id === id);
+        return record === undefined ? undefined : { id, mark: record.mark, pinned: record.pinned };
+      }
       const item = data.brain.ephemera.find((candidate) => candidate.id === id);
       return item === undefined ? undefined : { id, label: item.kind, pinned: item.pinned };
     };
@@ -548,7 +565,7 @@ export class ContextView implements Component, Focusable {
         ...(at === undefined ? {} : mark(at.mark)),
         ...(unpinned ? { marked: "unpinned since the freeze · leaves the head at the next collapse" } : {}),
         ...(entry.kind === "ephemera" && at !== undefined && deletes.has(at.id) ? { marked: "delete on collapse · you" } : {}),
-        ...(entry.kind === "ephemera" && at?.pinned !== undefined ? { pinned: at.pinned } : {}),
+        ...((entry.kind === "ephemera" || entry.kind === "chat") && at?.pinned !== undefined ? { pinned: at.pinned } : {}),
       };
     };
     // A Chat record is in the context once (§2.3). One in the frozen head is
@@ -655,6 +672,15 @@ export class ContextView implements Component, Focusable {
         });
       } else if (item.kind === "toolCall") {
         const callText = item.args ? `${item.name ?? ""}\n${item.args}` : (item.name ?? "");
+        // The agent's own Chat since the freeze is this call (§2.3). Once the
+        // call wrote its Chat record, the row is that record, as the transcript's
+        // Chat block is: `p` pins the record, and a/d/u mark it (§3.2). Pinning
+        // the call item instead would not hold the words against the agent, and
+        // would carry them twice into the next head. Before the record exists,
+        // `p` says so rather than pinning the call.
+        const chatRecord = item.name === "chat" && item.chatRecordId !== undefined
+          ? data.brain.chat.find((record) => record.id === item.chatRecordId)
+          : undefined;
         candidates.push({
           key,
           order: suffix,
@@ -666,8 +692,13 @@ export class ContextView implements Component, Focusable {
             summary: oneLine(item.args ?? ""),
             body: item.args ?? "",
             tokens: estimateTokens(callText),
-            target: { part: "tool-work", id: String(item.id) },
-            pinned: item.pinned,
+            ...(chatRecord !== undefined
+              ? { target: { part: "chat" as const, id: chatRecord.id }, pinned: chatRecord.pinned, pinHandle: handleOf(handles, "chat", chatRecord.id), ...mark(chatRecord.mark) }
+              : {
+                target: { part: "tool-work" as const, id: String(item.id) },
+                pinned: item.pinned,
+                ...(item.name === "chat" ? { pinTarget: { part: "transcript" as const, id: String(item.id) } } : {}),
+              }),
           },
         });
       } else {
@@ -714,6 +745,15 @@ export class ContextView implements Component, Focusable {
           tokens: estimateTokens(`${message.stamp ?? ""}${message.text}`),
           target: chatRecord === undefined ? { part: "transcript", id: message.targetId ?? message.id } : { part: "chat", id: chatRecord.id },
           ...(chatMark === undefined ? {} : { marked: `${chatMark.action} on collapse · ${chatMark.author === "user" ? (data.person ?? "you") : "agent"}` }),
+          ...(chatRecord?.pinned === undefined ? {} : { pinned: chatRecord.pinned }),
+          // A line with no Chat record is an ephemeral `X` (§5.4): `p` pins that
+          // item, as the transcript does, and the row wears the item's pin.
+          ...(chatRecord === undefined && message.targetId !== undefined
+            ? {
+              pinTarget: { part: "tool-work" as const, id: message.targetId },
+              pinned: data.brain.ephemera.find((item) => item.id === message.targetId)?.pinned,
+            }
+            : {}),
         },
       });
     }
@@ -822,7 +862,8 @@ export class ContextView implements Component, Focusable {
 
   /** Pin or unpin the row under the cursor, the same act `p` performs. The palette calls this. */
   pinSelected(): void {
-    const target = this.selectedNode()?.target;
+    const node = this.selectedNode();
+    const target = node?.pinTarget ?? node?.target;
     if (target === undefined || target.part === "tools") return;
     this.onTogglePin?.(target.part, target.id);
   }
@@ -1079,7 +1120,7 @@ export class ContextView implements Component, Focusable {
     const pinned =
       node.pinned === undefined
         ? ""
-        : ` ${tokens.pin(`P ${node.handle.trim()} ${node.pinned === "user" ? who : "agent"}`)} `;
+        : ` ${tokens.pin(`P ${(node.pinHandle ?? node.handle).trim()} ${node.pinned === "user" ? who : "agent"}`)} `;
     const clippedName = truncateToWidth(name, NAME_COLUMN, "…");
     const paddedName = `${clippedName}${" ".repeat(Math.max(1, NAME_COLUMN - visibleWidth(clippedName)))}`;
     // Put the pending action before the name and preview so it survives narrow panes.

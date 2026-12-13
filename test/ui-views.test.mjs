@@ -11,7 +11,7 @@ import { createModelTelemetry } from "../dist/runtime/model-telemetry.js";
 import { Registry, stopCommand } from "../dist/ui/commands.js";
 import { RunActivity } from "../dist/ui/run-activity.js";
 import { previewArchive, previewContext, previewTranscript, previewTree } from "../dist/ui/preview.js";
-import { TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, orderTranscript } from "../dist/ui/transcript.js";
+import { NO_CHAT_RECORD, TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, orderTranscript } from "../dist/ui/transcript.js";
 import { lengthLine, projectContext } from "../dist/domain/projection.js";
 import { ContextView } from "../dist/ui/context-view.js";
 import { estimateTokens } from "../dist/domain/estimate.js";
@@ -1087,10 +1087,10 @@ test("a click never pins; block selection acts with the same keys on Chat blocks
   transcript.pinSelected();
   assert.deepEqual(acts.pop(), ["pin", "tool-work", "gen:1:r0"], "a card is its result, the item a pin keeps");
   transcript.handleInput("k");
+  assert.equal(transcript.selectedPart(), "chat");
   transcript.pinSelected();
-  assert.equal(transcript.selectedPart(), "chat", "a Chat block has no pin to offer");
-  transcript.pinSelected();
-  assert.deepEqual(acts, [], "and p on it does nothing");
+  assert.deepEqual(acts.pop(), ["pin", "chat", "c-a"], "p on a Chat block pins its record (§3.2)");
+  assert.deepEqual(acts, []);
   transcript.markSelected("delete");
   assert.deepEqual(acts.pop(), ["delete", "chat", "c-a", false]);
   transcript.toggleApplyNow();
@@ -2283,6 +2283,67 @@ test("a file pinned since the freeze is not in the head's rows; the tail carries
   assert.match(shown, /unpinned since the freeze/, "with the reason it is leaving");
 });
 
+test("a Chat record the person pinned shows its pin in the transcript and the Context view, and `p` there reaches the Chat toggle", () => {
+  // The transcript: the pin shows on the block's header, and `p` routes to the record.
+  const transcript = new TranscriptView();
+  const acts = [];
+  transcript.onTogglePin = (part, id) => acts.push([part, id]);
+  transcript.setEntries([
+    { kind: "person", text: "keep this", recordId: "c-p", handle: "C1", pinned: true },
+    { kind: "agent", text: "not pinned", recordId: "c-a", handle: "C2" },
+  ]);
+  const lines = plain(transcript.render(100).join("\n")).split("\n");
+  assert.ok(lines.some((line) => line.includes("C1") && line.includes("pinned")), "the pinned block's header says so");
+  assert.ok(!lines.some((line) => line.includes("C2") && line.includes("pinned")), "an unpinned block does not");
+  assert.ok(transcript.startSelecting());
+  transcript.handleInput("g");
+  transcript.pinSelected();
+  assert.deepEqual(acts, [["chat", "c-p"]]);
+
+  // The Context view: a head Chat row wears `P C1` and `p` on it reaches the toggle.
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "chat.record", record: { id: "c-p", author: "user", text: "keep this", createdAt: 1, updatedAt: 1 } }, 1);
+  brain = applyWrite(brain, { kind: "chat.pin", id: "c-p", pinned: true }, 2);
+  const projection = projectContext(brain, new Map(), "OracleToes");
+  // The head's bytes do not depend on the pin (§3.2): the state tells the agent instead.
+  assert.equal(projection.text, projectContext(applyWrite(brain, { kind: "chat.pin", id: "c-p", pinned: false }, 3), new Map(), "OracleToes").text, "the head does not render a Chat pin");
+  const view = new ContextView();
+  view.setData({ brain, person: "OracleToes", systemPrompt: "", projectionText: projection.text, tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "" });
+  assert.match(plain(view.render(100).join("\n")), /P C1 OracleToes/);
+  assert.equal(view.nodeFor("chat", "c-p")?.pinned, "user");
+  const pressed = [];
+  view.onTogglePin = (part, id) => pressed.push([part, id]);
+  for (let step = 0; step < 20; step += 1) { view.handleInput("p"); view.handleInput("j"); }
+  assert.ok(pressed.some(([part, id]) => part === "chat" && id === "c-p"), "p on the Chat row reaches the pin toggle");
+});
+
+test("the Context view's `chat` call row is its Chat record once written: `p` pins the record, never the call; an unbound one says so", () => {
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "chat.record", record: { id: "chat:call-1", author: "agent", text: "written", createdAt: 1, updatedAt: 1 } }, 1);
+  brain = applyWrite(brain, { kind: "chat.pin", id: "chat:call-1", pinned: true }, 2);
+  const view = new ContextView();
+  view.setData({
+    brain, person: "OracleToes", systemPrompt: "", projectionText: "", tools: [], transcriptMessages: [], stateBlockText: "",
+    toolWorkItems: [
+      { id: "gen:1:call-1", entry: 1, order: 0, kind: "toolCall", name: "chat", args: "{\"text\":\"written\"}", chatRecordId: "chat:call-1" },
+      { id: "gen:2:call-2", entry: 2, order: 0, kind: "toolCall", name: "chat", args: "{\"text\":\"in flight\"}", chatRecordId: "chat:call-2" },
+      { id: "gen:3:call-3", entry: 3, order: 0, kind: "toolCall", name: "bash", args: "{}" },
+    ],
+  });
+  const bound = view.nodeFor("chat", "chat:call-1");
+  assert.equal(bound?.kind, "call", "the call row acts on the record");
+  assert.equal(bound.pinned, "user", "and wears the record's pin");
+  assert.match(plain(view.render(100).join("\n")), /P C1 OracleToes/, "the badge names the record's C handle, not the call's X");
+  assert.equal(view.nodeFor("tool-work", "gen:1:call-1"), undefined, "the call item is not a target of its own");
+  const pressed = [];
+  view.onTogglePin = (part, id) => pressed.push(`${part}:${id}`);
+  for (let step = 0; step < 20; step += 1) { view.handleInput("p"); view.handleInput("j"); }
+  assert.ok(pressed.includes("chat:chat:call-1"), "p on the bound row toggles the Chat record");
+  assert.ok(pressed.includes("transcript:gen:2:call-2"), "p on an unbound chat row reaches the no-record refusal");
+  assert.ok(!pressed.some((key) => key === "tool-work:gen:1:call-1" || key === "tool-work:gen:2:call-2"), "no chat call item is pinned");
+  assert.ok(pressed.includes("tool-work:gen:3:call-3"), "another call still pins as an ephemeral item");
+});
+
 test("`p` toggles a file the head holds, pinned or not: unpinned, its row stays and p pins it again", () => {
   const brain = frozenBrain();
   brain.files = [{ path: "notes.md", pinned: "user", createdAt: 1 }];
@@ -3067,4 +3128,81 @@ test("all copy paths preserve text and report tmux buffer and clipboard outcomes
   assert.equal(copySlashCommand("/copy"), "transcript");
   assert.equal(copySlashCommand("/copy-session"), "session");
   assert.equal(copySlashCommand("/copy other"), undefined);
+});
+
+test("the person's `p` on a Chat record: pins it and withdraws the agent's mark, unpins it, and refuses a record that is gone", async () => {
+  const { toggleChatPin } = await import("../dist/ui/app.js");
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "chat.record", record: { id: "c-x", author: "agent", text: "an answer", createdAt: 1, updatedAt: 1 } }, 1);
+  brain = applyWrite(brain, { kind: "mark.set", target: "chat", id: "c-x", action: "archive", author: "agent" }, 2);
+  const store = { read: async () => brain, apply: async (write, now) => { brain = applyWrite(brain, write, now); } };
+
+  const pinned = await toggleChatPin(store, "c-x", 3);
+  assert.deepEqual(pinned, { status: "pinned C1: the agent cannot archive or delete it; its mark is withdrawn", changed: true });
+  assert.equal(brain.chat[0].pinned, "user");
+  assert.equal(brain.chat[0].mark, undefined, "the agent's mark is withdrawn");
+
+  assert.deepEqual(await toggleChatPin(store, "c-x", 4), { status: "unpinned C1", changed: true });
+  assert.equal(brain.chat[0].pinned, undefined);
+
+  const before = brain;
+  assert.deepEqual(await toggleChatPin(store, "c-gone", 5), { status: "that Chat record is no longer in the Brain", changed: false });
+  assert.equal(brain, before, "nothing was written");
+});
+
+test("the transcript's agent Chat block: bound, `p` pins the record; with no record yet, `p` refuses and pins nothing, and marks still reach the call", () => {
+  const transcript = new TranscriptView();
+  const pins = [];
+  const refused = [];
+  const marks = [];
+  transcript.onTogglePin = (part, id) => pins.push(`${part}:${id}`);
+  transcript.onPinRefused = (reason) => refused.push(reason);
+  transcript.onDelete = (part, id) => marks.push(`${part}:${id}`);
+  transcript.setEntries([
+    { kind: "agent", text: "plain, no record yet", sourceId: "gen:1:t9" },
+    { kind: "tool", id: "ctx-5-0", name: "chat", args: "{}", sourceId: "gen:5:t0", resultId: "gen:5:r0", turn: 5 },
+    { kind: "agent", text: "in a round, no record yet", sourceId: "gen:5:t0", turn: 5 },
+    { kind: "agent", text: "bound", recordId: "c-b", handle: "C4" },
+  ]);
+  transcript.render(120);
+  assert.ok(transcript.startSelecting());
+  transcript.handleInput("g");
+  const seen = new Map();
+  for (let step = 0; step < 12; step += 1) {
+    const text = transcript.selectedText();
+    const before = refused.length;
+    transcript.pinSelected();
+    if (!seen.has(text)) seen.set(text, refused.length > before ? "refused" : pins.at(-1));
+    transcript.handleInput("j");
+  }
+  assert.equal(seen.get("plain, no record yet"), "refused", "an unbound block outside a round refuses");
+  assert.equal(seen.get("in a round, no record yet"), "refused", "an unbound block inside a round refuses");
+  assert.equal(seen.get("bound"), "chat:c-b", "a bound block toggles its record");
+  assert.ok(refused.every((reason) => reason === NO_CHAT_RECORD));
+  assert.ok(!pins.includes("tool-work:gen:1:t9") && !pins.includes("tool-work:gen:5:t0"), "no chat call item is pinned");
+
+  transcript.handleInput("g");
+  transcript.markSelected("delete");
+  assert.deepEqual(marks, ["tool-work:gen:1:t9"], "a mark on an unbound block still reaches the call");
+});
+
+test("the Context view's person line with no Chat record pins its ephemeral X, as the transcript does; the refusal says no Chat record", () => {
+  assert.equal(NO_CHAT_RECORD, "this message has no Chat record, so it cannot be pinned", "true for a call not written yet, failed, or gone");
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "ephemeral.pin", item: { id: "gen:7:x0", kind: "personMessage", text: "kept line", pinned: "user", createdAt: 1 } }, 1);
+  const view = new ContextView();
+  view.setData({
+    brain, person: "OracleToes", systemPrompt: "", projectionText: "", tools: [], toolWorkItems: [], stateBlockText: "",
+    transcriptMessages: [
+      { id: 7, targetId: "gen:7:x0", entry: 7, order: -1, role: "user", text: "kept line", recordId: null },
+      { id: 8, targetId: "gen:8:x0", entry: 8, order: -1, role: "user", text: "plain line", recordId: null },
+    ],
+  });
+  assert.equal(view.nodeFor("transcript", "gen:7:x0")?.pinned, "user", "the row wears the item's pin");
+  assert.equal(view.nodeFor("transcript", "gen:8:x0")?.pinned, undefined);
+  const pressed = [];
+  view.onTogglePin = (part, id) => pressed.push(`${part}:${id}`);
+  for (let step = 0; step < 10; step += 1) { view.handleInput("p"); view.handleInput("j"); }
+  assert.ok(pressed.includes("tool-work:gen:7:x0") && pressed.includes("tool-work:gen:8:x0"), "p pins the line's ephemeral item");
+  assert.ok(!pressed.some((key) => key.startsWith("transcript:")), "no refusal on a person's line");
 });

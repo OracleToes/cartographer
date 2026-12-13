@@ -190,6 +190,19 @@ test("applying a record's mark now moves it to the archive or deletes it, in one
     assert.equal(missing.found, false);
     assert.equal((await store.readArchive()).items.length, 1, "and a record that is not there changes nothing");
 
+    // The person's apply-now archive of a Chat record they pinned: the pin
+    // moves onto the archive item, and a restore brings the record back unpinned (§3.2, §3.3).
+    await store.apply({ kind: "chat.record", record: chat("c3", "pinned, then archived", at(6)) }, at(6));
+    await store.apply({ kind: "chat.pin", id: "c3", pinned: true }, at(6));
+    await store.applyRecordAction({ kind: "chat", id: "c3", action: "archive", generation: "gen-now", now: at(7) });
+    const pinnedItem = (await store.readArchive()).items.find((item) => item.id === "record:chat:c3");
+    assert.equal(pinnedItem?.pinned, "user", "the archive item carries the person's pin");
+    assert.equal(pinnedItem.record?.value.pinned, undefined, "the archived record itself does not");
+    await store.applyArchive({ kind: "restore", id: pinnedItem.id });
+    const restored = (await store.read()).chat.find((record) => record.id === "c3");
+    assert.equal(restored?.text, "pinned, then archived", "the restore put the record back");
+    assert.equal(restored.pinned, undefined, "unpinned");
+
     await store.close();
   } finally {
     cleanup();

@@ -142,8 +142,8 @@ export interface StateBlockInput {
   resolveHandle: (kind: PendingWrite["kind"], id: string) => string | undefined;
   /** Whether live Brain contains any file pins. */
   hasFilePins?: boolean;
-  /** Every record carrying a pin marker, as handle + who placed it, in template order. */
-  pinned: Array<{ handle: string; author: "user" | "agent"; key?: string }>;
+  /** Every record carrying a pin marker, as handle + who placed it, in template order. `chat` marks the person's pin on a Chat record (§3.2). */
+  pinned: Array<{ handle: string; author: "user" | "agent"; key?: string; chat?: true }>;
   /** Live body items addressable by the pin tool, in prompt order. */
   working?: Array<{ handle: string; kind: string; tool?: string | undefined; result?: string | undefined }>;
   /** Every entry carrying a mark, with its action and its author (§4.1). */
@@ -177,6 +177,12 @@ export function formatJobSummary(job: JobSummaryLine, canRead: boolean): string 
 export const thousands = (value: number): string => Math.round(value).toLocaleString("en-US");
 
 /** Who placed a pin or a mark, in the block's own voice: the person by name, or the agent reading it. */
+/**
+ * What a Chat pin means, said on its state line (§3.2). An ephemeral pin keeps
+ * an item in front of the agent; a Chat pin holds the record against the agent.
+ */
+export const CHAT_PIN_CLAUSE = " · you cannot archive or delete it";
+
 export const authorName = (author: "user" | "agent", person: string): string => (author === "user" ? person : "you");
 
 /**
@@ -305,7 +311,7 @@ export function renderStateBlock(input: StateBlockInput): string {
   const pinned: string =
     input.pinned.length === 0
       ? "pins: none"
-      : ["pins:", ...input.pinned.map((item) => `  P ${item.handle} · placed by ${authorName(item.author, input.person)}`)].join("\n");
+      : ["pins:", ...input.pinned.map((item) => `  P ${item.handle} · placed by ${authorName(item.author, input.person)}${item.chat === true ? CHAT_PIN_CLAUSE : ""}`)].join("\n");
   const working = input.working === undefined || input.working.length === 0 ? [] : [
     "live items:",
     ...input.working.map((item) => `  ${item.handle} · ${item.kind}`),

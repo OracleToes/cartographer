@@ -233,26 +233,43 @@ or the agent.
 - An entry pinned on the archive layer is never deleted. It stays in the archive
   until it is unpinned or restored.
 
-A pin only stops a sweep. So it exists only where something is swept:
+A pin stops a sweep, or the agent's hand. So it exists only here:
 
 - Ephemeral items and files, on the live context layer. An ephemeral item is
   swept by default and a pin is how it stays; a file is pin-only.
 - Any item in the archive, a Brain record that was archived included, where the
   pin stops its grace running out (an archived Chat record has none, §3.3).
+- A Chat record, on the live context layer, pinned by the person (below).
 
-**A Brain record (Atlas, Ledger, Chat) on the context layer has no pin.** The
-Brain is not swept: a record leaves it only by a mark (§4.1). A pin on one would
-hold nothing back, so there is no way to place one, for the person or the agent,
-in any view. A Brain entry can be pinned once it is in the archive, in the archive
-layer.
+**An Atlas or Ledger record on the context layer has no pin.** The Brain is not
+swept: a record leaves it only by a mark (§4.1). A pin on one would hold nothing
+back, so there is no way to place one, for the person or the agent, in any view.
+A Brain entry can be pinned once it is in the archive, in the archive layer.
+
+**The person may pin a Chat record on the context layer.** The pin holds the
+record against the agent: the agent cannot mark it for archive or delete, by
+`mark` or by `collapse`'s `archive`, and the tool's error names the handle and
+says the person pinned it. Only the person places or removes this pin; the
+agent's `pin` on a `C` is an error. A pin wins over the agent's pending mark:
+pinning withdraws that mark. The person's own marks still work on a pinned
+record, with no unpin first; a pinned record the person archives carries its pin
+into the archive.
 
 The person may pin or unpin any entry that can carry a pin. The agent may pin a
 file or an ephemeral item and may unpin only its own pins; it may not remove a pin
-the person placed. The agent has no handle on the archive, so it never pins
-there.
+the person placed, and it never pins a Chat record. The agent has no handle on
+the archive, so it never pins there.
 
 A pin renders inline on the entry it marks. It is not a record of its own and
-takes no place in the prefill's order.
+takes no place in the prefill's order. A Chat record's pin is the exception: it
+is never in the head. The head keeps Chat in conversation order (§5.1), so a pin
+in a Chat record's bytes would change that record and move every later one at
+the next collapse. A Chat unit's bytes do not depend on its pin. The agent
+learns of the pin from the state instead: the full block at a generation's
+start lists every Chat pin, a footer or delta lists a pin placed or removed
+since the last state (a Chat pin's line ends ` · you cannot archive or delete
+it`, so it is not read as an ephemeral pin), and the tool's error names the pin when the agent tries
+to archive or delete the record. Kept state is never rendered again.
 
 The state lists every pinned entry and its author (the full block lists them all, a footer reports a change, §5.3).
 
@@ -761,8 +778,9 @@ when something changed.
 | `S` | the result of `bash` |
 | `J` | a persistent piped process (`proc`) |
 
-A Brain record (`A`, `L`, `C`) is marked, never pinned, and an ephemeral item
-(`X`, `R`, `S`) is pinned, never marked (below). Three names appear in the
+A Brain record (`A`, `L`, `C`) is marked, and an ephemeral item (`X`, `R`, `S`)
+is pinned, never marked (below). Only the person pins a `C`; the agent never
+pins a Brain record (§3.2). Three names appear in the
 prompt's legend and the Context view and are not handles: `H`
 (the system prompt), `Y` (a tool's definition and schema) and `B` (a kept state
 block or delta; a footer belongs to its result), which no tool addresses and
@@ -826,7 +844,7 @@ cached prompt body.
 takes only Brain records: on an `X`, `R` or `S` it errors and points to
 `collapse`, which sweeps every ephemeral item that is not pinned. `pin` keeps
 one. `U` handles no longer exist, and `mark` and `pin` give a clear error for
-one. A Chat record cannot be pinned (§3.2), and `pin` on a `C` says so.
+one. Only the person pins a Chat record (§3.2), and `pin` on a `C` says so.
 
 A tool row in the transcript is one row — the call's arguments and its result —
 so it wears the result's handle, `R` or `S`, which is the text a person quotes
@@ -1158,8 +1176,8 @@ the handle works once that call has finished.
 | `chat` | Writes one Agent Chat record: something declared person-facing. |
 | `atlas` | Creates or updates one Atlas node, optionally linked to other nodes and attached to a reference. |
 | `ledger` | Writes to the Ledger: a goal, note, question, instruction, or progress. |
-| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item (`X`, `R`, `S`) by handle; the agent cannot remove the person's pin. A `C` or a retired `U` handle is an error: a Chat record has no pin (§3.2). |
-| `mark` | Marks one Brain record (`A`, `L`, `C`) for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. An `X`, `R` or `S` is an error that points to `collapse`. |
+| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item (`X`, `R`, `S`) by handle; the agent cannot remove the person's pin. A `C` or a retired `U` handle is an error: only the person pins a Chat record (§3.2). |
+| `mark` | Marks one Brain record (`A`, `L`, `C`) for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. An `X`, `R` or `S` is an error that points to `collapse`. A Chat record the person pinned is an error that names the pin; only the person can retire it (§3.2). |
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
 | `create` | Writes a new file, at a path; the reply mentions its new handle. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
@@ -1167,7 +1185,7 @@ the handle works once that call has finished.
 | `proc` | Starts, drives, reads, and stops long-running commands (`J` handles): persistent processes and one-shot work that may exceed the bash limit. They live in host memory, survive collapse, and are shared live in the `jobs` view. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
-| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay) and `archive` (`A`, `L`, `C` records archived at this collapse); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). |
+| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). |
 | `sleep` | Waits: forever, or for a number of seconds. |
 
 `read`, `edit`, and `bash` are taken from the durable package. Cartographer supplies
@@ -1307,9 +1325,18 @@ applies it now (§4.1).
 
 **The person has the same controls in every view of the Brain** (§3.2, §4.1).
 `p` pins or unpins the entry under the cursor where something can carry a pin
-(§3.2): an ephemeral item in the Context view or a transcript card, an item in
+(§3.2): an ephemeral item in the Context view or a transcript card, a Chat
+record in the Context view or a transcript Chat block, an item in
 the archive, and a file in the Tree, where the head holds a
-pinned file as it stands, read again at every collapse. Atlas, Ledger and Chat
+pinned file as it stands, read again at every collapse. The agent's own Chat
+said since the freeze is a `chat` call row in the Context view; once the call
+wrote its Chat record, the row is that record: `p` pins the record, the row
+shows the record's pin, and `a`, `d` and `u` mark it. When the call has no Chat
+record (not written yet, failed, or gone), `p` there says so and pins nothing.
+The row's pin badge names the record's `C` handle. The transcript's agent Chat
+block does the same. A person's line with no Chat record (a restored message) is
+its ephemeral `X` (§5.4): in the Context view and the transcript alike, `p` pins
+that item, and the row shows its pin. Atlas and Ledger
 records have no pin outside the archive, so `p` is not theirs. The person's press
 unpins a pin whoever placed it, and the file's pin is keyed by the same path the
 agent's `pin` writes, so one file is one pin. In the Context view, Atlas, and
@@ -1330,8 +1357,8 @@ start of a line needs preceding text or a relative alternative.
 
 In Chat, `escape` leaves the prompt and selects a block (the last one); `j`/`k`
 (or the arrows) walk the Chat blocks, the person's and the agent's, and the cards;
-`g` and `G` go to the first and last; and `a`, `d`, `u` and `!` (and `p`, on a
-card) do what they do everywhere else, through the same handlers as the Context view's rows: a Chat block
+`g` and `G` go to the first and last; and `a`, `d`, `u`, `!` and `p` do what
+they do everywhere else, through the same handlers as the Context view's rows: a Chat block
 is its Brain record, a card is the ephemeral item it renders (a tool row is its
 result), and an ephemeral card asks before it archives. `escape` (or `ctrl+c`)
 returns to the prompt; `enter` or `space` opens or folds the selected block — a

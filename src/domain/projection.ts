@@ -227,6 +227,9 @@ export function projectContext(
   const held = brain.chat.filter((record) => choices.chat === undefined || choices.chat.has(record.id));
   for (const record of held) {
     const speaker = record.author === "user" ? person : record.author === "system" ? "system" : "you";
+    // The person's pin is not in these bytes (§3.2): the head keeps Chat in
+    // conversation order, so a pin here would change every later unit. The
+    // agent learns of the pin from the state, and from the tool's error.
     unit("chat", record.id, [`${partOf("chat", record.id)} [${speaker}] — ${iso(record.createdAt)}`, lengthLine(record.text), record.text]);
   }
 

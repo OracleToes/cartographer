@@ -38,6 +38,12 @@ export interface ChatRecord {
   text: string;
   /** The pending mark the next collapse applies (§4.1); its author rides with it. */
   mark?: Mark;
+  /**
+   * The person's pin on the live context layer (§3.2). Only the person places
+   * or removes it, and while it is set the agent cannot mark the record for
+   * archive or delete. Absent = not pinned; never `pinned: undefined`.
+   */
+  pinned?: "user";
   createdAt: number;
   updatedAt: number;
 }

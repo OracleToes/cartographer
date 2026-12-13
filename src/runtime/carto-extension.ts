@@ -384,7 +384,7 @@ export async function gatherStateInput(
   const { transcriptTokens, toolWorkTokens, systemTokens, frozenHeadTokens } = splitContextMessages(visibleMessages);
   const fileHandles = await pinnedFileHandles(options.brain, options.root, brain.files);
   const visibleItems = liveItems ?? options.session.liveEphemera;
-  const pinned: Array<{ handle: string; author: "user" | "agent"; key?: string }> = [];
+  const pinned: StateBlockInput["pinned"] = [];
   // Pinned ephemera are in the head like anything else that was pinned (§3.2,
   // §5.1), so the block lists them by handle with who kept them.
   for (const item of brain.ephemera) {
@@ -392,6 +392,14 @@ export async function gatherStateInput(
     const handle = [...(options.session.headEphemera ?? new Map()), ...(visibleItems ?? new Map())].find(([, candidate]) => candidate.id === item.id)?.[0]
       ?? handleOf(brain.handles, "ephemera", item.id);
     if (handle !== undefined) pinned.push({ handle, author: item.pinned });
+  }
+  // A Chat record the person pinned is listed too (§3.2). The head never shows
+  // a Chat pin, so the state is where the agent learns of it: the full block
+  // lists every one, and a footer or delta lists one placed or removed since.
+  for (const record of brain.chat) {
+    if (record.pinned === undefined) continue;
+    const handle = handleOf(brain.handles, "chat", record.id);
+    if (handle !== undefined) pinned.push({ handle, author: record.pinned, chat: true });
   }
   // A pinned file is a pin like any other and the block lists every pin with
   // its author (§3.2). It is named by its project-stable handle when it has

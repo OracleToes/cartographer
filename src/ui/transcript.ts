@@ -64,7 +64,10 @@ import { RecordControls, type RecordAction } from "./record-controls.js";
 export type BlockTarget = { part: "chat" | "tool-work" | "ephemera"; id: string };
 
 /** A block the keys can select: where it was drawn, and what it is. */
-type Selectable = { key: string; target?: BlockTarget; text: string; start: number; end: number; /** A landed plain-text card can be promoted to Chat (§2.3). */ promotable?: boolean };
+type Selectable = { key: string; target?: BlockTarget; text: string; start: number; end: number; /** A landed plain-text card can be promoted to Chat (§2.3). */ promotable?: boolean; /** An agent Chat block with no Chat record (not written yet, failed, or gone): its target is the `chat` call, which `p` must not pin (§3.2). */ unboundChat?: true };
+
+/** What `p` says on an agent Chat block or `chat` call row that has no Chat record: there is nothing to pin (§3.2). */
+export const NO_CHAT_RECORD = "this message has no Chat record, so it cannot be pinned";
 
 type CardBase = {
   /** Stable across rebuilds while it lives: `ctx-<entryId>-<part>` landed, `live-<attempt>-<part>` in flight. */
@@ -93,9 +96,9 @@ export type CardEntry =
   | (CardBase & { kind: "tool"; name: string; args: string; /** Retained running output while the call executes; preferred as the card body when present. */ output?: string });
 
 export type TranscriptEntry =
-  | { kind: "person"; text: string; /** The `C` handle, stamped on the message or the frozen head record's. */ handle?: string; /** The Brain Chat record this line is, once it has one (§2.3). */ recordId?: string; /** Restored person messages without a Chat record are ephemeral. */ sourceId?: string; mark?: Mark | undefined }
-  | { kind: "agent"; text: string; /** The Brain chat record this block is a rendering of; omitted for boot-burst text. */ recordId?: string; /** The live call when no record can be found. */ sourceId?: string; /** The record's handle (§5.4). A Chat record survives a collapse, so its handle is the Brain's own. */ handle?: string; /** A pending Brain action, not historical transcript content. */ mark?: Mark | undefined; /** The model round this Chat was written in; it renders inside that round's turn card. */ turn?: number }
-  | { kind: "system"; text: string; /** The Brain chat record this system notice is (e.g. automatic collapse). */ recordId?: string; handle?: string; mark?: Mark | undefined }
+  | { kind: "person"; text: string; /** The `C` handle, stamped on the message or the frozen head record's. */ handle?: string; /** The Brain Chat record this line is, once it has one (§2.3). */ recordId?: string; /** Restored person messages without a Chat record are ephemeral. */ sourceId?: string; mark?: Mark | undefined; /** The person pinned this Chat record (§3.2). */ pinned?: true }
+  | { kind: "agent"; text: string; /** The Brain chat record this block is a rendering of; omitted for boot-burst text. */ recordId?: string; /** The live call when no record can be found. */ sourceId?: string; /** The record's handle (§5.4). A Chat record survives a collapse, so its handle is the Brain's own. */ handle?: string; /** A pending Brain action, not historical transcript content. */ mark?: Mark | undefined; /** The person pinned this Chat record (§3.2). */ pinned?: true; /** The model round this Chat was written in; it renders inside that round's turn card. */ turn?: number }
+  | { kind: "system"; text: string; /** The Brain chat record this system notice is (e.g. automatic collapse). */ recordId?: string; handle?: string; mark?: Mark | undefined; /** The person pinned this Chat record (§3.2). */ pinned?: true }
   | { kind: "status"; text: string; tone?: "warn"; turn?: number }
   | CardEntry;
 
@@ -138,7 +141,7 @@ export function frozenTranscript(
         kind: author === "user" ? "person" : author === "system" ? "system" : "agent",
         text: content,
         handle: row.key,
-        ...(record === undefined ? {} : { recordId: record.id, mark: record.mark }),
+        ...(record === undefined ? {} : { recordId: record.id, mark: record.mark, ...(record.pinned === undefined ? {} : { pinned: true as const }) }),
       });
     } else if (row.kind === "ephemera") {
       const match = /^[XRS]\d+ \[([^\]]+)\] ?(.*)$/.exec(header);
@@ -342,8 +345,10 @@ export class TranscriptView implements Component, Focusable {
   /** The same four marks every other view has; one class holds `!`'s arming. */
   readonly controls = new RecordControls();
 
-  /** `p` on the selected card (same signature as the Context view's); a Chat block has no pin. */
+  /** `p` on the selected card (same signature as the Context view's); on a Chat block it pins the record (§3.2). */
   onTogglePin?: (part: BlockTarget["part"], id: string) => void;
+  /** `p` on an agent Chat block with no Chat record: nothing is pinned, and the person is told why. */
+  onPinRefused?: (reason: string) => void;
   onArchive?: (part: BlockTarget["part"], id: string, now: boolean) => void;
   onDelete?: (part: BlockTarget["part"], id: string, now: boolean) => void;
   onWithdrawMark?: (part: BlockTarget["part"], id: string) => void;
@@ -427,7 +432,7 @@ export class TranscriptView implements Component, Focusable {
     return this.selectedBlock()?.target;
   }
 
-  /** Which kind of thing is selected: only a card (an ephemeral item) can be pinned. */
+  /** Which kind of thing is selected: a card (an ephemeral item) or a Chat block can be pinned. */
   selectedPart(): BlockTarget["part"] | undefined {
     return this.selecting ? this.selectedBlock()?.target?.part : undefined;
   }
@@ -444,10 +449,18 @@ export class TranscriptView implements Component, Focusable {
     return block?.promotable === true ? block.text : undefined;
   }
 
-  /** Pin or unpin the selected card, the act `p` performs; the palette calls this. */
+  /** Pin or unpin the selected card or Chat block, the act `p` performs; the palette calls this. */
   pinSelected(): void {
-    const target = this.selectedBlock()?.target;
-    if (target?.part === "tool-work" || target?.part === "ephemera") this.onTogglePin?.(target.part, target.id);
+    const block = this.selectedBlock();
+    // A Chat block before its record exists targets the live item (the `chat`
+    // call, or the person's line) for marks. Pinning that item would not hold
+    // the words against the agent, so `p` refuses, as the Context view does.
+    if (block?.unboundChat === true) {
+      this.onPinRefused?.(NO_CHAT_RECORD);
+      return;
+    }
+    const target = block?.target;
+    if (target?.part === "tool-work" || target?.part === "ephemera" || target?.part === "chat") this.onTogglePin?.(target.part, target.id);
   }
 
   /** Mark the selected block, the act `a` and `d` perform; the palette calls this. */
@@ -917,15 +930,15 @@ export class TranscriptView implements Component, Focusable {
         ? { part: "chat", id: entry.recordId }
         : entry.sourceId !== undefined ? { part: "tool-work", id: entry.sourceId } : undefined;
       if (this.chatFolds.get(key) === true) {
-        const handle = entry.handle === undefined ? "" : ` ${tokens.faint(entry.handle)}`;
+        const handle = `${entry.handle === undefined ? "" : ` ${tokens.faint(entry.handle)}`}${entry.pinned === true ? ` ${tokens.pin("pinned")}` : ""}`;
         const preview = truncateToWidth(oneLine(entry.text), Math.max(1, width - 16), "…");
         lines.push(`  ${tokens.tool("▸")} ${tokens.agent(tokens.bold("carto"))}${handle} ${tokens.muted(`· ${preview}`)}`);
       } else {
-        lines.push(...this.block("carto", entry.text, width, entry.handle));
+        lines.push(...this.block("carto", entry.text, width, entry.handle, entry.pinned === true ? "pinned" : undefined));
         if (entry.mark !== undefined) pushMarkLines(entry.mark);
       }
       this.ranges.push({ id: key, start, end: lines.length, header: start, kind: "chat" });
-      this.selectables.push({ key: `chatblock:${key}`, ...(target === undefined ? {} : { target }), text: entry.text, start, end: lines.length });
+      this.selectables.push({ key: `chatblock:${key}`, ...(target === undefined ? {} : { target }), ...(target?.part === "tool-work" ? { unboundChat: true as const } : {}), text: entry.text, start, end: lines.length });
     };
     /** One completed model round: its calls, results and Chat, folded into a compact card. */
     const pushTurn = (segment: TranscriptEntry[]) => {
@@ -1002,7 +1015,7 @@ export class TranscriptView implements Component, Focusable {
         const start = lines.length;
         headers.add(start);
         const speaker = entry.kind === "person" ? "you" : entry.kind === "system" ? "system" : "carto";
-        lines.push(...this.block(speaker, entry.text, width, entry.handle));
+        lines.push(...this.block(speaker, entry.text, width, entry.handle, entry.pinned === true ? "pinned" : undefined));
         if (entry.mark !== undefined) pushMarkLines(entry.mark);
         const target: BlockTarget | undefined = entry.recordId !== undefined
           ? { part: "chat", id: entry.recordId }
@@ -1011,7 +1024,9 @@ export class TranscriptView implements Component, Focusable {
         const key = entry.recordId !== undefined ? `chat:${entry.recordId}`
           : (entry.kind === "person" || entry.kind === "agent") && entry.sourceId !== undefined
             ? `${entry.kind}:${entry.sourceId}` : `message:${index}`;
-        this.selectables.push({ key, ...(target === undefined ? {} : { target }), text: entry.text, start, end: lines.length });
+        // A person's line with no record is an ephemeral line and keeps its pin;
+        // an agent's block with no record is a `chat` call whose record is still to come.
+        this.selectables.push({ key, ...(target === undefined ? {} : { target }), ...(entry.kind === "agent" && target?.part === "tool-work" ? { unboundChat: true as const } : {}), text: entry.text, start, end: lines.length });
       } else {
         const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
         for (const line of wrapTextWithAnsi(`${text}`, width - 3)) lines.push(`  ${line}`);

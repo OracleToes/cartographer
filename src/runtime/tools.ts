@@ -116,7 +116,7 @@ const normalizeHandle = (handle: string): string => handle.trim().toUpperCase();
 
 /** `U` handles are gone: a person's message is its Chat record, named by its `C`. */
 const retiredPersonHandle = (handle: string): string =>
-  `${normalizeHandle(handle)} is not a handle any more: the person's messages are Chat records and carry their C handle (for example C3). Use that handle with mark, or as an atlas attachment (kind "record"); a Chat record cannot be pinned.`;
+  `${normalizeHandle(handle)} is not a handle any more: the person's messages are Chat records and carry their C handle (for example C3). Use that handle with mark, or as an atlas attachment (kind "record"); only the person can pin a Chat record.`;
 
 function resolveKnown(brain: CartoBrain, handle: string, kinds: readonly string[], what: string): { kind: string; id: string } {
   if (/^U\d+$/.test(normalizeHandle(handle))) throw new Error(retiredPersonHandle(handle));
@@ -133,7 +133,7 @@ function resolveKnown(brain: CartoBrain, handle: string, kinds: readonly string[
 function resolveRecord(
   brain: CartoBrain,
   handle: string,
-): { kind: "ledger" | "chat" | "atlas"; id: string; mark?: { action: string; author: "user" | "agent" }; pinned?: "user" | "agent" } {
+): { kind: "ledger" | "chat" | "atlas"; id: string; mark?: { action: string; author: "user" | "agent" }; pinned?: "user" } {
   const target = resolveKnown(brain, handle, ["ledger", "chat", "atlas"], "Brain record");
   const kind = target.kind as "ledger" | "chat" | "atlas";
   const record =
@@ -149,8 +149,13 @@ function resolveRecord(
     kind,
     id: target.id,
     ...(record.mark === undefined ? {} : { mark: record.mark }),
+    ...("pinned" in record && record.pinned !== undefined ? { pinned: record.pinned } : {}),
   };
 }
+
+/** The refusal for an agent mark on a Chat record the person pinned (§3.2). */
+const personPinned = (handle: string, them: string): string =>
+  `${normalizeHandle(handle)} is pinned by ${them}, so it stays: you cannot archive or delete it. Only ${them} can unpin it or retire it.`;
 
 /** What a pin names: an ephemeral item by its id, or a file by its canonical path. */
 type PinTarget = { kind: "ephemeral"; id: string } | { kind: "file"; path: string };
@@ -461,7 +466,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     const named = normalizeHandle(handle);
     if (/^U\d+$/.test(named)) throw new Error(retiredPersonHandle(named));
     if (findByHandle(current.handles, named)?.kind === "chat") {
-      throw new Error(`${named} is a Chat record. Chat records stay until marked for archive or delete, so there is nothing to pin or unpin; use \`mark\` to retire one.`);
+      throw new Error(`${named} is a Chat record. Only ${them} can pin or unpin a Chat record; you can use \`mark\` to retire one that is not pinned.`);
     }
     const item = session.headEphemera?.get(named) ?? session.liveEphemera?.get(named);
     if (item !== undefined) {
@@ -572,6 +577,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     if (target.kind === "ledger" && target.id === NEXT_LEDGER_ID) {
       throw new Error(`${normalizeHandle(handle)} holds \`next\`, and every collapse writes it again. Leave it out of \`archive\`.`);
     }
+    if (target.pinned !== undefined) throw new Error(personPinned(handle, them));
     return target;
   };
 
@@ -682,7 +688,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "pin",
       description:
-        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files (or a project path; the reply notes its handle, and \`unpin\` also accepts a retired handle), X for working and R or S for results. A D handle cannot be pinned, and neither can a C: ${them}'s messages and your own Chat stay until marked, so there is nothing to pin. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse; other pinned items retain their text. Only ${them} can remove a pin ${them} placed.`,
+        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files (or a project path; the reply notes its handle, and \`unpin\` also accepts a retired handle), X for working and R or S for results. A D handle cannot be pinned, and neither can a C: only ${them} pins Chat records. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse; other pinned items retain their text. Only ${them} can remove a pin ${them} placed.`,
       parameters: obj({
         action: oneOf(["pin", "unpin"] as const),
         handle: ExistingHandle,
@@ -698,7 +704,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "mark",
       description:
-        `Mark a Brain record (A, L or C) by handle (at least 1 character) for \`archive\` or \`delete\` at the next collapse, or \`none\` to withdraw your own mark. When marking for \`delete\`, tell ${them} in \`chat\` first. X, R and S items are ephemeral and leave the context at a collapse (\`collapse\`), so \`mark\` does not take them. Only ${them} can withdraw a mark ${them} placed.`,
+        `Mark a Brain record (A, L or C) by handle (at least 1 character) for \`archive\` or \`delete\` at the next collapse, or \`none\` to withdraw your own mark. When marking for \`delete\`, tell ${them} in \`chat\` first. X, R and S items are ephemeral and leave the context at a collapse (\`collapse\`), so \`mark\` does not take them. Only ${them} can withdraw a mark ${them} placed. A Chat record ${them} pinned cannot be marked.`,
       parameters: obj({
         handle: ExistingHandle,
         action: oneOf(["archive", "delete", "none"] as const),
@@ -728,6 +734,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           pendingWrite(session, { kind: target.kind, action: "unmark", id: target.id });
           return textOutput(`The mark on ${normalizeHandle(args.handle)} is withdrawn.`);
         }
+        if (target.pinned !== undefined) throw new Error(personPinned(args.handle, them));
         await brain.apply({ kind: "mark.set", target: target.kind, id: target.id, action: args.action, author: "agent" }, api.now());
         pendingWrite(session, { kind: target.kind, action: `mark ${args.action}`, id: target.id });
         return textOutput(
@@ -830,7 +837,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           description: "Handles the next step needs held through the collapse: F (or a project path), X, R, S. Exactly these stay pinned by you; your other pins are removed. May be empty.",
         }),
         archive: arr(str(), {
-          description: "Handles of finished or stale Brain records (A, L, C) to archive at this collapse. May be empty.",
+          description: "Handles of finished or stale Brain records (A, L, C) to archive at this collapse; not a Chat record the person pinned. May be empty.",
         }),
       }),
       replay: "safe",

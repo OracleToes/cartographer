@@ -19,6 +19,7 @@
 import { staleGuidance, type StateCapability } from "./state-engine.js";
 import { STAMP_DETAILS_KEY, carriesStamp, handleNumber, stripStampParts } from "./item-handles.js";
 import {
+  CHAT_PIN_CLAUSE,
   authorName,
   contextFillLines,
   formatJobSummary,
@@ -46,7 +47,8 @@ export interface StateSnapshot {
   }>;
   /** `author` is already the person's name or "you". */
   marks: Array<{ handle: string; action: string; author: string }>;
-  pins: Array<{ handle: string; author: string }>;
+  /** `chat` marks the person's pin on a Chat record, which the line says the agent cannot retire (§3.2). */
+  pins: Array<{ handle: string; author: string; chat?: true }>;
   /** Resolved handle + the word the block shows. */
   writes: Array<{ handle: string; word: string }>;
   mode: "edit" | "read only";
@@ -104,7 +106,7 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
       unreadLines: job.unreadLines,
     })),
     marks: input.marks.map((mark) => ({ handle: mark.handle, action: mark.action, author: authorName(mark.author, input.person) })),
-    pins: input.pinned.map((pin) => ({ handle: pin.key ?? pin.handle, author: authorName(pin.author, input.person) })),
+    pins: input.pinned.map((pin) => ({ handle: pin.key ?? pin.handle, author: authorName(pin.author, input.person), ...(pin.chat === true ? { chat: true as const } : {}) })),
     writes: input.pending.map((write) => ({
       handle: input.resolveHandle(write.kind, write.id) ?? `${write.kind} (handle unavailable)`,
       word: pendingWord(write, input.person),
@@ -244,7 +246,7 @@ export function diffSnapshots(stored: StateSnapshot | undefined, next: StateSnap
     changed: "mark changed: ",
     removed: (m) => `mark withdrawn: ${m.handle}`,
   }));
-  out.push(...diffByHandle(prev.pins, next.pins, (p) => `${p.handle} · placed by ${p.author}`, {
+  out.push(...diffByHandle(prev.pins, next.pins, (p) => `${p.handle} · placed by ${p.author}${p.chat === true ? CHAT_PIN_CLAUSE : ""}`, {
     added: "pin: ",
     changed: "pin changed: ",
     removed: (p) => `pin removed: ${p.handle}`,

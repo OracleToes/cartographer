@@ -464,3 +464,36 @@ test("renderLiveStateBlock fires observe once; gatherStateInput fires nothing, w
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("Chat pins reach the agent through the state: the full block lists each one, a footer lists one placed or removed since", async () => {
+  const root = mkdtempSync(join(tmpdir(), "carto-chat-pin-state-"));
+  try {
+    const { applyWrite } = await import("../dist/domain/brain.js");
+    const { buildSnapshot, renderFooter } = await import("../dist/domain/state-footer.js");
+    let brain = emptyBrain();
+    for (const id of ["c1", "c2", "c3"]) brain = applyWrite(brain, { kind: "chat.record", record: { id, author: "user", text: `said ${id}`, createdAt: 1, updatedAt: 1 } }, 1);
+    brain = applyWrite(brain, { kind: "chat.pin", id: "c2", pinned: true }, 2);
+    const session = {
+      person: "OracleToes", contextWindow: 40_960, collapseWarningPercent: 75, paused: false, pending: [],
+      tree: { anchor: root, depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-chat-pin",
+      lastReportedInput: undefined, desiredMaxOutput: 4000, work: newGenerationWork(), rebuiltAutomatically: false,
+      toolWorkAtLastReport: 0, toolWorkAtLastRequest: 0, liveEphemera: new Map(),
+    };
+    const options = () => ({ root, brain: { read: async () => brain }, session, markdownPath: join(root, "snap.md") });
+
+    // The full block at a generation's start lists every current Chat pin.
+    const block = await renderLiveStateBlock(options(), []);
+    assert.match(block, /pins:\n  P C2 · placed by OracleToes · you cannot archive or delete it$/m, "a Chat pin says what it means");
+    assert.doesNotMatch(block, /P C[13] /);
+
+    // Mid-generation: the person pins C3 and unpins C2; the footer says both.
+    const baseline = buildSnapshot(await gatherStateInput(options(), []));
+    brain = applyWrite(brain, { kind: "chat.pin", id: "c3", pinned: true }, 3);
+    brain = applyWrite(brain, { kind: "chat.pin", id: "c2", pinned: false }, 3);
+    const footer = renderFooter(await gatherStateInput(options(), []), baseline).text;
+    assert.match(footer, /^pin: C3 · placed by OracleToes · you cannot archive or delete it$/m);
+    assert.match(footer, /pin removed: C2/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
