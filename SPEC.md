@@ -316,8 +316,8 @@ keeps the frozen projection before the body even when no persistent user message
 precedes the agent's work. Ordinary tool rounds and later messages must not move
 it or rewrite the already-landed body. State reaches the model only in kept forms that
 are never stripped or re-rendered (§5.3), so each request extends the previous one byte for byte,
-except for the one-shot wire-only plain-text nudge (appended to one request, dropped from the
-next) and the deliberate rebuilds of a collapse or an apply-now (§4.1).
+except for the deliberate rebuilds of a collapse or an apply-now (§4.1). The one-shot plain-text
+nudge is no exception: it is kept in the body where it was sent (§5.7).
 Cache retention is the server's, not a promise Cartographer can make.
 
 **Nothing outside a collapse removes text.** A deletion is not carried out in
@@ -537,9 +537,9 @@ listed by type. They appear where they actually are.
 The state is the agent's dashboard about its Brain and the project. It is **kept**,
 never re-rendered per request: each piece is real text in the body, and every
 later request sends it unchanged, so each request extends the previous payload
-byte for byte (§5.6). State is never re-rendered or stripped from what was sent; the
-one thing appended for a single request is the wire-only plain-text nudge, which the
-next request drops, and a collapse or apply-now rebuilds by design. It takes three forms:
+byte for byte (§5.6). State is never re-rendered or stripped from what was sent, and
+nothing is appended for a single request; only a collapse or apply-now rebuilds, by design.
+It takes three forms:
 
 - **The full block**, `<carto-state>`, rendered only where a generation starts
   (after a collapse), on a start or resume with no person message, and when there
@@ -871,6 +871,13 @@ delivered as the next turn, and the agent reads the current state and acts.
   resume with no person message, carry the full block.
 - It is kept, not removed after use: the agent sees each one where it landed, and
   the newest is current, so nothing is re-rendered per request.
+- One line may follow the state text: the one-shot plain-text nudge. It is not a
+  message of its own. When a final answer is plain text and calls no tool, in a run
+  that has not called `chat`, its continuation carries this line. The line says
+  the person cannot see plain text, so call `chat` or sleep. Text beside a tool call is
+  mid-run work and is never nudged. The nudge is given at most once per run. It is part
+  of the continuation's kept message, so it stays where it was sent, and every later
+  request carries it unchanged.
 - It guides rather than coerces: condition-triggered guidance reflects
   observed live state without blocking tool calls or imposing rigid phases (§1).
   Available actions are capability-aware; future task roles must supply their

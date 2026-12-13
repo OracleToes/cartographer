@@ -145,9 +145,9 @@ test("the continuation loop: a text-only answer is continued with a real block, 
     assert.match(states[1], /^<carto-state-delta>\n/, "a continuation carries the compact delta");
     assert.doesNotMatch(states[1], /channel:/, "a delta has no channel line");
     const continuationBlock = { content: states[1] };
-    // Only the one-shot plain-text nudge trails; it is wire-only and never stored.
-    assert.equal(textOf(captured[1].at(-2)), states[1]);
-    assert.match(captured[1].at(-1).content, /your last answer was plain text/);
+    // The continuation is the last message; the one-shot plain-text nudge rides in it, after the delta.
+    assert.equal(textOf(captured[1].at(-1)), states[1]);
+    assert.match(states[1], /<\/carto-state-delta>\n\nyour last answer was plain text/);
     assert.ok(!flatten(captured[1]).includes(STATE_BLOCK_MARKER));
     // The store holds the block as real text, never the marker.
     const transcript = await session.conversation.context(BACKGROUND_CONTEXT);
@@ -160,9 +160,12 @@ test("the continuation loop: a text-only answer is continued with a real block, 
   }
 });
 
-const nudgeOf = (messages) => messages.find((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("call chat now, else sleep"));
+const NUDGE = "call chat now, else sleep";
+/** The user messages of a request that carry the plain-text nudge. */
+const nudgesOf = (messages) => messages.filter((message) => message.role === "user" && textOf(message).includes(NUDGE));
+const nudgeOf = (messages) => nudgesOf(messages)[0];
 
-test("a leaked text-only answer gets exactly one wire-only nudge at the next boundary", async () => {
+test("a final plain-text answer gets one nudge, kept in its continuation", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
@@ -177,17 +180,69 @@ test("a leaked text-only answer gets exactly one wire-only nudge at the next bou
     assert.equal(captured.length, 3);
     const nudge = nudgeOf(captured[1]);
     assert.ok(nudge, "the continuation after the plain-text answer carries the one-shot nudge");
-    assert.match(nudge.content, /OracleToes cannot see it/);
+    assert.equal(nudge, captured[1].at(-1), "the nudge is in the continuation, the newest message");
+    assert.match(textOf(nudge), /^<carto-state-delta>\n[\s\S]*<\/carto-state-delta>\n\nyour last answer was plain text; OracleToes cannot see it/);
     assert.ok(blockOf(captured[1]), "the state block is still there alongside the nudge");
-    assert.equal(nudgeOf(captured[2]), undefined, "the nudge does not repeat after the model complied");
-    // Wire-only: the nudge never reaches the store.
-    const raw = JSON.stringify((await session.conversation.context(BACKGROUND_CONTEXT)).entries);
-    assert.ok(!raw.includes("call chat now, else sleep"), "the nudge was never persisted");
+    // Kept: the next request extends the nudged one byte for byte, nudge included, and gives no second one.
+    assert.deepEqual(captured[2].slice(0, captured[1].length), captured[1], "the request after the nudge extends it byte for byte");
+    assert.equal(nudgesOf(captured[2]).length, 1, "the nudge stays where it was sent and is not given again");
+    // Stored with the continuation, so the store holds what was sent.
+    const messages = (await session.conversation.context(BACKGROUND_CONTEXT)).messages;
+    assert.deepEqual(nudgesOf(messages).map(textOf), [textOf(nudge)], "the nudge is persisted, unchanged");
     // The compliance actually landed as a Chat record.
     const chat = (await brain.read()).chat.find((record) => record.text === "here it is properly");
     assert.ok(chat, "the chat call the nudge steered toward is a Brain record");
   } finally {
     await closeLiveSession(session);
+    await cleanup();
+  }
+});
+
+test("text beside a tool call is never nudged, even when a later answer yields without text", async () => {
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxText("let me look at the file"), fauxToolCall("read", { path: "src/verify-me.ts" }, { id: "call-read" })], { stopReason: "toolUse" })),
+    // A yield with no text: its continuation must not inherit the narration above.
+    factory(() => fauxAssistantMessage([fauxThinking("nothing to say yet")], {})),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep" })], { stopReason: "toolUse" })),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
+  try {
+    const settled = await (await submitInput(session, "look then rest")).wait(BACKGROUND_CONTEXT);
+    assert.equal(settled.status, "done");
+    assert.equal(captured.length, 3);
+    for (const messages of captured) assert.equal(nudgeOf(messages), undefined, "narration before a call is mid-run work, not a final answer");
+  } finally {
+    await closeLiveSession(session);
+    await cleanup();
+  }
+});
+
+test("the kept nudge survives a restart: a reopened session still sends it in place", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxText("leaked before the restart")], {})),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep-1" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep-2" })], { stopReason: "toolUse" })),
+  ]);
+  const options = { root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 };
+  let session = await openLiveSession(options);
+  try {
+    assert.equal((await (await submitInput(session, "before the restart")).wait(BACKGROUND_CONTEXT)).status, "done");
+    const nudged = captured[1];
+    const nudge = textOf(nudgeOf(nudged));
+    await closeLiveSession(session);
+    session = undefined;
+    session = await openLiveSession(options);
+    assert.deepEqual(nudgesOf((await session.conversation.context(BACKGROUND_CONTEXT)).messages).map(textOf), [nudge], "the reopened context holds the nudge, unchanged");
+    assert.equal((await (await submitInput(session, "after the restart")).wait(BACKGROUND_CONTEXT)).status, "done");
+    const after = captured.at(-1);
+    assert.deepEqual(after.slice(0, nudged.length), nudged, "the first request after the restart still extends the nudged one byte for byte");
+    assert.equal(nudgesOf(after).length, 1, "no second nudge: the new run's answers called tools");
+  } finally {
+    if (session) await closeLiveSession(session);
     await cleanup();
   }
 });
@@ -206,9 +261,9 @@ test("the nudge is one-shot: a second leaked answer in the same run is not nudge
     const settled = await (await submitInput(session, "keep leaking")).wait(BACKGROUND_CONTEXT);
     assert.equal(settled.status, "done");
     assert.equal(captured.length, 4);
-    assert.ok(nudgeOf(captured[1]), "the first continuation is nudged");
-    assert.equal(nudgeOf(captured[2]), undefined, "one-shot: no second nudge");
-    assert.equal(nudgeOf(captured[3]), undefined, "one-shot: no third nudge");
+    assert.equal(nudgesOf(captured[1]).length, 1, "the first continuation is nudged");
+    assert.equal(nudgesOf(captured[2]).length, 1, "one-shot: the first nudge is kept, no second one");
+    assert.equal(nudgesOf(captured[3]).length, 1, "one-shot: no third nudge");
   } finally {
     await closeLiveSession(session);
     await cleanup();
@@ -246,9 +301,9 @@ test("the nudge accounting resets when a settled run ends and a person speaks ag
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
   try {
     assert.equal((await (await submitInput(session, "first direction")).wait(BACKGROUND_CONTEXT)).status, "done");
-    assert.ok(nudgeOf(captured[1]), "the first run's leak is nudged");
+    assert.equal(nudgesOf(captured[1]).length, 1, "the first run's leak is nudged");
     assert.equal((await (await submitInput(session, "second direction")).wait(BACKGROUND_CONTEXT)).status, "done");
-    assert.ok(nudgeOf(captured[3]), "the fresh run gets its own one-shot nudge");
+    assert.equal(nudgesOf(captured[3]).length, 2, "the fresh run gets its own one-shot nudge; the first stays kept");
   } finally {
     await closeLiveSession(session);
     await cleanup();
