@@ -40,7 +40,7 @@ import {
 import { projectContext } from "../domain/projection.js";
 import { estimateTokens } from "../domain/estimate.js";
 import { pinnedFileTexts, pinnedFileTextsCached, type PinnedTextCache } from "./collapse.js";
-import { buildSnapshot, parseSnapshot, renderFooter, type StateSnapshot } from "../domain/state-footer.js";
+import { buildSnapshot, parseSnapshot, renderFooter, withPlainTextNudge, type StateSnapshot } from "../domain/state-footer.js";
 import { scratchHolds, ensureScratchForCommand, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
 import { RoundTerminateTask } from "./round-terminate-task.js";
@@ -109,9 +109,10 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
    */
   rebuiltAutomatically: boolean;
   /**
-   * The last answer carried plain text, and the run has not called `chat`.
-   * The one-shot nudge at the next request boundary turns this into a single
-   * wire-only reminder; plain text stays free for problem-solving mid-run.
+   * The last answer was a final plain-text answer: non-empty text and no tool
+   * call. Text beside a tool call is mid-run narration and never sets it. The
+   * continuation of that answer carries the one-shot nudge, kept in the body;
+   * plain text stays free for problem-solving mid-run.
    */
   plainTextPending: boolean;
   /** This run called `chat` at least once; the nudge never fires alongside it. */
@@ -656,7 +657,6 @@ export function createCartoExtension(given: CartoExtensionOptions) {
   // block message is a plain user message by construction, so the cast only
   // widens what the compiler can prove, never what is sent.
   const asPiMessages = (messages: readonly unknown[]): readonly Message[] => messages as readonly Message[];
-  const now = () => options.now?.() ?? Date.now();
   // The generation's numbering, read from its log as it grows. The log is
   // append-only and a number never changes once given, so what was read stays
   // true; scans are serialised so that parallel tool tasks feed it in order.
@@ -913,21 +913,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           // also render the state block and must not change an in-flight one.
           options.session.toolWorkAtLastRequest = splitContextMessages(visible).toolWorkTokens;
           options.session.work.requests += 1;
-          const messages: unknown[] = [...visible];
-          // The one-shot plain-text nudge (§2.3 enforcement): a final answer
-          // that leaked into text instead of `chat` gets exactly one reminder
-          // at the next request boundary. It is wire-only — never persisted —
-          // and one-shot per run, so it cannot loop.
-          if (options.session.plainTextPending && !options.session.chatCalledThisRun && !options.session.textNudgeGiven) {
-            options.session.textNudgeGiven = true;
-            options.session.plainTextPending = false;
-            messages.push({
-              role: "user",
-              content: `your last answer was plain text; ${options.session.person} cannot see it — if you meant to tell them something, call chat now, else sleep`,
-              timestamp: now(),
-            });
-          }
-          return { messages: separateFrozenHead(asPiMessages(messages)) };
+          return { messages: separateFrozenHead(asPiMessages(visible)) };
         },
         afterResponse: (message) => {
           const usage = message.usage;
@@ -940,7 +926,9 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           }
           options.session.onTelemetry?.();
           const session = options.session;
-          if (message.content.some((part) => part.type === "text" && part.text.trim().length > 0)) session.plainTextPending = true;
+          // Only a final plain-text answer (text, no tool call) is one the nudge is for.
+          session.plainTextPending = message.content.some((part) => part.type === "text" && part.text.trim().length > 0)
+            && !message.content.some((part) => part.type === "toolCall");
           if (message.content.some((part) => part.type === "toolCall" && part.name === "chat")) session.chatCalledThisRun = true;
           const worked = (message.stopReason === "stop" || message.stopReason === "toolUse")
             && !message.content.some((part) => part.type === "toolCall" && part.name === "collapse");
@@ -969,7 +957,18 @@ export function createCartoExtension(given: CartoExtensionOptions) {
             session.collapseTrigger = "automatic";
             return undefined;
           }
-          return { kind: "continue", continue: (await renderTurnStart(await pendingOutput(message, api, context))).text };
+          const turn = (await renderTurnStart(await pendingOutput(message, api, context))).text;
+          // The one-shot plain-text nudge (§2.3 enforcement): a final answer
+          // that went to text instead of `chat` gets exactly one reminder, in
+          // the continuation's own message. It is kept there like the state
+          // text, so later requests extend this one byte for byte; one-shot
+          // per run, so it cannot loop.
+          if (session.plainTextPending && !session.chatCalledThisRun && !session.textNudgeGiven) {
+            session.textNudgeGiven = true;
+            session.plainTextPending = false;
+            return { kind: "continue", continue: withPlainTextNudge(turn, session.person) };
+          }
+          return { kind: "continue", continue: turn };
         },
         afterTools: async (assistant, results, api, context) => {
           // The baseline is what was committed: the round's last result, when
