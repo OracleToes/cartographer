@@ -389,3 +389,23 @@ export function withoutResultFooter<T>(message: T): T {
   }
   return copy as unknown as T;
 }
+
+/**
+ * The one-shot plain-text nudge (§2.3, §5.7): a final answer that went to plain
+ * text instead of `chat` is continued once with this reminder. It rides in the
+ * continuation's own kept message, after the state text and a blank line, so it
+ * is stored with that message and every later request sends it unchanged.
+ */
+export function plainTextNudge(person: string): string {
+  return `your last answer was plain text; ${person} cannot see it — if you meant to tell them something, call chat now, else sleep`;
+}
+
+/** A continuation's state text with the nudge kept after it, in the same message. */
+export function withPlainTextNudge(state: string, person: string): string {
+  return `${state}\n\n${plainTextNudge(person)}`;
+}
+
+/** Whether a kept state message carries the nudge after its closing tag. */
+export function carriesPlainTextNudge(text: string): boolean {
+  return /<\/carto-state(?:-delta)?>\n\nyour last answer was plain text; /.test(text);
+}

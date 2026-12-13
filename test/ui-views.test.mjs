@@ -685,6 +685,19 @@ test("every item in the prompt carries its own handle, and a bash result takes S
   assert.ok(shown.includes("S1"), "a card carries the handle of the item it is");
 });
 
+test("the context view names a continuation that carries the plain-text nudge, and shows the nudge in its row", () => {
+  const nudged = "<carto-state-delta>\ncontext fill: ~9%\n</carto-state-delta>\n\nyour last answer was plain text; OracleToes cannot see it — if you meant to tell them something, call chat now, else sleep";
+  const view = new ContextView();
+  view.setData({
+    brain: emptyBrain(), systemPrompt: "You are Carto.", tools: [],
+    transcriptMessages: [], toolWorkItems: [],
+    stateMessages: [{ id: 3, entry: 3, order: -2, text: nudged }, { id: 5, entry: 5, order: -2, text: "<carto-state-delta>\n</carto-state-delta>" }],
+  });
+  const states = view.promptSections()[1].nodes.filter((node) => node.kind === "state");
+  assert.deepEqual(states.map((node) => node.label), ["state delta + plain-text nudge · history", "state delta · current"]);
+  assert.equal(states[0].real, nudged, "the row shows the exact kept text, nudge included");
+});
+
 test("the context view shows kept blocks and deltas in the body where they sit, with no tail and totals that match the payload", () => {
   const block = "<carto-state>\n[EDIT MODE]\n</carto-state>";
   const delta = "<carto-state-delta>\ncontext fill: ~9%\n</carto-state-delta>";

@@ -46,6 +46,7 @@ import { estimateSerialized, estimateTokens } from "../domain/estimate.js";
 import { handleOf } from "../domain/handles.js";
 import type { CartoBrain, ChatRecord, Mark, PinnedEphemeral } from "../domain/records.js";
 import { projectContext } from "../domain/projection.js";
+import { carriesPlainTextNudge } from "../domain/state-footer.js";
 import { canvasLine, padLine, surfaceLine, tokens } from "./tokens.js";
 import type { PromptHandles } from "./prompt-handles.js";
 
@@ -725,7 +726,8 @@ export class ContextView implements Component, Focusable {
           id: `state-${String(message.id)}`,
           handle: "B",
           kind: "state",
-          label: `${message.footer === true ? "state footer" : delta ? "state delta" : "state block"}${index === states.length - 1 ? " · current" : " · history"}`,
+          // A continuation that carries the plain-text nudge says so: it is part of the row's kept text.
+          label: `${message.footer === true ? "state footer" : delta ? "state delta" : "state block"}${carriesPlainTextNudge(message.text) ? " + plain-text nudge" : ""}${index === states.length - 1 ? " · current" : " · history"}`,
           summary: oneLine(message.text),
           body: message.text,
           real: message.text,
