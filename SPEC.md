@@ -261,9 +261,14 @@ the person placed, and it never pins a Chat record. The agent has no handle on
 the archive, so it never pins there.
 
 A pin renders inline on the entry it marks. It is not a record of its own and
-takes no place in the prefill's order. A pinned Chat record's head header ends
-` · pinned by <person>`; a pin placed since the freeze reaches the head at the
-next collapse, and the state lists it until then.
+takes no place in the prefill's order. A Chat record's pin is the exception: it
+is never in the head. The head keeps Chat in conversation order (§5.1), so a pin
+in a Chat record's bytes would change that record and move every later one at
+the next collapse. A Chat unit's bytes do not depend on its pin. The agent
+learns of the pin from the state instead: the full block at a generation's
+start lists every Chat pin, a footer or delta lists a pin placed or removed
+since the last state, and the tool's error names the pin when the agent tries
+to archive or delete the record. Kept state is never rendered again.
 
 The state lists every pinned entry and its author (the full block lists them all, a footer reports a change, §5.3).
 
@@ -1171,7 +1176,7 @@ the handle works once that call has finished.
 | `atlas` | Creates or updates one Atlas node, optionally linked to other nodes and attached to a reference. |
 | `ledger` | Writes to the Ledger: a goal, note, question, instruction, or progress. |
 | `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item (`X`, `R`, `S`) by handle; the agent cannot remove the person's pin. A `C` or a retired `U` handle is an error: only the person pins a Chat record (§3.2). |
-| `mark` | Marks one Brain record (`A`, `L`, `C`) for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. An `X`, `R` or `S` is an error that points to `collapse`, and so is a Chat record the person pinned (§3.2). |
+| `mark` | Marks one Brain record (`A`, `L`, `C`) for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. An `X`, `R` or `S` is an error that points to `collapse`. A Chat record the person pinned is an error that names the pin; only the person can retire it (§3.2). |
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
 | `create` | Writes a new file, at a path; the reply mentions its new handle. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
@@ -1322,7 +1327,11 @@ applies it now (§4.1).
 (§3.2): an ephemeral item in the Context view or a transcript card, a Chat
 record in the Context view or a transcript Chat block, an item in
 the archive, and a file in the Tree, where the head holds a
-pinned file as it stands, read again at every collapse. Atlas and Ledger
+pinned file as it stands, read again at every collapse. The agent's own Chat
+said since the freeze is a `chat` call row in the Context view; once the call
+wrote its Chat record, the row is that record: `p` pins the record, the row
+shows the record's pin, and `a`, `d` and `u` mark it. Before the record exists,
+`p` there says so and pins nothing. Atlas and Ledger
 records have no pin outside the archive, so `p` is not theirs. The person's press
 unpins a pin whoever placed it, and the file's pin is keyed by the same path the
 agent's `pin` writes, so one file is one pin. In the Context view, Atlas, and

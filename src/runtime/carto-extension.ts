@@ -393,8 +393,9 @@ export async function gatherStateInput(
       ?? handleOf(brain.handles, "ephemera", item.id);
     if (handle !== undefined) pinned.push({ handle, author: item.pinned });
   }
-  // A Chat record the person pinned is listed too (§3.2): the agent learns of
-  // a pin placed mid-generation here, while the frozen head still lacks it.
+  // A Chat record the person pinned is listed too (§3.2). The head never shows
+  // a Chat pin, so the state is where the agent learns of it: the full block
+  // lists every one, and a footer or delta lists one placed or removed since.
   for (const record of brain.chat) {
     if (record.pinned === undefined) continue;
     const handle = handleOf(brain.handles, "chat", record.id);

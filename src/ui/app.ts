@@ -355,6 +355,26 @@ function generationHandles(live: LiveState | undefined, landed: readonly PromptI
   return promptHandles([...landed, ...partial]);
 }
 
+/**
+ * The person's `p` on a Chat record (§3.2): pin it, or unpin it when it is
+ * pinned. Pinning withdraws a pending mark the agent placed. Returns the status
+ * line to show; a record no longer in the Brain changes nothing.
+ */
+export async function toggleChatPin(brain: Pick<BrainStore, "read" | "apply">, id: string, now: number): Promise<{ status: string; changed: boolean }> {
+  const brainState = await brain.read();
+  const record = brainState.chat.find((candidate) => candidate.id === id);
+  if (record === undefined) return { status: "that Chat record is no longer in the Brain", changed: false };
+  const pinning = record.pinned === undefined;
+  await brain.apply({ kind: "chat.pin", id: record.id, pinned: pinning }, now);
+  const named = handleOf(brainState.handles, "chat", record.id) ?? "the Chat record";
+  return {
+    status: pinning
+      ? `pinned ${named}: the agent cannot archive or delete it${record.mark?.author === "agent" ? "; its mark is withdrawn" : ""}`
+      : `unpinned ${named}`,
+    changed: true,
+  };
+}
+
 export async function runTui(options: CartoTuiOptions): Promise<number> {
   const brain = options.brain;
   let activeModel: ModelRef = { ...options.model };
@@ -698,6 +718,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
               kind: "toolCall",
               name: part.name,
               args: prettyArgs(part.arguments),
+              // The Chat record a `chat` call writes, as the transcript binds it:
+              // the row acts on that record once it exists (§3.2).
+              ...(part.name === "chat" && typeof part.id === "string" ? { chatRecordId: `chat:${part.id}` } : {}),
             });
           }
         }
@@ -1131,17 +1154,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       // the record against the agent's archive and delete (§3.2). Only the
       // person's press places or removes it.
       if (partId === "chat") {
-        const record = brainState.chat.find((candidate) => candidate.id === String(itemId));
-        if (record === undefined) {
-          pushStatus("that Chat record is no longer in the Brain");
+        const toggled = await toggleChatPin(brain, String(itemId), Date.now());
+        pushStatus(toggled.status);
+        if (!toggled.changed) {
           tui.requestRender();
           return;
         }
-        const pinning = record.pinned === undefined;
-        await brain.apply({ kind: "chat.pin", id: record.id, pinned: pinning }, Date.now());
-        pushStatus(pinning
-          ? `pinned ${handleOf(brainState.handles, "chat", record.id) ?? "the Chat record"}: the agent cannot archive or delete it${record.mark?.author === "agent" ? "; its mark is withdrawn" : ""}`
-          : `unpinned ${handleOf(brainState.handles, "chat", record.id) ?? "the Chat record"}`);
         await rebuildTranscript();
         await refreshSidebar();
         if (state.view === "context") await syncContextView(await brain.read());
@@ -1152,7 +1170,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       // sweep, and the Brain is not swept. Their pins live in the archive (§3.2).
       if (partId === "atlas" || partId === "ledger" || partId === "transcript") {
         pushStatus(partId === "transcript"
-          ? "this line has no Chat record yet, so it cannot be pinned"
+          ? "this has no Chat record yet, so it cannot be pinned"
           : "an Atlas or Ledger entry is pinned only in the archive layer (ctrl+t)");
         tui.requestRender();
         return;

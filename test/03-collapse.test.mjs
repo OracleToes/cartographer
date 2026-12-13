@@ -120,6 +120,39 @@ test("stable-first head: one new Chat record leaves the older records in the sta
   }
 });
 
+test("stable-first head: the person's Chat pin is not in the head's bytes, so pin C2 then apply-now delete C5 first differs at C5", async () => {
+  const root = tempRoot();
+  try {
+    writeFileSync(join(root, "keep.txt"), BIG);
+    const { handleOf } = await import("../dist/domain/handles.js");
+    let brain = headBrain();
+    for (const n of [3, 4, 5, 6]) brain = applyWrite(brain, { kind: "chat.record", record: said(`c${n}`, n) }, 6 + n);
+    const files = new Map([["keep.txt", BIG]]);
+    const g0 = freezeHead(root, "g0", brain, []);
+    const c2 = handleOf(brain.handles, "chat", "c2");
+    const c5 = handleOf(brain.handles, "chat", "c5");
+
+    // A Chat unit's bytes do not depend on its pin.
+    const pinned = applyWrite(brain, { kind: "chat.pin", id: "c2", pinned: true }, 20);
+    assert.equal(projectContext(pinned, files, PERSON).text, projectContext(brain, files, PERSON).text, "pinning C2 leaves the projection byte-identical");
+    rewriteHeadSnapshot(root, "g0", pinned, PERSON, at(20));
+    assert.equal(readFileSync(generationPaths(root, "g0").markdown, "utf8"), g0.text, "a pin alone does not move the frozen head");
+
+    // Apply-now delete of C5, as the live session does it: the head is rebuilt in place.
+    let after = applyWrite(pinned, { kind: "mark.clear", target: "chat", id: "c5" }, 21);
+    after = applyWrite(after, { kind: "delete", target: "chat", id: "c5" }, 21);
+    rewriteHeadSnapshot(root, "g0", after, PERSON, at(21));
+    const rebuilt = readFileSync(generationPaths(root, "g0").markdown, "utf8");
+    const c5At = g0.text.indexOf(`\n${c5} [`) + 1;
+    assert.ok(c5At > g0.text.indexOf(`\n${c2} [`), "C5 follows C2 in the head");
+    const shared = sharedLength(g0.text, rebuilt);
+    assert.ok(shared >= c5At && shared < c5At + c5.length, `the first differing byte is at C5 (at ${shared}, C5 starts at ${c5At})`);
+    assert.doesNotMatch(rebuilt, /words of c5/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("stable-first head: a changed next record does not move the rest of the Ledger", () => {
   const root = tempRoot();
   try {
@@ -1651,7 +1684,7 @@ test("a bad handle in `keep` or `archive` lists every one and changes nothing", 
 });
 
 // The person's pin on a Chat record (§3.2): it holds the record against the agent.
-test("a Chat record the person pinned: the agent cannot mark, archive or pin it; the pin withdraws the agent's mark, renders in the head, and survives collapse and reopen", async () => {
+test("a Chat record the person pinned: the agent cannot mark, archive or pin it; the pin withdraws the agent's mark, stays out of the head, and survives collapse and reopen", async () => {
   const root = tempRoot();
   const path = join(root, ".brain", "brain.sqlite");
   mkdirSync(join(root, ".brain"), { recursive: true });
@@ -1696,10 +1729,11 @@ test("a Chat record the person pinned: the agent cannot mark, archive or pin it;
     assert.equal(session.collapseRequested, null, "no collapse requested");
     assert.throws(() => applyWrite(before, { kind: "mark.set", target: "chat", id: "c2", action: "delete", author: "agent" }, at(3)), /pinned this Chat record/, "the Brain refuses it too");
 
-    // The head renders the pin inline, and the pin survives the collapse and a reopen.
+    // The head never shows a Chat pin (§3.2): its bytes do not depend on it. The pin survives the collapse and a reopen.
     const report = await collapse(root, store, { person: "OracleToes" });
     const head = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
-    assert.match(head, new RegExp(`^${c2} \\[you\\] — \\S+ · pinned by OracleToes$`, "m"));
+    assert.match(head, new RegExp(`^${c2} \\[you\\] — \\S+$`, "m"));
+    assert.doesNotMatch(head, /pinned by/, "no Chat header names the pin");
     assert.equal(parseProjection(head).find((entry) => entry.key === c2)?.body.join("\n"), "an answer", "the reader keeps the record's text");
     await store.close();
     store = await openBrain(path);
@@ -1713,7 +1747,12 @@ test("a Chat record the person pinned: the agent cannot mark, archive or pin it;
     assert.deepEqual((await store.read()).chat, [], "the person deleted one and archived the other");
     const archived = (await store.readArchive()).items.filter((item) => item.layer === "record");
     assert.deepEqual(archived.map((item) => [item.record.value.id, item.pinned]), [["c2", "user"]], "the pin carries into the archive");
-    assert.equal(archived[0].record.value.pinned, undefined, "and a restore brings it back unpinned");
+    assert.equal(archived[0].record.value.pinned, undefined, "the archived record itself carries no pin");
+    // A restore actually run brings the record back, unpinned (§3.3).
+    await store.applyArchive({ kind: "restore", id: archived[0].id });
+    const back = (await store.read()).chat.find((record) => record.id === "c2");
+    assert.equal(back?.text, "an answer", "the record is back in the Brain");
+    assert.equal(back.pinned, undefined, "and it is not pinned");
   } finally {
     if (store !== undefined) await store.close();
     rmSync(root, { recursive: true, force: true });

@@ -2305,7 +2305,8 @@ test("a Chat record the person pinned shows its pin in the transcript and the Co
   brain = applyWrite(brain, { kind: "chat.record", record: { id: "c-p", author: "user", text: "keep this", createdAt: 1, updatedAt: 1 } }, 1);
   brain = applyWrite(brain, { kind: "chat.pin", id: "c-p", pinned: true }, 2);
   const projection = projectContext(brain, new Map(), "OracleToes");
-  assert.match(projection.text, /^C1 \[OracleToes\] — \S+ · pinned by OracleToes$/m, "the head renders the pin inline");
+  // The head's bytes do not depend on the pin (§3.2): the state tells the agent instead.
+  assert.equal(projection.text, projectContext(applyWrite(brain, { kind: "chat.pin", id: "c-p", pinned: false }, 3), new Map(), "OracleToes").text, "the head does not render a Chat pin");
   const view = new ContextView();
   view.setData({ brain, person: "OracleToes", systemPrompt: "", projectionText: projection.text, tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "" });
   assert.match(plain(view.render(100).join("\n")), /P C1 OracleToes/);
@@ -2314,6 +2315,33 @@ test("a Chat record the person pinned shows its pin in the transcript and the Co
   view.onTogglePin = (part, id) => pressed.push([part, id]);
   for (let step = 0; step < 20; step += 1) { view.handleInput("p"); view.handleInput("j"); }
   assert.ok(pressed.some(([part, id]) => part === "chat" && id === "c-p"), "p on the Chat row reaches the pin toggle");
+});
+
+test("the Context view's `chat` call row is its Chat record once written: `p` pins the record, never the call; an unbound one says so", () => {
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "chat.record", record: { id: "chat:call-1", author: "agent", text: "written", createdAt: 1, updatedAt: 1 } }, 1);
+  brain = applyWrite(brain, { kind: "chat.pin", id: "chat:call-1", pinned: true }, 2);
+  const view = new ContextView();
+  view.setData({
+    brain, person: "OracleToes", systemPrompt: "", projectionText: "", tools: [], transcriptMessages: [], stateBlockText: "",
+    toolWorkItems: [
+      { id: "gen:1:call-1", entry: 1, order: 0, kind: "toolCall", name: "chat", args: "{\"text\":\"written\"}", chatRecordId: "chat:call-1" },
+      { id: "gen:2:call-2", entry: 2, order: 0, kind: "toolCall", name: "chat", args: "{\"text\":\"in flight\"}", chatRecordId: "chat:call-2" },
+      { id: "gen:3:call-3", entry: 3, order: 0, kind: "toolCall", name: "bash", args: "{}" },
+    ],
+  });
+  const bound = view.nodeFor("chat", "chat:call-1");
+  assert.equal(bound?.kind, "call", "the call row acts on the record");
+  assert.equal(bound.pinned, "user", "and wears the record's pin");
+  assert.match(plain(view.render(100).join("\n")), new RegExp(`P ${bound.handle.trim()} OracleToes`), "the badge is drawn");
+  assert.equal(view.nodeFor("tool-work", "gen:1:call-1"), undefined, "the call item is not a target of its own");
+  const pressed = [];
+  view.onTogglePin = (part, id) => pressed.push(`${part}:${id}`);
+  for (let step = 0; step < 20; step += 1) { view.handleInput("p"); view.handleInput("j"); }
+  assert.ok(pressed.includes("chat:chat:call-1"), "p on the bound row toggles the Chat record");
+  assert.ok(pressed.includes("transcript:gen:2:call-2"), "p on an unbound chat row reaches the no-record refusal");
+  assert.ok(!pressed.some((key) => key === "tool-work:gen:1:call-1" || key === "tool-work:gen:2:call-2"), "no chat call item is pinned");
+  assert.ok(pressed.includes("tool-work:gen:3:call-3"), "another call still pins as an ephemeral item");
 });
 
 test("`p` toggles a file the head holds, pinned or not: unpinned, its row stays and p pins it again", () => {
@@ -3100,4 +3128,24 @@ test("all copy paths preserve text and report tmux buffer and clipboard outcomes
   assert.equal(copySlashCommand("/copy"), "transcript");
   assert.equal(copySlashCommand("/copy-session"), "session");
   assert.equal(copySlashCommand("/copy other"), undefined);
+});
+
+test("the person's `p` on a Chat record: pins it and withdraws the agent's mark, unpins it, and refuses a record that is gone", async () => {
+  const { toggleChatPin } = await import("../dist/ui/app.js");
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "chat.record", record: { id: "c-x", author: "agent", text: "an answer", createdAt: 1, updatedAt: 1 } }, 1);
+  brain = applyWrite(brain, { kind: "mark.set", target: "chat", id: "c-x", action: "archive", author: "agent" }, 2);
+  const store = { read: async () => brain, apply: async (write, now) => { brain = applyWrite(brain, write, now); } };
+
+  const pinned = await toggleChatPin(store, "c-x", 3);
+  assert.deepEqual(pinned, { status: "pinned C1: the agent cannot archive or delete it; its mark is withdrawn", changed: true });
+  assert.equal(brain.chat[0].pinned, "user");
+  assert.equal(brain.chat[0].mark, undefined, "the agent's mark is withdrawn");
+
+  assert.deepEqual(await toggleChatPin(store, "c-x", 4), { status: "unpinned C1", changed: true });
+  assert.equal(brain.chat[0].pinned, undefined);
+
+  const before = brain;
+  assert.deepEqual(await toggleChatPin(store, "c-gone", 5), { status: "that Chat record is no longer in the Brain", changed: false });
+  assert.equal(brain, before, "nothing was written");
 });

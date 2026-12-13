@@ -115,6 +115,12 @@ export interface ContextWorkItem {
   tool?: string | undefined;
   /** The entity a pin on this item records: the call, its tool, and the path a `read` read. */
   payload?: { callId: string; tool?: string | undefined; path?: string | undefined } | undefined;
+  /**
+   * For a `chat` call: the id of the Chat record the call writes. The record
+   * may not exist yet (the call is running, or it failed); the view looks it up
+   * in the Brain, and the row acts on the record only when it is there (§3.2).
+   */
+  chatRecordId?: string | undefined;
 }
 
 export interface ContextViewData {
@@ -192,6 +198,8 @@ export interface PromptNode {
   real?: string;
   /** Where a mark on this node lands. Absent for the parts of the prompt the person cannot remove. */
   target?: MarkTarget;
+  /** Where `p` lands when it is not `target`: a `chat` call with no Chat record yet, which has no pin to offer. */
+  pinTarget?: MarkTarget;
   /** The marked action already recorded on it, if any. */
   marked?: string;
   /** What a pin on this row records, for an item that came from a tool call. */
@@ -658,6 +666,15 @@ export class ContextView implements Component, Focusable {
         });
       } else if (item.kind === "toolCall") {
         const callText = item.args ? `${item.name ?? ""}\n${item.args}` : (item.name ?? "");
+        // The agent's own Chat since the freeze is this call (§2.3). Once the
+        // call wrote its Chat record, the row is that record, as the transcript's
+        // Chat block is: `p` pins the record, and a/d/u mark it (§3.2). Pinning
+        // the call item instead would not hold the words against the agent, and
+        // would carry them twice into the next head. Before the record exists,
+        // `p` says so rather than pinning the call.
+        const chatRecord = item.name === "chat" && item.chatRecordId !== undefined
+          ? data.brain.chat.find((record) => record.id === item.chatRecordId)
+          : undefined;
         candidates.push({
           key,
           order: suffix,
@@ -669,8 +686,13 @@ export class ContextView implements Component, Focusable {
             summary: oneLine(item.args ?? ""),
             body: item.args ?? "",
             tokens: estimateTokens(callText),
-            target: { part: "tool-work", id: String(item.id) },
-            pinned: item.pinned,
+            ...(chatRecord !== undefined
+              ? { target: { part: "chat" as const, id: chatRecord.id }, pinned: chatRecord.pinned, ...mark(chatRecord.mark) }
+              : {
+                target: { part: "tool-work" as const, id: String(item.id) },
+                pinned: item.pinned,
+                ...(item.name === "chat" ? { pinTarget: { part: "transcript" as const, id: String(item.id) } } : {}),
+              }),
           },
         });
       } else {
@@ -826,7 +848,8 @@ export class ContextView implements Component, Focusable {
 
   /** Pin or unpin the row under the cursor, the same act `p` performs. The palette calls this. */
   pinSelected(): void {
-    const target = this.selectedNode()?.target;
+    const node = this.selectedNode();
+    const target = node?.pinTarget ?? node?.target;
     if (target === undefined || target.part === "tools") return;
     this.onTogglePin?.(target.part, target.id);
   }
