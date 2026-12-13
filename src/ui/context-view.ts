@@ -273,6 +273,12 @@ export function parseProjection(text: string): FrozenEntry[] {
     [/^Chat — what you and .* have said to each other$/, "chat"],
     [/^Pinned files — read again at this collapse$/, "files"],
     [/^Pinned — what .* kept in front of you$/, "ephemera"],
+    // A later part of a kind the head already began (§5.1's stable-first order).
+    [/^Atlas — continued$/, "atlas"],
+    [/^Ledger — continued$/, "ledger"],
+    [/^Chat — continued$/, "chat"],
+    [/^Pinned files — continued$/, "files"],
+    [/^Pinned — continued$/, "ephemera"],
   ];
   const HEADER: Partial<Record<FrozenEntry["kind"], RegExp>> = {
     atlas: /^(A\d+) /,

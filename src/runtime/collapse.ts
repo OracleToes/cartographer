@@ -38,17 +38,18 @@ import { HandleNumbering, advanceBase, baseOf, type HandleBase } from "../domain
 import { withoutResultFooter } from "../domain/state-footer.js";
 import { applyWrite, type BrainWrite } from "../domain/brain.js";
 import { assertFileScope, isImageFile, lexicalProjectPath, readProjectSettings, resolvePinnedFile, resolveReadReference } from "./workspace.js";
-import { contextDirectory, orderProjection, removeSnapshot, snapshotPaths, writeSnapshot, type SnapshotPart } from "./projection-files.js";
+import { contextDirectory, orderProjection, removeSnapshot, snapshotPaths, writeSnapshot, type SnapshotUnit } from "./projection-files.js";
 
-/** Legacy snapshots have no part hashes; use canonical order until the next freeze. */
-function snapshotPartOrder(path: string): SnapshotPart[] {
+/** The previous head's units. A sidecar written before units existed has none: the default order, once. */
+function snapshotUnitOrder(path: string): SnapshotUnit[] {
   try {
-    const sidecar = JSON.parse(readFileSync(path, "utf8")) as { parts?: unknown };
-    if (!Array.isArray(sidecar.parts)) return [];
-    return sidecar.parts.filter((part): part is SnapshotPart =>
-      typeof part === "object" && part !== null &&
-      ["atlas", "ledger", "chat", "files", "ephemera"].includes(part.id) &&
-      typeof part.hash === "string" && /^[0-9a-f]{64}$/.test(part.hash));
+    const sidecar = JSON.parse(readFileSync(path, "utf8")) as { units?: unknown };
+    if (!Array.isArray(sidecar.units)) return [];
+    return sidecar.units.filter((unit): unit is SnapshotUnit =>
+      typeof unit === "object" && unit !== null &&
+      ["atlas", "ledger", "chat", "files", "ephemera"].includes(unit.part) &&
+      typeof unit.key === "string" &&
+      typeof unit.hash === "string" && /^[0-9a-f]{64}$/.test(unit.hash));
   } catch {
     return [];
   }
@@ -811,7 +812,7 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   const projection = orderProjection(projectContext(next, fileTexts, options.person ?? personName(), {
     chat: new Set(next.chat.filter((record) => !handedOn.has(record.id)).map((record) => record.id)),
     fileHandles,
-  }), snapshotPartOrder(live.sidecar), readFileSync(live.markdown, "utf8"));
+  }), snapshotUnitOrder(live.sidecar));
 
   // Reserve the handoff before creating any destination files. Recovery can
   // distinguish a partial destination from a committed sweep even if the
@@ -905,7 +906,7 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
     if (handle !== undefined && fileTexts.get(file.path) !== undefined) fileHandles.set(file.path, handle);
   }
   const projection = projectContext(brain, fileTexts, person, { ...(held === undefined ? {} : { chat: held }), fileHandles });
-  writeSnapshot(root, generation, orderProjection(projection, snapshotPartOrder(paths.sidecar), readFileSync(paths.markdown, "utf8")), now);
+  writeSnapshot(root, generation, orderProjection(projection, snapshotUnitOrder(paths.sidecar)), now);
 }
 
 /** A Brain record a collapse is about to act on, and the archive row it becomes when it is archived. */

@@ -9,53 +9,39 @@ import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs
 import { dirname, resolve } from "node:path";
 import { createHash } from "node:crypto";
 
-import type { Projection, ProjectionPart, ProjectionPartId } from "../domain/projection.js";
+import { assembleProjection, type Projection, type ProjectionPartId, type ProjectionUnit } from "../domain/projection.js";
 
-export interface SnapshotPart {
-  id: ProjectionPartId;
+/** One unit of a written head, as its sidecar records it: which record, and a hash of its bytes. */
+export interface SnapshotUnit {
+  part: ProjectionPartId;
+  key: string;
   hash: string;
 }
 
 /** Compare actual rendered bytes, not record timestamps or assumed stability. */
-export function partHash(part: ProjectionPart): string {
+export function partHash(part: { text: string }): string {
   return createHash("sha256").update(part.text).digest("hex");
 }
 
-/** Preserve the longest old byte prefix, including the unchanged start of a changed region. */
-export function orderProjection(projection: Projection, previous: readonly SnapshotPart[], previousText?: string): Projection {
-  const byId = new Map(projection.parts.map((part) => [part.id, part]));
-  const make = (keepFirstChange: boolean): Projection => {
-    const used = new Set<ProjectionPartId>();
-    const parts: ProjectionPart[] = [];
-    const add = (part: ProjectionPart | undefined) => {
-      if (part !== undefined && !used.has(part.id)) { parts.push(part); used.add(part.id); }
-    };
-    let prefix = true;
-    for (const old of previous) {
-      const part = byId.get(old.id);
-      if (prefix && (part === undefined || partHash(part) !== old.hash)) {
-        prefix = false;
-        if (keepFirstChange) add(part);
-      } else if (prefix) add(part);
-    }
-    for (const old of previous) {
-      const part = byId.get(old.id);
-      if (part !== undefined && partHash(part) === old.hash) add(part);
-    }
-    for (const old of previous) add(byId.get(old.id));
-    for (const part of projection.parts) add(part);
-    return { ...projection, parts, text: parts.length === 0 ? projection.text : parts.map((part) => part.text).join("\n\n") };
-  };
-  const reordered = make(false);
-  if (previousText === undefined) return reordered;
-  const partial = make(true);
-  const common = (text: string) => {
-    let i = 0;
-    while (i < text.length && i < previousText.length && text[i] === previousText[i]) i += 1;
-    return i;
-  };
-  // In a tie, prefer the order that puts unchanged regions first for next time.
-  return common(partial.text) > common(reordered.text) ? partial : reordered;
+/**
+ * The stable-first order (§5.1): the units whose bytes did not change since the
+ * previous head go first, in the order that head held them; then the changed
+ * and new units, in the default order. The server reuses the identical
+ * beginning of the head, so an unchanged unit is never placed behind a changed
+ * one. No previous units (a first collapse, or an old sidecar): the default order.
+ */
+export function orderProjection(projection: Projection, previous: readonly SnapshotUnit[]): Projection {
+  const id = (unit: { part: string; key: string }) => `${unit.part}\u0000${unit.key}`;
+  const current = new Map(projection.units.map((unit) => [id(unit), unit]));
+  const placed = new Set<ProjectionUnit>();
+  const stable: ProjectionUnit[] = [];
+  for (const old of previous) {
+    const unit = current.get(id(old));
+    if (unit === undefined || placed.has(unit) || partHash(unit) !== old.hash) continue;
+    stable.push(unit);
+    placed.add(unit);
+  }
+  return assembleProjection(projection, [...stable, ...projection.units.filter((unit) => !placed.has(unit))]);
 }
 
 export interface SnapshotPaths {
@@ -89,6 +75,9 @@ export function writeSnapshot(root: string, generation: string, projection: Proj
     createdAt,
     parts: projection.parts.map((part) => ({ id: part.id, label: part.label, tokens: part.tokens, hash: partHash(part) })),
     total: projection.total,
+    // Each unit of the head, in order, with the hash of its bytes: the next
+    // collapse keeps the unchanged ones first, in this order (§5.1).
+    units: projection.units.map((unit) => ({ part: unit.part, key: unit.key, hash: partHash(unit) })),
     // Which Chat records the head holds: a rebuild in the middle of a
     // generation keeps to these, so a message said since is not read twice.
     chat: projection.chatIds,

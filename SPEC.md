@@ -307,9 +307,10 @@ is deleted as a whole, so everything it held is gone rather than hidden. This is
 what makes a real deletion possible at all; it is not an optimisation.
 
 A new generation starts with the stable instructions and tool definitions,
-followed by a fresh projection of the Brain. The longest unchanged projection
-prefix stays in place; other unchanged regions precede changed regions. Changed
-and deleted content cannot remain in the old prefix. A provider can reuse only
+followed by a fresh projection of the Brain. The parts of the projection that
+did not change go first, in the order the previous head held them; the parts
+that changed or are new go after them (§5.1). Changed and deleted content cannot
+remain in the old prefix. A provider can reuse only
 an identical token prefix it still has cached, so even unchanged material after
 the first difference may need to be read again. A marker-only start or resume
 keeps the frozen projection before the body even when no persistent user message
@@ -485,9 +486,16 @@ it landed (§5.3).
 
 The head starts with the system instructions and tool definitions, then the
 Brain projection grouped into Atlas, Ledger, Chat, pinned files and pinned
-ephemera. Each group's internal order is preserved. At collapse, unchanged
-groups are kept ahead of changed groups where this does not shorten the old
-unchanged prefix. This order is frozen for the generation. For the local
+ephemera. Each group's internal order is preserved. The unit of the head is one
+record: an Atlas note, a Ledger record, a Chat record, a pinned file or a pinned
+item. At collapse, a unit whose rendered bytes are identical to the previous
+head's goes first, in the previous head's order; changed and new units go after
+all of them, in the group order above. So one new Chat record or the collapse's
+own `next` Ledger record does not move the rest of its group. A run of units of
+one group sits under the group's title; a later run of the same group has the
+title `<group> — continued` (for example `Chat — continued`). A unit holds
+nothing that changes between collapses unless its record changed. This order is
+frozen for the generation. For the local
 OpenAI-compatible providers, the instructions and tools form the system turn;
 the projection is prefixed to the first user turn, so servers can checkpoint the
 stable system independently. The projection is context, not a person's message.
