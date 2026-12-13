@@ -107,7 +107,7 @@ import { JumpOverlay, JUMP_TARGETS } from "./jump.js";
 import { ModelPicker } from "./model-picker.js";
 import { Palette, SourceEditConfirmation, WipeConfirmation, ClearScratchConfirmation, selectTheme, type PaletteCommand } from "./palette.js";
 import { Sidebar, sidebarWidth, type BookKind, type SidebarCounts } from "./sidebar.js";
-import { NO_CHAT_RECORD_YET, TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, isCard, orderTranscript, type CardEntry, type TranscriptEntry } from "./transcript.js";
+import { NO_CHAT_RECORD, TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, isCard, orderTranscript, type CardEntry, type TranscriptEntry } from "./transcript.js";
 import { AtlasView } from "./atlas-view.js";
 import { LedgerView } from "./ledger-view.js";
 import { JobsView } from "./jobs-view.js";
@@ -1174,7 +1174,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       // sweep, and the Brain is not swept. Their pins live in the archive (§3.2).
       if (partId === "atlas" || partId === "ledger" || partId === "transcript") {
         pushStatus(partId === "transcript"
-          ? NO_CHAT_RECORD_YET
+          ? NO_CHAT_RECORD
           : "an Atlas or Ledger entry is pinned only in the archive layer (ctrl+t)");
         tui.requestRender();
         return;

@@ -483,7 +483,7 @@ test("Chat pins reach the agent through the state: the full block lists each one
 
     // The full block at a generation's start lists every current Chat pin.
     const block = await renderLiveStateBlock(options(), []);
-    assert.match(block, /pins:\n  P C2 · placed by OracleToes/);
+    assert.match(block, /pins:\n  P C2 · placed by OracleToes · you cannot archive or delete it$/m, "a Chat pin says what it means");
     assert.doesNotMatch(block, /P C[13] /);
 
     // Mid-generation: the person pins C3 and unpins C2; the footer says both.
@@ -491,7 +491,7 @@ test("Chat pins reach the agent through the state: the full block lists each one
     brain = applyWrite(brain, { kind: "chat.pin", id: "c3", pinned: true }, 3);
     brain = applyWrite(brain, { kind: "chat.pin", id: "c2", pinned: false }, 3);
     const footer = renderFooter(await gatherStateInput(options(), []), baseline).text;
-    assert.match(footer, /pin: C3 · placed by OracleToes/);
+    assert.match(footer, /^pin: C3 · placed by OracleToes · you cannot archive or delete it$/m);
     assert.match(footer, /pin removed: C2/);
   } finally {
     rmSync(root, { recursive: true, force: true });

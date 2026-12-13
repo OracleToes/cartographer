@@ -198,7 +198,11 @@ export interface PromptNode {
   real?: string;
   /** Where a mark on this node lands. Absent for the parts of the prompt the person cannot remove. */
   target?: MarkTarget;
-  /** Where `p` lands when it is not `target`: a `chat` call with no Chat record yet, which has no pin to offer. */
+  /**
+   * Where `p` lands when it is not `target`: a `chat` call with no Chat record,
+   * which has no pin to offer; or a person's line with no Chat record, whose
+   * pin keeps its ephemeral `X`, as the transcript's does (§5.4).
+   */
   pinTarget?: MarkTarget;
   /** The marked action already recorded on it, if any. */
   marked?: string;
@@ -742,6 +746,14 @@ export class ContextView implements Component, Focusable {
           target: chatRecord === undefined ? { part: "transcript", id: message.targetId ?? message.id } : { part: "chat", id: chatRecord.id },
           ...(chatMark === undefined ? {} : { marked: `${chatMark.action} on collapse · ${chatMark.author === "user" ? (data.person ?? "you") : "agent"}` }),
           ...(chatRecord?.pinned === undefined ? {} : { pinned: chatRecord.pinned }),
+          // A line with no Chat record is an ephemeral `X` (§5.4): `p` pins that
+          // item, as the transcript does, and the row wears the item's pin.
+          ...(chatRecord === undefined && message.targetId !== undefined
+            ? {
+              pinTarget: { part: "tool-work" as const, id: message.targetId },
+              pinned: data.brain.ephemera.find((item) => item.id === message.targetId)?.pinned,
+            }
+            : {}),
         },
       });
     }

@@ -64,10 +64,10 @@ import { RecordControls, type RecordAction } from "./record-controls.js";
 export type BlockTarget = { part: "chat" | "tool-work" | "ephemera"; id: string };
 
 /** A block the keys can select: where it was drawn, and what it is. */
-type Selectable = { key: string; target?: BlockTarget; text: string; start: number; end: number; /** A landed plain-text card can be promoted to Chat (§2.3). */ promotable?: boolean; /** An agent Chat block with no Chat record yet: its target is the `chat` call, which `p` must not pin (§3.2). */ unboundChat?: true };
+type Selectable = { key: string; target?: BlockTarget; text: string; start: number; end: number; /** A landed plain-text card can be promoted to Chat (§2.3). */ promotable?: boolean; /** An agent Chat block with no Chat record (not written yet, failed, or gone): its target is the `chat` call, which `p` must not pin (§3.2). */ unboundChat?: true };
 
-/** What `p` says on a Chat block or row that has no Chat record yet: there is nothing to pin (§3.2). */
-export const NO_CHAT_RECORD_YET = "this has no Chat record yet, so it cannot be pinned";
+/** What `p` says on an agent Chat block or `chat` call row that has no Chat record: there is nothing to pin (§3.2). */
+export const NO_CHAT_RECORD = "this message has no Chat record, so it cannot be pinned";
 
 type CardBase = {
   /** Stable across rebuilds while it lives: `ctx-<entryId>-<part>` landed, `live-<attempt>-<part>` in flight. */
@@ -347,7 +347,7 @@ export class TranscriptView implements Component, Focusable {
 
   /** `p` on the selected card (same signature as the Context view's); on a Chat block it pins the record (§3.2). */
   onTogglePin?: (part: BlockTarget["part"], id: string) => void;
-  /** `p` on a Chat block with no Chat record yet: nothing is pinned, and the person is told why. */
+  /** `p` on an agent Chat block with no Chat record: nothing is pinned, and the person is told why. */
   onPinRefused?: (reason: string) => void;
   onArchive?: (part: BlockTarget["part"], id: string, now: boolean) => void;
   onDelete?: (part: BlockTarget["part"], id: string, now: boolean) => void;
@@ -456,7 +456,7 @@ export class TranscriptView implements Component, Focusable {
     // call, or the person's line) for marks. Pinning that item would not hold
     // the words against the agent, so `p` refuses, as the Context view does.
     if (block?.unboundChat === true) {
-      this.onPinRefused?.(NO_CHAT_RECORD_YET);
+      this.onPinRefused?.(NO_CHAT_RECORD);
       return;
     }
     const target = block?.target;

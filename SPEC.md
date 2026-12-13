@@ -267,7 +267,8 @@ in a Chat record's bytes would change that record and move every later one at
 the next collapse. A Chat unit's bytes do not depend on its pin. The agent
 learns of the pin from the state instead: the full block at a generation's
 start lists every Chat pin, a footer or delta lists a pin placed or removed
-since the last state, and the tool's error names the pin when the agent tries
+since the last state (a Chat pin's line ends ` · you cannot archive or delete
+it`, so it is not read as an ephemeral pin), and the tool's error names the pin when the agent tries
 to archive or delete the record. Kept state is never rendered again.
 
 The state lists every pinned entry and its author (the full block lists them all, a footer reports a change, §5.3).
@@ -1330,9 +1331,12 @@ the archive, and a file in the Tree, where the head holds a
 pinned file as it stands, read again at every collapse. The agent's own Chat
 said since the freeze is a `chat` call row in the Context view; once the call
 wrote its Chat record, the row is that record: `p` pins the record, the row
-shows the record's pin, and `a`, `d` and `u` mark it. Before the record exists,
-`p` there says so and pins nothing. The row's pin badge names the record's `C`
-handle. The transcript's agent Chat block does the same. Atlas and Ledger
+shows the record's pin, and `a`, `d` and `u` mark it. When the call has no Chat
+record (not written yet, failed, or gone), `p` there says so and pins nothing.
+The row's pin badge names the record's `C` handle. The transcript's agent Chat
+block does the same. A person's line with no Chat record (a restored message) is
+its ephemeral `X` (§5.4): in the Context view and the transcript alike, `p` pins
+that item, and the row shows its pin. Atlas and Ledger
 records have no pin outside the archive, so `p` is not theirs. The person's press
 unpins a pin whoever placed it, and the file's pin is keyed by the same path the
 agent's `pin` writes, so one file is one pin. In the Context view, Atlas, and
