@@ -107,6 +107,19 @@ export function withoutMark<T extends { mark?: unknown }>(record: T): Omit<T, "m
   return copy as Omit<T, "mark">;
 }
 
+/**
+ * A Brain record on its way into the archive: the record minus its mark, and
+ * minus the person's pin, which moves onto the archived item instead (§3.2). A
+ * pin is on the layer its entry is in, so the archived item carries it, and a
+ * restore brings the record back without one, because restoring does not also
+ * pin (§3.3).
+ */
+export function archivedRecordOf<T extends { mark?: unknown; pinned?: Author }>(record: T): { value: Omit<T, "mark" | "pinned">; pinned?: Author } {
+  const copy: Record<string, unknown> = { ...withoutMark(record) };
+  delete copy.pinned;
+  return { value: copy as Omit<T, "mark" | "pinned">, ...(record.pinned === undefined ? {} : { pinned: record.pinned }) };
+}
+
 /** An item on its way in, before the sweep stamps it with its collapse. */
 export type IncomingItem = Omit<ArchivedItem, "sweptAtGeneration" | "sweptAtCollapse" | "sweptAt">;
 

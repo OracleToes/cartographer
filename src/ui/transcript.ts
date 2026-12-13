@@ -93,9 +93,9 @@ export type CardEntry =
   | (CardBase & { kind: "tool"; name: string; args: string; /** Retained running output while the call executes; preferred as the card body when present. */ output?: string });
 
 export type TranscriptEntry =
-  | { kind: "person"; text: string; /** The `C` handle, stamped on the message or the frozen head record's. */ handle?: string; /** The Brain Chat record this line is, once it has one (§2.3). */ recordId?: string; /** Restored person messages without a Chat record are ephemeral. */ sourceId?: string; mark?: Mark | undefined }
-  | { kind: "agent"; text: string; /** The Brain chat record this block is a rendering of; omitted for boot-burst text. */ recordId?: string; /** The live call when no record can be found. */ sourceId?: string; /** The record's handle (§5.4). A Chat record survives a collapse, so its handle is the Brain's own. */ handle?: string; /** A pending Brain action, not historical transcript content. */ mark?: Mark | undefined; /** The model round this Chat was written in; it renders inside that round's turn card. */ turn?: number }
-  | { kind: "system"; text: string; /** The Brain chat record this system notice is (e.g. automatic collapse). */ recordId?: string; handle?: string; mark?: Mark | undefined }
+  | { kind: "person"; text: string; /** The `C` handle, stamped on the message or the frozen head record's. */ handle?: string; /** The Brain Chat record this line is, once it has one (§2.3). */ recordId?: string; /** Restored person messages without a Chat record are ephemeral. */ sourceId?: string; mark?: Mark | undefined; /** The person pinned this Chat record (§3.2). */ pinned?: true }
+  | { kind: "agent"; text: string; /** The Brain chat record this block is a rendering of; omitted for boot-burst text. */ recordId?: string; /** The live call when no record can be found. */ sourceId?: string; /** The record's handle (§5.4). A Chat record survives a collapse, so its handle is the Brain's own. */ handle?: string; /** A pending Brain action, not historical transcript content. */ mark?: Mark | undefined; /** The person pinned this Chat record (§3.2). */ pinned?: true; /** The model round this Chat was written in; it renders inside that round's turn card. */ turn?: number }
+  | { kind: "system"; text: string; /** The Brain chat record this system notice is (e.g. automatic collapse). */ recordId?: string; handle?: string; mark?: Mark | undefined; /** The person pinned this Chat record (§3.2). */ pinned?: true }
   | { kind: "status"; text: string; tone?: "warn"; turn?: number }
   | CardEntry;
 
@@ -138,7 +138,7 @@ export function frozenTranscript(
         kind: author === "user" ? "person" : author === "system" ? "system" : "agent",
         text: content,
         handle: row.key,
-        ...(record === undefined ? {} : { recordId: record.id, mark: record.mark }),
+        ...(record === undefined ? {} : { recordId: record.id, mark: record.mark, ...(record.pinned === undefined ? {} : { pinned: true as const }) }),
       });
     } else if (row.kind === "ephemera") {
       const match = /^[XRS]\d+ \[([^\]]+)\] ?(.*)$/.exec(header);
@@ -342,7 +342,7 @@ export class TranscriptView implements Component, Focusable {
   /** The same four marks every other view has; one class holds `!`'s arming. */
   readonly controls = new RecordControls();
 
-  /** `p` on the selected card (same signature as the Context view's); a Chat block has no pin. */
+  /** `p` on the selected card (same signature as the Context view's); on a Chat block it pins the record (§3.2). */
   onTogglePin?: (part: BlockTarget["part"], id: string) => void;
   onArchive?: (part: BlockTarget["part"], id: string, now: boolean) => void;
   onDelete?: (part: BlockTarget["part"], id: string, now: boolean) => void;
@@ -427,7 +427,7 @@ export class TranscriptView implements Component, Focusable {
     return this.selectedBlock()?.target;
   }
 
-  /** Which kind of thing is selected: only a card (an ephemeral item) can be pinned. */
+  /** Which kind of thing is selected: a card (an ephemeral item) or a Chat block can be pinned. */
   selectedPart(): BlockTarget["part"] | undefined {
     return this.selecting ? this.selectedBlock()?.target?.part : undefined;
   }
@@ -444,10 +444,10 @@ export class TranscriptView implements Component, Focusable {
     return block?.promotable === true ? block.text : undefined;
   }
 
-  /** Pin or unpin the selected card, the act `p` performs; the palette calls this. */
+  /** Pin or unpin the selected card or Chat block, the act `p` performs; the palette calls this. */
   pinSelected(): void {
     const target = this.selectedBlock()?.target;
-    if (target?.part === "tool-work" || target?.part === "ephemera") this.onTogglePin?.(target.part, target.id);
+    if (target?.part === "tool-work" || target?.part === "ephemera" || target?.part === "chat") this.onTogglePin?.(target.part, target.id);
   }
 
   /** Mark the selected block, the act `a` and `d` perform; the palette calls this. */
@@ -917,11 +917,11 @@ export class TranscriptView implements Component, Focusable {
         ? { part: "chat", id: entry.recordId }
         : entry.sourceId !== undefined ? { part: "tool-work", id: entry.sourceId } : undefined;
       if (this.chatFolds.get(key) === true) {
-        const handle = entry.handle === undefined ? "" : ` ${tokens.faint(entry.handle)}`;
+        const handle = `${entry.handle === undefined ? "" : ` ${tokens.faint(entry.handle)}`}${entry.pinned === true ? ` ${tokens.pin("pinned")}` : ""}`;
         const preview = truncateToWidth(oneLine(entry.text), Math.max(1, width - 16), "…");
         lines.push(`  ${tokens.tool("▸")} ${tokens.agent(tokens.bold("carto"))}${handle} ${tokens.muted(`· ${preview}`)}`);
       } else {
-        lines.push(...this.block("carto", entry.text, width, entry.handle));
+        lines.push(...this.block("carto", entry.text, width, entry.handle, entry.pinned === true ? "pinned" : undefined));
         if (entry.mark !== undefined) pushMarkLines(entry.mark);
       }
       this.ranges.push({ id: key, start, end: lines.length, header: start, kind: "chat" });
@@ -1002,7 +1002,7 @@ export class TranscriptView implements Component, Focusable {
         const start = lines.length;
         headers.add(start);
         const speaker = entry.kind === "person" ? "you" : entry.kind === "system" ? "system" : "carto";
-        lines.push(...this.block(speaker, entry.text, width, entry.handle));
+        lines.push(...this.block(speaker, entry.text, width, entry.handle, entry.pinned === true ? "pinned" : undefined));
         if (entry.mark !== undefined) pushMarkLines(entry.mark);
         const target: BlockTarget | undefined = entry.recordId !== undefined
           ? { part: "chat", id: entry.recordId }

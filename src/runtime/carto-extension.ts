@@ -393,6 +393,13 @@ export async function gatherStateInput(
       ?? handleOf(brain.handles, "ephemera", item.id);
     if (handle !== undefined) pinned.push({ handle, author: item.pinned });
   }
+  // A Chat record the person pinned is listed too (§3.2): the agent learns of
+  // a pin placed mid-generation here, while the frozen head still lacks it.
+  for (const record of brain.chat) {
+    if (record.pinned === undefined) continue;
+    const handle = handleOf(brain.handles, "chat", record.id);
+    if (handle !== undefined) pinned.push({ handle, author: record.pinned });
+  }
   // A pinned file is a pin like any other and the block lists every pin with
   // its author (§3.2). It is named by its project-stable handle when it has
   // one, else by path (§5.4); a handle being assigned never counts as a change

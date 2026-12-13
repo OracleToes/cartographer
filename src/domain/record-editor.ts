@@ -41,7 +41,7 @@ const ledgerValidator = compile({
 const chatValidator = compile({
   type: "object", additionalProperties: false,
   required: ["id", "author", "text", "createdAt", "updatedAt"],
-  properties: { ...common, author: { enum: ["user", "agent", "system"] } },
+  properties: { ...common, author: { enum: ["user", "agent", "system"] }, pinned: { const: "user" } },
 } as const);
 
 /** Parse before touching storage; identity and bookkeeping stay with the entry. */
@@ -55,5 +55,6 @@ export function parseEditedRecord(original: EditableRecord, text: string, now: n
   if (original.kind === "atlas") return { kind: "atlas", value: { ...(record as AtlasNode), updatedAt: now } };
   if (original.kind === "ledger") return { kind: "ledger", value: { ...(record as LedgerEntry), updatedAt: now } };
   if ((record as ChatRecord).author !== original.value.author) throw new Error("The Chat record's author cannot be changed.");
+  if ((record as ChatRecord).pinned !== (original.value as ChatRecord).pinned) throw new Error("Use the pin control (p) to pin or unpin a Chat record.");
   return { kind: "chat", value: { ...(record as ChatRecord), updatedAt: now } };
 }

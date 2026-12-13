@@ -385,7 +385,7 @@ export class ContextView implements Component, Focusable {
   onCollapse?: () => void;
   /** Fired on `u` over an entry that names a Brain record: withdraw the mark on it (§4.1). */
   onWithdrawMark?: (partId: string, itemId: string | number) => void;
-  /** Fired on `p`: pins an ephemeral item or unpins a file. A Brain entry has no pin on this layer (§3.2). */
+  /** Fired on `p`: pins an ephemeral item or a Chat record, or unpins a file. Atlas and Ledger have no pin on this layer (§3.2). */
   onTogglePin?: (partId: string, itemId: string | number) => void;
   /**
    * Bring a rendered line range into view. The view lives in a scroll pane, so
@@ -524,7 +524,10 @@ export class ContextView implements Component, Focusable {
       if (id === undefined) return undefined;
       if (kind === "atlas") return data.brain.atlas.find((node) => node.id === id) === undefined ? undefined : { id, mark: data.brain.atlas.find((node) => node.id === id)?.mark };
       if (kind === "ledger") return data.brain.ledger.find((entry) => entry.id === id) === undefined ? undefined : { id, mark: data.brain.ledger.find((entry) => entry.id === id)?.mark };
-      if (kind === "chat") return data.brain.chat.find((record) => record.id === id) === undefined ? undefined : { id, mark: data.brain.chat.find((record) => record.id === id)?.mark };
+      if (kind === "chat") {
+        const record = data.brain.chat.find((candidate) => candidate.id === id);
+        return record === undefined ? undefined : { id, mark: record.mark, pinned: record.pinned };
+      }
       const item = data.brain.ephemera.find((candidate) => candidate.id === id);
       return item === undefined ? undefined : { id, label: item.kind, pinned: item.pinned };
     };
@@ -548,7 +551,7 @@ export class ContextView implements Component, Focusable {
         ...(at === undefined ? {} : mark(at.mark)),
         ...(unpinned ? { marked: "unpinned since the freeze · leaves the head at the next collapse" } : {}),
         ...(entry.kind === "ephemera" && at !== undefined && deletes.has(at.id) ? { marked: "delete on collapse · you" } : {}),
-        ...(entry.kind === "ephemera" && at?.pinned !== undefined ? { pinned: at.pinned } : {}),
+        ...((entry.kind === "ephemera" || entry.kind === "chat") && at?.pinned !== undefined ? { pinned: at.pinned } : {}),
       };
     };
     // A Chat record is in the context once (§2.3). One in the frozen head is
@@ -714,6 +717,7 @@ export class ContextView implements Component, Focusable {
           tokens: estimateTokens(`${message.stamp ?? ""}${message.text}`),
           target: chatRecord === undefined ? { part: "transcript", id: message.targetId ?? message.id } : { part: "chat", id: chatRecord.id },
           ...(chatMark === undefined ? {} : { marked: `${chatMark.action} on collapse · ${chatMark.author === "user" ? (data.person ?? "you") : "agent"}` }),
+          ...(chatRecord?.pinned === undefined ? {} : { pinned: chatRecord.pinned }),
         },
       });
     }

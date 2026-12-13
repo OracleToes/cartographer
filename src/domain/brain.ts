@@ -34,6 +34,8 @@ export type BrainWrite =
   | { kind: "mark.set"; target: "chat" | "ledger" | "atlas"; id: RecordId; action: MarkAction; author: Author }
   | { kind: "mark.clear"; target: "chat" | "ledger" | "atlas"; id: RecordId; author?: Author }
   | { kind: "delete"; target: "chat" | "ledger" | "atlas"; id: RecordId }
+  /** The person pins or unpins one live Chat record (§3.2). Pinning withdraws a pending mark the agent placed on it. */
+  | { kind: "chat.pin"; id: RecordId; pinned: boolean }
   /** Pin or unpin a file: the head holds the file, not a quotation of a read of it (§5.1, §5.5). */
   | { kind: "file.pin"; path: string; pinned: Author | null }
   /** The collapse-time staleness of a pinned file, like an Atlas node's (§5.5). */
@@ -130,6 +132,25 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
     case "chat.record":
       return { ...brain, chat: [...brain.chat, write.record] };
 
+    case "chat.pin": {
+      // Only the person writes this (§3.2): the agent has no pin on Chat. A pin
+      // wins over the agent's pending mark, so pinning withdraws that mark; the
+      // person's own mark stays, because the person may still retire the record.
+      if (!brain.chat.some((record) => record.id === write.id)) throw new BrainError("No Chat record is named by that handle.");
+      const chat = brain.chat.map((record) => {
+        if (record.id !== write.id) return record;
+        const copy: Record<string, unknown> = { ...record };
+        if (write.pinned) {
+          copy.pinned = "user";
+          if (record.mark?.author === "agent") delete copy.mark;
+        } else {
+          delete copy.pinned;
+        }
+        return copy as unknown as ChatRecord;
+      });
+      return { ...brain, chat };
+    }
+
     case "chat.update": {
       const record = brain.chat.find((candidate) => candidate.id === write.id);
       if (record === undefined) throw new BrainError("No Chat record is named by that handle.");
@@ -171,6 +192,11 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
       // refused here rather than stored against a record that is in the Brain.
       if (write.action === "restore") {
         throw new BrainError("Restore is for an entry in the archive; a Brain record is not in the archive.");
+      }
+      // The person's pin on a Chat record holds it against the agent (§3.2).
+      // The tools refuse first with the handle; this is the rule underneath.
+      if (write.author === "agent" && write.target === "chat" && brain.chat.find((record) => record.id === write.id)?.pinned !== undefined) {
+        throw new BrainError("The person pinned this Chat record, so only they can archive or delete it.");
       }
       const marked = setMark(brain, write.target, write.id, { action: write.action, author: write.author });
       return marked;

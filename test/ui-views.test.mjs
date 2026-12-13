@@ -1087,10 +1087,10 @@ test("a click never pins; block selection acts with the same keys on Chat blocks
   transcript.pinSelected();
   assert.deepEqual(acts.pop(), ["pin", "tool-work", "gen:1:r0"], "a card is its result, the item a pin keeps");
   transcript.handleInput("k");
+  assert.equal(transcript.selectedPart(), "chat");
   transcript.pinSelected();
-  assert.equal(transcript.selectedPart(), "chat", "a Chat block has no pin to offer");
-  transcript.pinSelected();
-  assert.deepEqual(acts, [], "and p on it does nothing");
+  assert.deepEqual(acts.pop(), ["pin", "chat", "c-a"], "p on a Chat block pins its record (§3.2)");
+  assert.deepEqual(acts, []);
   transcript.markSelected("delete");
   assert.deepEqual(acts.pop(), ["delete", "chat", "c-a", false]);
   transcript.toggleApplyNow();
@@ -2281,6 +2281,39 @@ test("a file pinned since the freeze is not in the head's rows; the tail carries
   assert.match(shown, /◆ pin on collapse · F7/, "the tail, where the state block lists the pins, is highlighted");
   assert.ok(shown.includes("src/gone.ts"), "a file the head still holds is shown although the pin is gone");
   assert.match(shown, /unpinned since the freeze/, "with the reason it is leaving");
+});
+
+test("a Chat record the person pinned shows its pin in the transcript and the Context view, and `p` there reaches the Chat toggle", () => {
+  // The transcript: the pin shows on the block's header, and `p` routes to the record.
+  const transcript = new TranscriptView();
+  const acts = [];
+  transcript.onTogglePin = (part, id) => acts.push([part, id]);
+  transcript.setEntries([
+    { kind: "person", text: "keep this", recordId: "c-p", handle: "C1", pinned: true },
+    { kind: "agent", text: "not pinned", recordId: "c-a", handle: "C2" },
+  ]);
+  const lines = plain(transcript.render(100).join("\n")).split("\n");
+  assert.ok(lines.some((line) => line.includes("C1") && line.includes("pinned")), "the pinned block's header says so");
+  assert.ok(!lines.some((line) => line.includes("C2") && line.includes("pinned")), "an unpinned block does not");
+  assert.ok(transcript.startSelecting());
+  transcript.handleInput("g");
+  transcript.pinSelected();
+  assert.deepEqual(acts, [["chat", "c-p"]]);
+
+  // The Context view: a head Chat row wears `P C1` and `p` on it reaches the toggle.
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "chat.record", record: { id: "c-p", author: "user", text: "keep this", createdAt: 1, updatedAt: 1 } }, 1);
+  brain = applyWrite(brain, { kind: "chat.pin", id: "c-p", pinned: true }, 2);
+  const projection = projectContext(brain, new Map(), "OracleToes");
+  assert.match(projection.text, /^C1 \[OracleToes\] — \S+ · pinned by OracleToes$/m, "the head renders the pin inline");
+  const view = new ContextView();
+  view.setData({ brain, person: "OracleToes", systemPrompt: "", projectionText: projection.text, tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "" });
+  assert.match(plain(view.render(100).join("\n")), /P C1 OracleToes/);
+  assert.equal(view.nodeFor("chat", "c-p")?.pinned, "user");
+  const pressed = [];
+  view.onTogglePin = (part, id) => pressed.push([part, id]);
+  for (let step = 0; step < 20; step += 1) { view.handleInput("p"); view.handleInput("j"); }
+  assert.ok(pressed.some(([part, id]) => part === "chat" && id === "c-p"), "p on the Chat row reaches the pin toggle");
 });
 
 test("`p` toggles a file the head holds, pinned or not: unpinned, its row stays and p pins it again", () => {

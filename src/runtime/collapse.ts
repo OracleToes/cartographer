@@ -30,7 +30,7 @@ import { personName } from "../domain/person.js";
 import type { CartoBrain } from "../domain/records.js";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { writeBackOf, type BrainStore } from "./brain-store.js";
-import { applyArchiveMarks, withoutMark, type ArchivedItem, type ArchivedRecord, type EphemeralKind, type IncomingItem } from "../domain/archive.js";
+import { applyArchiveMarks, archivedRecordOf, type ArchivedItem, type ArchivedRecord, type EphemeralKind, type IncomingItem } from "../domain/archive.js";
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
 import { userText, withoutBlockPart } from "../domain/chat-identity.js";
@@ -924,9 +924,12 @@ interface LeavingRecord {
  */
 function markedForCollapse(brain: CartoBrain): LeavingRecord[] {
   const out: LeavingRecord[] = [];
-  const take = (kind: "chat" | "ledger" | "atlas", record: { id: string; mark?: { action: string } }): void => {
+  const take = (kind: "chat" | "ledger" | "atlas", record: { id: string; mark?: { action: string }; pinned?: "user" }): void => {
     const action = record.mark?.action;
     if (action !== "archive" && action !== "delete") return;
+    // The record as it stood in the Brain, minus the mark it was carrying; a
+    // person's pin on it moves onto the archived item (§3.2).
+    const archived = archivedRecordOf(record);
     out.push({
       kind,
       id: record.id,
@@ -936,8 +939,8 @@ function markedForCollapse(brain: CartoBrain): LeavingRecord[] {
             incoming: {
               id: `record:${kind}:${record.id}`,
               layer: "record" as const,
-              // The record as it stood in the Brain, minus the mark it was carrying.
-              record: { kind, value: withoutMark(record) as ArchivedRecord },
+              record: { kind, value: archived.value as ArchivedRecord },
+              ...(archived.pinned === undefined ? {} : { pinned: archived.pinned }),
             },
           }
         : {}),

@@ -113,7 +113,7 @@ test.describe("the person's message is its Chat record", { concurrency: 3 }, () 
 
       await assert.rejects(run(tool(root, brain, session, "mark"), { handle: "U1", action: "archive" }), /U1 is not a handle any more.*C handle/s);
       await assert.rejects(run(tool(root, brain, session, "pin"), { handle: "U1", action: "pin" }), /not a handle any more.*C handle/s);
-      await assert.rejects(run(tool(root, brain, session, "pin"), { handle: "C1", action: "pin" }), /C1 is a Chat record.*nothing to pin/s);
+      await assert.rejects(run(tool(root, brain, session, "pin"), { handle: "C1", action: "pin" }), /C1 is a Chat record\. Only OracleToes can pin or unpin a Chat record/);
       await assert.rejects(run(tool(root, brain, session, "pin"), { handle: "c1", action: "unpin" }), /Chat record/);
       assert.deepEqual((await brain.read()).ephemera, [], "nothing was pinned");
     } finally {

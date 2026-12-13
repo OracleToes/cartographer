@@ -47,7 +47,7 @@ import {
   setArchiveMark,
   setArchivePin,
   sweep,
-  withoutMark,
+  archivedRecordOf,
   type ArchivedItem,
   type ArchivedRecord,
   type Archive,
@@ -607,10 +607,13 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
           // Stamped with the last collapse, so an item archived between
           // collapses is dropped at the next one unless pinned or restored.
           const counter = await tx.get<{ collapses: number }>("SELECT collapses FROM archive_counter WHERE id = 1");
+          // A person's pin on the record moves onto the archived item (§3.2).
+          const archived = archivedRecordOf(record as { mark?: unknown; pinned?: "user" });
           const item: ArchivedItem = {
             id: `record:${change.kind}:${change.id}`,
             layer: "record",
-            record: { kind: change.kind, value: withoutMark(record) as ArchivedRecord },
+            record: { kind: change.kind, value: archived.value as ArchivedRecord },
+            ...(archived.pinned === undefined ? {} : { pinned: archived.pinned }),
             sweptAtGeneration: change.generation,
             sweptAtCollapse: counter?.collapses ?? 0,
             sweptAt: change.now,
