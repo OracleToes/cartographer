@@ -1226,18 +1226,23 @@ because the package's shell kills a command at its timeout.
   closes its stdin.
   `wait` is how long the call waits, in seconds: at most the limit, 10 seconds
   by default, configurable with `bashTimeoutSeconds` in the global config; the
-  limit is also the default. A new command returns when it exits or at the
+  limit is also the default. A `wait` below 0.5 seconds counts as 0.5 (or the
+  limit, if that is shorter), so even `wait: 0` gives a command a moment to
+  finish. A new command returns when it exits or at the
   wait; a call into a job returns when new output settles (quiet for 150 ms),
   when the job exits, or at the wait. The result is the output the agent has
   not yet seen, then one status line: `exited (<code>)`, or `still running as
   J<n>` with how to continue. When the process is still running and silent (a
   new command printed nothing since it started, or a job printed nothing since
-  the line the agent typed), that line adds that it may be waiting for input:
+  the line the agent typed), that line adds `no output yet` (or `no output
+  since your input`, when the job printed before) and that it may be waiting for input:
   type into it, or `^D` closes its input. A process still running at the wait is never
   killed: it is spawned into the job table and stays there as its `J`; one
   that exits within the wait is removed at once and leaves no job. A job that
-  does not exist, or that has exited, is an error that lists the jobs; the
-  exited one's unread output comes with it. Output beyond the result's bounds
+  does not exist is an error that lists the jobs. An empty `command` reads an
+  exited job like a running one: its unread output, then its exit. Typing a
+  line into an exited job is an error that lists the jobs; its unread output
+  comes with it. Output beyond the result's bounds
   is cut to its end and spilled whole to a file whose path is reported; a job
   buffers its last 2000 lines. The name is the one an agent that has used a
   coding tool before already knows.

@@ -568,6 +568,9 @@ function spillSink(env: ExecutionEnv | undefined, context: Context): { add: (lin
   return { add, finish };
 }
 
+/** The shortest wait a `bash` call takes (or the limit, if that is shorter): a command always has a moment to finish. */
+const MIN_WAIT_SECONDS = 0.5;
+
 /** Room the status line and the notes keep at the end of a `bash` result. */
 const BASH_STATUS_ROOM_BYTES = 2048;
 const BASH_STATUS_ROOM_LINES = 20;
@@ -586,6 +589,7 @@ export function bashTool(
   undoReads?: Map<string, () => void>,
 ): ToolRegistration {
   const limit = parseBashTimeoutSeconds(configuredTimeout, "bash") ?? DEFAULT_BASH_TIMEOUT_SECONDS;
+  const minWait = Math.min(MIN_WAIT_SECONDS, limit);
   const scratchDir = scratch?.on === true ? scratch.scratchDir : undefined;
   return defineTool({
     name: "bash",
@@ -593,11 +597,12 @@ export function bashTool(
     parameters: obj({
       command: str({ description: "Shell command to run; with `job`, the line to type (empty: only read new output; `^C` interrupts; `^D` closes stdin)." }),
       job: opt(str({ description: 'A running job\'s handle, such as "J3", to type `command` into.' })),
-      wait: opt(num({ minimum: 0, description: `Seconds to wait before returning; at most ${limit}, the default.` })),
+      wait: opt(num({ description: `Seconds to wait before returning, from ${minWait} to ${limit} (the default); a value outside is moved inside.` })),
     }),
     outputLimits: { retain: "tail" },
     async execute(args, api, context) {
-      const waitMs = Math.min(args.wait === undefined || !Number.isFinite(args.wait) ? limit : Math.max(0, args.wait), limit) * 1000;
+      // A floor, so `wait: 0` cannot turn even `echo` into a job.
+      const waitMs = Math.min(args.wait === undefined || !Number.isFinite(args.wait) ? limit : Math.max(minWait, args.wait), limit) * 1000;
       const sink = spillSink(api.env, context);
       // Each line goes to the spill and, live, to the call's own output (the transcript card).
       const live = typeof api.output === "function" ? (line: string): void => api.output(`${line}\n`) : undefined;
@@ -618,7 +623,7 @@ export function bashTool(
         ? refused
         : result.status === "exited"
           ? `exited (${formatExit(result.exitCode, result.exitSignal)})`
-          : `still running as ${result.handle} (not an error: it keeps running${result.silent ? "; no output yet: it may be waiting for input — type into it, or ^D closes its input" : ""}). Send more with job ${result.handle}; an empty command reads new output; ^C interrupts.`;
+          : `still running as ${result.handle} (not an error: it keeps running${result.silent === false ? "" : `; no output ${result.silent === "since start" ? "yet" : "since your input"}: it may be waiting for input — type into it, or ^D closes its input`}). Send more with job ${result.handle}; an empty command reads new output; ^C interrupts.`;
       const bounded = boundOutput(result.output, {
         maxBytes: RESULT_MAX_BYTES - BASH_STATUS_ROOM_BYTES,
         maxLines: RESULT_MAX_LINES - BASH_STATUS_ROOM_LINES,

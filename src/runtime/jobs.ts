@@ -119,14 +119,32 @@ export type JobsChange = "output" | "change";
 const activeTables = new Set<JobTable>();
 let exitHookRegistered = false;
 
-/** Jobs run in their own process groups, so nothing reaches them when Carto ends: Carto ends them itself. */
-function terminateAll(): void {
-  for (const table of activeTables) {
-    for (const record of table.entries.values()) {
-      if (record.status === "running") sendGroupSignal(record.child, "SIGTERM");
-    }
-  }
+/** How long a job has, after SIGTERM at Carto's end, before SIGKILL. */
+const END_GRACE_MS = 200;
+
+/**
+ * Jobs run in their own process groups, so nothing reaches them when Carto
+ * ends: Carto ends them itself. SIGTERM first; what is still running after
+ * `END_GRACE_MS` gets SIGKILL. `then` runs after that. With `sync`, at the
+ * `exit` event where no timer can fire, the grace is a blocking wait, and only
+ * when a job was running (a normal shutdown has already stopped them all).
+ */
+function terminateAll(sync: boolean, then?: () => void): void {
+  const running = [...activeTables].flatMap((table) => [...table.entries.values()].filter((record) => record.status === "running"));
   activeTables.clear();
+  for (const record of running) sendGroupSignal(record.child, "SIGTERM");
+  const kill = (): void => {
+    for (const record of running) if (record.status === "running") sendGroupSignal(record.child, "SIGKILL");
+    then?.();
+  };
+  if (running.length === 0) { then?.(); return; }
+  if (sync) {
+    // No event can mark a job exited now, so each gets SIGKILL after the grace.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, END_GRACE_MS);
+    kill();
+    return;
+  }
+  setTimeout(kill, END_GRACE_MS);
 }
 
 /** Signals that end Carto: a listener here would keep Carto alive, so a lone one raises the signal again. */
@@ -135,14 +153,15 @@ const ENDING_SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT"] as const;
 function registerExitHook(): void {
   if (exitHookRegistered) return;
   exitHookRegistered = true;
-  process.once("exit", terminateAll);
+  process.once("exit", () => terminateAll(true));
   for (const signal of ENDING_SIGNALS) {
     const onSignal = (): void => {
-      terminateAll();
       // Another listener (the host's own shutdown) decides what happens next.
-      if (process.listenerCount(signal) > 1) return;
-      process.removeListener(signal, onSignal);
-      process.kill(process.pid, signal);
+      if (process.listenerCount(signal) > 1) { terminateAll(false); return; }
+      terminateAll(false, () => {
+        process.removeListener(signal, onSignal);
+        process.kill(process.pid, signal);
+      });
     };
     process.on(signal, onSignal);
   }
@@ -557,7 +576,7 @@ export interface BashCallResult extends JobActionResult {
    * or a job printed nothing since the line the agent typed. It may be waiting
    * for input, which stays open.
    */
-  readonly silent: boolean;
+  readonly silent: false | "since start" | "since input";
   /**
    * Undo this call's read, for a result the agent never receives: the output
    * is unread again, and a command that exited within its wait is put back as
@@ -601,7 +620,7 @@ export async function runCommand(
     if (removed && !table.entries.has(record.handle)) table.entries.set(record.handle, record);
     notify(table);
   };
-  return { ...resultOf(record, !kept, read.output, read.omittedLines), kept, unread, silent: kept && record.outputChunks === 0 };
+  return { ...resultOf(record, !kept, read.output, read.omittedLines), kept, unread, silent: kept && record.outputChunks === 0 ? "since start" : false };
 }
 
 /** The signals an agent's `^C`s send, one after another: SIGINT, then SIGTERM, then SIGKILL. */
@@ -684,7 +703,9 @@ export async function typeIntoJob(
   notify(table);
   const unread = (): void => { read.unread(); notify(table); };
   const line = typed && text !== "^C" && text !== "^D";
-  const silent = line && record.status === "running" && record.outputChunks === chunksBefore;
+  const silent = !line || record.status !== "running" || record.outputChunks !== chunksBefore ? false
+    // A job that never printed anything is silent since it started, not only since this line.
+    : chunksBefore === 0 ? "since start" : "since input";
   return { ...resultOf(record, settled, read.output, read.omittedLines), kept: true, unread, silent };
 }
 
