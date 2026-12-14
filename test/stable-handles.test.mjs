@@ -21,6 +21,7 @@ import { personStamp } from "../dist/domain/chat-identity.js";
 import { applyOmitNow, interruptRun, closeLiveSession, collapseLiveSession, editLiveWork, openLiveSession, readLiveWorkEdit, sessionTranscript, submitInput, waitForRunEnd } from "../dist/runtime/live-session.js";
 import { ephemeralItemId, generationPaths } from "../dist/runtime/collapse.js";
 import { withFooterText } from "../dist/runtime/carto-extension.js";
+import { stopAllJobs } from "../dist/runtime/jobs.js";
 import { contextResultText, promptHandles, promptItemsOf, transcriptResultText } from "../dist/ui/prompt-handles.js";
 
 const fixture = async () => {
@@ -334,7 +335,12 @@ test("an interrupted call's result is stamped too, and a footer already delivere
     await run(session, "again");
     const delta = captured[1].filter((m) => m.role === "user").map(textOf).filter((t) => t.includes("<carto-state-delta>")).at(-1) ?? "";
     assert.doesNotMatch(delta, /your output: X1|X2 call read/, "X1 and X2 were named once already");
-  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+  } finally {
+    // The interrupted command is a job, never killed: a live one would keep this file's process alive.
+    await stopAllJobs(session.jobs);
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
 });
 
 test("an omitted result is gone: no handle, no call-to-result arrow, named in gone items, absent from live items", async () => {

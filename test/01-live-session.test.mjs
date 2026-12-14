@@ -265,11 +265,11 @@ test("the live footer reminds of a running job at the configured interval", asyn
   const { faux, models, captured, factory, ref } = fauxSetup();
   let clock = 1_700_000_000_000;
   faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30", wait: 0 }, { id: "start-job" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30" }, { id: "start-job" })], { stopReason: "toolUse" })),
     factory(() => { clock += 2 * 60_000 + 1_000; return fauxAssistantMessage([fauxToolCall("bash", { command: "true" }, { id: "later" })], { stopReason: "toolUse" }); }),
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "rest" })], { stopReason: "toolUse" })),
   ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => clock, jobReminderMinutes: 2 });
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => clock, jobReminderMinutes: 2, bashTimeoutSeconds: 0.2 });
   try {
     assert.equal((await (await submitInput(session, "start it")).wait(BACKGROUND_CONTEXT)).status, "done");
     const later = captured.at(-1).find((message) => message.role === "toolResult" && message.toolCallId === "later");

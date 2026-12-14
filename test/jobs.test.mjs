@@ -250,7 +250,12 @@ test("bash: a quick command returns its output and exit code and leaves no job",
 });
 
 /** A promise that loses a race after `ms`: a wait that is not capped fails the test instead of hanging it. */
-const within = (promise, ms, what) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} took longer than ${ms} ms`)), ms))]);
+/** Its timer is cleared when the race ends: a pending one would keep this file's process alive after its tests. */
+const within = (promise, ms, what) => {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} took longer than ${ms} ms`)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+};
 
 test("bash: a command still running at its wait becomes a job, is not killed, and is driven by typing", async () => {
   const root = tempDir();
@@ -308,8 +313,8 @@ test("bash: an exited job's unread output is read with an empty command, as a no
   const root = tempDir();
   const jobs = createJobTable({ root });
   try {
-    const tool = bashTool(0.3, jobs);
-    assert.match((await bash(tool, { command: "sleep 1; echo late-line" })).text, RUNNING("J1"));
+    const tool = bashTool(0.05, jobs);
+    assert.match((await bash(tool, { command: "sleep 0.6; echo late-line" })).text, RUNNING("J1"));
     const exited = async () => { while (summarizeJobs(jobs)[0].status === "running") await new Promise((resolve) => setTimeout(resolve, 10)); };
     await within(exited(), 10000, "the job's exit");
     assert.equal(summarizeJobs(jobs)[0].unreadLines, 1);
@@ -326,8 +331,11 @@ test("bash: a silent command still running is said to maybe wait for input; ^D e
   const root = tempDir();
   const jobs = createJobTable({ root });
   try {
-    // `tool` for calls that stay running (they take its whole limit); `quick` for those that end or answer.
-    const tool = bashTool(0.4, jobs);
+    // `tool` for calls a silent process outlives: they take its whole limit, so it is short. `talk` for
+    // a call that must see output first. `quick` for calls that end the job or that it answers: they return
+    // at the exit or once its output settles, so their long limit costs nothing.
+    const tool = bashTool(0.05, jobs);
+    const talk = bashTool(0.4, jobs);
     const quick = bashTool(5, jobs);
     // A stdin reader, as `rg pattern` with no path is.
     const reader = await bash(tool, { command: "cat" });
@@ -345,7 +353,7 @@ test("bash: a silent command still running is said to maybe wait for input; ^D e
     // Quiet, then exited within the wait: no hint.
     assert.equal((await bash(quick, { command: "sleep 0.05" })).text, "exited (0)");
     // Printed something and still running: no hint.
-    const talker = await bash(tool, { command: "echo hi; read -r line; sleep 30" });
+    const talker = await bash(talk, { command: "echo hi; read -r line; sleep 30" });
     assert.match(talker.text, /^hi\n/);
     assert.match(talker.text, RUNNING("J4", false), "the exited command used J3: numbers skip");
     // It printed before, so a line it does not answer gets "no output since your input".
@@ -376,31 +384,35 @@ test("bash: ^C interrupts; ^C after ^C escalates to SIGTERM and then SIGKILL, ou
   const root = tempDir();
   const jobs = createJobTable({ root });
   try {
-    // `stay` for calls the process outlives (they take its whole limit); `end` for calls that end it or that
-    // it answers: they return at the exit or once its output settles, so their long limit costs nothing.
-    const stay = (command, job) => bash(bashTool(0.3, jobs), { command, ...(job === undefined ? {} : { job }) });
+    // `stay` for calls the process outlives: they take the whole limit, so it is short, and the process
+    // still running at its end is what they prove. `end` for calls that end it or that it answers: they
+    // return at the exit or once its output settles, so their long limit costs nothing.
+    const stay = (command, job) => bash(bashTool(0.05, jobs), { command, ...(job === undefined ? {} : { job }) });
     const end = (command, job) => bash(bashTool(5, jobs), { command, ...(job === undefined ? {} : { job }) });
+    // A process prints "ready" once its trap or handler is in place; a ^C before that would end it.
+    const started = async (command, job) => {
+      let seen = (await stay(command)).text;
+      const ready = async () => { while (!seen.includes("ready")) seen += (await stay("", job)).text; };
+      await within(ready(), 10000, `${job}'s ready line`);
+      assert.match(seen, RUNNING(job));
+    };
     assert.match((await stay("sleep 30")).text, RUNNING("J1"));
     assert.match((await end("^C", "J1")).text, /^exited \(signal SIGINT\)$/);
 
     // A chatty process that ignores SIGINT still ends on the next ^C.
-    assert.match((await stay("trap '' INT; while :; do echo tick; sleep 0.01; done")).text, RUNNING("J2"));
+    await started("trap '' INT; echo ready; while :; do echo tick; sleep 0.01; done", "J2");
     assert.match((await stay("^C", "J2")).text, RUNNING("J2"));
     assert.match((await end("^C", "J2")).text, /exited \(signal SIGTERM\)$/);
 
     // One that ignores SIGINT and SIGTERM ends on the third: SIGKILL.
-    assert.match((await stay("trap '' INT TERM; while :; do sleep 0.01; done")).text, RUNNING("J3"));
+    await started("trap '' INT TERM; echo ready; while :; do sleep 0.01; done", "J3");
     assert.match((await stay("^C", "J3")).text, RUNNING("J3"));
     assert.match((await stay("^C", "J3")).text, RUNNING("J3"));
     assert.match((await end("^C", "J3")).text, /^exited \(signal SIGKILL\)$/);
 
     // A REPL that answers SIGINT: a line typed between two ^C sends SIGINT again, not SIGTERM.
-    // It prints "ready" once its handler is in place; a ^C before that would end it.
     const survivor = `${JSON.stringify(process.execPath)} -e ${JSON.stringify("process.on('SIGINT', () => console.log('caught')); require('readline').createInterface({ input: process.stdin }).on('line', (l) => console.log('got:' + l)); console.log('ready');")}`;
-    let seen = (await stay(survivor)).text;
-    const ready = async () => { while (!seen.includes("ready")) seen += (await end("", "J4")).text; };
-    await within(ready(), 10000, "the survivor's ready line");
-    assert.match(seen, RUNNING("J4"));
+    await started(survivor, "J4");
     assert.match((await end("^C", "J4")).text, /caught/);
     assert.match((await end("x", "J4")).text, /got:x/);
     const again = await end("^C", "J4");
