@@ -4,7 +4,7 @@
  *
  * Shared live with the agent: every line the agent sends echoes here (`> …`),
  * and every line the person types here goes to the child's stdin and shows up
- * on the agent's next `proc` read / `<carto-state>` unread count.
+ * on the agent's next `bash` call into that job / `<carto-state>` unread count.
  *
  * Follows the split-pane shape of `AtlasView` and `LedgerView`: a header row,
  * a job list on the left, live scrollable output on the right, and a bottom
@@ -373,7 +373,7 @@ export class JobsView implements Component, Focusable {
         canvasLine("", width),
         canvasLine(`${GUTTER}${tokens.faint("No persistent jobs.")}`, width),
         canvasLine(`${GUTTER}${tokens.faint("Press n to start one,")}`, width),
-        canvasLine(`${GUTTER}${tokens.faint("or let Carto call proc.")}`, width),
+        canvasLine(`${GUTTER}${tokens.faint("or let Carto run bash.")}`, width),
       ];
     }
     const selected = this.selectedJob()?.handle;
@@ -401,7 +401,7 @@ export class JobsView implements Component, Focusable {
       return [
         canvasLine("", width),
         canvasLine(`${GUTTER}${tokens.muted("Persistent piped processes live in memory. Running ones survive context collapse; an exited one leaves at the next collapse, or the one after if Carto has not read its output.")}`, width),
-        canvasLine(`${GUTTER}${tokens.faint("Commands started here or by Carto's `proc` tool share the same live output.")}`, width),
+        canvasLine(`${GUTTER}${tokens.faint("Commands started here, and Carto's bash commands still running at their wait, share the same live output.")}`, width),
       ];
     }
 

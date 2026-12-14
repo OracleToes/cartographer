@@ -383,7 +383,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
   if (options.refreshCapacity === true) await refresh();
 
-  const jobs = options.jobs ?? createJobTable({ root: options.root, ...(options.now === undefined ? {} : { now: options.now }) });
+  const jobs = options.jobs ?? createJobTable({
+    root: options.root,
+    ...(options.now === undefined ? {} : { now: options.now }),
+    // A command the person starts in the jobs view runs where `bash` runs its own.
+    ...(options.scratch?.on === true && options.scratch.scratchDir !== undefined ? { scratchDir: options.scratch.scratchDir } : {}),
+  });
   const session = await openLiveSession({ ...options, jobs });
   const state: TuiState = {
     session,
@@ -630,8 +635,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       jobs,
     });
     // The tools the model is offered, as the extension registers them: `bash`
-    // is the one with Carto's sentence in its description, not the package's.
-    const allTools: ContextToolItem[] = [...productTools, cartoBashTool(options.bashTimeoutSeconds)].map((t) => ({
+    // is Carto's own, over the same job table.
+    const allTools: ContextToolItem[] = [...productTools, cartoBashTool(options.bashTimeoutSeconds, jobs, options.scratch)].map((t) => ({
       name: t.name,
       description: t.description,
       parameters: t.parameters,
@@ -2733,7 +2738,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const target = node?.target;
       if (target?.part === "files") return resolve(options.root, String(target.id));
       if (node?.kind === "system") return fileURLToPath(new URL("../../src/runtime/carto-extension.ts", import.meta.url));
-      if (target?.part === "tools" && ["create", "chat", "atlas", "ledger", "pin", "mark", "tree", "collapse", "sleep", "proc"].includes(String(target.id))) {
+      if (target?.part === "tools" && ["create", "chat", "atlas", "ledger", "pin", "mark", "tree", "collapse", "sleep"].includes(String(target.id))) {
         return fileURLToPath(new URL("../../src/runtime/tools.ts", import.meta.url));
       }
     }

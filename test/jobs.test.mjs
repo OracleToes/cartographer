@@ -1,9 +1,9 @@
 import "./agent-reminder.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { createModels } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -15,15 +15,20 @@ import { openBrain } from "../dist/runtime/brain-store.js";
 import {
   createJobTable,
   onJobsChange,
-  readJob,
+  runCommand,
   sendJob,
   snapshotJobs,
   startJob,
   stopAllJobs,
   stopJob,
   summarizeJobs,
+  typeIntoJob,
 } from "../dist/runtime/jobs.js";
 import { createTools } from "../dist/runtime/tools.js";
+import { bashTool } from "../dist/runtime/carto-extension.js";
+import { buildSnapshot, diffSnapshots, renderFooter } from "../dist/domain/state-footer.js";
+import { parseConfig } from "../dist/runtime/config.js";
+import { SpillExecutionEnv } from "../dist/runtime/spill.js";
 import { closeLiveSession, collapseLiveSession, openLiveSession, submitInput, waitForRunEnd } from "../dist/runtime/live-session.js";
 import { JobsView } from "../dist/ui/jobs-view.js";
 import { Sidebar } from "../dist/ui/sidebar.js";
@@ -90,21 +95,12 @@ test("jobs runtime shares input and output, handles aborts, and stops the proces
     assert.match(sent.output, /echo:hello world/);
 
     // Subsequent delta read returns nothing when no new output arrived.
-    const emptyRead = await readJob(table, { handle: "J1" });
+    const emptyRead = await typeIntoJob(table, { handle: "J1", command: "", waitMs: 0 });
     assert.equal(emptyRead.output, "");
 
     // stderr is prefixed cleanly.
     const errRes = await sendJob(table, { handle: "J1", input: "err", waitMs: 2000 });
     assert.match(errRes.output, /\[stderr\] boom/);
-
-    // A bounded tail excludes older history; a larger tail can replay it.
-    const shortTail = await readJob(table, { handle: "J1", tailLines: 2 });
-    assert.match(shortTail.output, /\[stderr\] boom/);
-    assert.doesNotMatch(shortTail.output, /ready|hello world/);
-    const tail = await readJob(table, { handle: "J1", tailLines: 10 });
-    assert.match(tail.output, /ready/);
-    assert.match(tail.output, /> hello world/);
-    assert.match(tail.output, /echo:hello world/);
 
     // Person types into the TUI (source: "user", non-blocking): both the echoed
     // stdin and the child's reply remain unread for the agent.
@@ -112,15 +108,15 @@ test("jobs runtime shares input and output, handles aborts, and stops the proces
     const summary = summarizeJobs(table);
     assert.ok(summary[0].unreadLines > 0);
     assert.doesNotMatch(JSON.stringify(summary), /from-person/, "state summary must not expose job scrollback");
-    // Wait briefly via readJob for the child's reply to arrive.
-    const agentRead = await readJob(table, { handle: "J1", waitMs: 1500 });
+    // An empty command waits briefly for the child's reply to arrive.
+    const agentRead = await typeIntoJob(table, { handle: "J1", command: "", waitMs: 1500 });
     assert.match(agentRead.output, /> from-person/);
     assert.match(agentRead.output, /echo:from-person/);
 
     // Aborting a read wait cancels the wait immediately without killing the job.
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 30);
-    const aborted = await readJob(table, { handle: "J1", waitMs: 5000, abortSignal: ac.signal });
+    const aborted = await typeIntoJob(table, { handle: "J1", command: "", waitMs: 5000, abortSignal: ac.signal });
     assert.equal(aborted.status, "running");
     assert.equal(aborted.settled, false);
 
@@ -137,7 +133,7 @@ test("jobs runtime shares input and output, handles aborts, and stops the proces
   }
 });
 
-test("proc jobs run with TMPDIR pointed at the scratch folder and fall back without one", async () => {
+test("jobs the person starts run with TMPDIR pointed at the scratch folder and fall back without one", async () => {
   // The break this catches: the job redirect missing from the spawn, or
   // leaking into the host's own environment. The check itself is shared with
   // bash (tested in 01-live-session); here both doors of the job table matter:
@@ -204,64 +200,207 @@ test("state block renders compact jobs summary only when jobs exist", () => {
   });
   assert.match(withJobs, /^jobs:\n/m);
   assert.match(withJobs, /J2 "repl" · running · idle/);
-  assert.match(withJobs, /J3 "build" · exited\(0\) · 1 unread line · `proc read`/);
-  assert.match(withJobs, /J1 "dev server" · running · 5 unread lines \(quiet 4s\) · `proc read`/);
-  assert.doesNotMatch(withJobs, /J2 "repl" · running · idle · `proc read`|`proc stop`/);
-  const withoutProc = renderStateBlock({ ...base, capabilities: [], jobs: [{ handle: "J1", label: "test", status: "exited", exitCode: 1, exitSignal: null, unreadLines: 1, quietMs: 0, active: false }] });
-  assert.match(withoutProc, /exited\(1\) · 1 unread line/);
-  assert.doesNotMatch(withoutProc, /`proc read`|`proc stop`/);
+  assert.match(withJobs, /J3 "build" · exited\(0\) · 1 unread line · `bash` job J3 with an empty command reads it/);
+  assert.match(withJobs, /J1 "dev server" · running · 5 unread lines \(quiet 4s\) · `bash` job J1 with an empty command reads it/);
+  assert.doesNotMatch(withJobs, /J2 "repl" · running · idle · `bash`/);
+  assert.doesNotMatch(withJobs, /proc/);
+  const withoutBash = renderStateBlock({ ...base, capabilities: [], jobs: [{ handle: "J1", label: "test", status: "exited", exitCode: 1, exitSignal: null, unreadLines: 1, quietMs: 0, active: false }] });
+  assert.match(withoutBash, /exited\(1\) · 1 unread line/);
+  assert.doesNotMatch(withoutBash, /`bash`/);
 });
 
-test("proc tool drives persistent jobs", async () => {
+/** Run the bash tool once; the result's text, error flag and diagnostics. */
+async function bash(tool, args, env) {
+  const diagnostics = [];
+  const result = await tool.execute(args, { env, diagnostic: (d) => diagnostics.push(d) }, BACKGROUND_CONTEXT);
+  return { text: result.output[0].text, isError: result.isError === true, diagnostics };
+}
+
+const RUNNING = (handle) => new RegExp(`still running as ${handle} \\(not an error: it keeps running\\)\\. Send more with job ${handle}; an empty command reads new output; \\^C interrupts\\.$`);
+
+test("bash: a quick command returns its output and exit code and leaves no job", async () => {
   const root = tempDir();
   const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(10, jobs);
+    assert.deepEqual(await bash(tool, { command: "printf ok" }), { text: "ok\nexited (0)", isError: false, diagnostics: [] });
+    const failed = await bash(tool, { command: "echo out; sleep 0.05; echo err >&2; exit 3" });
+    assert.equal(failed.text, "out\n[stderr] err\nexited (3)");
+    assert.equal(failed.isError, true, "a new command that fails is an error, as the shell made it");
+    assert.deepEqual(summarizeJobs(jobs), [], "no job is left behind");
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: a command still running at its wait becomes a job, is not killed, and is driven by typing", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    // The limit is 1 s: a wait of 999 is capped at it.
+    const tool = bashTool(1, jobs);
+    const began = Date.now();
+    const started = await bash(tool, { command: REPL_CMD, wait: 999 });
+    assert.ok(Date.now() - began < 3000, "the wait is capped at the limit");
+    assert.match(started.text, /^ready\n/);
+    assert.match(started.text, RUNNING("J1"));
+    assert.equal(started.isError, false, "still running is not an error");
+    const [job] = summarizeJobs(jobs);
+    assert.equal(job.status, "running");
+    assert.equal(job.label, `${REPL_CMD.replace(/\s+/g, " ").slice(0, 39)}…`, "the label is the command, cut to 40 characters");
+
+    // A line typed into the job returns its answer, not the agent's own input.
+    const typed = await bash(tool, { command: "hello", job: "J1" });
+    assert.match(typed.text, /^echo:hello\n/);
+    assert.doesNotMatch(typed.text, /> hello/);
+    assert.match(typed.text, RUNNING("J1"));
+
+    // An empty command types nothing and returns what is new: here, what the person typed and its answer.
+    await sendJob(jobs, { handle: "J1", input: "from-person", source: "user", waitMs: 0 });
+    const read = await bash(tool, { command: "", job: "J1" });
+    assert.match(read.text, /> from-person\necho:from-person\n/);
+    assert.match(read.text, RUNNING("J1"));
+
+    // ^D closes stdin: the REPL ends. The job stays until a collapse sweeps it.
+    const closed = await bash(tool, { command: "^D", job: "J1" });
+    assert.match(closed.text, /exited \(0\)$/);
+    assert.equal(closed.isError, false);
+    assert.equal(summarizeJobs(jobs)[0].status, "exited");
+
+    // Typing into an exited job is an error that says so and lists the jobs.
+    const late = await bash(tool, { command: "more", job: "J1" });
+    assert.equal(late.isError, true);
+    assert.equal(late.text, "J1 has exited (0) and takes no more input. Active jobs: J1.");
+    // A job that does not exist is an error that lists the jobs.
+    await assert.rejects(bash(tool, { command: "x", job: "J9" }), /No job has the handle J9\. Active jobs: J1\./);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: a command that reads stdin becomes a job and can be answered", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(0.3, jobs);
+    const asked = await bash(tool, { command: 'printf "name? "; read -r name; echo "hi $name"' });
+    assert.match(asked.text, /^name\? \n/);
+    assert.match(asked.text, RUNNING("J1"));
+    const answered = await bash(tool, { command: "Bob", job: "J1" });
+    assert.match(answered.text, /hi Bob/);
+    assert.match(answered.text, /exited \(0\)$/);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: ^C interrupts a job; one that ignores it gets SIGTERM next", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(0.3, jobs);
+    assert.match((await bash(tool, { command: "sleep 30" })).text, RUNNING("J1"));
+    const interrupted = await bash(tool, { command: "^C", job: "J1" });
+    assert.match(interrupted.text, /^exited \(signal SIGINT\)$/);
+
+    assert.match((await bash(tool, { command: "trap '' INT; while :; do sleep 0.05; done" })).text, RUNNING("J2"));
+    const ignored = await bash(tool, { command: "^C", job: "J2" });
+    assert.match(ignored.text, RUNNING("J2"));
+    const escalated = await bash(tool, { command: "^C", job: "J2" });
+    assert.match(escalated.text, /^exited \(signal SIGTERM\)$/);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: large output keeps its end and spills whole to the scratch folder", async () => {
+  const root = tempDir();
+  const scratchDir = join(root, ".scratch", "carto");
+  mkdirSync(scratchDir, { recursive: true });
+  const jobs = createJobTable({ root });
+  try {
+    const env = new SpillExecutionEnv({ cwd: root, scratchDir, generation: "gen-x" });
+    const result = await bash(bashTool(10, jobs, { on: true, scratchDir }), { command: "seq 1 6000" }, env);
+    assert.match(result.text, /\n5999\n6000\nexited \(0\)$/);
+    assert.doesNotMatch(result.text, /^1\n/m);
+    assert.match(result.text, /earlier lines? dropped|output cut to its end/);
+    const full = result.diagnostics.find((d) => d.code === "full_output");
+    assert.ok(full, "the spill path is reported");
+    const path = full.message.replace(/^Full output: /, "");
+    assert.equal(dirname(path), join(scratchDir, "spills", "gen-x"));
+    const spilled = readFileSync(path, "utf8");
+    assert.ok(spilled.startsWith("1\n2\n") && spilled.endsWith("\n6000\n"), "the file holds the whole output");
+    // Short output does not spill.
+    assert.deepEqual((await bash(bashTool(10, jobs, { on: true, scratchDir }), { command: "seq 1 3" }, env)).diagnostics, []);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash is the only command tool: proc is gone", () => {
+  const root = tempDir();
   try {
     const tools = createTools({
       root,
       brain: { read: async () => emptyBrain() },
-      session: {
-        person: "OracleToes",
-        pending: [],
-        tree: { anchor: root, depth: 2 },
-        collapseRequested: null,
-        generation: "gen-test",
-        readOnly: false,
-      },
-      jobs,
+      session: { person: "OracleToes", pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", readOnly: false },
     });
-    const proc = tools.find((tool) => tool.name === "proc");
-    assert.ok(proc, "proc tool is registered");
-    assert.match(proc.description, /OracleToes/);
+    assert.equal(tools.some((tool) => tool.name === "proc"), false);
+    const tool = bashTool(10, createJobTable({ root }));
+    assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ["command", "job", "wait"]);
+    assert.doesNotMatch(`${tool.description} ${JSON.stringify(tool.parameters)}`, /\bproc\b/);
+    assert.match(tool.description, /`\^C`/);
+    assert.match(tool.description, /`\^D`/);
+    assert.match(tool.description, /after 10 seconds/);
+    assert.match(tool.parameters.properties.wait.description, /at most 10/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
-    const started = await proc.execute(
-      { action: "start", command: REPL_CMD, label: "tool repl", waitMs: 2000 },
-      {},
-      { abortSignal: new AbortController().signal },
-    );
-    assert.match(started.output[0].text, /Started J1 "tool repl" \[running\]/);
-    assert.match(started.output[0].text, /ready/);
+test("the footer reminds once at each mark of a running job's time, by the configured interval", async () => {
+  const root = tempDir();
+  let now = 1_000_000;
+  const jobs = createJobTable({ root, now: () => now });
+  const base = {
+    person: "OracleToes", contextWindow: 100_000, systemTokens: 1000, transcriptTokens: 500, toolWorkTokens: 200, toolWorkSince: 0,
+    sizes: { atlas: 0, ledger: 0, chat: 0, ephemera: 0 }, mode: "edit", pending: [], stale: [], resolveHandle: () => undefined, pinned: [], marks: [],
+  };
+  const minutes = (n) => n * 60_000;
+  try {
+    await runCommand(jobs, { command: "sleep 30", waitMs: 0 });
+    const footer = (at, prev, extra = {}) => {
+      now = 1_000_000 + at;
+      return renderFooter({ ...base, jobs: summarizeJobs(jobs), ...extra }, prev);
+    };
+    const reminders = (text) => text.split("\n").filter((line) => / running \d+ min$/.test(line));
+    let last = buildSnapshot({ ...base, jobs: summarizeJobs(jobs) });
+    let out = footer(minutes(4.9), last);
+    assert.deepEqual(reminders(out.text), []);
+    out = footer(minutes(5), (last = out.snapshot));
+    assert.deepEqual(reminders(out.text), ['J1 "sleep 30" running 5 min']);
+    out = footer(minutes(9), (last = out.snapshot));
+    assert.deepEqual(reminders(out.text), [], "a mark is said once");
+    // A footer that skipped a mark says only the latest.
+    out = footer(minutes(21), (last = out.snapshot));
+    assert.deepEqual(reminders(out.text), ['J1 "sleep 30" running 20 min']);
+    assert.deepEqual(diffSnapshots(out.snapshot, out.snapshot), [], "kept state is never said again");
 
-    const sent = await proc.execute(
-      { action: "send", handle: "J1", input: "ping", waitMs: 2000 },
-      {},
-      { abortSignal: new AbortController().signal },
-    );
-    assert.match(sent.output[0].text, /echo:ping/);
+    // The interval comes from the config.
+    assert.equal(parseConfig({ version: 1, model: "a/b", jobReminderMinutes: 2 }).jobReminderMinutes, 2);
+    for (const bad of [0, -1, "5", Number.NaN]) assert.throws(() => parseConfig({ version: 1, model: "a/b", jobReminderMinutes: bad }), /jobReminderMinutes must be/);
+    now = 1_000_000;
+    const start = buildSnapshot({ ...base, jobs: summarizeJobs(jobs), jobReminderMinutes: 2 });
+    assert.deepEqual(reminders(footer(minutes(4.5), start, { jobReminderMinutes: 2 }).text), ['J1 "sleep 30" running 4 min']);
 
-    const read = await proc.execute(
-      { action: "read", handle: "J1", tailLines: 2 },
-      {},
-      { abortSignal: new AbortController().signal },
-    );
-    assert.match(read.output[0].text, /echo:ping/);
-    assert.doesNotMatch(read.output[0].text, /ready/);
-
-    const stopped = await proc.execute(
-      { action: "stop", handle: "J1" },
-      {},
-      { abortSignal: new AbortController().signal },
-    );
-    assert.match(stopped.output[0].text, /Stopped J1/);
+    // An exited job gets no reminder.
+    await typeIntoJob(jobs, { handle: "J1", command: "^C", waitMs: 2000 });
+    assert.deepEqual(reminders(footer(minutes(30), last).text), []);
   } finally {
     await stopAllJobs(jobs);
     rmSync(root, { recursive: true, force: true });
@@ -302,7 +441,12 @@ test("persistent jobs survive context collapse and the host can stop them", asyn
     assert.deepEqual(labelsOf(session.jobs), ["survivor", "unread", "ignored"]);
 
     // The next collapse removes both: the one the agent read, and the one still unread.
-    await readJob(session.jobs, { handle: unread });
+    // A bash call into an exited job is an error, but it returns the output, so the agent has read it.
+    const refused = await bashTool(10, session.jobs).execute({ command: "", job: unread }, { env: undefined, diagnostic: () => {} }, BACKGROUND_CONTEXT);
+    assert.equal(refused.isError, true);
+    assert.match(refused.output[0].text, /^done\n/);
+    assert.match(refused.output[0].text, new RegExp(`${unread} has exited \\(0\\) and takes no more input\\. Active jobs: J1, J3, J4\\.`));
+    assert.equal(summarizeJobs(session.jobs).find((job) => job.handle === unread).unreadLines, 0, "returned by bash is read");
     outcome = await collapseLiveSession(session, options, "test collapse again");
     session = outcome.session;
     assert.deepEqual(labelsOf(session.jobs), ["survivor"]);

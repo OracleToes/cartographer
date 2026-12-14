@@ -333,7 +333,8 @@ test("footer: bash output over the limit keeps its tail and the footer, and says
   const t = (m) => m.content.map((p) => p.text).join("|");
   assert.match(t(seq), /\n60000\n[\s\S]*<carto-state-delta>/, "the end of the output survives");
   assert.match(t(seq), /<\/carto-state-delta>/);
-  assert.match(t(seq), /Output truncated to its end: earlier output was dropped/, "the retained-output notice pi-durable would have added is restated");
+  assert.match(t(seq), /earlier lines dropped from the job's 2000-line buffer; the full output is in the file named below/, "bash says it cut its output");
+  assert.match(t(seq), /Full output: \S+\/spills\//, "and where the whole output is");
   assert.match(t(near), /aaaaEND\n/, "a near-limit long last line keeps its end");
   assert.match(t(near), /<\/carto-state-delta>/);
 });

@@ -239,10 +239,10 @@ test("readers strip the stamp: pins, the transcript, the context view, the dump,
     const entry = entries.find((item) => item.model?.[0]?.role === "toolResult");
     const message = entry.model[0];
     assert.match(message.content[0].text, STAMP);
-    assert.equal(transcriptResultText(message.content, message.details), "BODY\n", "the transcript");
-    assert.equal(contextResultText(message.content, message.details), "BODY\n", "the context view's row text");
+    assert.equal(transcriptResultText(message.content, message.details), "BODY\nexited (0)", "the transcript");
+    assert.equal(contextResultText(message.content, message.details), "BODY\nexited (0)", "the context view's row text");
     assert.doesNotMatch(flattenEntry(entry).body, /answers call/, "the dump");
-    assert.equal(stripFooterParts(message.content, { details: message.details }).map((p) => p.text).join(""), "BODY\n");
+    assert.equal(stripFooterParts(message.content, { details: message.details }).map((p) => p.text).join(""), "BODY\nexited (0)");
     const copy = withoutResultFooter(message);
     assert.doesNotMatch(JSON.stringify(copy), /answers call|cartoStamp|carto-state-delta/, "what a restore or archive keeps");
     // gated on the details: the same text with no details is output, not a stamp
@@ -250,7 +250,7 @@ test("readers strip the stamp: pins, the transcript, the context view, the dump,
     // the editor never shows it, and writing back keeps it first
     const id = ephemeralItemId(session.generation, entry.id, "r");
     const snapshot = await readLiveWorkEdit(session, id);
-    assert.equal(snapshot.text, "BODY\n");
+    assert.equal(snapshot.text, "BODY\nexited (0)");
     await editLiveWork(session, snapshot, "EDITED");
     const stored = (await session.conversation.context(BACKGROUND_CONTEXT)).messages.find((m) => m.role === "toolResult");
     assert.match(stored.content[0].text, STAMP, "the stamp is still the first part");

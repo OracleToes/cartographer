@@ -12,11 +12,13 @@
  */
 import { readFile } from "node:fs/promises";
 import { boundOutput } from "@earendil-works/chord/output";
-import { realpathSync, statSync } from "node:fs";
+import { createWriteStream, realpathSync, statSync, type WriteStream } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 
 import { CompactionTask, GenerationTask, ToolTask, defineExtension, defineTool, hook, hookTask, section, type ToolRegistration } from "@earendil-works/pi-durable";
-import { createBashTool } from "@earendil-works/pi-durable/tools";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import type { Context } from "@earendil-works/chord/context";
+import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { Message } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { isContextOverflow, isRecoverableLength } from "@earendil-works/pi-ai/utils/overflow";
@@ -41,7 +43,7 @@ import { projectContext } from "../domain/projection.js";
 import { estimateTokens } from "../domain/estimate.js";
 import { pinnedFileTexts, pinnedFileTextsCached, type PinnedTextCache } from "./collapse.js";
 import { buildSnapshot, parseSnapshot, renderFooter, withPlainTextNudge, type StateSnapshot } from "../domain/state-footer.js";
-import { scratchHolds, ensureScratchForCommand, type ScratchDecision } from "./paths.js";
+import { scratchHolds, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
 import { RoundTerminateTask } from "./round-terminate-task.js";
 import { createSleepTask } from "./sleep-task.js";
@@ -49,7 +51,7 @@ import { TreeReadTask } from "./tree-read-task.js";
 import { createTools, type ToolSession } from "./tools.js";
 import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
-import { summarizeJobs, type JobTable } from "./jobs.js";
+import { MAX_JOB_LINES, createJobTable, formatExit, runCommand, summarizeJobs, typeIntoJob, type JobTable } from "./jobs.js";
 import { enabledSkills } from "./skills.js";
 import { HandleNumbering, resultStamp, isItemPart, STAMP_DETAILS_KEY, EMPTY_BASE } from "../domain/item-handles.js";
 import type { EntryId } from "@earendil-works/pi-durable";
@@ -193,6 +195,8 @@ export interface CartoExtensionOptions {
   skillRoots?: readonly string[];
   /** Maximum time for a bash call, in seconds. */
   bashTimeoutSeconds?: number;
+  /** Minutes between the footer's reminders that a job is still running (default 5). */
+  jobReminderMinutes?: number;
   now?: () => number;
   /** Pinned-file texts by stat, so the after-collapse estimate does not re-read unchanged files every round. */
   pinnedCache?: PinnedTextCache;
@@ -483,6 +487,7 @@ export async function gatherStateInput(
     marks,
     ...(visibleItems === undefined ? {} : { working: workingOf(visibleItems) }),
     ...(jobs.length === 0 ? {} : { jobs }),
+    ...(options.jobReminderMinutes === undefined ? {} : { jobReminderMinutes: options.jobReminderMinutes }),
     ...(skills.length === 0 ? {} : { skills }),
     ...(attention.length === 0 ? {} : { attention }),
     // Atlas notes drift, pinned files gone or modified since freeze drift, and
@@ -523,30 +528,100 @@ export async function renderLiveStateBlock(
 }
 
 /**
- * `bash`, from the package, with Carto's sentence about where it runs. The
- * package keeps its own bounds and says them (§1); the shell is trusted in both
- * modes and is not a sandbox (§6.1).
+ * Lines a `bash` call returns, kept in memory up to the result's bounds and
+ * then streamed whole to a spill file from the env (the scratch folder's
+ * `spills/`), the way the package's shell spilled (§1). Without an env that
+ * can make the file, the output is only cut to its end.
  */
-export function bashTool(configuredTimeout?: number, scratch?: ScratchDecision): ToolRegistration {
+function spillSink(env: ExecutionEnv | undefined, context: Context): { add: (line: string) => void; finish: () => Promise<string | undefined> } {
+  const held: string[] = [];
+  let bytes = 0;
+  let lines = 0;
+  let started: Promise<void> | undefined;
+  let stream: WriteStream | undefined;
+  let path: string | undefined;
+  let failed = false;
+  const add = (line: string): void => {
+    const text = `${line}\n`;
+    if (failed) return;
+    if (stream !== undefined) { stream.write(text); return; }
+    held.push(text);
+    bytes += Buffer.byteLength(text);
+    lines += 1;
+    if (started !== undefined || env === undefined || (bytes <= RESULT_MAX_BYTES && lines <= RESULT_MAX_LINES)) return;
+    started = env.createTempFile({ prefix: "bash-", suffix: ".log" }, context).then((created) => {
+      if (!created.ok) { failed = true; held.length = 0; return; }
+      path = created.value;
+      stream = createWriteStream(path, { flags: "a" });
+      stream.on("error", () => { failed = true; });
+      for (const chunk of held.splice(0)) stream.write(chunk);
+    }, () => { failed = true; held.length = 0; });
+  };
+  const finish = async (): Promise<string | undefined> => {
+    if (started === undefined) return undefined;
+    await started;
+    const open = stream;
+    if (open === undefined) return undefined;
+    await new Promise<void>((resolve) => open.end(() => resolve()));
+    return failed ? undefined : path;
+  };
+  return { add, finish };
+}
+
+/** Room the status line and the notes keep at the end of a `bash` result. */
+const BASH_STATUS_ROOM_BYTES = 2048;
+const BASH_STATUS_ROOM_LINES = 20;
+
+/**
+ * `bash`: one tool for commands and jobs (§7). Without `job`, `command` runs in
+ * the project root; with `job`, it is typed into that job. A process still
+ * running at the wait is never killed: it stays in the job table as its `J`.
+ * The shell is trusted in both modes and is not a sandbox (§6.1).
+ */
+export function bashTool(configuredTimeout: number | undefined, jobs: JobTable, scratch?: ScratchDecision): ToolRegistration {
   const limit = parseBashTimeoutSeconds(configuredTimeout, "bash") ?? DEFAULT_BASH_TIMEOUT_SECONDS;
   const scratchDir = scratch?.on === true ? scratch.scratchDir : undefined;
-  const base = createBashTool(scratchDir === undefined ? undefined : {
-    prepare: (execution) => {
-      const dir = ensureScratchForCommand(scratchDir);
-      if (dir === null) return;
-      execution.env.TMPDIR = dir;
-      execution.env.TMP = dir;
-      execution.env.TEMP = dir;
-    },
-  });
-  const properties = base.parameters.properties as { command: object; timeout: object };
   return defineTool({
-    ...base,
-    parameters: { ...base.parameters, properties: { ...properties, timeout: { ...properties.timeout, description: `Optional timeout in seconds; at most ${limit}.` } } },
-    description: `${(base.description ?? "Run a command.").replace("Optionally provide a timeout in seconds.", `Stops after at most ${limit} seconds; an optional timeout may be shorter but cannot extend this limit.`).replace("If truncated, full output is saved to a temp file.", "If truncated, the full output is spilled to a file and its path is reported with the result.")} Runs in the project root for shell commands (builds, tests, linters, git). Do not use bash to read, create, or edit project files (use read, edit, or create) or for long-lived interactive processes (use proc). Commands that may exceed the limit — builds, installs, network calls, large test runs — belong in \`proc\`. A timeout-killed command may have partially or fully taken effect; check state before retrying. Keep calls short and single-purpose: the limit covers the whole command, not each step. Not sandboxed in read only mode, where what stops a command that writes is you. When this project has a scratch folder, \`TMPDIR\` is set to it (see \`scratch:\` in the state). Its contents survive restarts; only a wipe or the person's clear removes them, and the file tools may write there even in read-only mode.`,
+    name: "bash",
+    description: `Runs a shell command in the project root, or types into a running job. Without \`job\`, \`command\` starts a new process and the call returns when it exits, or after ${limit} seconds (\`wait\` may be shorter). With \`job\` (such as "J3"), \`command\` is typed into that job's stdin as one line, and the call returns when new output settles, or at the wait; an empty \`command\` types nothing and returns new output. Exactly \`^C\` interrupts the job (repeated with no answer: SIGTERM, then SIGKILL); exactly \`^D\` closes its stdin. The result is the output you have not seen, then one status line: \`exited (<code>)\`, or \`still running as J<n>\`. Still running is not a failure: the process is never killed, it stays job J<n>, across turns and collapses, and you continue it with \`job\`. An exited job leaves at the next collapse (at the one after if its output is unread) unless its J is in \`collapse\` \`keep\`. Long output is cut to its end and the full output is spilled to a file whose path is reported. Do not use bash to read, create, or edit project files (use read, edit, or create). Not sandboxed in read only mode, where what stops a command that writes is you. When this project has a scratch folder, \`TMPDIR\` is set to it (see \`scratch:\` in the state). Its contents survive restarts; only a wipe or the person's clear removes them, and the file tools may write there even in read-only mode.`,
+    parameters: obj({
+      command: str({ description: "Shell command to run; with `job`, the line to type (empty: only read new output; `^C` interrupts; `^D` closes stdin)." }),
+      job: opt(str({ description: 'A running job\'s handle, such as "J3", to type `command` into.' })),
+      wait: opt(num({ minimum: 0, description: `Seconds to wait before returning; at most ${limit}, the default.` })),
+    }),
+    outputLimits: { retain: "tail" },
     async execute(args, api, context) {
-      const timeout = args.timeout === undefined ? limit : Number.isFinite(args.timeout) && args.timeout > 0 ? Math.min(args.timeout, limit) : args.timeout;
-      return base.execute({ ...args, timeout }, api, context);
+      const waitMs = Math.min(args.wait === undefined || !Number.isFinite(args.wait) ? limit : Math.max(0, args.wait), limit) * 1000;
+      const sink = spillSink(api.env, context);
+      const abort = context.abortSignal === undefined ? {} : { abortSignal: context.abortSignal };
+      const job = args.job?.trim();
+      const result = job === undefined || job === ""
+        ? await runCommand(jobs, { command: args.command, waitMs, onLine: sink.add, ...abort, ...(scratchDir === undefined ? {} : { scratchDir }) })
+        : await typeIntoJob(jobs, { handle: job, command: args.command, waitMs, onLine: sink.add, ...abort });
+      const spilled = await sink.finish();
+      if (spilled !== undefined) api.diagnostic({ severity: "info", code: "full_output", message: `Full output: ${spilled}` });
+      const refused = "refused" in result ? result.refused : undefined;
+      const status = refused !== undefined
+        ? refused
+        : result.status === "exited"
+          ? `exited (${formatExit(result.exitCode, result.exitSignal)})`
+          : `still running as ${result.handle} (not an error: it keeps running). Send more with job ${result.handle}; an empty command reads new output; ^C interrupts.`;
+      const bounded = boundOutput(result.output, {
+        maxBytes: RESULT_MAX_BYTES - BASH_STATUS_ROOM_BYTES,
+        maxLines: RESULT_MAX_LINES - BASH_STATUS_ROOM_LINES,
+        retain: "tail",
+      });
+      const where = spilled === undefined ? "" : "; the full output is in the file named below";
+      const notes = [
+        ...(result.omittedLines > 0 ? [`(${result.omittedLines} earlier line${result.omittedLines === 1 ? "" : "s"} dropped from the job's ${MAX_JOB_LINES}-line buffer${where})`] : []),
+        ...(bounded.droppedBytes > 0 ? [`(output cut to its end: ${bounded.droppedLines} earlier line${bounded.droppedLines === 1 ? "" : "s"} not shown${where})`] : []),
+      ];
+      const body = bounded.text.replace(/\n$/, "");
+      const text = [...notes, ...(body === "" ? [] : [body]), status].join("\n");
+      // A new command that failed is an error, as the package's shell made it; a job never is.
+      const fresh = job === undefined || job === "";
+      const failed = refused !== undefined || (fresh && result.status === "exited" && (result.exitCode !== 0 || result.exitSignal !== null));
+      return { output: [{ type: "text" as const, text }], ...(failed ? { isError: true } : {}) };
     },
   });
 }
@@ -660,7 +735,11 @@ async function liveItemsOf(options: CartoExtensionOptions): Promise<Map<string, 
 }
 
 export function createCartoExtension(given: CartoExtensionOptions) {
-  const options: CartoExtensionOptions = given.pinnedCache === undefined ? { ...given, pinnedCache: new Map() } : given;
+  // One job table for `bash`, the tools and the state block: an extension
+  // given none makes its own, as a host without one still runs commands.
+  const withJobs = given.jobs === undefined ? { ...given, jobs: createJobTable({ root: given.root, ...(given.now === undefined ? {} : { now: given.now }) }) } : given;
+  const options: CartoExtensionOptions = withJobs.pinnedCache === undefined ? { ...withJobs, pinnedCache: new Map() } : withJobs;
+  const jobs = options.jobs ?? createJobTable({ root: options.root });
   // pi rebuilds the provider body from whatever `beforeRequest` returns; the
   // block message is a plain user message by construction, so the cast only
   // widens what the compiler can prove, never what is sent.
@@ -877,15 +956,10 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           if (footer === undefined && stamp === undefined) return undefined;
           const bounded = withFooterText((result.output ?? []) as ResultContent, footer?.text, call.name === "bash" ? "tail" : "head", stamp);
           const output = bounded.content;
-          // pi-durable adds the retained-output truncation notice only when a hook
-          // leaves `output` untouched, and a hook sees neither the dropped counts
-          // nor the buffer (`retainedOutput()` is not on HookApi), only bash's
-          // `structuredOutput.truncated`. So the notice is restated without counts.
-          const dropped = (result.structuredOutput as { truncated?: unknown } | undefined)?.truncated === true;
-          const extra = [
-            ...(dropped ? [{ severity: "warn" as const, code: "truncated", message: "Output truncated to its end: earlier output was dropped (see the full output path above)" }] : []),
-            ...(bounded.diagnostic === undefined ? [] : [bounded.diagnostic]),
-          ];
+          // `bash` says itself when it cut its output (no tool here returns
+          // `output()` text for pi-durable's own notice); only the cut made
+          // here for the footer is reported.
+          const extra = bounded.diagnostic === undefined ? [] : [bounded.diagnostic];
           const added: Record<string, unknown> = { ...(footer === undefined ? {} : { [FOOTER_DETAILS_KEY]: footer.snapshot }), ...(stamp === undefined ? {} : { [STAMP_DETAILS_KEY]: stamp }) };
           const old = result.details;
           const details = old === undefined || old === null
@@ -1019,13 +1093,13 @@ export function createCartoExtension(given: CartoExtensionOptions) {
         root: options.root,
         brain: options.brain,
         session: options.session,
-        ...(options.jobs === undefined ? {} : { jobs: options.jobs }),
+        jobs,
         ...(options.skillRoots === undefined ? {} : { skillRoots: options.skillRoots }),
       }),
-      // `bash` is pi-durable's own (§7, §12): it runs through the env wired in
-      // live-session, an abort kills the command, and its retained tail and
-      // spill file are the package's bounds, stated in its description (§1).
-      bashTool(options.bashTimeoutSeconds, options.session.scratch),
+      // `bash` runs every command through the job table (§7): a command still
+      // running at its wait stays a job, and an abort never kills it. Its
+      // spill file comes from the env wired in live-session (§1).
+      bashTool(options.bashTimeoutSeconds, jobs, options.session.scratch),
     ],
   });
 }
