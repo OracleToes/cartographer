@@ -71,6 +71,8 @@ interface JobRecord {
   agentReadSeq: number;
   /** Last trailing partial text already returned to the agent (avoids repeating an unchanged prompt). */
   agentReadPartial: string;
+  /** A collapse already spared this exited job because its output was unread; the next one removes it (§5.3). */
+  spared: boolean;
   readonly waiters: Set<() => void>;
 }
 
@@ -306,14 +308,18 @@ async function waitForSettle(
   });
 }
 
+/** The error for a handle the table does not hold, listing the jobs it does hold. */
+export function missingJobMessage(table: JobTable, handle: string): string {
+  const normalized = normalizeHandle(handle);
+  const active = [...table.entries.keys()].join(", ");
+  return `No job has the handle ${normalized}.${active.length > 0 ? ` Active jobs: ${active}.` : " No jobs are running."}`;
+}
+
 function getRecord(table: JobTable, handle: string): JobRecord {
   const normalized = normalizeHandle(handle);
   const record = table.entries.get(normalized);
   if (record === undefined) {
-    const active = [...table.entries.keys()].join(", ");
-    throw new Error(
-      `No job has the handle ${normalized}.${active.length > 0 ? ` Active jobs: ${active}.` : " No jobs are running."}`,
-    );
+    throw new Error(missingJobMessage(table, normalized));
   }
   return record;
 }
@@ -379,6 +385,7 @@ export async function startJob(
     lastOutputAt: startedAt,
     agentReadSeq: 0,
     agentReadPartial: "",
+    spared: false,
     waiters: new Set(),
   };
   table.entries.set(handle, record);
@@ -569,6 +576,34 @@ export async function stopJob(table: JobTable, handle: string): Promise<JobActio
     output,
     omittedLines,
   };
+}
+
+/** Whether `handle` names a job in the table, running or exited. */
+export function hasJob(table: JobTable, handle: string): boolean {
+  return table.entries.has(normalizeHandle(handle));
+}
+
+/**
+ * The collapse's job sweep (§5.3): remove every exited job, with its buffered
+ * output, as `stop` removes one. Running jobs stay. A handle in `keep` is
+ * exempt from this one sweep. An exited job whose output the agent has not
+ * read (the person viewing it does not count) is spared once: the next
+ * collapse removes it, read or not. Returns the removed handles.
+ */
+export function sweepExitedJobs(table: JobTable, keep: Iterable<string> = []): string[] {
+  const kept = new Set([...keep].map(normalizeHandle));
+  const removed: string[] = [];
+  for (const record of [...table.entries.values()]) {
+    if (record.status !== "exited" || kept.has(record.handle)) continue;
+    if (!record.spared && unreadCountOf(record) > 0) {
+      record.spared = true;
+      continue;
+    }
+    table.entries.delete(record.handle);
+    removed.push(record.handle);
+  }
+  if (removed.length > 0) notify(table);
+  return removed;
 }
 
 /** Tear down every job owned by the host (called on Carto shutdown, never on collapse). */
