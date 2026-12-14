@@ -44,7 +44,7 @@ gets a fresh scratch folder — creation only, no sweep.
 
 ## 4. Per-command check and TMPDIR redirect
 
-Before every `bash` and `proc` command, `.scratch` and `.scratch/carto/`
+Before every `bash` command and every command the person starts in the jobs view, `.scratch` and `.scratch/carto/`
 must both be real directories. A missing `carto/` is recreated with a plain
 non-recursive `mkdir` and its `.gitignore` written with `wx`; a missing
 `.scratch` fails the check. Never throws, never follows a symlink.

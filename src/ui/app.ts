@@ -375,6 +375,9 @@ export async function toggleChatPin(brain: Pick<BrainStore, "read" | "apply">, i
   };
 }
 
+/** How often job activity reaches the screen at most. */
+const JOBS_REFRESH_MS = 100;
+
 export async function runTui(options: CartoTuiOptions): Promise<number> {
   const brain = options.brain;
   let activeModel: ModelRef = { ...options.model };
@@ -881,11 +884,23 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       .then(() => pushStatus(`stopped ${handle}`))
       .catch((error) => pushStatus(`stop failed: ${errorText(error)}`));
   };
-  const unsubJobs = onJobsChange(jobs, () => {
+  // Job activity is coalesced: output can arrive in many chunks a second. Only
+  // a change (a job appearing, exiting, leaving, its unread state turning)
+  // refreshes the sidebar; the jobs view copies its buffers only while shown.
+  let jobsTimer: ReturnType<typeof setTimeout> | undefined;
+  let jobsChanged = false;
+  const flushJobs = () => {
+    jobsTimer = undefined;
     if (shutdownRequested) return;
-    jobsView.setData(snapshotJobs(jobs));
-    void refreshSidebar().catch(() => undefined);
+    if (state.view === "jobs") jobsView.setData(snapshotJobs(jobs));
+    if (jobsChanged) void refreshSidebar().catch(() => undefined);
+    jobsChanged = false;
     tui.requestRender();
+  };
+  const unsubJobs = onJobsChange(jobs, (kind) => {
+    if (shutdownRequested) return;
+    if (kind === "change") jobsChanged = true;
+    jobsTimer ??= setTimeout(flushJobs, JOBS_REFRESH_MS);
   });
   contextView.onBack = () => void switchToView("chat");
   treeView.onNotice = (text) => pushStatus(text);
@@ -1590,6 +1605,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (shutdownRequested) return;
     shutdownRequested = true;
     unsubJobs();
+    if (jobsTimer !== undefined) clearTimeout(jobsTimer);
     if (liveTimer !== undefined) clearInterval(liveTimer);
     tui.stop();
     await state.liveWatch?.stop().catch(() => undefined);
@@ -2740,6 +2756,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       if (node?.kind === "system") return fileURLToPath(new URL("../../src/runtime/carto-extension.ts", import.meta.url));
       if (target?.part === "tools" && ["create", "chat", "atlas", "ledger", "pin", "mark", "tree", "collapse", "sleep"].includes(String(target.id))) {
         return fileURLToPath(new URL("../../src/runtime/tools.ts", import.meta.url));
+      }
+      if (target?.part === "tools" && String(target.id) === "bash") {
+        return fileURLToPath(new URL("../../src/runtime/carto-extension.ts", import.meta.url));
       }
     }
     return undefined;

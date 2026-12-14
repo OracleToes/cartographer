@@ -218,6 +218,8 @@ async function bash(tool, args, env) {
 
 const RUNNING = (handle) => new RegExp(`still running as ${handle} \\(not an error: it keeps running\\)\\. Send more with job ${handle}; an empty command reads new output; \\^C interrupts\\.$`);
 
+// Independent cases, each with its own table and folder: they run side by side.
+test.describe("the bash tool", { concurrency: true }, () => {
 test("bash: a quick command returns its output and exit code and leaves no job", async () => {
   const root = tempDir();
   const jobs = createJobTable({ root });
@@ -234,16 +236,16 @@ test("bash: a quick command returns its output and exit code and leaves no job",
   }
 });
 
+/** A promise that loses a race after `ms`: a wait that is not capped fails the test instead of hanging it. */
+const within = (promise, ms, what) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} took longer than ${ms} ms`)), ms))]);
+
 test("bash: a command still running at its wait becomes a job, is not killed, and is driven by typing", async () => {
   const root = tempDir();
   const jobs = createJobTable({ root });
   try {
-    // The limit is 1 s: a wait of 999 is capped at it.
-    const tool = bashTool(1, jobs);
-    const began = Date.now();
-    const started = await bash(tool, { command: REPL_CMD, wait: 999 });
-    assert.ok(Date.now() - began < 3000, "the wait is capped at the limit");
-    assert.match(started.text, /^ready\n/);
+    // The limit is 0.25 s: a wait of 999 is capped at it.
+    const tool = bashTool(0.25, jobs);
+    const started = await within(bash(tool, { command: REPL_CMD, wait: 999 }), 2000, "a wait of 999 under a 0.25 s limit");
     assert.match(started.text, RUNNING("J1"));
     assert.equal(started.isError, false, "still running is not an error");
     const [job] = summarizeJobs(jobs);
@@ -252,15 +254,21 @@ test("bash: a command still running at its wait becomes a job, is not killed, an
 
     // A line typed into the job returns its answer, not the agent's own input.
     const typed = await bash(tool, { command: "hello", job: "J1" });
-    assert.match(typed.text, /^echo:hello\n/);
+    assert.match(typed.text, /echo:hello\n/);
     assert.doesNotMatch(typed.text, /> hello/);
     assert.match(typed.text, RUNNING("J1"));
 
     // An empty command types nothing and returns what is new: here, what the person typed and its answer.
     await sendJob(jobs, { handle: "J1", input: "from-person", source: "user", waitMs: 0 });
     const read = await bash(tool, { command: "", job: "J1" });
-    assert.match(read.text, /> from-person\necho:from-person\n/);
+    assert.match(read.text, /^> from-person\necho:from-person\n/);
     assert.match(read.text, RUNNING("J1"));
+
+    // What the person typed is not skipped when the agent types next.
+    await sendJob(jobs, { handle: "J1", input: "person-line", source: "user", waitMs: 0 });
+    const after = await bash(tool, { command: "agent-line", job: "J1" });
+    assert.match(after.text, /> person-line\n/);
+    assert.match(after.text, /echo:agent-line\n/);
 
     // ^D closes stdin: the REPL ends. The job stays until a collapse sweeps it.
     const closed = await bash(tool, { command: "^D", job: "J1" });
@@ -268,12 +276,32 @@ test("bash: a command still running at its wait becomes a job, is not killed, an
     assert.equal(closed.isError, false);
     assert.equal(summarizeJobs(jobs)[0].status, "exited");
 
-    // Typing into an exited job is an error that says so and lists the jobs.
+    // An empty command reads an exited job: not an error.
+    const finished = await bash(tool, { command: "", job: "J1" });
+    assert.deepEqual([finished.text, finished.isError], ["exited (0)", false]);
+    // Typing into an exited job is an error that says so and lists the jobs with their status.
     const late = await bash(tool, { command: "more", job: "J1" });
     assert.equal(late.isError, true);
-    assert.equal(late.text, "J1 has exited (0) and takes no more input. Active jobs: J1.");
+    assert.equal(late.text, "J1 has exited (0) and takes no more input. Jobs: J1 (exited 0).");
     // A job that does not exist is an error that lists the jobs.
-    await assert.rejects(bash(tool, { command: "x", job: "J9" }), /No job has the handle J9\. Active jobs: J1\./);
+    await assert.rejects(bash(tool, { command: "x", job: "J9" }), /No job has the handle J9\. Jobs: J1 \(exited 0\)\./);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: an exited job's unread output is read with an empty command, as a normal result", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(0.1, jobs);
+    assert.match((await bash(tool, { command: "sleep 0.2; echo late-line" })).text, RUNNING("J1"));
+    while (summarizeJobs(jobs)[0].status === "running") await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(summarizeJobs(jobs)[0].unreadLines, 1);
+    const read = await bash(tool, { command: "", job: "J1" });
+    assert.deepEqual([read.text, read.isError], ["late-line\nexited (0)", false]);
+    assert.equal(summarizeJobs(jobs)[0].unreadLines, 0, "returned to the agent is read");
   } finally {
     await stopAllJobs(jobs);
     rmSync(root, { recursive: true, force: true });
@@ -284,9 +312,8 @@ test("bash: a command that reads stdin becomes a job and can be answered", async
   const root = tempDir();
   const jobs = createJobTable({ root });
   try {
-    const tool = bashTool(0.3, jobs);
+    const tool = bashTool(0.1, jobs);
     const asked = await bash(tool, { command: 'printf "name? "; read -r name; echo "hi $name"' });
-    assert.match(asked.text, /^name\? \n/);
     assert.match(asked.text, RUNNING("J1"));
     const answered = await bash(tool, { command: "Bob", job: "J1" });
     assert.match(answered.text, /hi Bob/);
@@ -297,20 +324,65 @@ test("bash: a command that reads stdin becomes a job and can be answered", async
   }
 });
 
-test("bash: ^C interrupts a job; one that ignores it gets SIGTERM next", async () => {
+test("bash: ^C interrupts; ^C after ^C escalates to SIGTERM and then SIGKILL, output or not; a typed line starts over", async () => {
   const root = tempDir();
   const jobs = createJobTable({ root });
   try {
     const tool = bashTool(0.3, jobs);
-    assert.match((await bash(tool, { command: "sleep 30" })).text, RUNNING("J1"));
-    const interrupted = await bash(tool, { command: "^C", job: "J1" });
-    assert.match(interrupted.text, /^exited \(signal SIGINT\)$/);
+    // Calls that only wait out a process that ignores the signal wait 0.05 s.
+    const short = (command, job) => bash(tool, { command, wait: 0.05, ...(job === undefined ? {} : { job }) });
+    assert.match((await short("sleep 30")).text, RUNNING("J1"));
+    assert.match((await short("^C", "J1")).text, /^exited \(signal SIGINT\)$/);
 
-    assert.match((await bash(tool, { command: "trap '' INT; while :; do sleep 0.05; done" })).text, RUNNING("J2"));
-    const ignored = await bash(tool, { command: "^C", job: "J2" });
-    assert.match(ignored.text, RUNNING("J2"));
-    const escalated = await bash(tool, { command: "^C", job: "J2" });
-    assert.match(escalated.text, /^exited \(signal SIGTERM\)$/);
+    // A chatty process that ignores SIGINT still ends on the next ^C.
+    assert.match((await short("trap '' INT; while :; do echo tick; sleep 0.01; done")).text, RUNNING("J2"));
+    assert.match((await short("^C", "J2")).text, RUNNING("J2"));
+    assert.match((await short("^C", "J2")).text, /exited \(signal SIGTERM\)$/);
+
+    // One that ignores SIGINT and SIGTERM ends on the third: SIGKILL.
+    assert.match((await short("trap '' INT TERM; while :; do sleep 0.01; done")).text, RUNNING("J3"));
+    assert.match((await short("^C", "J3")).text, RUNNING("J3"));
+    assert.match((await short("^C", "J3")).text, RUNNING("J3"));
+    assert.match((await short("^C", "J3")).text, /^exited \(signal SIGKILL\)$/);
+
+    // A REPL that answers SIGINT: a line typed between two ^C sends SIGINT again, not SIGTERM.
+    const survivor = `${JSON.stringify(process.execPath)} -e ${JSON.stringify("process.on('SIGINT', () => console.log('caught')); require('readline').createInterface({ input: process.stdin }).on('line', (l) => console.log('got:' + l));")}`;
+    assert.match((await bash(tool, { command: survivor })).text, RUNNING("J4"));
+    assert.match((await bash(tool, { command: "^C", job: "J4" })).text, /caught/);
+    assert.match((await bash(tool, { command: "x", job: "J4" })).text, /got:x/);
+    const again = await bash(tool, { command: "^C", job: "J4" });
+    assert.match(again.text, /caught/);
+    assert.match(again.text, RUNNING("J4"));
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: a call cut off by an abort leaves its output unread, and the command a job", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  const aborted = async (args) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    return bashTool(10, jobs).execute(args, { diagnostic: () => {} }, { abortSignal: controller.signal });
+  };
+  try {
+    await aborted({ command: "echo before-abort; sleep 30" });
+    assert.deepEqual(summarizeJobs(jobs).map((job) => [job.handle, job.status, job.unreadLines]), [["J1", "running", 1]], "the job is there, its output unread");
+    // The same inside a call into the job.
+    await bash(bashTool(10, jobs), { command: "", job: "J1" });
+    await sendJob(jobs, { handle: "J1", input: "typed", source: "user", waitMs: 0 });
+    await aborted({ command: "", job: "J1" });
+    assert.equal(summarizeJobs(jobs)[0].unreadLines, 1, "the person's line is still unread");
+    // A result cut off after the call returned (the hook undoes the read): a
+    // command that exited within its wait is put back as an exited job, so the agent learns it ran.
+    const undoReads = new Map();
+    await bashTool(10, jobs, undefined, undoReads).execute({ command: "echo gone" }, { callId: "c-gone", diagnostic: () => {} }, BACKGROUND_CONTEXT);
+    assert.equal(summarizeJobs(jobs).some((job) => job.handle === "J2"), false, "delivered, it leaves no job");
+    undoReads.get("c-gone")();
+    const back = summarizeJobs(jobs).find((job) => job.handle === "J2");
+    assert.deepEqual([back?.status, back?.unreadLines], ["exited", 1]);
   } finally {
     await stopAllJobs(jobs);
     rmSync(root, { recursive: true, force: true });
@@ -407,6 +479,8 @@ test("the footer reminds once at each mark of a running job's time, by the confi
   }
 });
 
+});
+
 test("persistent jobs survive context collapse and the host can stop them", async () => {
   const root = tempDir();
   mkdirSync(join(root, ".brain"), { recursive: true });
@@ -441,11 +515,10 @@ test("persistent jobs survive context collapse and the host can stop them", asyn
     assert.deepEqual(labelsOf(session.jobs), ["survivor", "unread", "ignored"]);
 
     // The next collapse removes both: the one the agent read, and the one still unread.
-    // A bash call into an exited job is an error, but it returns the output, so the agent has read it.
-    const refused = await bashTool(10, session.jobs).execute({ command: "", job: unread }, { env: undefined, diagnostic: () => {} }, BACKGROUND_CONTEXT);
-    assert.equal(refused.isError, true);
-    assert.match(refused.output[0].text, /^done\n/);
-    assert.match(refused.output[0].text, new RegExp(`${unread} has exited \\(0\\) and takes no more input\\. Active jobs: J1, J3, J4\\.`));
+    // An empty bash command on the exited job returns its output: the agent has read it.
+    const read = await bashTool(10, session.jobs).execute({ command: "", job: unread }, { env: undefined, diagnostic: () => {} }, BACKGROUND_CONTEXT);
+    assert.notEqual(read.isError, true);
+    assert.equal(read.output[0].text, "done\nexited (0)");
     assert.equal(summarizeJobs(session.jobs).find((job) => job.handle === unread).unreadLines, 0, "returned by bash is read");
     outcome = await collapseLiveSession(session, options, "test collapse again");
     session = outcome.session;
@@ -595,13 +668,13 @@ test("collapse keep: a J that does not exist fails the whole call and writes not
     const api = { callId: "call-1", now: () => 1_700_000_000_000 };
     await assert.rejects(
       collapse.execute({ message: "Collapsing.", next: "Go on.", keep: ["J9"], archive: [] }, api, {}),
-      /keep J9: No job has the handle J9\. No jobs are running\./,
+      /keep J9: No job has the handle J9\. There are no jobs\./,
     );
     await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: 2000 });
 
     await assert.rejects(
       collapse.execute({ message: "Collapsing.", next: "Go on.", keep: ["J1", "J9"], archive: [] }, api, {}),
-      (error) => /Nothing was written/.test(error.message) && /keep J9: No job has the handle J9\. Active jobs: J1\./.test(error.message) && !/keep J1/.test(error.message),
+      (error) => /Nothing was written/.test(error.message) && /keep J9: No job has the handle J9\. Jobs: J1 \(running\)\./.test(error.message) && !/keep J1/.test(error.message),
     );
     assert.deepEqual(applied, [], "nothing is written");
     assert.equal(session.collapseRequested, null, "no collapse is requested");

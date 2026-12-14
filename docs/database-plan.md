@@ -815,7 +815,7 @@ pi-durable, which latches its own storage failures (`session/session.js`,
          the text typed in the input box. Each of these writes has its own
          `try` with an empty catch, so a failed write does not drop the
          ones after it;
-      3. kills each `proc` job's process group (jobs are spawned
+      3. kills each job's process group (a `bash` command still running at its wait) (jobs are spawned
          detached, `jobs.ts:351`);
       4. kills the active child process groups of every execution
          environment Carto constructed. The agent's bash tool spawns its
@@ -1971,11 +1971,11 @@ the end of this section list what an answer left undecided.
      temporary files of programs the agent starts, which can break a
      long-running job or an editor's swap file. pi-durable reads
      `tmpdir()` on every call (`env/node.js:1166-1172`), so spill files
-     move there. But so does everything else that uses it: bash and `proc`
-     children inherit `process.env` (`env/node.js:227-235, 765`;
+     move there. But so does everything else that uses it: `bash` commands and
+     jobs inherit `process.env` (`env/node.js:227-235, 765`;
      `jobs.ts:348`), and so do the editor (`compose.ts:123, 150`), the
      editor temp, the edit-recovery drafts, the scratch copy and the
-     `/copy` fallback (A.1). A `proc` job that outlives a collapse, or an
+     `/copy` fallback (A.1). A job that outlives a collapse, or an
      editor's swap file, loses its directory. Needs a directory from
      question 3. After a collapse, an archived result's path points at
      nothing, as in (a).

@@ -51,7 +51,7 @@ import { TreeReadTask } from "./tree-read-task.js";
 import { createTools, type ToolSession } from "./tools.js";
 import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
-import { MAX_JOB_LINES, createJobTable, formatExit, runCommand, summarizeJobs, typeIntoJob, type JobTable } from "./jobs.js";
+import { createJobTable, formatExit, runCommand, summarizeJobs, typeIntoJob, type JobTable } from "./jobs.js";
 import { enabledSkills } from "./skills.js";
 import { HandleNumbering, resultStamp, isItemPart, STAMP_DETAILS_KEY, EMPTY_BASE } from "../domain/item-handles.js";
 import type { EntryId } from "@earendil-works/pi-durable";
@@ -578,12 +578,18 @@ const BASH_STATUS_ROOM_LINES = 20;
  * running at the wait is never killed: it stays in the job table as its `J`.
  * The shell is trusted in both modes and is not a sandbox (§6.1).
  */
-export function bashTool(configuredTimeout: number | undefined, jobs: JobTable, scratch?: ScratchDecision): ToolRegistration {
+export function bashTool(
+  configuredTimeout: number | undefined,
+  jobs: JobTable,
+  scratch?: ScratchDecision,
+  /** Per call id, how to make the call's output unread again; the result hook calls it when the result is cut off. */
+  undoReads?: Map<string, () => void>,
+): ToolRegistration {
   const limit = parseBashTimeoutSeconds(configuredTimeout, "bash") ?? DEFAULT_BASH_TIMEOUT_SECONDS;
   const scratchDir = scratch?.on === true ? scratch.scratchDir : undefined;
   return defineTool({
     name: "bash",
-    description: `Runs a shell command in the project root, or types into a running job. Without \`job\`, \`command\` starts a new process and the call returns when it exits, or after ${limit} seconds (\`wait\` may be shorter). With \`job\` (such as "J3"), \`command\` is typed into that job's stdin as one line, and the call returns when new output settles, or at the wait; an empty \`command\` types nothing and returns new output. Exactly \`^C\` interrupts the job (repeated with no answer: SIGTERM, then SIGKILL); exactly \`^D\` closes its stdin. The result is the output you have not seen, then one status line: \`exited (<code>)\`, or \`still running as J<n>\`. Still running is not a failure: the process is never killed, it stays job J<n>, across turns and collapses, and you continue it with \`job\`. An exited job leaves at the next collapse (at the one after if its output is unread) unless its J is in \`collapse\` \`keep\`. Long output is cut to its end and the full output is spilled to a file whose path is reported. Do not use bash to read, create, or edit project files (use read, edit, or create). Not sandboxed in read only mode, where what stops a command that writes is you. When this project has a scratch folder, \`TMPDIR\` is set to it (see \`scratch:\` in the state). Its contents survive restarts; only a wipe or the person's clear removes them, and the file tools may write there even in read-only mode.`,
+    description: `Runs a shell command in the project root, or types into a running job. Without \`job\`, \`command\` starts a new process and the call returns when it exits, or after ${limit} seconds (\`wait\` may be shorter). With \`job\` (such as "J3"), \`command\` is typed into that job's stdin as one line, and the call returns when new output settles, or at the wait; an empty \`command\` types nothing and returns new output. Exactly \`^C\` interrupts the job (a \`^C\` right after your last \`^C\` sends SIGTERM, then SIGKILL); exactly \`^D\` closes its stdin. The result is the output you have not seen, then one status line: \`exited (<code>)\`, or \`still running as J<n>\`. Still running is not a failure: the process is never killed, it stays job J<n>, across turns and collapses, and you continue it with \`job\`. An exited job leaves at the next collapse (at the one after if its output is unread) unless its J is in \`collapse\` \`keep\`. Long output is cut to its end and the full output is spilled to a file whose path is reported. Do not use bash to read, create, or edit project files (use read, edit, or create). Not sandboxed in read only mode, where what stops a command that writes is you. When this project has a scratch folder, \`TMPDIR\` is set to it (see \`scratch:\` in the state). Its contents survive restarts; only a wipe or the person's clear removes them, and the file tools may write there even in read-only mode.`,
     parameters: obj({
       command: str({ description: "Shell command to run; with `job`, the line to type (empty: only read new output; `^C` interrupts; `^D` closes stdin)." }),
       job: opt(str({ description: 'A running job\'s handle, such as "J3", to type `command` into.' })),
@@ -593,11 +599,18 @@ export function bashTool(configuredTimeout: number | undefined, jobs: JobTable, 
     async execute(args, api, context) {
       const waitMs = Math.min(args.wait === undefined || !Number.isFinite(args.wait) ? limit : Math.max(0, args.wait), limit) * 1000;
       const sink = spillSink(api.env, context);
+      // Each line goes to the spill and, live, to the call's own output (the transcript card).
+      const live = typeof api.output === "function" ? (line: string): void => api.output(`${line}\n`) : undefined;
+      const onLine = live === undefined ? sink.add : (line: string): void => { sink.add(line); live(line); };
       const abort = context.abortSignal === undefined ? {} : { abortSignal: context.abortSignal };
       const job = args.job?.trim();
       const result = job === undefined || job === ""
-        ? await runCommand(jobs, { command: args.command, waitMs, onLine: sink.add, ...abort, ...(scratchDir === undefined ? {} : { scratchDir }) })
-        : await typeIntoJob(jobs, { handle: job, command: args.command, waitMs, onLine: sink.add, ...abort });
+        ? await runCommand(jobs, { command: args.command, waitMs, onLine, ...abort, ...(scratchDir === undefined ? {} : { scratchDir }) })
+        : await typeIntoJob(jobs, { handle: job, command: args.command, waitMs, onLine, ...abort });
+      // An interrupted run never receives this result: the output stays unread
+      // and the process stays a job, so the next state names it.
+      if (context.abortSignal?.aborted === true) result.unread();
+      else undoReads?.set(api.callId, result.unread);
       const spilled = await sink.finish();
       if (spilled !== undefined) api.diagnostic({ severity: "info", code: "full_output", message: `Full output: ${spilled}` });
       const refused = "refused" in result ? result.refused : undefined;
@@ -611,11 +624,12 @@ export function bashTool(configuredTimeout: number | undefined, jobs: JobTable, 
         maxLines: RESULT_MAX_LINES - BASH_STATUS_ROOM_LINES,
         retain: "tail",
       });
-      const where = spilled === undefined ? "" : "; the full output is in the file named below";
-      const notes = [
-        ...(result.omittedLines > 0 ? [`(${result.omittedLines} earlier line${result.omittedLines === 1 ? "" : "s"} dropped from the job's ${MAX_JOB_LINES}-line buffer${where})`] : []),
-        ...(bounded.droppedBytes > 0 ? [`(output cut to its end: ${bounded.droppedLines} earlier line${bounded.droppedLines === 1 ? "" : "s"} not shown${where})`] : []),
-      ];
+      // One note for every cut: lines a job's buffer no longer held, and what the result's bounds left out.
+      const hidden = result.omittedLines + bounded.droppedLines;
+      const cut = result.omittedLines > 0 || bounded.droppedBytes > 0;
+      const notes = cut
+        ? [`(output cut to its end${hidden > 0 ? `: ${hidden} earlier line${hidden === 1 ? "" : "s"} not shown` : ""}${spilled === undefined ? "" : "; the full output is in the file named below"})`]
+        : [];
       const body = bounded.text.replace(/\n$/, "");
       const text = [...notes, ...(body === "" ? [] : [body]), status].join("\n");
       // A new command that failed is an error, as the package's shell made it; a job never is.
@@ -740,6 +754,8 @@ export function createCartoExtension(given: CartoExtensionOptions) {
   const withJobs = given.jobs === undefined ? { ...given, jobs: createJobTable({ root: given.root, ...(given.now === undefined ? {} : { now: given.now }) }) } : given;
   const options: CartoExtensionOptions = withJobs.pinnedCache === undefined ? { ...withJobs, pinnedCache: new Map() } : withJobs;
   const jobs = options.jobs ?? createJobTable({ root: options.root });
+  /** `bash` calls whose read is undone if their result is cut off; the result hook takes each out. */
+  const undoReads = new Map<string, () => void>();
   // pi rebuilds the provider body from whatever `beforeRequest` returns; the
   // block message is a plain user message by construction, so the cast only
   // widens what the compiler can prove, never what is sent.
@@ -896,11 +912,18 @@ export function createCartoExtension(given: CartoExtensionOptions) {
          * limit, where the hook must stay quick.
          */
         afterTool: async (call, result, api, context) => {
+          // A result the run was interrupted before delivering: one the harness
+          // replaced, or one returned while the call was being aborted.
+          const cutOff = result.diagnostics?.some((d) => d.code === "aborted" || d.code === "abandoned" || d.code === "restart_limit" || d.code === "interrupted") === true
+            || context.abortSignal?.aborted === true;
+          // A `bash` result the agent will not see leaves its output unread (§5.3).
+          const undo = undoReads.get(call.id);
+          undoReads.delete(call.id);
+          if (cutOff) undo?.();
           if (call.parent !== undefined) return undefined;
           // A cut-off result still gets its stamp (the handle was reserved for it
           // and the footer names it), but no footer: that hook must stay quick,
           // and a failure to stamp there must never get in the way of the abort.
-          const cutOff = result.diagnostics?.some((d) => d.code === "aborted" || d.code === "abandoned" || d.code === "restart_limit") === true;
           // The round's assistant entry is the newest one: its results are the
           // only entries after it.
           let cursor: import("@earendil-works/pi-durable").Cursor | undefined;
@@ -1099,7 +1122,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
       // `bash` runs every command through the job table (§7): a command still
       // running at its wait stays a job, and an abort never kills it. Its
       // spill file comes from the env wired in live-session (§1).
-      bashTool(options.bashTimeoutSeconds, jobs, options.session.scratch),
+      bashTool(options.bashTimeoutSeconds, jobs, options.session.scratch, undoReads),
     ],
   });
 }
