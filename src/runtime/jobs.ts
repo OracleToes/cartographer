@@ -571,6 +571,28 @@ export async function stopJob(table: JobTable, handle: string): Promise<JobActio
   };
 }
 
+/** Whether `handle` names a job in the table, running or exited. */
+export function hasJob(table: JobTable, handle: string): boolean {
+  return table.entries.has(normalizeHandle(handle));
+}
+
+/**
+ * The collapse's job sweep (§5.3): remove every exited job, with its buffered
+ * output, as `stop` removes one. Running jobs stay. A handle in `keep` is
+ * exempt from this one sweep. Returns the removed handles.
+ */
+export function sweepExitedJobs(table: JobTable, keep: Iterable<string> = []): string[] {
+  const kept = new Set([...keep].map(normalizeHandle));
+  const removed: string[] = [];
+  for (const record of [...table.entries.values()]) {
+    if (record.status !== "exited" || kept.has(record.handle)) continue;
+    table.entries.delete(record.handle);
+    removed.push(record.handle);
+  }
+  if (removed.length > 0) notify(table);
+  return removed;
+}
+
 /** Tear down every job owned by the host (called on Carto shutdown, never on collapse). */
 export async function stopAllJobs(table: JobTable): Promise<void> {
   activeTables.delete(table);

@@ -69,7 +69,7 @@ import { STATE_BLOCK_ENTRY_KIND, appendFooter, blockEntryData, blockSnapshotOf, 
 import { createModelTelemetry } from "./model-telemetry.js";
 import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, isStateBlockText, splitContextMessages } from "../domain/state-block.js";
 import { estimateContextTokens } from "../domain/estimate.js";
-import { createJobTable, type JobTable } from "./jobs.js";
+import { createJobTable, sweepExitedJobs, type JobTable } from "./jobs.js";
 import { headEphemeraHandles } from "../ui/context-view.js";
 import { handleOf } from "../domain/handles.js";
 import { HandleNumbering, STAMP_DETAILS_KEY, baseOf, resultStamp, stripStampParts } from "../domain/item-handles.js";
@@ -360,6 +360,8 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         // A generation that was itself rebuilt automatically and did nothing
         // before asking again is the loop this bound exists to break.
         if (state.rebuiltAutomatically && !generationProgressed(state.work, state.collapseWarningPercent)) {
+          // The request is withdrawn, and with it the J handles its `keep` exempted.
+          delete state.collapseKeepJobs;
           return { kind: "stop", reason, explanation: stalledCollapseExplanation(reason) };
         }
         const resolvedTrigger: "agent" | "automatic" = trigger ?? (reason === "the agent collapsed" ? "agent" : "automatic");
@@ -1425,7 +1427,15 @@ export async function collapseLiveSession(
     ...ceremony,
   });
   const brainAfter = brainCountsOf(await options.brain.read());
-  const next = await openLiveSession({ ...options, jobs: options.jobs ?? session.jobs });
+  // The job sweep (§5.3): every exited job leaves with the generation, except
+  // a J the agent's `collapse` named in `keep`. It runs after the collapse has
+  // committed, so a failed collapse removes nothing, and before the next
+  // generation opens, so its first state block and the jobs view no longer
+  // list them. Running jobs stay.
+  const jobs = options.jobs ?? session.jobs;
+  sweepExitedJobs(jobs, session.state.collapseKeepJobs ?? []);
+  delete session.state.collapseKeepJobs;
+  const next = await openLiveSession({ ...options, jobs });
   let resumed = false;
   if (automatic) {
     next.state.rebuiltAutomatically = true;

@@ -6,13 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createModels } from "@earendil-works/pi-ai";
-import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
 import { emptyBrain } from "../dist/domain/records.js";
 import { renderStateBlock } from "../dist/domain/state-block.js";
 import { openBrain } from "../dist/runtime/brain-store.js";
 import {
   createJobTable,
+  onJobsChange,
   readJob,
   sendJob,
   snapshotJobs,
@@ -22,7 +24,7 @@ import {
   summarizeJobs,
 } from "../dist/runtime/jobs.js";
 import { createTools } from "../dist/runtime/tools.js";
-import { closeLiveSession, collapseLiveSession, openLiveSession } from "../dist/runtime/live-session.js";
+import { closeLiveSession, collapseLiveSession, openLiveSession, submitInput, waitForRunEnd } from "../dist/runtime/live-session.js";
 import { JobsView } from "../dist/ui/jobs-view.js";
 import { Sidebar } from "../dist/ui/sidebar.js";
 import { JUMP_TARGETS } from "../dist/ui/jump.js";
@@ -43,6 +45,21 @@ const REPL_CMD = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
   "  console.log('echo:' + line);" +
   "});",
 )}`;
+
+// A one-shot command that prints and exits at once.
+const DONE_CMD = `${JSON.stringify(process.execPath)} -e ${JSON.stringify("console.log('done')")}`;
+
+/** Start a one-shot job and wait until it has exited. */
+async function exitedJob(table, label) {
+  const started = await startJob(table, { command: DONE_CMD, label, waitMs: 2000 });
+  for (let i = 0; i < 400; i++) {
+    if (summarizeJobs(table).find((job) => job.handle === started.handle)?.status === "exited") return started.handle;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`${started.handle} did not exit`);
+}
+
+const labelsOf = (table) => summarizeJobs(table).map((job) => job.label);
 
 test("jobs runtime shares input and output, handles aborts, and stops the process", async () => {
   const root = tempDir();
@@ -252,11 +269,13 @@ test("persistent jobs survive context collapse and the host can stop them", asyn
   let session = await openLiveSession(options);
   try {
     await startJob(session.jobs, { command: REPL_CMD, label: "survivor", waitMs: 2000 });
-    assert.equal(summarizeJobs(session.jobs).length, 1);
+    await exitedJob(session.jobs, "finished");
+    assert.deepEqual(labelsOf(session.jobs), ["survivor", "finished"]);
 
+    // The person's collapse sweeps the exited job; the running one stays.
     const outcome = await collapseLiveSession(session, options, "test collapse");
     session = outcome.session;
-    assert.equal(summarizeJobs(session.jobs).length, 1);
+    assert.deepEqual(labelsOf(session.jobs), ["survivor"]);
 
     // Process is still alive after collapse!
     const ping = await sendJob(session.jobs, { handle: "J1", input: "post-collapse", waitMs: 2000 });
@@ -265,6 +284,138 @@ test("persistent jobs survive context collapse and the host can stop them", asyn
     await stopAllJobs(jobs);
     await closeLiveSession(session);
     await brain.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the agent's collapse sweeps exited jobs; a J in keep stays one collapse; the state block and jobs view follow", async () => {
+  const root = tempDir();
+  mkdirSync(join(root, ".brain"), { recursive: true });
+  const brain = await openBrain(":memory:");
+  const faux = fauxProvider({ provider: "fake", models: [{ id: "m", contextWindow: 64_000, maxTokens: 4_000 }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const captured = [];
+  const capture = (build) => async (context) => { captured.push(structuredClone(context.messages)); return build(context); };
+  const collapseCall = (keep) => capture(() => fauxAssistantMessage([fauxToolCall("collapse", { message: "Collapsing.", next: "Go on.", keep, archive: [] }, { id: `collapse-${Math.random()}` })], { stopReason: "toolUse" }));
+  const sleepCall = () => capture(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: `sleep-${Math.random()}` })], { stopReason: "toolUse" }));
+  faux.setResponses([collapseCall(["J3"]), sleepCall(), collapseCall([]), sleepCall()]);
+  const jobs = createJobTable({ root });
+  const view = new JobsView();
+  const unsubscribe = onJobsChange(jobs, () => view.setData(snapshotJobs(jobs)));
+  const viewText = () => stripAnsi(view.listPane.render(40).join("\n"));
+  const blockText = () => {
+    for (const message of captured.at(-1) ?? []) {
+      if (message.role !== "user") continue;
+      const text = typeof message.content === "string" ? message.content : message.content.map((part) => part.text ?? "").join("");
+      if (text.includes("<carto-state>")) return text;
+    }
+    return "";
+  };
+  const options = { root, brain, models, model: { provider: "fake", modelId: "m" }, jobs };
+  let session = await openLiveSession(options);
+  const round = async (text) => {
+    const submission = await submitInput(session, text);
+    await submission.wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    const verdict = session.reviewCollapseRequest();
+    assert.equal(verdict.kind, "collapse");
+    const outcome = await collapseLiveSession(session, options, verdict.reason, {}, { automatic: true, trigger: verdict.trigger });
+    session = outcome.session;
+    await waitForRunEnd(session);
+  };
+  try {
+    await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: 2000 });
+    await exitedJob(jobs, "swept-one");
+    await exitedJob(jobs, "kept-one");
+    assert.match(viewText(), /swept-one/);
+
+    await round("collapse, keeping J3");
+    assert.deepEqual(labelsOf(jobs), ["runner", "kept-one"]);
+    const block = blockText();
+    assert.match(block, /runner/);
+    assert.match(block, /kept-one/);
+    assert.doesNotMatch(block, /swept-one/, "the new generation's state block no longer lists the swept job");
+    assert.doesNotMatch(viewText(), /swept-one/, "the jobs view no longer shows the swept job");
+    assert.match(viewText(), /kept-one/);
+
+    // Not kept again: the next collapse removes it.
+    await round("collapse again");
+    assert.deepEqual(labelsOf(jobs), ["runner"]);
+    assert.doesNotMatch(blockText(), /kept-one/);
+    assert.doesNotMatch(viewText(), /kept-one/);
+  } finally {
+    unsubscribe();
+    await stopAllJobs(jobs);
+    await closeLiveSession(session);
+    await brain.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a forced automatic collapse sweeps exited jobs too", async () => {
+  const root = tempDir();
+  mkdirSync(join(root, ".brain"), { recursive: true });
+  const brain = await openBrain(":memory:");
+  const faux = fauxProvider({ provider: "fake", models: [{ id: "m", contextWindow: 64_000, maxTokens: 4_000 }] });
+  faux.setResponses([fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "sleep-auto" })], { stopReason: "toolUse" })]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const jobs = createJobTable({ root });
+  const options = { root, brain, models, model: { provider: "fake", modelId: "m" }, jobs };
+  let session = await openLiveSession(options);
+  try {
+    await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: 2000 });
+    await exitedJob(jobs, "finished");
+    const outcome = await collapseLiveSession(session, options, "context overflow", {}, { automatic: true, trigger: "automatic" });
+    session = outcome.session;
+    await waitForRunEnd(session);
+    assert.deepEqual(labelsOf(jobs), ["runner"]);
+  } finally {
+    await stopAllJobs(jobs);
+    await closeLiveSession(session);
+    await brain.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("collapse keep: a J that does not exist fails the whole call and writes nothing; a running J is accepted", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  const applied = [];
+  const session = {
+    person: "OracleToes",
+    pending: [],
+    tree: { anchor: root, depth: 2 },
+    collapseRequested: null,
+    generation: "gen-test",
+    readOnly: false,
+  };
+  try {
+    const tools = createTools({
+      root,
+      brain: { read: async () => emptyBrain(), apply: async (write) => { applied.push(write); } },
+      session,
+      jobs,
+    });
+    const collapse = tools.find((tool) => tool.name === "collapse");
+    const api = { callId: "call-1", now: () => 1_700_000_000_000 };
+    await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: 2000 });
+
+    await assert.rejects(
+      collapse.execute({ message: "Collapsing.", next: "Go on.", keep: ["J1", "J9"], archive: [] }, api, {}),
+      (error) => /Nothing was written/.test(error.message) && /keep J9/.test(error.message) && !/keep J1/.test(error.message),
+    );
+    assert.deepEqual(applied, [], "nothing is written");
+    assert.equal(session.collapseRequested, null, "no collapse is requested");
+    assert.equal(session.collapseKeepJobs, undefined);
+
+    await collapse.execute({ message: "Collapsing.", next: "Go on.", keep: ["j1"], archive: [] }, api, {});
+    assert.equal(session.collapseRequested, "the agent collapsed");
+    assert.deepEqual(session.collapseKeepJobs, ["J1"]);
+    assert.ok(!applied.some((write) => write.kind === "ephemeral.pin" || write.kind === "file.pin"), "a J is not pinned");
+  } finally {
+    await stopAllJobs(jobs);
     rmSync(root, { recursive: true, force: true });
   }
 });
