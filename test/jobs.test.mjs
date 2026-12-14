@@ -216,7 +216,10 @@ async function bash(tool, args, env) {
   return { text: result.output[0].text, isError: result.isError === true, diagnostics };
 }
 
-const RUNNING = (handle) => new RegExp(`still running as ${handle} \\(not an error: it keeps running\\)\\. Send more with job ${handle}; an empty command reads new output; \\^C interrupts\\.$`);
+const HINT = "; no output yet: it may be waiting for input — type into it, or ^D closes its input";
+/** The still-running status line; `hint` true or false requires the waiting-for-input clause or its absence, undefined allows either. */
+const RUNNING = (handle, hint) => new RegExp(`still running as ${handle} \\(not an error: it keeps running${hint === undefined ? `(${escape(HINT)})?` : hint ? escape(HINT) : ""}\\)\\. Send more with job ${handle}; an empty command reads new output; \\^C interrupts\\.$`);
+function escape(text) { return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
 
 // Independent cases, each with its own table and folder: they run side by side.
 test.describe("the bash tool", { concurrency: true }, () => {
@@ -302,6 +305,36 @@ test("bash: an exited job's unread output is read with an empty command, as a no
     const read = await bash(tool, { command: "", job: "J1" });
     assert.deepEqual([read.text, read.isError], ["late-line\nexited (0)", false]);
     assert.equal(summarizeJobs(jobs)[0].unreadLines, 0, "returned to the agent is read");
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: a silent command still running is said to maybe wait for input; ^D ends it", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(0.15, jobs);
+    // A stdin reader, as `rg pattern` with no path is.
+    const reader = await bash(tool, { command: "cat" });
+    assert.match(reader.text, RUNNING("J1", true));
+    assert.equal(reader.isError, false);
+    // A typed line that gets no answer gets the hint again.
+    const fed = await bash(tool, { command: "sleep 0.01", job: "J1" });
+    assert.match(fed.text, /^sleep 0\.01\n/, "cat echoes the line, so this one answered");
+    assert.match(fed.text, RUNNING("J1", false));
+    assert.match((await bash(tool, { command: "^D", job: "J1" })).text, /^exited \(0\)$/);
+
+    assert.match((await bash(tool, { command: "read -r line; sleep 30" })).text, RUNNING("J2", true));
+    assert.match((await bash(tool, { command: "x", job: "J2" })).text, RUNNING("J2", true));
+
+    // Quiet, then exited within the wait: no hint.
+    assert.equal((await bash(tool, { command: "sleep 0.05" })).text, "exited (0)");
+    // Printed something and still running: no hint.
+    const talker = await bash(tool, { command: "echo hi; sleep 30" });
+    assert.match(talker.text, /^hi\n/);
+    assert.match(talker.text, RUNNING("J4", false), "the exited command used J3: numbers skip");
   } finally {
     await stopAllJobs(jobs);
     rmSync(root, { recursive: true, force: true });

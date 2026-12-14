@@ -1215,19 +1215,25 @@ because the package's shell kills a command at its timeout.
   does not exist. Editing an existing file is the only thing it does. Cartographer adds
   the handle: it resolves the handle to the path before the package sees it.
 - **`bash`** takes `command`, and optionally `job` and `wait`. Without `job`,
-  `command` starts a new process in the project root, with a stdin pipe, in the
-  project's environment (`TMPDIR` is the scratch folder when there is one).
+  `command` starts a new process in the project root, in the project's
+  environment (`TMPDIR` is the scratch folder when there is one). Its stdin is
+  an open pipe, so a command that reads input when given no file (`rg pattern`
+  with no path) waits for it.
   With `job`, `command` is typed into that job's stdin as one line; an empty
   `command` types nothing and only waits for new output; exactly `^C` sends
-  SIGINT to the job's process group (a repeated `^C` that got no output since
-  the last one sends SIGTERM, then SIGKILL); exactly `^D` closes its stdin.
+  SIGINT to the job's process group (a `^C` right after the agent's last `^C`,
+  no typed line or `^D` between, sends SIGTERM, then SIGKILL); exactly `^D`
+  closes its stdin.
   `wait` is how long the call waits, in seconds: at most the limit, 10 seconds
   by default, configurable with `bashTimeoutSeconds` in the global config; the
   limit is also the default. A new command returns when it exits or at the
   wait; a call into a job returns when new output settles (quiet for 150 ms),
   when the job exits, or at the wait. The result is the output the agent has
   not yet seen, then one status line: `exited (<code>)`, or `still running as
-  J<n>` with how to continue. A process still running at the wait is never
+  J<n>` with how to continue. When the process is still running and silent (a
+  new command printed nothing since it started, or a job printed nothing since
+  the line the agent typed), that line adds that it may be waiting for input:
+  type into it, or `^D` closes its input. A process still running at the wait is never
   killed: it is spawned into the job table and stays there as its `J`; one
   that exits within the wait is removed at once and leaves no job. A job that
   does not exist, or that has exited, is an error that lists the jobs; the

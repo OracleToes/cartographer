@@ -96,6 +96,8 @@ interface JobRecord {
   pending: boolean;
   /** Output arrived that listeners have not been told about as a change (the unread dot). */
   unreadFlag: boolean;
+  /** Output chunks (stdout or stderr) seen since the process started. */
+  outputChunks: number;
 }
 
 export interface JobTable {
@@ -216,6 +218,7 @@ function ingestChunk(table: JobTable, record: JobRecord, kind: "stdout" | "stder
     record.lastOutputAt = table.now();
   }
   wakeWaiters(record);
+  record.outputChunks += 1;
   const turnedUnread = !record.unreadFlag;
   record.unreadFlag = true;
   notify(table, turnedUnread && !record.pending ? "change" : "output");
@@ -466,6 +469,7 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
     interruptStep: -1,
     pending: options.pending === true,
     unreadFlag: false,
+    outputChunks: 0,
   };
   table.entries.set(handle, record);
   activeTables.add(table);
@@ -549,6 +553,12 @@ export interface BashCallResult extends JobActionResult {
   /** The process stays in the table as `handle`. False when it exited within the wait. */
   readonly kept: boolean;
   /**
+   * Still running and silent: a new command printed nothing since it started,
+   * or a job printed nothing since the line the agent typed. It may be waiting
+   * for input, which stays open.
+   */
+  readonly silent: boolean;
+  /**
    * Undo this call's read, for a result the agent never receives: the output
    * is unread again, and a command that exited within its wait is put back as
    * an exited job, so the agent learns it ran (§5.3).
@@ -591,7 +601,7 @@ export async function runCommand(
     if (removed && !table.entries.has(record.handle)) table.entries.set(record.handle, record);
     notify(table);
   };
-  return { ...resultOf(record, !kept, read.output, read.omittedLines), kept, unread };
+  return { ...resultOf(record, !kept, read.output, read.omittedLines), kept, unread, silent: kept && record.outputChunks === 0 };
 }
 
 /** The signals an agent's `^C`s send, one after another: SIGINT, then SIGTERM, then SIGKILL. */
@@ -626,7 +636,7 @@ export async function typeIntoJob(
     notify(table);
     const refused = text === "" ? undefined : `${record.handle} has exited (${formatExit(record.exitCode, record.exitSignal)}) and takes no more input.${jobListClause(table)}`;
     const unread = (): void => { read.unread(); notify(table); };
-    return { ...resultOf(record, true, read.output, read.omittedLines), kept: true, unread, ...(refused === undefined ? {} : { refused }) };
+    return { ...resultOf(record, true, read.output, read.omittedLines), kept: true, unread, silent: false, ...(refused === undefined ? {} : { refused }) };
   }
   if (text !== "" && text !== "^C" && text !== "^D" && (record.child.stdin.destroyed || !record.child.stdin.writable)) {
     throw new Error(`${record.handle}'s stdin is closed (^D was sent); it takes no more input. An empty command reads its output; ^C interrupts it.`);
@@ -636,6 +646,7 @@ export async function typeIntoJob(
   const readPartial = record.agentReadPartial;
   // Anything unread before this input, the person's typing included, stays in this call's output.
   const priorUnread = record.nextSeq - 1 > record.agentReadSeq;
+  const chunksBefore = record.outputChunks;
   if (text === "^C") {
     const step = record.interruptStep >= 0 ? Math.min(record.interruptStep + 1, INTERRUPT_STEPS.length - 1) : 0;
     const signal = INTERRUPT_STEPS[step] ?? "SIGINT";
@@ -672,7 +683,9 @@ export async function typeIntoJob(
   const read = readForAgent(record);
   notify(table);
   const unread = (): void => { read.unread(); notify(table); };
-  return { ...resultOf(record, settled, read.output, read.omittedLines), kept: true, unread };
+  const line = typed && text !== "^C" && text !== "^D";
+  const silent = line && record.status === "running" && record.outputChunks === chunksBefore;
+  return { ...resultOf(record, settled, read.output, read.omittedLines), kept: true, unread, silent };
 }
 
 export async function sendJob(
