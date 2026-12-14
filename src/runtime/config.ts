@@ -16,7 +16,7 @@ import { dirname } from "node:path";
 
 import { cartoConfigPath, cartoHome } from "./paths.js";
 import { DEFAULT_TREE_PAGE_SIZE, TREE_ENTRY_BUDGET } from "./project-tree.js";
-import { COLLAPSE_WARNING_PERCENT } from "../domain/state-block.js";
+import { COLLAPSE_WARNING_PERCENT, JOB_REMINDER_MINUTES } from "../domain/state-block.js";
 
 export const DEFAULT_BASH_TIMEOUT_SECONDS = 10;
 // Pi's Node environment uses a timer whose maximum is 2^31 - 1 milliseconds.
@@ -36,8 +36,10 @@ export interface GlobalConfig {
   visionModels?: string[];
   /** Maximum scanned tree entries shown per state-block page (default 100). */
   treePageSize?: number;
-  /** Maximum runtime of each bash call, in seconds (default 10). */
+  /** Longest each bash call waits, in seconds (default 10); a command still running then becomes a job. */
   bashTimeoutSeconds?: number;
+  /** Minutes between the footer's reminders that a job is still running (default 5). */
+  jobReminderMinutes?: number;
   /**
    * What the agent calls the person at the keyboard. Unset: the account that
    * launched Carto, resolved at run time — a name, never a role word.
@@ -99,6 +101,14 @@ export function parseBashTimeoutSeconds(value: unknown, where: string): number |
   return value;
 }
 
+export function parseJobReminderMinutes(value: unknown, where: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new ConfigError(`${where}: jobReminderMinutes must be a number of minutes above 0 (default ${JOB_REMINDER_MINUTES}); got ${JSON.stringify(value)}.`);
+  }
+  return value;
+}
+
 function parseEndpoint(value: unknown, where: string): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string") {
@@ -145,6 +155,7 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
   const userName = parseUserName(record.userName, where);
   const treePageSize = parseTreePageSize(record.treePageSize, where);
   const bashTimeoutSeconds = parseBashTimeoutSeconds(record.bashTimeoutSeconds, where);
+  const jobReminderMinutes = parseJobReminderMinutes(record.jobReminderMinutes, where);
   const visionModels = record.visionModels;
   if (visionModels !== undefined && (!Array.isArray(visionModels) || visionModels.some((id) => typeof id !== "string" || id.trim() === "" || id !== id.trim()))) {
     throw new ConfigError(`${where}: visionModels must be an array of exact, non-empty llama-swap model IDs.`);
@@ -158,6 +169,7 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
     ...(userName === undefined ? {} : { userName }),
     ...(treePageSize === undefined ? {} : { treePageSize }),
     ...(bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds }),
+    ...(jobReminderMinutes === undefined ? {} : { jobReminderMinutes }),
     ...(visionModels === undefined ? {} : { visionModels: visionModels as string[] }),
   };
 }
@@ -254,6 +266,7 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
   if (effectiveCollapseWarning !== undefined) merged.collapseWarningPercent = effectiveCollapseWarning;
   if (config.treePageSize !== undefined) merged.treePageSize = config.treePageSize;
   if (config.bashTimeoutSeconds !== undefined) merged.bashTimeoutSeconds = config.bashTimeoutSeconds;
+  if (config.jobReminderMinutes !== undefined) merged.jobReminderMinutes = config.jobReminderMinutes;
   if (config.visionModels !== undefined) merged.visionModels = config.visionModels;
   const effectiveName = userName ?? config.userName;
   if (effectiveName !== undefined) merged.userName = effectiveName;

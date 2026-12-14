@@ -329,11 +329,13 @@ const bashRun = async (commands) => {
 };
 
 test("footer: bash output over the limit keeps its tail and the footer, and says it was truncated", async () => {
-  const [seq, near] = await bashRun(["seq 1 60000", "head -c 51190 /dev/zero | tr '\\0' a; echo END"]);
+  const [seq, near] = await bashRun(["seq 1 6000", "head -c 51190 /dev/zero | tr '\\0' a; echo END"]);
   const t = (m) => m.content.map((p) => p.text).join("|");
-  assert.match(t(seq), /\n60000\n[\s\S]*<carto-state-delta>/, "the end of the output survives");
+  assert.match(t(seq), /\n6000\nexited \(0\)[\s\S]*<carto-state-delta>/, "the end of the output survives");
   assert.match(t(seq), /<\/carto-state-delta>/);
-  assert.match(t(seq), /Output truncated to its end: earlier output was dropped/, "the retained-output notice pi-durable would have added is restated");
+  assert.match(t(seq), /\(output cut to its end: \d+ earlier lines not shown; the full output is in the file named below\)/, "bash says once that it cut its output");
+  assert.doesNotMatch(t(seq), /buffer/, "a command that is no job names no job buffer");
+  assert.match(t(seq), /Full output: \S+\/spills\//, "and where the whole output is");
   assert.match(t(near), /aaaaEND\n/, "a near-limit long last line keeps its end");
   assert.match(t(near), /<\/carto-state-delta>/);
 });

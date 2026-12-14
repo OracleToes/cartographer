@@ -1,6 +1,6 @@
 /** Pure, condition-based guidance derived from observations already in context. */
 
-export type StateCapability = "read" | "collapse" | "proc";
+export type StateCapability = "read" | "collapse" | "bash";
 export type StaleKind = "atlas" | "file-modified" | "file-unavailable" | "read-modified" | "read-unavailable";
 
 export function staleGuidance(kind: StaleKind | undefined, capabilities: ReadonlySet<StateCapability>): string | undefined {

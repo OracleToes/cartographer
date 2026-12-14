@@ -107,6 +107,8 @@ export interface LiveSessionOptions {
   treePageSize?: number;
   /** Maximum runtime of a bash call, in seconds. */
   bashTimeoutSeconds?: number;
+  /** Minutes between the footer's reminders that a job is still running (default 5). */
+  jobReminderMinutes?: number;
   scratch?: ScratchDecision;
   /** Persistent piped jobs owned by the host; preserved across context collapses. */
   jobs?: JobTable;
@@ -260,6 +262,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         jobs,
         markdownPath: paths.markdown,
         ...(options.bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds: options.bashTimeoutSeconds }),
+        ...(options.jobReminderMinutes === undefined ? {} : { jobReminderMinutes: options.jobReminderMinutes }),
         now,
       }),
     );

@@ -375,6 +375,9 @@ export async function toggleChatPin(brain: Pick<BrainStore, "read" | "apply">, i
   };
 }
 
+/** How often job activity reaches the screen at most. */
+const JOBS_REFRESH_MS = 100;
+
 export async function runTui(options: CartoTuiOptions): Promise<number> {
   const brain = options.brain;
   let activeModel: ModelRef = { ...options.model };
@@ -383,7 +386,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
   if (options.refreshCapacity === true) await refresh();
 
-  const jobs = options.jobs ?? createJobTable({ root: options.root, ...(options.now === undefined ? {} : { now: options.now }) });
+  const jobs = options.jobs ?? createJobTable({
+    root: options.root,
+    ...(options.now === undefined ? {} : { now: options.now }),
+    // A command the person starts in the jobs view runs where `bash` runs its own.
+    ...(options.scratch?.on === true && options.scratch.scratchDir !== undefined ? { scratchDir: options.scratch.scratchDir } : {}),
+  });
   const session = await openLiveSession({ ...options, jobs });
   const state: TuiState = {
     session,
@@ -630,8 +638,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       jobs,
     });
     // The tools the model is offered, as the extension registers them: `bash`
-    // is the one with Carto's sentence in its description, not the package's.
-    const allTools: ContextToolItem[] = [...productTools, cartoBashTool(options.bashTimeoutSeconds)].map((t) => ({
+    // is Carto's own, over the same job table.
+    const allTools: ContextToolItem[] = [...productTools, cartoBashTool(options.bashTimeoutSeconds, jobs, options.scratch)].map((t) => ({
       name: t.name,
       description: t.description,
       parameters: t.parameters,
@@ -876,11 +884,23 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       .then(() => pushStatus(`stopped ${handle}`))
       .catch((error) => pushStatus(`stop failed: ${errorText(error)}`));
   };
-  const unsubJobs = onJobsChange(jobs, () => {
+  // Job activity is coalesced: output can arrive in many chunks a second. Only
+  // a change (a job appearing, exiting, leaving, its unread state turning)
+  // refreshes the sidebar; the jobs view copies its buffers only while shown.
+  let jobsTimer: ReturnType<typeof setTimeout> | undefined;
+  let jobsChanged = false;
+  const flushJobs = () => {
+    jobsTimer = undefined;
     if (shutdownRequested) return;
-    jobsView.setData(snapshotJobs(jobs));
-    void refreshSidebar().catch(() => undefined);
+    if (state.view === "jobs") jobsView.setData(snapshotJobs(jobs));
+    if (jobsChanged) void refreshSidebar().catch(() => undefined);
+    jobsChanged = false;
     tui.requestRender();
+  };
+  const unsubJobs = onJobsChange(jobs, (kind) => {
+    if (shutdownRequested) return;
+    if (kind === "change") jobsChanged = true;
+    jobsTimer ??= setTimeout(flushJobs, JOBS_REFRESH_MS);
   });
   contextView.onBack = () => void switchToView("chat");
   treeView.onNotice = (text) => pushStatus(text);
@@ -1585,6 +1605,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (shutdownRequested) return;
     shutdownRequested = true;
     unsubJobs();
+    if (jobsTimer !== undefined) clearTimeout(jobsTimer);
     if (liveTimer !== undefined) clearInterval(liveTimer);
     tui.stop();
     await state.liveWatch?.stop().catch(() => undefined);
@@ -2733,8 +2754,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const target = node?.target;
       if (target?.part === "files") return resolve(options.root, String(target.id));
       if (node?.kind === "system") return fileURLToPath(new URL("../../src/runtime/carto-extension.ts", import.meta.url));
-      if (target?.part === "tools" && ["create", "chat", "atlas", "ledger", "pin", "mark", "tree", "collapse", "sleep", "proc"].includes(String(target.id))) {
+      if (target?.part === "tools" && ["create", "chat", "atlas", "ledger", "pin", "mark", "tree", "collapse", "sleep"].includes(String(target.id))) {
         return fileURLToPath(new URL("../../src/runtime/tools.ts", import.meta.url));
+      }
+      if (target?.part === "tools" && String(target.id) === "bash") {
+        return fileURLToPath(new URL("../../src/runtime/carto-extension.ts", import.meta.url));
       }
     }
     return undefined;

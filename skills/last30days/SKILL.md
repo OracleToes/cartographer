@@ -16,8 +16,9 @@ last30days "<topic>"
 ```
 
 A run uses the network and takes from about half a minute to several minutes.
-That is longer than the `bash` limit, so a run fits `proc`: start it, do other
-work or wait, and read its output when it has exited.
+That is longer than the `bash` limit, so a run becomes a job: start it with
+`bash`, do other work or wait, and read its output with an empty `bash`
+command on its job when it has exited.
 
 Options that change a run:
 

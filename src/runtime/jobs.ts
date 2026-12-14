@@ -1,5 +1,8 @@
 /**
- * Persistent piped processes (`J` handles, `proc` tool, `jobs` view).
+ * Persistent piped processes (`J` handles, the `bash` tool, `jobs` view).
+ *
+ * Every `bash` command is spawned here. One that exits within its wait leaves
+ * the table at once; one still running becomes the job its handle names.
  *
  * Ephemeral runtime state (§2, §3.1): lives in host RAM for the Carto host's
  * lifetime, survives context collapse (§4), and is torn down cleanly on host
@@ -14,7 +17,10 @@ import { ensureScratchForCommand } from "./paths.js";
 
 export const DEFAULT_WAIT_MS = 1_000;
 export const QUIET_SETTLE_MS = 150;
-const MAX_BUFFER_LINES = 2_000;
+/** Lines each job keeps; older ones are dropped. */
+export const MAX_JOB_LINES = 2_000;
+/** How far past `MAX_JOB_LINES` the buffer grows before it is trimmed back. */
+const TRIM_BATCH = 500;
 const STOP_GRACE_MS = 250;
 
 export type JobLineKind = "stdout" | "stderr" | "stdin" | "system";
@@ -35,6 +41,8 @@ export interface JobSummary {
   readonly unreadLines: number;
   readonly quietMs: number;
   readonly active: boolean;
+  /** How long a running job has run, by the table's clock; 0 for an exited one. */
+  readonly runningMs: number;
 }
 
 export interface JobSnapshot {
@@ -74,6 +82,22 @@ interface JobRecord {
   /** A collapse already spared this exited job because its output was unread; the next one removes it (§5.3). */
   spared: boolean;
   readonly waiters: Set<() => void>;
+  /** Called with each committed line, formatted as the agent reads it (a `bash` call's spill and live output). */
+  readonly taps: Set<(line: string) => void>;
+  /**
+   * The step of the agent's last `^C` (0 SIGINT, 1 SIGTERM, 2 SIGKILL) while
+   * its `^C`s come one after another; -1 once it types a line or `^D`.
+   */
+  interruptStep: number;
+  /**
+   * A command still inside the `bash` call that started it: not a job yet. It
+   * is in no summary, no snapshot and no job list, and the agent cannot name it.
+   */
+  pending: boolean;
+  /** Output arrived that listeners have not been told about as a change (the unread dot). */
+  unreadFlag: boolean;
+  /** Output chunks (stdout or stderr) seen since the process started. */
+  outputChunks: number;
 }
 
 export interface JobTable {
@@ -82,25 +106,65 @@ export interface JobTable {
   readonly scratchDir?: string;
   nextNumber: number;
   readonly entries: Map<string, JobRecord>;
-  readonly listeners: Set<() => void>;
+  readonly listeners: Set<(kind: JobsChange) => void>;
 }
+
+/**
+ * What a listener is told: `"output"` is only more output for a job it can
+ * already see (or any activity of a pending command); `"change"` is a job
+ * appearing, exiting, leaving, or its unread state turning on or off.
+ */
+export type JobsChange = "output" | "change";
 
 const activeTables = new Set<JobTable>();
 let exitHookRegistered = false;
 
+/** How long a job has, after SIGTERM at Carto's end, before SIGKILL. */
+const END_GRACE_MS = 200;
+
+/**
+ * Jobs run in their own process groups, so nothing reaches them when Carto
+ * ends: Carto ends them itself. SIGTERM first; what is still running after
+ * `END_GRACE_MS` gets SIGKILL. `then` runs after that. With `sync`, at the
+ * `exit` event where no timer can fire, the grace is a blocking wait, and only
+ * when a job was running (a normal shutdown has already stopped them all).
+ */
+function terminateAll(sync: boolean, then?: () => void): void {
+  const running = [...activeTables].flatMap((table) => [...table.entries.values()].filter((record) => record.status === "running"));
+  activeTables.clear();
+  for (const record of running) sendGroupSignal(record.child, "SIGTERM");
+  const kill = (): void => {
+    for (const record of running) if (record.status === "running") sendGroupSignal(record.child, "SIGKILL");
+    then?.();
+  };
+  if (running.length === 0) { then?.(); return; }
+  if (sync) {
+    // No event can mark a job exited now, so each gets SIGKILL after the grace.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, END_GRACE_MS);
+    kill();
+    return;
+  }
+  setTimeout(kill, END_GRACE_MS);
+}
+
+/** Signals that end Carto: a listener here would keep Carto alive, so a lone one raises the signal again. */
+const ENDING_SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT"] as const;
+
 function registerExitHook(): void {
   if (exitHookRegistered) return;
   exitHookRegistered = true;
-  process.once("exit", () => {
-    for (const table of activeTables) {
-      for (const record of table.entries.values()) {
-        if (record.status === "running") {
-          sendGroupSignal(record.child, "SIGTERM");
-        }
-      }
-    }
-    activeTables.clear();
-  });
+  process.once("exit", () => terminateAll(true));
+  for (const signal of ENDING_SIGNALS) {
+    const onSignal = (): void => {
+      // Another listener (the host's own shutdown) decides what happens next.
+      if (process.listenerCount(signal) > 1) { terminateAll(false); return; }
+      terminateAll(false, () => {
+        process.removeListener(signal, onSignal);
+        process.kill(process.pid, signal);
+      });
+    };
+    process.on(signal, onSignal);
+  }
 }
 
 export interface JobTableOptions {
@@ -122,15 +186,16 @@ export interface JobActionResult {
 
 const normalizeHandle = (handle: string): string => handle.trim().toUpperCase();
 
+/** A job's label: its command on one line, cut to 40 characters. */
 function defaultLabel(command: string): string {
   const compact = command.trim().replace(/\s+/g, " ");
-  return compact.length <= 28 ? compact : `${compact.slice(0, 27)}…`;
+  return compact.length <= 40 ? compact : `${compact.slice(0, 39)}…`;
 }
 
-function notify(table: JobTable): void {
+function notify(table: JobTable, kind: JobsChange = "change"): void {
   for (const listener of table.listeners) {
     try {
-      listener();
+      listener(kind);
     } catch {
       // A UI listener failing never breaks process tracking.
     }
@@ -145,9 +210,12 @@ function pushLine(table: JobTable, record: JobRecord, kind: JobLineKind, text: s
   const at = table.now();
   const seq = record.nextSeq;
   record.nextSeq += 1;
-  record.lines.push({ seq, kind, text, at });
-  if (record.lines.length > MAX_BUFFER_LINES) {
-    record.lines.splice(0, record.lines.length - MAX_BUFFER_LINES);
+  const line = { seq, kind, text, at };
+  record.lines.push(line);
+  for (const tap of record.taps) tap(formatLine(line));
+  // Trimmed in batches, so a flood of output does not shift the buffer once per line.
+  if (record.lines.length > MAX_JOB_LINES + TRIM_BATCH) {
+    record.lines.splice(0, record.lines.length - MAX_JOB_LINES);
   }
   if (kind === "stdout" || kind === "stderr") {
     record.lastOutputAt = at;
@@ -169,7 +237,10 @@ function ingestChunk(table: JobTable, record: JobRecord, kind: "stdout" | "stder
     record.lastOutputAt = table.now();
   }
   wakeWaiters(record);
-  notify(table);
+  record.outputChunks += 1;
+  const turnedUnread = !record.unreadFlag;
+  record.unreadFlag = true;
+  notify(table, turnedUnread && !record.pending ? "change" : "output");
 }
 
 function flushPartials(table: JobTable, record: JobRecord): void {
@@ -196,11 +267,16 @@ function formatLine(line: JobLine): string {
   return line.text;
 }
 
+/** The lines a job keeps: its last `MAX_JOB_LINES` (the array may hold a trim batch more). */
+function retained(record: JobRecord): JobLine[] {
+  return record.lines.length > MAX_JOB_LINES ? record.lines.slice(-MAX_JOB_LINES) : record.lines;
+}
+
 function unreadCountOf(record: JobRecord): number {
-  let count = 0;
-  for (const line of record.lines) {
-    if (line.seq > record.agentReadSeq) count += 1;
-  }
+  // Kept lines have consecutive `seq`s, so the count is arithmetic.
+  const last = record.nextSeq - 1;
+  const first = Math.max(record.lines[0]?.seq ?? record.nextSeq, record.nextSeq - MAX_JOB_LINES);
+  let count = Math.max(0, last - Math.max(record.agentReadSeq, first - 1));
   const partial = pendingPartialOf(record);
   if (partial.length > 0 && partial !== record.agentReadPartial) count += 1;
   return count;
@@ -217,12 +293,13 @@ function readAgentDelta(record: JobRecord, tailLines?: number): { output: string
     return { output: out.join("\n"), omittedLines: 0 };
   }
 
-  const oldestSeq = record.lines[0]?.seq;
+  const kept = retained(record);
+  const oldestSeq = kept[0]?.seq;
   const omittedLines =
     oldestSeq !== undefined && record.agentReadSeq + 1 < oldestSeq
       ? oldestSeq - (record.agentReadSeq + 1)
       : 0;
-  const fresh = record.lines.filter((line) => line.seq > record.agentReadSeq);
+  const fresh = kept.filter((line) => line.seq > record.agentReadSeq);
   const out = fresh.map(formatLine);
   const partial = pendingPartialOf(record);
   if (partial.length > 0 && (fresh.length > 0 || partial !== record.agentReadPartial)) {
@@ -230,7 +307,26 @@ function readAgentDelta(record: JobRecord, tailLines?: number): { output: string
   }
   record.agentReadSeq = record.nextSeq - 1;
   record.agentReadPartial = partial;
+  record.unreadFlag = false;
   return { output: out.join("\n"), omittedLines };
+}
+
+/**
+ * Read what the agent has not seen, and a way to undo that read: a result
+ * the agent never receives (its run was interrupted) must leave the output
+ * unread. The undo does nothing once a later read moved the cursor on.
+ */
+function readForAgent(record: JobRecord): { output: string; omittedLines: number; unread: () => void } {
+  const before = { seq: record.agentReadSeq, partial: record.agentReadPartial };
+  const { output, omittedLines } = readAgentDelta(record);
+  const after = { seq: record.agentReadSeq, partial: record.agentReadPartial };
+  const unread = (): void => {
+    if (record.agentReadSeq !== after.seq || record.agentReadPartial !== after.partial) return;
+    record.agentReadSeq = before.seq;
+    record.agentReadPartial = before.partial;
+    record.unreadFlag = true;
+  };
+  return { output, omittedLines, unread };
 }
 
 function sendGroupSignal(child: ChildProcessByStdio<Writable, Readable, Readable>, signal: NodeJS.Signals): boolean {
@@ -308,17 +404,23 @@ async function waitForSettle(
   });
 }
 
+/** The jobs the table holds, with their status, as an error names them. */
+function jobListClause(table: JobTable): string {
+  const jobs = [...table.entries.values()].filter((record) => !record.pending)
+    .map((record) => `${record.handle} (${record.status === "running" ? "running" : `exited ${formatExit(record.exitCode, record.exitSignal)}`})`);
+  return jobs.length > 0 ? ` Jobs: ${jobs.join(", ")}.` : " There are no jobs.";
+}
+
 /** The error for a handle the table does not hold, listing the jobs it does hold. */
 export function missingJobMessage(table: JobTable, handle: string): string {
   const normalized = normalizeHandle(handle);
-  const active = [...table.entries.keys()].join(", ");
-  return `No job has the handle ${normalized}.${active.length > 0 ? ` Active jobs: ${active}.` : " No jobs are running."}`;
+  return `No job has the handle ${normalized}.${jobListClause(table)}`;
 }
 
 function getRecord(table: JobTable, handle: string): JobRecord {
   const normalized = normalizeHandle(handle);
   const record = table.entries.get(normalized);
-  if (record === undefined) {
+  if (record === undefined || record.pending) {
     throw new Error(missingJobMessage(table, normalized));
   }
   return record;
@@ -336,26 +438,21 @@ export function createJobTable(options: JobTableOptions): JobTable {
   };
 }
 
-export function onJobsChange(table: JobTable, listener: () => void): () => void {
+export function onJobsChange(table: JobTable, listener: (kind: JobsChange) => void): () => void {
   table.listeners.add(listener);
   return () => {
     table.listeners.delete(listener);
   };
 }
 
-export async function startJob(
-  table: JobTable,
-  options: { command: string; label?: string; waitMs?: number; signal?: AbortSignal },
-): Promise<JobActionResult> {
-  const command = options.command.trim();
-  if (command.length === 0) {
-    throw new Error("Command must not be empty.");
-  }
+/** Spawn `command` in the project root as the next `J` and put it in the table. */
+function spawnRecord(table: JobTable, command: string, options: { label?: string; scratchDir?: string; pending?: boolean }): JobRecord {
   const handle = `J${table.nextNumber}`;
   table.nextNumber += 1;
   const label = options.label?.trim() ? options.label.trim() : defaultLabel(command);
   const startedAt = table.now();
-  const ensured = table.scratchDir === undefined ? null : ensureScratchForCommand(table.scratchDir);
+  const scratchDir = options.scratchDir ?? table.scratchDir;
+  const ensured = scratchDir === undefined ? null : ensureScratchForCommand(scratchDir);
   const child = spawn(command, {
     cwd: table.root,
     shell: true,
@@ -387,6 +484,11 @@ export async function startJob(
     agentReadPartial: "",
     spared: false,
     waiters: new Set(),
+    taps: new Set(),
+    interruptStep: -1,
+    pending: options.pending === true,
+    unreadFlag: false,
+    outputChunks: 0,
   };
   table.entries.set(handle, record);
   activeTables.add(table);
@@ -400,7 +502,7 @@ export async function startJob(
     record.exitCode = 1;
     record.exitedAt = table.now();
     wakeWaiters(record);
-    notify(table);
+    notify(table, record.pending ? "output" : "change");
   });
   child.on("close", (code, sig) => {
     flushPartials(table, record);
@@ -409,19 +511,17 @@ export async function startJob(
     record.exitSignal = sig;
     record.exitedAt = table.now();
     wakeWaiters(record);
-    notify(table);
+    notify(table, record.pending ? "output" : "change");
   });
 
-  notify(table);
+  if (!record.pending) notify(table);
+  return record;
+}
 
-  const waitMs = options.waitMs ?? DEFAULT_WAIT_MS;
-  const settled = await waitForSettle(record, waitMs, 1, "", options.signal);
-  const { output, omittedLines } = readAgentDelta(record);
-  notify(table);
-
+function resultOf(record: JobRecord, settled: boolean, output: string, omittedLines: number): JobActionResult {
   return {
-    handle,
-    label,
+    handle: record.handle,
+    label: record.label,
     status: record.status,
     exitCode: record.exitCode,
     exitSignal: record.exitSignal,
@@ -429,6 +529,184 @@ export async function startJob(
     output,
     omittedLines,
   };
+}
+
+/** The person starts a command from the jobs view: it is a job from the start. */
+export async function startJob(
+  table: JobTable,
+  options: { command: string; label?: string; waitMs?: number; signal?: AbortSignal },
+): Promise<JobActionResult> {
+  const command = options.command.trim();
+  if (command.length === 0) {
+    throw new Error("Command must not be empty.");
+  }
+  const record = spawnRecord(table, command, options.label === undefined ? {} : { label: options.label });
+  const waitMs = options.waitMs ?? DEFAULT_WAIT_MS;
+  const settled = await waitForSettle(record, waitMs, 1, "", options.signal);
+  const { output, omittedLines } = readAgentDelta(record);
+  notify(table);
+  return resultOf(record, settled, output, omittedLines);
+}
+
+/** Resolves when the process exits, `waitMs` passes, or `signal` aborts; never kills it. */
+function waitForExit(record: JobRecord, waitMs: number, signal?: AbortSignal): Promise<void> {
+  if (record.status === "exited" || waitMs <= 0 || signal?.aborted === true) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer);
+      record.waiters.delete(onActivity);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const onActivity = (): void => {
+      if (record.status === "exited") finish();
+    };
+    const timer = setTimeout(finish, waitMs);
+    record.waiters.add(onActivity);
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+}
+
+/** What one agent `bash` call returns: the new output, and whether the process is (still) a job. */
+export interface BashCallResult extends JobActionResult {
+  /** The process stays in the table as `handle`. False when it exited within the wait. */
+  readonly kept: boolean;
+  /**
+   * Still running and silent: a new command printed nothing since it started,
+   * or a job printed nothing since the line the agent typed. It may be waiting
+   * for input, which stays open.
+   */
+  readonly silent: false | "since start" | "since input";
+  /**
+   * Undo this call's read, for a result the agent never receives: the output
+   * is unread again, and a command that exited within its wait is put back as
+   * an exited job, so the agent learns it ran (§5.3).
+   */
+  readonly unread: () => void;
+}
+
+/**
+ * The agent's new command (`bash` without `job`): spawn it, and wait until it
+ * exits or `waitMs` passes. Every command has a stdin pipe. Until the call
+ * ends the command is pending: no summary or job list shows it. One that
+ * exited is removed from the table at once, so it leaves no job; one still
+ * running becomes its `J` and is never killed. `onLine` sees every line the
+ * call returns.
+ */
+export async function runCommand(
+  table: JobTable,
+  options: { command: string; waitMs: number; scratchDir?: string; abortSignal?: AbortSignal; onLine?: (line: string) => void },
+): Promise<BashCallResult> {
+  if (options.command.trim().length === 0) {
+    throw new Error("Command must not be empty.");
+  }
+  const record = spawnRecord(table, options.command, { pending: true, ...(options.scratchDir === undefined ? {} : { scratchDir: options.scratchDir }) });
+  if (options.onLine !== undefined) record.taps.add(options.onLine);
+  try {
+    await waitForExit(record, options.waitMs, options.abortSignal);
+  } finally {
+    if (options.onLine !== undefined) record.taps.delete(options.onLine);
+  }
+  const partial = pendingPartialOf(record);
+  if (partial.length > 0) options.onLine?.(partial);
+  const read = readForAgent(record);
+  const kept = record.status === "running";
+  const removed = !kept && table.entries.get(record.handle) === record;
+  if (removed) table.entries.delete(record.handle);
+  record.pending = false;
+  if (kept) notify(table);
+  const unread = (): void => {
+    read.unread();
+    if (removed && !table.entries.has(record.handle)) table.entries.set(record.handle, record);
+    notify(table);
+  };
+  return { ...resultOf(record, !kept, read.output, read.omittedLines), kept, unread, silent: kept && record.outputChunks === 0 ? "since start" : false };
+}
+
+/** The signals an agent's `^C`s send, one after another: SIGINT, then SIGTERM, then SIGKILL. */
+const INTERRUPT_STEPS = ["SIGINT", "SIGTERM", "SIGKILL"] as const;
+
+/**
+ * The agent types into a job (`bash` with `job`). `command` is written to its
+ * stdin as one line; an empty one writes nothing and only waits for new
+ * output. Exactly `^C` interrupts the process group: a `^C` that follows the
+ * agent's last `^C` (no line or `^D` between) escalates, SIGINT, then SIGTERM,
+ * then SIGKILL. Exactly `^D` closes stdin. Returns once new output settles
+ * (quiet for `QUIET_SETTLE_MS`), the process exits, or `waitMs` passes; never
+ * kills on its own.
+ *
+ * An exited job takes no input: an empty command returns its unread output
+ * and its exit; any other command is `refused`, with the same output.
+ */
+export async function typeIntoJob(
+  table: JobTable,
+  options: { handle: string; command: string; waitMs: number; abortSignal?: AbortSignal; onLine?: (line: string) => void },
+): Promise<BashCallResult & { refused?: string }> {
+  const record = getRecord(table, options.handle);
+  // What is unread now belongs to this call's output too.
+  if (options.onLine !== undefined) {
+    for (const line of retained(record)) if (line.seq > record.agentReadSeq) options.onLine(formatLine(line));
+  }
+  const text = options.command;
+  if (record.status === "exited") {
+    const partial = pendingPartialOf(record);
+    if (partial.length > 0 && partial !== record.agentReadPartial) options.onLine?.(partial);
+    const read = readForAgent(record);
+    notify(table);
+    const refused = text === "" ? undefined : `${record.handle} has exited (${formatExit(record.exitCode, record.exitSignal)}) and takes no more input.${jobListClause(table)}`;
+    const unread = (): void => { read.unread(); notify(table); };
+    return { ...resultOf(record, true, read.output, read.omittedLines), kept: true, unread, silent: false, ...(refused === undefined ? {} : { refused }) };
+  }
+  if (text !== "" && text !== "^C" && text !== "^D" && (record.child.stdin.destroyed || !record.child.stdin.writable)) {
+    throw new Error(`${record.handle}'s stdin is closed (^D was sent); it takes no more input. An empty command reads its output; ^C interrupts it.`);
+  }
+  const typed = text !== "";
+  const readFrom = record.agentReadSeq + 1;
+  const readPartial = record.agentReadPartial;
+  // Anything unread before this input, the person's typing included, stays in this call's output.
+  const priorUnread = record.nextSeq - 1 > record.agentReadSeq;
+  const chunksBefore = record.outputChunks;
+  if (text === "^C") {
+    const step = record.interruptStep >= 0 ? Math.min(record.interruptStep + 1, INTERRUPT_STEPS.length - 1) : 0;
+    const signal = INTERRUPT_STEPS[step] ?? "SIGINT";
+    record.interruptStep = step;
+    sendGroupSignal(record.child, signal);
+    pushLine(table, record, "system", `sent ${signal} (^C)`);
+  } else if (text === "^D") {
+    record.interruptStep = -1;
+    record.child.stdin.end();
+    pushLine(table, record, "system", "stdin closed (^D)");
+  } else if (typed) {
+    record.interruptStep = -1;
+    const echoed = text.replace(/\r\n/g, "\n").replace(/\n$/, "");
+    for (const line of echoed.split("\n")) pushLine(table, record, "stdin", line);
+    record.child.stdin.write(text.endsWith("\n") ? text : `${text}\n`);
+  }
+  // The agent does not need its own input parroted back, unless something it
+  // has not read came before it: then the order matters, and it stays.
+  if (typed && !priorUnread) record.agentReadSeq = record.nextSeq - 1;
+  notify(table, "output");
+
+  if (options.onLine !== undefined) record.taps.add(options.onLine);
+  let settled: boolean;
+  try {
+    // Typed input waits for its answer; an empty command waits for anything unread.
+    settled = typed
+      ? await waitForSettle(record, options.waitMs, record.nextSeq, pendingPartialOf(record), options.abortSignal)
+      : await waitForSettle(record, options.waitMs, readFrom, readPartial, options.abortSignal);
+  } finally {
+    if (options.onLine !== undefined) record.taps.delete(options.onLine);
+  }
+  const partial = pendingPartialOf(record);
+  if (partial.length > 0) options.onLine?.(partial);
+  const read = readForAgent(record);
+  notify(table);
+  const unread = (): void => { read.unread(); notify(table); };
+  const line = typed && text !== "^C" && text !== "^D";
+  const silent = !line || record.status !== "running" || record.outputChunks !== chunksBefore ? false
+    // A job that never printed anything is silent since it started, not only since this line.
+    : chunksBefore === 0 ? "since start" : "since input";
+  return { ...resultOf(record, settled, read.output, read.omittedLines), kept: true, unread, silent };
 }
 
 export async function sendJob(
@@ -504,37 +782,6 @@ export async function sendJob(
   };
 }
 
-export async function readJob(
-  table: JobTable,
-  options: { handle: string; waitMs?: number; tailLines?: number; abortSignal?: AbortSignal },
-): Promise<JobActionResult> {
-  const record = getRecord(table, options.handle);
-  const waitMs = options.waitMs ?? 0;
-  let settled = true;
-  if (waitMs > 0 && record.status === "running") {
-    const unread = unreadCountOf(record);
-    const lastLine = record.lines[record.lines.length - 1];
-    const quietEnough = table.now() - record.lastOutputAt >= QUIET_SETTLE_MS;
-    const alreadySettled = unread > 0 && quietEnough && lastLine?.kind !== "stdin";
-    if (!alreadySettled) {
-      settled = await waitForSettle(record, waitMs, record.nextSeq, pendingPartialOf(record), options.abortSignal);
-    }
-  }
-  const { output, omittedLines } = readAgentDelta(record, options.tailLines);
-  notify(table);
-
-  return {
-    handle: record.handle,
-    label: record.label,
-    status: record.status,
-    exitCode: record.exitCode,
-    exitSignal: record.exitSignal,
-    settled,
-    output,
-    omittedLines,
-  };
-}
-
 export async function stopJob(table: JobTable, handle: string): Promise<JobActionResult> {
   const record = getRecord(table, handle);
   if (record.status === "running") {
@@ -580,7 +827,8 @@ export async function stopJob(table: JobTable, handle: string): Promise<JobActio
 
 /** Whether `handle` names a job in the table, running or exited. */
 export function hasJob(table: JobTable, handle: string): boolean {
-  return table.entries.has(normalizeHandle(handle));
+  const record = table.entries.get(normalizeHandle(handle));
+  return record !== undefined && !record.pending;
 }
 
 /**
@@ -594,7 +842,7 @@ export function sweepExitedJobs(table: JobTable, keep: Iterable<string> = []): s
   const kept = new Set([...keep].map(normalizeHandle));
   const removed: string[] = [];
   for (const record of [...table.entries.values()]) {
-    if (record.status !== "exited" || kept.has(record.handle)) continue;
+    if (record.status !== "exited" || record.pending || kept.has(record.handle)) continue;
     if (!record.spared && unreadCountOf(record) > 0) {
       record.spared = true;
       continue;
@@ -618,6 +866,7 @@ export function summarizeJobs(table: JobTable): JobSummary[] {
   const now = table.now();
   const out: JobSummary[] = [];
   for (const record of table.entries.values()) {
+    if (record.pending) continue;
     const unreadLines = unreadCountOf(record);
     const quietMs = Math.max(0, now - record.lastOutputAt);
     out.push({
@@ -629,6 +878,7 @@ export function summarizeJobs(table: JobTable): JobSummary[] {
       unreadLines,
       quietMs,
       active: record.status === "running" && unreadLines > 0 && quietMs < 500,
+      runningMs: record.status === "running" ? Math.max(0, now - record.startedAt) : 0,
     });
   }
   return out;
@@ -638,6 +888,7 @@ export function summarizeJobs(table: JobTable): JobSummary[] {
 export function snapshotJobs(table: JobTable): JobSnapshot[] {
   const out: JobSnapshot[] = [];
   for (const record of table.entries.values()) {
+    if (record.pending) continue;
     out.push({
       handle: record.handle,
       label: record.label,
@@ -649,7 +900,7 @@ export function snapshotJobs(table: JobTable): JobSnapshot[] {
       startedAt: record.startedAt,
       exitedAt: record.exitedAt,
       unreadLines: unreadCountOf(record),
-      lines: [...record.lines],
+      lines: [...retained(record)],
       pendingPartial: pendingPartialOf(record),
     });
   }

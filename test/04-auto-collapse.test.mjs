@@ -22,6 +22,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@ear
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { isStateBlockText, userText } from "../dist/domain/chat-identity.js";
 import { runHeadless } from "../dist/runtime/headless.js";
+import { stopAllJobs } from "../dist/runtime/jobs.js";
 import {
   closeLiveSession,
   collapseLiveSession,
@@ -122,6 +123,8 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       await waitForRunEnd(next);
       assert.equal((await next.harness.snapshot(LiveDoc, next.conversation.id, BACKGROUND_CONTEXT))?.run, undefined);
     } finally {
+      // A stopped call's command is a job, never killed: a live one would keep this file's process alive.
+      for (const session of new Set([first, next])) if (session !== undefined) await stopAllJobs(session.jobs);
       await closeLiveSession(next ?? first).catch(() => undefined);
       await env.cleanup();
     }

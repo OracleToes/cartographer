@@ -12,6 +12,7 @@
  *     - ...
  *   stale cleared: A5
  *   J2 "build" · exited(1) · 14 unread lines
+ *   J3 "npm run dev" running 15 min
  *   </carto-state-delta>
  *
  * There is deliberately no channel line here.
@@ -23,6 +24,7 @@ import {
   authorName,
   contextFillLines,
   formatJobSummary,
+  JOB_REMINDER_MINUTES,
   pendingWord,
   type StateBlockInput,
 } from "./state-block.js";
@@ -45,6 +47,13 @@ export interface StateSnapshot {
     exitSignal: string | null;
     unreadLines: number;
   }>;
+  /**
+   * Each running job's last reminder mark: whole minutes run, rounded down to
+   * the reminder interval, when at least one interval has passed. Apart from
+   * `jobs`, so a new mark is one reminder line and not a changed job.
+   * Optional: a snapshot from before reminders has none.
+   */
+  jobMarks?: Array<{ handle: string; label: string; minutes: number }>;
   /** `author` is already the person's name or "you". */
   marks: Array<{ handle: string; action: string; author: string }>;
   /** `chat` marks the person's pin on a Chat record, which the line says the agent cannot retire (§3.2). */
@@ -76,6 +85,7 @@ export function parseSnapshot(value: unknown): StateSnapshot | undefined {
     listOf(v.stale, (i) => isStr(i.handle) && isStr(i.why)) &&
     listOf(v.jobs, (i) => isStr(i.handle) && isStr(i.label) && (i.status === "running" || i.status === "exited") &&
       (i.exitCode === null || Number.isFinite(i.exitCode)) && (i.exitSignal === null || isStr(i.exitSignal)) && Number.isFinite(i.unreadLines)) &&
+    (v.jobMarks === undefined || listOf(v.jobMarks, (i) => isStr(i.handle) && isStr(i.label) && Number.isFinite(i.minutes))) &&
     listOf(v.marks, (i) => isStr(i.handle) && isStr(i.action) && isStr(i.author)) &&
     listOf(v.pins, (i) => isStr(i.handle) && isStr(i.author)) &&
     listOf(v.writes, (i) => isStr(i.handle) && isStr(i.word)) &&
@@ -90,7 +100,7 @@ export function parseSnapshot(value: unknown): StateSnapshot | undefined {
 }
 
 export function buildSnapshot(input: StateBlockInput): StateSnapshot {
-  const capabilities = new Set<StateCapability>(input.capabilities ?? ["read", "collapse", "proc"]);
+  const capabilities = new Set<StateCapability>(input.capabilities ?? ["read", "collapse", "bash"]);
   return {
     version: SNAPSHOT_VERSION,
     stale: input.stale.map((item) => {
@@ -105,6 +115,7 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
       exitSignal: job.exitSignal,
       unreadLines: job.unreadLines,
     })),
+    jobMarks: jobMarksOf(input),
     marks: input.marks.map((mark) => ({ handle: mark.handle, action: mark.action, author: authorName(mark.author, input.person) })),
     pins: input.pinned.map((pin) => ({ handle: pin.key ?? pin.handle, author: authorName(pin.author, input.person), ...(pin.chat === true ? { chat: true as const } : {}) })),
     writes: input.pending.map((write) => ({
@@ -126,6 +137,27 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
 }
 
 export const FOOTER_BASELINE_RESET = "state baseline reset: no earlier footer to compare against";
+
+/** Each running job's reminder mark, by the interval in `input` (§5.3). */
+function jobMarksOf(input: StateBlockInput): NonNullable<StateSnapshot["jobMarks"]> {
+  const interval = input.jobReminderMinutes ?? JOB_REMINDER_MINUTES;
+  if (!(interval > 0)) return [];
+  const intervalMs = interval * 60_000;
+  return (input.jobs ?? []).flatMap((job) => {
+    if (job.status !== "running" || job.runningMs === undefined) return [];
+    const marks = Math.floor(job.runningMs / intervalMs);
+    return marks < 1 ? [] : [{ handle: job.handle, label: job.label, minutes: Math.round(marks * interval * 1000) / 1000 }];
+  });
+}
+
+/** A running job passed a new reminder mark since `prev`: one line each, never repeated. */
+function diffJobMarks(prev: StateSnapshot["jobMarks"], next: StateSnapshot["jobMarks"]): string[] {
+  const before = new Map((prev ?? []).map((mark) => [mark.handle, mark.minutes]));
+  return (next ?? []).flatMap((mark) => {
+    const old = before.get(mark.handle);
+    return old !== undefined && old >= mark.minutes ? [] : [`${mark.handle} "${mark.label}" running ${mark.minutes} min`];
+  });
+}
 
 const plural = (n: number): string => `${n} unread line${n === 1 ? "" : "s"}`;
 
@@ -241,6 +273,7 @@ export function diffSnapshots(stored: StateSnapshot | undefined, next: StateSnap
     changed: "job: ",
     removed: (j) => `job gone: ${j.handle}`,
   }));
+  out.push(...diffJobMarks(prev.jobMarks, next.jobMarks));
   out.push(...diffByHandle(prev.marks, next.marks, (m) => `${m.handle} · ${m.action} at the next collapse · marked by ${m.author}`, {
     added: "mark: ",
     changed: "mark changed: ",

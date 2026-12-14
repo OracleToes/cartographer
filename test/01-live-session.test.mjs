@@ -41,6 +41,7 @@ import { ephemeralItemId, generationPaths, readGenerationEphemera } from "../dis
 import { createTools } from "../dist/runtime/tools.js";
 import { promptItemsOf } from "../dist/ui/prompt-handles.js";
 import { bashTool } from "../dist/runtime/carto-extension.js";
+import { createJobTable, stopAllJobs, summarizeJobs } from "../dist/runtime/jobs.js";
 import { STATE_BLOCK_MARKER } from "../dist/domain/state-block.js";
 import { RestCallDoc, RestDoc, SleepTask } from "../dist/runtime/sleep-task.js";
 
@@ -129,23 +130,6 @@ test("a one-off skill call places the page as its own entry, ahead of the person
   }
 });
 
-test("bash applies the configured hard limit even when the model asks for longer", async () => {
-  const timeouts = [];
-  const api = {
-    env: { cwd: "/", exec: async (_command, options) => { timeouts.push(options.timeout); return { ok: true, value: { exitCode: 0 } }; } },
-    output: () => {}, diagnostic: () => {}, retainedOutput: () => ({ text: "", truncated: false }),
-  };
-  await bashTool().execute({ command: "true" }, api, BACKGROUND_CONTEXT);
-  const tool = bashTool(20);
-  await tool.execute({ command: "true" }, api, BACKGROUND_CONTEXT);
-  await tool.execute({ command: "true", timeout: 5 }, api, BACKGROUND_CONTEXT);
-  await tool.execute({ command: "true", timeout: 999 }, api, BACKGROUND_CONTEXT);
-  await assert.rejects(tool.execute({ command: "true", timeout: 0 }, api, BACKGROUND_CONTEXT), /Invalid timeout/);
-  assert.deepEqual(timeouts, [10, 20, 5, 20]);
-  assert.match(tool.description, /at most 20 seconds/);
-  assert.match(tool.parameters.properties.timeout.description, /at most 20/);
-});
-
 test("bash runs with TMPDIR pointed at the scratch folder and falls back when it is not usable", async () => {
   // The break this catches: the scratch redirect missing, leaking into the
   // Carto process's own environment, or a failed check throwing or following
@@ -160,19 +144,13 @@ test("bash runs with TMPDIR pointed at the scratch folder and falls back when it
   const scratchDir = join(root, ".scratch", "carto");
   mkdirSync(scratchDir, { recursive: true });
   const runBash = async (scratch) => {
-    const chunks = [];
-    const api = {
-      env: new NodeExecutionEnv({ cwd: root }),
-      output: (text) => chunks.push(typeof text === "string" ? text : Buffer.from(text).toString("utf8")),
-      diagnostic: () => {},
-      retainedOutput: () => ({ text: chunks.join(""), truncated: false }),
-    };
-    await bashTool(10, scratch).execute(
+    const api = { env: new NodeExecutionEnv({ cwd: root }), diagnostic: () => {} };
+    const result = await bashTool(10, createJobTable({ root }), scratch).execute(
       { command: 'echo "$TMPDIR|$TMP|$TEMP"; test -d "$TMPDIR" && echo dir-ok' },
       api,
       BACKGROUND_CONTEXT,
     );
-    return chunks.join("");
+    return result.output[0].text;
   };
   try {
     // Scratch on: all three variables point at the folder, which exists.
@@ -211,43 +189,43 @@ test("bash runs with TMPDIR pointed at the scratch folder and falls back when it
   }
 });
 
-test("a timed out bash call returns its output and lets the agent continue", async () => {
+test("a bash call still running at the limit returns its output and becomes a job; the process is not killed", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf partial-output; sleep 30 & child=$!; printf ' childpid=%s' \"$child\"; wait \"$child\"", timeout: 300 }, { id: "timed-bash" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf partial-output; sleep 30 & child=$!; printf ' childpid=%s' \"$child\"; wait \"$child\"", wait: 300 }, { id: "timed-bash" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "timed-bash-end" })], { stopReason: "toolUse" })),
   ]);
   const session = await openLiveSession({ root, brain, models, model: ref, bashTimeoutSeconds: 0.2 });
   try {
     assert.equal((await (await submitInput(session, "run a hanging command")).wait(BACKGROUND_CONTEXT)).status, "done");
-    assert.equal(captured.length, 2, "the next model request happens after the deadline");
+    assert.equal(captured.length, 2, "the next model request happens after the wait");
     const result = captured[1].find((message) => message.role === "toolResult" && message.toolCallId === "timed-bash");
-    assert.equal(result?.isError, true);
+    assert.notEqual(result?.isError, true, "still running is not an error");
     const resultText = JSON.stringify(result);
     assert.match(resultText, /partial-output/);
-    assert.match(resultText, /timed out after 0\.2 seconds/);
-    // Linux may retain the killed child as a zombie until its new parent reaps it.
+    assert.match(resultText, /still running as J1/);
+    assert.equal(summarizeJobs(session.jobs)[0]?.status, "running", "the command is job J1");
     if (process.platform === "linux") {
       const pid = resultText.match(/childpid=(\d+)/)?.[1];
-      assert.ok(pid, "the shell started a child before the timeout");
-      let stat;
-      try { stat = readFileSync(`/proc/${pid}/stat`, "utf8"); }
-      catch (error) { if (error.code !== "ENOENT") throw error; }
-      assert.ok(stat === undefined || /\) Z /.test(stat), "the child is no longer running");
+      assert.ok(pid, "the shell started a child before the wait ended");
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      assert.doesNotMatch(stat, /\) Z /, "the child is still running");
     }
   } finally {
+    await stopAllJobs(session.jobs);
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
 });
 
-test("interrupting a run whose bash call is open settles the run instead of orphaning the command", async () => {
+test("interrupting a run whose bash call is open keeps the command as a job, its output unread, and the next state names it", async () => {
   const { root, brain, cleanup } = await fixture();
-  const { faux, models, factory, ref } = fauxSetup();
+  const { faux, models, captured, factory, ref } = fauxSetup();
   // The marker is created by the real shell before it enters the long command.
   faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf started > .bash-started; exec sleep 30" }, { id: "call-bash-interrupt" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "echo before-abort-output; printf started > .bash-started; exec sleep 30" }, { id: "call-bash-interrupt" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-after-interrupt" })], { stopReason: "toolUse" })),
   ]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
   let notifyStarted;
@@ -262,12 +240,64 @@ test("interrupting a run whose bash call is open settles the run instead of orph
       started,
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("bash did not start")), 3000); }),
     ]);
+    // Let the output reach the job before the interrupt, so only an undone read can leave it unread.
+    await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(await interruptRun(session), true);
     const settled = await submission.wait(BACKGROUND_CONTEXT);
     assert.notEqual(settled.status, "running");
+    const [job] = summarizeJobs(session.jobs);
+    assert.equal(job?.status, "running", "the interrupted call's command is a job, not an orphan");
+    assert.ok(job.unreadLines > 0, "the output the agent never received is still unread");
+    // The agent's next request names the job and that it has output to read.
+    assert.equal((await (await submitInput(session, "what happened?")).wait(BACKGROUND_CONTEXT)).status, "done");
+    assert.match(stateTextsOf(captured.at(-1)).join("\n"), /job: J1 "echo before-abort-output[^"]*" · running · \d+ unread lines?/);
   } finally {
     clearTimeout(timer);
     watcher.close();
+    await stopAllJobs(session.jobs);
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("the live footer reminds of a running job at the configured interval", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  let clock = 1_700_000_000_000;
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30" }, { id: "start-job" })], { stopReason: "toolUse" })),
+    factory(() => { clock += 2 * 60_000 + 1_000; return fauxAssistantMessage([fauxToolCall("bash", { command: "true" }, { id: "later" })], { stopReason: "toolUse" }); }),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "rest" })], { stopReason: "toolUse" })),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => clock, jobReminderMinutes: 2, bashTimeoutSeconds: 0.2 });
+  try {
+    assert.equal((await (await submitInput(session, "start it")).wait(BACKGROUND_CONTEXT)).status, "done");
+    const later = captured.at(-1).find((message) => message.role === "toolResult" && message.toolCallId === "later");
+    assert.match(joinText(later.content), /\nJ1 "sleep 30" running 2 min\n/);
+  } finally {
+    await stopAllJobs(session.jobs);
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("a command still inside its own call is no job: a sibling's footer does not list it, and none says it went", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.3; echo slow" }, { id: "slow" }), fauxToolCall("bash", { command: "echo fast" }, { id: "fast" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "echo third" }, { id: "third" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "rest" })], { stopReason: "toolUse" })),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  try {
+    assert.equal((await (await submitInput(session, "go")).wait(BACKGROUND_CONTEXT)).status, "done");
+    const results = captured.at(-1).filter((message) => message.role === "toolResult").map((message) => joinText(message.content));
+    assert.equal(results.length, 3);
+    for (const text of results) assert.doesNotMatch(text, /job( gone)?: J/, text);
+    assert.deepEqual(summarizeJobs(session.jobs), []);
+  } finally {
+    await stopAllJobs(session.jobs);
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }

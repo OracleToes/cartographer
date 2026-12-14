@@ -79,6 +79,8 @@ export interface JobSummaryLine {
   readonly unreadLines: number;
   readonly quietMs: number;
   readonly active: boolean;
+  /** How long a running job has run; the footer reminds at each `jobReminderMinutes` mark. */
+  readonly runningMs?: number;
 }
 
 export interface StateBlockInput {
@@ -150,6 +152,8 @@ export interface StateBlockInput {
   marks: MarkLine[];
   /** Persistent piped jobs currently held in host RAM; omitted from the block when empty. */
   jobs?: readonly JobSummaryLine[];
+  /** Minutes between the footer's reminders that a job is still running; default `JOB_REMINDER_MINUTES`. */
+  jobReminderMinutes?: number;
   /** Skills the person turned on for this project; omitted from the block when none is on. */
   skills?: ReadonlyArray<{ name: string; description: string }>;
   /** State-reactive cues triggered by live observations right now; omitted when empty. */
@@ -162,7 +166,7 @@ export function formatJobSummary(job: JobSummaryLine, canRead: boolean): string 
     job.unreadLines > 0
       ? `${job.unreadLines} unread line${job.unreadLines === 1 ? "" : "s"}`
       : null;
-  const guidance = unread !== null && canRead ? " · `proc read` to inspect output if relevant" : "";
+  const guidance = unread !== null && canRead ? ` · \`bash\` job ${job.handle} with an empty command reads it` : "";
   if (job.status === "exited") {
     const code = job.exitSignal !== null ? job.exitSignal : job.exitCode === null ? "?" : String(job.exitCode);
     return `  ${job.handle} "${job.label}" · exited(${code})${unread === null ? "" : ` · ${unread}`}${guidance}`;
@@ -234,6 +238,9 @@ export function contextFillPercent(input: StateBlockInput): number | undefined {
 /** The default fill at which the block asks the agent to collapse. */
 export const COLLAPSE_WARNING_PERCENT = 75;
 
+/** Minutes between the footer's reminders that a job is still running (config `jobReminderMinutes`). */
+export const JOB_REMINDER_MINUTES = 5;
+
 /**
  * The three fill lines the block and the footer share: the context line, the
  * percentage (with its warning while it holds) and the after-collapse
@@ -251,7 +258,7 @@ export function contextFillLines(input: StateBlockInput): { shown: boolean; full
   const estimated = estimatedContextTokens(input);
   const percentage = contextFillPercent(input);
   const warningPercent = input.collapseWarningPercent ?? COLLAPSE_WARNING_PERCENT;
-  const capabilities = new Set<StateCapability>(input.capabilities ?? ["read", "collapse", "proc"]);
+  const capabilities = new Set<StateCapability>(input.capabilities ?? ["read", "collapse", "bash"]);
   // The provider's own count is the only number here that is not an estimate,
   // and a window nobody advertised is unknown rather than a made-up figure.
   const fullness =
@@ -279,7 +286,7 @@ export function contextFillLines(input: StateBlockInput): { shown: boolean; full
 }
 
 export function renderStateBlock(input: StateBlockInput): string {
-  const capabilities = new Set<StateCapability>(input.capabilities ?? ["read", "collapse", "proc"]);
+  const capabilities = new Set<StateCapability>(input.capabilities ?? ["read", "collapse", "bash"]);
   const { shown, fullness, percentageLine, afterCollapseLine } = contextFillLines(input);
   // The frozen head rides in the system message, so it is split out and named
   // rather than hiding inside "system and tools" (§5.1).
@@ -322,7 +329,7 @@ export function renderStateBlock(input: StateBlockInput): string {
       : ["marks:", ...input.marks.map((mark) => `  ${mark.handle} · ${mark.action} at the next collapse · marked by ${authorName(mark.author, input.person)}`)].join("\n");
   const jobsLines: string[] =
     input.jobs !== undefined && input.jobs.length > 0
-      ? ["jobs:", ...input.jobs.map((job) => formatJobSummary(job, capabilities.has("proc")))]
+      ? ["jobs:", ...input.jobs.map((job) => formatJobSummary(job, capabilities.has("bash")))]
       : [];
   const skillLines: string[] =
     input.skills !== undefined && input.skills.length > 0

@@ -371,10 +371,10 @@ A collapse:
    the context;
 5. places pinned files and pinned ephemera into the head, in the same order
    (§5.1);
-6. removes every exited persistent job (`J`) and its buffered output, as `stop`
-   does, unless the agent's `collapse` named it in `keep`. An exited job whose
-   output the agent has not read is spared once and leaves at the next
-   collapse, read or not (§5.3). Running jobs stay.
+6. removes every exited persistent job (`J`) and its buffered output, unless
+   the agent's `collapse` named it in `keep`. An exited job whose output the
+   agent has not read (no `bash` call returned it) is spared once and leaves at
+   the next collapse, read or not (§5.3). Running jobs stay.
 
 Brain records not marked for archive are never moved. No Brain record is deleted
 by a collapse; only a delete deletes.
@@ -595,7 +595,10 @@ It takes three forms:
   lines, and only what changed since the previous footer or block: stale
   entries, jobs, marks, pins, writes, mode, file scope, vision, skills, scratch,
   and `gone items:`, the handles that went away (a result the person omitted
-  included). The footer also names the agent's own output once, on a line
+  included). While a job runs, the footer adds one line each time its running
+  time passes a mark (every 5 minutes; `jobReminderMinutes` in the global
+  config): `J12 "<label>" running 15 min`. Nothing stops a job on its own, and
+  nothing wakes a resting agent for it. The footer also names the agent's own output once, on a line
   `your output: X7 reasoning · X8 text · X9 call read → R3`: every `X` above
   what an earlier footer or block already named, each call with the handle of
   its result. A final plain-text turn has no footer and is named by the next
@@ -661,8 +664,11 @@ still comes, empty between its delimiters, since it carries the snapshot. The fu
   An exited job is removed at the next collapse, before the new generation's
   state block, unless its `J` is in `collapse`'s `keep` (§4). If the agent has
   not read all its output, that collapse spares it once, like the archive's one
-  collapse of grace, and the following collapse removes it, read or not. The
-  person viewing it in the `jobs` view does not count as reading it.
+  collapse of grace, and the following collapse removes it, read or not. Output
+  is read when a `bash` call returns it to the agent. The person viewing it in
+  the `jobs` view does not count as reading it. A job is a `bash` command still
+  running at the end of its call's wait, or a command the person started in the
+  `jobs` view; a command that exits within its wait leaves no job.
 - **Skills** — when the person has turned skills on for this project (§7), one
   line per skill with its name and description; omitted when none is on.
 - **No tree.** The project tree is not in the state; the `tree` tool returns it (§6.3).
@@ -785,7 +791,7 @@ when something changed.
 | `X` | an ephemeral item the agent produced (reasoning, plain text, a tool call), or a restored or skill message; pinned or not |
 | `R` | the result of a tool call |
 | `S` | the result of `bash` |
-| `J` | a persistent piped process (`proc`) |
+| `J` | a persistent piped process: a `bash` command still running at its wait |
 
 A Brain record (`A`, `L`, `C`) is marked, and an ephemeral item (`X`, `R`, `S`)
 is pinned, never marked (below). Only the person pins a `C`; the agent never
@@ -1190,16 +1196,16 @@ the handle works once that call has finished.
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
 | `create` | Writes a new file, at a path; the reply mentions its new handle. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
-| `bash` | Runs a command inside the project. |
-| `proc` | Starts, drives, reads, and stops long-running commands (`J` handles): persistent processes and one-shot work that may exceed the bash limit. They live in host memory and are shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
+| `bash` | Runs a command inside the project, or types a line into a running job (`J`). A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). |
 | `sleep` | Waits: forever, or for a number of seconds. |
 
-`read`, `edit`, and `bash` are taken from the durable package. Cartographer supplies
+`read` and `edit` are taken from the durable package. Cartographer supplies
 their descriptions and scopes file access according to the person’s selected
-mode; it does not write a file or command layer beside them.
+mode; it does not write a file layer beside them. `bash` is Cartographer's own,
+because the package's shell kills a command at its timeout.
 
 - **`read`** takes a file's handle, or its path, and optional `offset` and
   `limit`.
@@ -1208,13 +1214,38 @@ mode; it does not write a file or command layer beside them.
   the one before. The package applies them all or nothing and refuses a file that
   does not exist. Editing an existing file is the only thing it does. Cartographer adds
   the handle: it resolves the handle to the path before the package sees it.
-- **`bash`** runs a command through the project's environment. Its maximum runtime
-  is 10 seconds by default, configurable with `bashTimeoutSeconds` in the global
-  config; an individual call may ask for a shorter timeout, never a longer one.
-  Pi stops the process group at the deadline and reports the timeout with any
-  retained output. Use `proc` for work intended to run longer. The name is the
-  package's, and it is what an agent that has used a coding tool before already
-  knows.
+- **`bash`** takes `command`, and optionally `job` and `wait`. Without `job`,
+  `command` starts a new process in the project root, in the project's
+  environment (`TMPDIR` is the scratch folder when there is one). Its stdin is
+  an open pipe, so a command that reads input when given no file (`rg pattern`
+  with no path) waits for it.
+  With `job`, `command` is typed into that job's stdin as one line; an empty
+  `command` types nothing and only waits for new output; exactly `^C` sends
+  SIGINT to the job's process group (a `^C` right after the agent's last `^C`,
+  no typed line or `^D` between, sends SIGTERM, then SIGKILL); exactly `^D`
+  closes its stdin.
+  `wait` is how long the call waits, in seconds: at most the limit, 10 seconds
+  by default, configurable with `bashTimeoutSeconds` in the global config; the
+  limit is also the default. A `wait` below 0.5 seconds counts as 0.5 (or the
+  limit, if that is shorter), so even `wait: 0` gives a command a moment to
+  finish. A new command returns when it exits or at the
+  wait; a call into a job returns when new output settles (quiet for 150 ms),
+  when the job exits, or at the wait. The result is the output the agent has
+  not yet seen, then one status line: `exited (<code>)`, or `still running as
+  J<n>` with how to continue. When the process is still running and silent (a
+  new command printed nothing since it started, or a job printed nothing since
+  the line the agent typed), that line adds `no output yet` (or `no output
+  since your input`, when the job printed before) and that it may be waiting for input:
+  type into it, or `^D` closes its input. A process still running at the wait is never
+  killed: it is spawned into the job table and stays there as its `J`; one
+  that exits within the wait is removed at once and leaves no job. A job that
+  does not exist is an error that lists the jobs. An empty `command` reads an
+  exited job like a running one: its unread output, then its exit. Typing a
+  line into an exited job is an error that lists the jobs; its unread output
+  comes with it. Output beyond the result's bounds
+  is cut to its end and spilled whole to a file whose path is reported; a job
+  buffers its last 2000 lines. The name is the one an agent that has used a
+  coding tool before already knows.
 
 **Skills are pages the person turns on.** A skill is a folder holding a
 `SKILL.md` in the Agent Skills format: frontmatter with a `name` and a
@@ -1321,7 +1352,7 @@ the Ledger, the transcript and the Tree are where a pending record or pin is
 read and changed. The body holds every message the model receives, the agent's `chat`
 calls and its plain text included; each kept state block or delta is a body row, where it sits. The
 head lists the instructions and registered tools first, followed by the frozen
-projection in its actual order; `bash` includes Cartographer's sentence. The model's
+projection in its actual order. The model's
 chat template may place tool definitions before the instructions on the wire.
 The token count covers what is shown.
 
@@ -1609,7 +1640,8 @@ Cartographer is built on three `pi` packages and does not rebuild them:
 
 Cartographer adds only the Brain and its records, the prefill and its handles, the
 product tools (including `create`, whose existence check the package's write tool
-does not offer), and the workspace. It does not implement a provider layer, a
+does not offer, and `bash`, whose commands outlive their call as jobs, which the
+package's shell does not offer), and the workspace. It does not implement a provider layer, a
 stream parser, a tool validator, a scheduler, a timer queue, a SQLite adapter, a
 terminal editor, or a transcript compactor.
 
