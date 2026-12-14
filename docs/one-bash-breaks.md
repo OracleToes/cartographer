@@ -28,3 +28,5 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 20 | Background children of a quick command (`cmd >/dev/null &`) are never killed (as before) | low | verifier |
 | 21 | The sidebar's unread dot lags up to 100 ms (job updates are coalesced) | low | builder |
 | 22 | Timing-based tests (`^C` deaths, the exited-read test's 0.05 s wait against `sleep 0.6`) could flake if the event loop stalls under heavy load | low | builder, verifier |
+| 23 | A second signal to Carto within the 200 ms grace finds the job list already cleared and exits at once; the pending SIGKILL never fires, so a job that ignores SIGTERM survives (impatient double Ctrl-C or kill). Fix idea: keep the jobs listed until after the kill, or SIGKILL from the `exit` hook any job already sent SIGTERM | low–medium | final checker |
+| 24 | When another listener owns the signal, the SIGKILL runs on a 200 ms timer; a host `process.exit` before it fires skips the kill, so SIGTERM-ignoring jobs survive (as before this branch) | low | final checker |
