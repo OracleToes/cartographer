@@ -71,6 +71,8 @@ interface JobRecord {
   agentReadSeq: number;
   /** Last trailing partial text already returned to the agent (avoids repeating an unchanged prompt). */
   agentReadPartial: string;
+  /** A collapse already spared this exited job because its output was unread; the next one removes it (§5.3). */
+  spared: boolean;
   readonly waiters: Set<() => void>;
 }
 
@@ -383,6 +385,7 @@ export async function startJob(
     lastOutputAt: startedAt,
     agentReadSeq: 0,
     agentReadPartial: "",
+    spared: false,
     waiters: new Set(),
   };
   table.entries.set(handle, record);
@@ -582,15 +585,20 @@ export function hasJob(table: JobTable, handle: string): boolean {
 
 /**
  * The collapse's job sweep (§5.3): remove every exited job, with its buffered
- * output, as `stop` removes one. Running jobs stay. An exited job whose output
- * the agent has not read stays (the person viewing it does not count), and a
- * handle in `keep` is exempt from this one sweep. Returns the removed handles.
+ * output, as `stop` removes one. Running jobs stay. A handle in `keep` is
+ * exempt from this one sweep. An exited job whose output the agent has not
+ * read (the person viewing it does not count) is spared once: the next
+ * collapse removes it, read or not. Returns the removed handles.
  */
 export function sweepExitedJobs(table: JobTable, keep: Iterable<string> = []): string[] {
   const kept = new Set([...keep].map(normalizeHandle));
   const removed: string[] = [];
   for (const record of [...table.entries.values()]) {
-    if (record.status !== "exited" || kept.has(record.handle) || unreadCountOf(record) > 0) continue;
+    if (record.status !== "exited" || kept.has(record.handle)) continue;
+    if (!record.spared && unreadCountOf(record) > 0) {
+      record.spared = true;
+      continue;
+    }
     table.entries.delete(record.handle);
     removed.push(record.handle);
   }

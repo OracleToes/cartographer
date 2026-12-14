@@ -285,7 +285,8 @@ test("persistent jobs survive context collapse and the host can stop them", asyn
     await startJob(session.jobs, { command: REPL_CMD, label: "survivor", waitMs: 2000 });
     await exitedJob(session.jobs, "finished");
     const unread = await unreadExitedJob(session.jobs, "unread");
-    assert.deepEqual(labelsOf(session.jobs), ["survivor", "finished", "unread"]);
+    await unreadExitedJob(session.jobs, "ignored");
+    assert.deepEqual(labelsOf(session.jobs), ["survivor", "finished", "unread", "ignored"]);
 
     // The person viewing the job in the jobs view does not read it for the agent.
     const view = new JobsView();
@@ -295,12 +296,12 @@ test("persistent jobs survive context collapse and the host can stop them", asyn
     assert.match(stripAnsi(view.detailPane.render(80).join("\n")), /done/);
     assert.ok(summarizeJobs(session.jobs).find((job) => job.handle === unread).unreadLines > 0, "viewing is not reading");
 
-    // The person's collapse sweeps the read exited job; the running one and the unread one stay.
+    // The person's collapse sweeps the read exited job; the running one stays, and the unread ones are spared once.
     let outcome = await collapseLiveSession(session, options, "test collapse");
     session = outcome.session;
-    assert.deepEqual(labelsOf(session.jobs), ["survivor", "unread"]);
+    assert.deepEqual(labelsOf(session.jobs), ["survivor", "unread", "ignored"]);
 
-    // Once the agent has read it, the next collapse removes it.
+    // The next collapse removes both: the one the agent read, and the one still unread.
     await readJob(session.jobs, { handle: unread });
     outcome = await collapseLiveSession(session, options, "test collapse again");
     session = outcome.session;
@@ -328,7 +329,7 @@ test("the agent's collapse sweeps exited jobs; a J in keep stays one collapse; t
   const capture = (build) => async (context) => { captured.push(structuredClone(context.messages)); return build(context); };
   const collapseCall = (keep) => capture(() => fauxAssistantMessage([fauxToolCall("collapse", { message: "Collapsing.", next: "Go on.", keep, archive: [] }, { id: `collapse-${Math.random()}` })], { stopReason: "toolUse" }));
   const sleepCall = () => capture(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: `sleep-${Math.random()}` })], { stopReason: "toolUse" }));
-  faux.setResponses([collapseCall(["J3"]), sleepCall(), collapseCall([]), sleepCall(), collapseCall([]), sleepCall()]);
+  faux.setResponses([collapseCall(["J3"]), sleepCall(), collapseCall(["J4"]), sleepCall(), collapseCall([]), sleepCall()]);
   const jobs = createJobTable({ root });
   const view = new JobsView();
   const unsubscribe = onJobsChange(jobs, () => view.setData(snapshotJobs(jobs)));
@@ -357,11 +358,11 @@ test("the agent's collapse sweeps exited jobs; a J in keep stays one collapse; t
     await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: 2000 });
     await exitedJob(jobs, "swept-one");
     await exitedJob(jobs, "kept-one");
-    const unread = await unreadExitedJob(jobs, "unread-one");
+    await unreadExitedJob(jobs, "unread-one");
     assert.match(viewText(), /swept-one/);
 
     await round("collapse, keeping J3");
-    assert.deepEqual(labelsOf(jobs), ["runner", "kept-one", "unread-one"], "an exited job with unread output stays");
+    assert.deepEqual(labelsOf(jobs), ["runner", "kept-one", "unread-one"], "an exited job with unread output is spared once");
     const block = blockText();
     assert.match(block, /runner/);
     assert.match(block, /kept-one/);
@@ -369,15 +370,14 @@ test("the agent's collapse sweeps exited jobs; a J in keep stays one collapse; t
     assert.doesNotMatch(viewText(), /swept-one/, "the jobs view no longer shows the swept job");
     assert.match(viewText(), /kept-one/);
 
-    // Not kept again: the next collapse removes it.
-    await round("collapse again");
+    // Not kept again: the next collapse removes it. Keep extends the spared unread job one more collapse.
+    await round("collapse again, keeping J4");
     assert.deepEqual(labelsOf(jobs), ["runner", "unread-one"]);
     assert.doesNotMatch(blockText(), /kept-one/);
     assert.match(blockText(), /unread-one/);
     assert.doesNotMatch(viewText(), /kept-one/);
 
-    // The agent reads it; the next collapse removes it.
-    await readJob(jobs, { handle: unread });
+    // Spared and no longer kept: the next collapse removes it, still unread.
     await round("collapse once more");
     assert.deepEqual(labelsOf(jobs), ["runner"]);
     assert.doesNotMatch(blockText(), /unread-one/);
@@ -408,13 +408,14 @@ test("a forced automatic collapse sweeps exited jobs too", async () => {
   try {
     await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: 2000 });
     await exitedJob(jobs, "finished");
-    const unread = await unreadExitedJob(jobs, "unread");
+    await unreadExitedJob(jobs, "unread");
     let outcome = await collapseLiveSession(session, options, "context overflow", {}, { automatic: true, trigger: "automatic" });
     session = outcome.session;
     await waitForRunEnd(session);
     assert.deepEqual(labelsOf(jobs), ["runner", "unread"]);
+    assert.ok(summarizeJobs(jobs).find((job) => job.label === "unread").unreadLines > 0);
 
-    await readJob(jobs, { handle: unread });
+    // Spared once: the next collapse removes it, still unread.
     outcome = await collapseLiveSession(session, options, "context overflow", {}, { automatic: true, trigger: "automatic" });
     session = outcome.session;
     await waitForRunEnd(session);

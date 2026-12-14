@@ -372,8 +372,9 @@ A collapse:
 5. places pinned files and pinned ephemera into the head, in the same order
    (§5.1);
 6. removes every exited persistent job (`J`) and its buffered output, as `stop`
-   does, unless the agent's `collapse` named it in `keep` or the agent has not
-   yet read all its output (§5.3). Running jobs stay.
+   does, unless the agent's `collapse` named it in `keep`. An exited job whose
+   output the agent has not read is spared once and leaves at the next
+   collapse, read or not (§5.3). Running jobs stay.
 
 Brain records not marked for archive are never moved. No Brain record is deleted
 by a collapse; only a delete deletes.
@@ -435,7 +436,7 @@ such as a timed rest waking.
   carried into the new generation and are what it starts on. A message sent while
   the rebuild is under way waits for the new session. A paused agent is not
   restarted, but the person's own messages are still delivered.
-- **The agent's collapse decides what carries.** `collapse` also takes three required fields, so these decisions are made at the moment of collapsing. `next` names the next step of the plan, or that the work is done; Carto writes it into one Ledger `progress` record that `next` owns, updated in place at every collapse, so it keeps its `L` handle; the `ledger` tool and `mark` cannot change it, and the context labels it as set by `collapse`. `keep` lists what the next step needs: after the call exactly these are pinned by the agent; a listed item not yet pinned is pinned by `pin`'s rules, and every pin the agent placed that is not listed is removed. A pin the person placed is never removed (§2.4, §3.2). A `J` in `keep` is not pinned: it only keeps that exited job through this one collapse; a running one is unaffected. An exited job with unread output stays without it. `archive` lists Brain records (`A`, `L`, `C`) to mark for archive by `mark`'s rules; the collapse the call requests applies them (§4.1). Every handle is checked first: if any is wrong, the call writes nothing, does not collapse, and its error lists each bad handle and why. A collapse Carto forces has none of these fields.
+- **The agent's collapse decides what carries.** `collapse` also takes three required fields, so these decisions are made at the moment of collapsing. `next` names the next step of the plan, or that the work is done; Carto writes it into one Ledger `progress` record that `next` owns, updated in place at every collapse, so it keeps its `L` handle; the `ledger` tool and `mark` cannot change it, and the context labels it as set by `collapse`. `keep` lists what the next step needs: after the call exactly these are pinned by the agent; a listed item not yet pinned is pinned by `pin`'s rules, and every pin the agent placed that is not listed is removed. A pin the person placed is never removed (§2.4, §3.2). A `J` in `keep` is not pinned: it only keeps that exited job through this one collapse; a running one is unaffected. An exited job with unread output is spared one collapse without it. `archive` lists Brain records (`A`, `L`, `C`) to mark for archive by `mark`'s rules; the collapse the call requests applies them (§4.1). Every handle is checked first: if any is wrong, the call writes nothing, does not collapse, and its error lists each bad handle and why. A collapse Carto forces has none of these fields.
 - **Collapse communication.** When the agent calls `collapse`, it passes a required `message` recorded into Chat so the person and the rebuilt agent know why it collapsed and what comes next. When a forced automatic collapse happens (overflow, declined compaction, or recoverable length limit), Cartographer records a System Chat notice before freezing the new head so both sides see that an automatic collapse occurred.
 - **The cost is accepted.** A collapse forced by a limit loses whatever the agent
   had not written to the Brain. Nothing removes unmarked Brain records.
@@ -657,10 +658,11 @@ still comes, empty between its delimiters, since it carries the snapshot. The fu
 - **Persistent jobs** — when persistent piped processes exist, one compact
   status line per `J` handle (label, running/exited status, unread line count,
   quiet/active indicator); never scrollback buffers, and omitted when none exist.
-  An exited job is removed at the first collapse after the agent has read all
-  its output, before the new generation's state block, unless its `J` is in
-  `collapse`'s `keep` (§4). The person viewing it in the `jobs` view does not
-  count as reading it.
+  An exited job is removed at the next collapse, before the new generation's
+  state block, unless its `J` is in `collapse`'s `keep` (§4). If the agent has
+  not read all its output, that collapse spares it once, like the archive's one
+  collapse of grace, and the following collapse removes it, read or not. The
+  person viewing it in the `jobs` view does not count as reading it.
 - **Skills** — when the person has turned skills on for this project (§7), one
   line per skill with its name and description; omitted when none is on.
 - **No tree.** The project tree is not in the state; the `tree` tool returns it (§6.3).
@@ -1189,10 +1191,10 @@ the handle works once that call has finished.
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
 | `create` | Writes a new file, at a path; the reply mentions its new handle. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
 | `bash` | Runs a command inside the project. |
-| `proc` | Starts, drives, reads, and stops long-running commands (`J` handles): persistent processes and one-shot work that may exceed the bash limit. They live in host memory and are shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the first collapse after its output is read, unless its `J` is in `collapse`'s `keep`. |
+| `proc` | Starts, drives, reads, and stops long-running commands (`J` handles): persistent processes and one-shot work that may exceed the bash limit. They live in host memory and are shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
-| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output stays anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). |
+| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). |
 | `sleep` | Waits: forever, or for a number of seconds. |
 
 `read`, `edit`, and `bash` are taken from the durable package. Cartographer supplies
