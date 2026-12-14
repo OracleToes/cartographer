@@ -83,6 +83,24 @@ test("bash timeout is validated and survives loading and model changes", async (
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+test("the collapse head limit is moved into 10 to 100, rejects a non-number, and survives loading and model changes", async () => {
+  const home = tempDir();
+  try {
+    const base = { version: 1, model: "llama-swap/x" };
+    assert.equal(parseConfig(base).collapseHeadLimitPercent, undefined);
+    for (const [value, expected] of [[5, 10], [0, 10], [-3, 10], [150, 100], [60, 60], [72.5, 72.5], [100, 100]]) {
+      assert.equal(parseConfig({ ...base, collapseHeadLimitPercent: value }).collapseHeadLimitPercent, expected, `${value}`);
+    }
+    for (const value of ["75", null, Number.NaN, Number.POSITIVE_INFINITY, true]) {
+      assert.throws(() => parseConfig({ ...base, collapseHeadLimitPercent: value }), /collapseHeadLimitPercent must be a number from 10 to 100/);
+    }
+    await saveGlobalConfig({ ...base, collapseHeadLimitPercent: 60 }, home);
+    assert.equal((await loadGlobalConfig({ home })).config.collapseHeadLimitPercent, 60);
+    await updateConfigModel("llama-swap/y", home);
+    assert.equal((await loadGlobalConfig({ home })).config.collapseHeadLimitPercent, 60);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test("the tree page size is validated and survives config loading and model changes", async () => {
   const home = tempDir();
   try {

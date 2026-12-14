@@ -25,12 +25,15 @@ import { findByHandle, handleOf } from "../domain/handles.js";
 import { NEXT_LEDGER_ID } from "../domain/projection.js";
 import { assignShownHandles, projectTreeView, renderTreeBlock } from "./project-tree.js";
 import { treeKey, type TreeHandleLookup } from "./tree-handles.js";
-import { treeLabel } from "../domain/state-block.js";
 import type { BrainStore } from "./brain-store.js";
 import { assertFileScope, assertPinnableFile, canonicalUnderRoot, lexicalProjectPath, type PathScope } from "./workspace.js";
 import { RestCallDoc, RestDoc, SleepTask } from "./sleep-task.js";
 import type { PendingWrite } from "../domain/state-block.js";
-import type { BrainWrite } from "../domain/brain.js";
+import { applyWrite, type BrainWrite } from "../domain/brain.js";
+import { estimateTokens } from "../domain/estimate.js";
+import { thousands, treeLabel } from "../domain/state-block.js";
+import { forecastCollapse } from "./collapse.js";
+import { DEFAULT_COLLAPSE_HEAD_LIMIT_PERCENT } from "./config.js";
 import { enabledSkills } from "./skills.js";
 import { createJobTable, hasJob, missingJobMessage, type JobTable } from "./jobs.js";
 
@@ -52,6 +55,20 @@ export interface ToolSession {
   collapseRequested: string | null;
   /** Who triggered the pending collapse request (`agent` tool call vs forced `automatic` limit). */
   collapseTrigger?: "agent" | "automatic" | null;
+  /** The context window in tokens. 0 or absent: unknown, and the head limit is not checked. */
+  contextWindow?: number;
+  /**
+   * The head limit of the agent's `collapse` (§4), in percent of the window
+   * (config `collapseHeadLimitPercent`). Absent: the default, 75.
+   */
+  collapseHeadLimitPercent?: number;
+  /**
+   * What the context holds beside the head, from the last state render: system,
+   * tools and a state block, in estimated tokens. The after-collapse line adds
+   * the forecast head to it, and so does the head limit. Absent: no render yet,
+   * and the head limit is not checked.
+   */
+  collapseBesideHeadTokens?: number;
   /** J handles in the agent's `collapse` `keep`: those exited jobs are exempt from the next collapse's job sweep (§5.3). */
   collapseKeepJobs?: string[];
 
@@ -420,6 +437,86 @@ function refuseWhenReadOnly(readOnly: boolean): void {
       "The project is in read only mode: you make no edit and no other destructive change while it is on. Read, answer, and say what you would change when you are asked for it. There is nothing to queue or to ask permission for.",
     );
   }
+}
+
+/** How many units of the forecast head a head-limit refusal names. */
+const HEAD_LIMIT_LISTED = 8;
+
+/**
+ * The head limit of the agent's `collapse` (§4). The head this collapse would
+ * build is forecast the way the state's after-collapse line is: the Brain as
+ * this call would leave it, the collapse's own writes applied, pinned files
+ * read fresh, plus what the last state render counted beside the head. When
+ * that would start the next context above the limit, the refusal says so and
+ * names what takes the space; undefined means the collapse goes on.
+ *
+ * The collapse goes on in three cases: the window is unknown, no state has
+ * been rendered yet, or what the agent cannot remove (system, tools, the
+ * state, what the person pinned, the `next` record and this call's message)
+ * is itself above the limit. In the last case no change by the agent can get
+ * under the limit, so a refusal would only repeat.
+ */
+async function headLimitRefusal(root: string, brain: BrainStore, session: ToolSession, planned: CartoBrain, messageId: string, them: string): Promise<string | undefined> {
+  const window = session.contextWindow ?? 0;
+  const beside = session.collapseBesideHeadTokens;
+  if (window <= 0 || beside === undefined) return undefined;
+  const limitPercent = session.collapseHeadLimitPercent ?? DEFAULT_COLLAPSE_HEAD_LIMIT_PERCENT;
+  const limit = (window * limitPercent) / 100;
+  const forecast = forecastCollapse(root, planned, session.person, { archive: await brain.readArchive() });
+  const total = beside + forecast.projection.total;
+  if (total <= limit) return undefined;
+
+  const next = forecast.brain;
+  const table = next.files.length === 0 ? undefined : await brain.treeHandles(root).catch(() => undefined);
+  const costs: Array<{ name: string; tokens: number; fixed?: string }> = [];
+  for (const unit of forecast.projection.units) {
+    const tokens = estimateTokens(unit.text);
+    if (unit.part === "atlas") {
+      costs.push({ name: `${handleOf(next.handles, "atlas", unit.key) ?? "an Atlas note"} · Atlas`, tokens });
+    } else if (unit.part === "ledger") {
+      const isNext = unit.key === NEXT_LEDGER_ID;
+      costs.push({ name: `${handleOf(next.handles, "ledger", unit.key) ?? "a Ledger record"} · Ledger${isNext ? " (next)" : ""}`, tokens, ...(isNext ? { fixed: "every collapse writes it" } : {}) });
+    } else if (unit.part === "chat") {
+      const record = next.chat.find((candidate) => candidate.id === unit.key);
+      const own = unit.key === messageId;
+      const fixed = record?.pinned !== undefined ? `pinned by ${them}: you cannot archive it` : own ? "this collapse's message" : undefined;
+      costs.push({ name: `${handleOf(next.handles, "chat", unit.key) ?? "your message"} · Chat`, tokens, ...(fixed === undefined ? {} : { fixed }) });
+    } else if (unit.part === "files") {
+      const file = next.files.find((candidate) => candidate.path === unit.key);
+      const path = unit.key === "" ? "." : unit.key;
+      const handle = table === undefined ? undefined : await table.handleOfPath(unit.key).catch(() => undefined);
+      costs.push({ name: `${handle === undefined ? path : `${handle} ${path}`} · pinned file`, tokens, ...(file?.pinned === "user" ? { fixed: `pinned by ${them}: you cannot unpin it` } : {}) });
+    } else {
+      const item = next.ephemera.find((candidate) => candidate.id === unit.key);
+      costs.push({ name: `${handleOf(next.handles, "ephemera", unit.key) ?? "an item"} · pinned item`, tokens, ...(item?.pinned === "user" ? { fixed: `pinned by ${them}: you cannot unpin it` } : {}) });
+    }
+  }
+  // What no change by the agent can remove. If that alone is above the limit,
+  // the collapse goes on: a refusal could not be answered.
+  const floor = beside + costs.reduce((sum, cost) => sum + (cost.fixed === undefined ? 0 : cost.tokens), 0);
+  if (floor > limit) return undefined;
+
+  const percent = Math.ceil((total / window) * 100);
+  const largest = [...costs].sort((left, right) => right.tokens - left.tokens).slice(0, HEAD_LIMIT_LISTED);
+  const sizes = forecast.projection.sizes;
+  const parts = [
+    ["pinned files", sizes.files],
+    ["atlas", sizes.atlas],
+    ["chat", sizes.chat],
+    ["ledger", sizes.ledger],
+    ["pinned items", sizes.ephemera],
+  ] as const;
+  return [
+    `The context did not collapse, and nothing was written. After this collapse, the new head would start the next context at ~${percent}% of the window (~${thousands(total)} of ${thousands(window)} tokens). The limit for your collapse is ${limitPercent}%.`,
+    "What takes the space, largest first:",
+    ...largest.map((cost) => `- ${cost.name} · ~${thousands(cost.tokens)} tokens${cost.fixed === undefined ? "" : ` (${cost.fixed})`}`),
+    `Parts: ${parts.filter(([, tokens]) => tokens > 0).map(([label, tokens]) => `${label} ~${thousands(tokens)}`).join(" · ")}${parts.some(([, tokens]) => tokens > 0) ? " · " : ""}system, tools and state ~${thousands(beside)}.`,
+    "To get under the limit:",
+    "- Leave out of `keep` each file you do not need whole. Read the lines you need when you need them.",
+    "- List finished or stale records (A, L, C) in `archive`.",
+    "- Keep fewer items in `keep`.",
+    `Then call \`collapse\` again. What ${them} pinned stays and is counted: you cannot archive it or unpin it.`,
+  ].join("\n");
 }
 
 export function createTools(deps: ToolDeps): ToolRegistration[] {
@@ -858,48 +955,52 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           );
         }
 
+        // Every write this call makes is worked out first, on a copy of the
+        // Brain, so the head the collapse would build can be checked before
+        // anything is written: a refused collapse leaves the Brain as it was.
+        const steps: Array<{ write: BrainWrite; pending?: PendingWrite }> = [];
+        let planned = existing;
+        const plan = (write: BrainWrite, pending?: PendingWrite): void => {
+          planned = applyWrite(planned, write, api.now());
+          steps.push({ write, ...(pending === undefined ? {} : { pending }) });
+        };
+
         // The Chat message. A replay finds its record by the call id and does not write it twice.
         const id = `chat:${api.callId}`;
         if (!existing.chat.some((record) => record.id === id)) {
-          await brain.apply(
+          plan(
             { kind: "chat.record", record: { id, author: "agent", text: message, createdAt: api.now(), updatedAt: api.now() } },
-            api.now(),
+            { kind: "chat", action: "record", id },
           );
-          pendingWrite(session, { kind: "chat", action: "record", id });
         }
 
         // The archive marks, by `mark`'s rules (§4.1). The collapse this call
         // requests reads the Brain when it runs, so it applies them.
         for (const target of archived) {
           if (target.mark?.action === "archive" && target.mark.author === "agent") continue;
-          await brain.apply({ kind: "mark.set", target: target.kind, id: target.id, action: "archive", author: "agent" }, api.now());
-          pendingWrite(session, { kind: target.kind, action: "mark archive", id: target.id });
+          plan({ kind: "mark.set", target: target.kind, id: target.id, action: "archive", author: "agent" }, { kind: target.kind, action: "mark archive", id: target.id });
         }
 
         // The pins: exactly `keep` is pinned by the agent. A pin the person
         // placed is never removed (§2.4, §3.2).
-        for (const plan of kept) {
-          if (plan.write !== undefined) await brain.apply(plan.write, api.now());
+        for (const pin of kept) {
+          if (pin.write !== undefined) plan(pin.write);
         }
-        const keptItems = new Set(kept.flatMap((plan) => (plan.target.kind === "ephemeral" ? [plan.target.id] : [])));
-        const keptFiles = new Set(kept.flatMap((plan) => (plan.target.kind === "file" ? [plan.target.path] : [])));
-        const pinned = await brain.read();
+        const keptItems = new Set(kept.flatMap((pin) => (pin.target.kind === "ephemeral" ? [pin.target.id] : [])));
+        const keptFiles = new Set(kept.flatMap((pin) => (pin.target.kind === "file" ? [pin.target.path] : [])));
+        const pinned = planned;
         for (const item of pinned.ephemera) {
-          if (item.pinned === "agent" && !keptItems.has(item.id)) {
-            await brain.apply({ kind: "ephemeral.unpin", id: item.id, author: "agent" }, api.now());
-          }
+          if (item.pinned === "agent" && !keptItems.has(item.id)) plan({ kind: "ephemeral.unpin", id: item.id, author: "agent" });
         }
         for (const file of pinned.files) {
-          if (file.pinned === "agent" && !keptFiles.has(canonicalUnderRoot(root, file.path))) {
-            await brain.apply({ kind: "file.pin", path: file.path, pinned: null }, api.now());
-          }
+          if (file.pinned === "agent" && !keptFiles.has(canonicalUnderRoot(root, file.path))) plan({ kind: "file.pin", path: file.path, pinned: null });
         }
 
         // The next step: one Ledger record, updated in place, so it keeps its L handle.
         const text = `Next: ${nextStep}`;
         const previous = pinned.ledger.find((entry) => entry.id === NEXT_LEDGER_ID);
         if (previous === undefined || previous.text !== text || previous.status !== "open" || previous.kind !== "progress") {
-          await brain.apply(
+          plan(
             {
               kind: "ledger.upsert",
               entry: {
@@ -914,9 +1015,18 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
                 ...(previous?.mark?.author === "user" ? { mark: previous.mark } : {}),
               },
             },
-            api.now(),
+            { kind: "ledger", action: previous === undefined ? "create" : "update", id: NEXT_LEDGER_ID },
           );
-          pendingWrite(session, { kind: "ledger", action: previous === undefined ? "create" : "update", id: NEXT_LEDGER_ID });
+        }
+
+        // The head limit (§4): a collapse whose head would start the next
+        // context above it is refused, and nothing above is written.
+        const refusal = await headLimitRefusal(root, brain, session, planned, id, them);
+        if (refusal !== undefined) return errorOutput(refusal);
+
+        for (const step of steps) {
+          await brain.apply(step.write, api.now());
+          if (step.pending !== undefined) pendingWrite(session, step.pending);
         }
 
         session.collapseRequested = "the agent collapsed";

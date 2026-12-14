@@ -25,12 +25,12 @@ import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 
 import { staleAtlasNodeIds } from "../domain/freshness.js";
-import { projectContext } from "../domain/projection.js";
+import { projectContext, type Projection } from "../domain/projection.js";
 import { personName } from "../domain/person.js";
 import type { CartoBrain } from "../domain/records.js";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { writeBackOf, type BrainStore } from "./brain-store.js";
-import { applyArchiveMarks, archivedRecordOf, type ArchivedItem, type ArchivedRecord, type EphemeralKind, type IncomingItem } from "../domain/archive.js";
+import { applyArchiveMarks, archivedRecordOf, type Archive, type ArchivedItem, type ArchivedRecord, type EphemeralKind, type IncomingItem } from "../domain/archive.js";
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
 import { userText, withoutBlockPart } from "../domain/chat-identity.js";
@@ -651,6 +651,117 @@ export async function refreshFreshness(root: string, brain: CartoBrain, apply: B
   return next;
 }
 
+/** The Brain writes a collapse makes, besides advancing the handle counters, and what they rest on. */
+interface CollapseWritePlan {
+  /** Every Brain record carrying a mark, with its action. */
+  leaving: LeavingRecord[];
+  /** Pinned ephemeral items: they are in the Brain, so the sweep leaves them. */
+  pins: Set<string>;
+  /** Ephemeral items marked for deletion. */
+  deletions: Set<string>;
+  /** The writes before the handle counters advance: the ephemeral deletions. */
+  first: { write: BrainWrite; now: number }[];
+  /** The writes after: the marked records leaving, pinned files' stale marks, pinned reads made true. */
+  rest: { write: BrainWrite; now: number }[];
+  /** Each pinned file as the collapse reads it. */
+  fileTexts: Map<string, string | undefined>;
+}
+
+/**
+ * What a collapse writes to the Brain, worked out from the Brain alone. The
+ * collapse uses it, and so does the forecast, so the two cannot disagree on
+ * what leaves the Brain or what the pinned files hold.
+ */
+function planCollapseWrites(root: string, refreshed: CartoBrain, now: number, texts?: Map<string, string | undefined>): CollapseWritePlan {
+  // What is leaving the Brain: every record carrying a mark, with its action.
+  // The writes below take each one out of the Brain, because an applied mark is
+  // a mark gone and, for archive, the record is a Brain record no longer (§4.1).
+  const leaving = markedForCollapse(refreshed);
+  // What is leaving the old store (§3.1, §3.4).
+  //
+  // An ephemeral item survives a collapse only if it is pinned (§3.1), and a pin
+  // is a promise it stays where it is, so a pinned item is not swept: it is in
+  // the Brain, and the new generation's head is built from the Brain. Everything
+  // else the store held is swept. The store is then deleted whole, so nothing
+  // swept has been copied anywhere the context could still read it.
+  //
+  // A pin outlives the store it was placed in: the item is in the Brain, and the
+  // head is rebuilt from the Brain, so it is in the next store's head without
+  // being read out of this one.
+  const pins = new Set(refreshed.ephemera.filter((item) => item.pinned !== undefined).map((item) => item.id));
+  const deletions = new Set(refreshed.ephemeralDeletes ?? []);
+  const first: { write: BrainWrite; now: number }[] = [];
+  for (const id of deletions) {
+    first.push({ write: { kind: "ephemeral.delete-mark", id, marked: false }, now });
+    if (pins.has(id)) first.push({ write: { kind: "ephemeral.unpin", id }, now });
+  }
+  const rest: { write: BrainWrite; now: number }[] = [];
+  for (const record of leaving) {
+    rest.push({ write: { kind: "mark.clear", target: record.kind, id: record.id }, now });
+    rest.push({ write: { kind: "delete", target: record.kind, id: record.id }, now });
+  }
+  // A pinned file is read again here, at the collapse, so the head holds the
+  // file as it now stands rather than a quotation of an earlier read (§5.1,
+  // §5.5). A pinned `read` result is made true the same way (§5.5): its text
+  // becomes what the file holds now, and if the file is gone it keeps its text
+  // and is marked stale, because a pin that silently kept the old bytes would
+  // be the stale quotation the pin exists to prevent.
+  const fileTexts = texts ?? pinnedFileTexts(root, refreshed);
+  for (const file of refreshed.files) {
+    const text = fileTexts.get(file.path);
+    const stale = text === undefined;
+    const already = file.stale === true;
+    if (stale !== already) rest.push({ write: { kind: "file.stale", path: file.path, stale }, now });
+  }
+  for (const item of refreshed.ephemera) {
+    if (item.pinned === undefined || deletions.has(item.id)) continue;
+    const path = item.kind === "readResult" ? item.entity?.path : undefined;
+    if (path === undefined) continue;
+    const text = readPinnedFile(root, path, true);
+    if (text === undefined) continue;
+    const refreshedItem: PinnedEphemeral = { ...item, text };
+    rest.push({ write: { kind: "ephemeral.pin", item: refreshedItem }, now });
+  }
+  return { leaving, pins, deletions, first, rest, fileTexts };
+}
+
+/** The Brain and head a collapse would build now, without collapsing. */
+export interface CollapseForecast {
+  /** The Brain after the collapse's writes. */
+  brain: CartoBrain;
+  /** Each pinned file as the collapse would read it. */
+  fileTexts: Map<string, string | undefined>;
+  /** The head the collapse would freeze, in projection order. */
+  projection: Projection;
+}
+
+/**
+ * The head a collapse would freeze if it ran on this Brain now (§5.3): the
+ * marked records gone, pinned files and pinned reads read fresh, archive items
+ * marked for restore back (when `archive` is given). It writes nothing. The
+ * state block's after-collapse line and the `collapse` tool's head limit both
+ * use it. The head's order and the person's handed-on messages are left out:
+ * they move bytes, not size.
+ */
+export function forecastCollapse(
+  root: string,
+  brain: CartoBrain,
+  person: string,
+  options: { archive?: Archive; fileTexts?: Map<string, string | undefined>; now?: number } = {},
+): CollapseForecast {
+  const now = options.now ?? Date.now();
+  const plan = planCollapseWrites(root, brain, now, options.fileTexts);
+  let next = brain;
+  for (const step of [...plan.first, ...plan.rest]) next = applyWrite(next, step.write, step.now);
+  if (options.archive !== undefined) {
+    for (const item of applyArchiveMarks(options.archive).restored) {
+      const write = writeBackOf(item);
+      if (write !== undefined) next = applyWrite(next, write, now);
+    }
+  }
+  return { brain: next, fileTexts: plan.fileTexts, projection: projectContext(next, plan.fileTexts, person) };
+}
+
 export interface CollapseOptions {
   /** The collapse's own clock; defaults to now. */
   now?: () => number;
@@ -720,23 +831,10 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   if (!live.hasMarkdown || !live.hasSidecar) throw new Error("The live generation is missing its snapshot; all files were preserved.");
   const generation = newGenerationId(new Date(now));
 
-  // What is leaving the Brain: every record carrying a mark, with its action.
-  // The writes below take each one out of the Brain, because an applied mark is
-  // a mark gone and, for archive, the record is a Brain record no longer (§4.1).
-  const leaving = markedForCollapse(refreshed);
-  // What is leaving the old store (§3.1, §3.4).
-  //
-  // An ephemeral item survives a collapse only if it is pinned (§3.1), and a pin
-  // is a promise it stays where it is, so a pinned item is not swept: it is in
-  // the Brain, and the new generation's head is built from the Brain. Everything
-  // else the store held is swept. The store is then deleted whole, so nothing
-  // swept has been copied anywhere the context could still read it.
-  //
-  // A pin outlives the store it was placed in: the item is in the Brain, and the
-  // head is rebuilt from the Brain, so it is in the next store's head without
-  // being read out of this one.
-  const pins = new Set(refreshed.ephemera.filter((item) => item.pinned !== undefined).map((item) => item.id));
-  const deletions = new Set(refreshed.ephemeralDeletes ?? []);
+  // What leaves, what is swept, and the Brain writes that record it (§3.1,
+  // §3.4, §4.1): one plan, shared with the forecast the `collapse` tool checks.
+  const plan = planCollapseWrites(root, refreshed, now);
+  const { leaving, pins, deletions, fileTexts } = plan;
   // A person's message is Chat once it is sent (§2.3), and Chat is swept like
   // any Brain record: only when it is marked for archive, and then as the
   // record. Its copy in the old store is the same words, so it is not swept a
@@ -758,40 +856,11 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   // that is archived or deleted is not in the head it was swept out of (§2,
   // §4.1). The same writes go into the transaction below, so what is rendered
   // and what is committed are the same Brain.
-  const writes: { write: BrainWrite; now: number }[] = [];
-  for (const id of deletions) {
-    writes.push({ write: { kind: "ephemeral.delete-mark", id, marked: false }, now });
-    if (pins.has(id)) writes.push({ write: { kind: "ephemeral.unpin", id }, now });
-  }
+  const writes: { write: BrainWrite; now: number }[] = [...plan.first];
   // The next generation numbers its items above every number this one used.
   const used = await readGenerationHandleTotals(live.store, baseOf(refreshed.handles.counters));
   writes.push({ write: { kind: "handles.advance", counters: advanceBase(used, refreshed.ephemera.flatMap((item) => (item.handle === undefined ? [] : [item.handle]))) }, now });
-  for (const record of leaving) {
-    writes.push({ write: { kind: "mark.clear", target: record.kind, id: record.id }, now });
-    writes.push({ write: { kind: "delete", target: record.kind, id: record.id }, now });
-  }
-  // A pinned file is read again here, at the collapse, so the head holds the
-  // file as it now stands rather than a quotation of an earlier read (§5.1,
-  // §5.5). A pinned `read` result is made true the same way (§5.5): its text
-  // becomes what the file holds now, and if the file is gone it keeps its text
-  // and is marked stale, because a pin that silently kept the old bytes would
-  // be the stale quotation the pin exists to prevent.
-  const fileTexts = pinnedFileTexts(root, refreshed);
-  for (const file of refreshed.files) {
-    const text = fileTexts.get(file.path);
-    const stale = text === undefined;
-    const already = file.stale === true;
-    if (stale !== already) writes.push({ write: { kind: "file.stale", path: file.path, stale }, now });
-  }
-  for (const item of refreshed.ephemera) {
-    if (item.pinned === undefined || deletions.has(item.id)) continue;
-    const path = item.kind === "readResult" ? item.entity?.path : undefined;
-    if (path === undefined) continue;
-    const text = readPinnedFile(root, path, true);
-    if (text === undefined) continue;
-    const refreshedItem: PinnedEphemeral = { ...item, text };
-    writes.push({ write: { kind: "ephemeral.pin", item: refreshedItem }, now });
-  }
+  writes.push(...plan.rest);
 
   let next = refreshed;
   for (const step of writes) next = applyWrite(next, step.write, step.now);

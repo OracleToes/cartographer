@@ -47,6 +47,8 @@ function usage(): string {
     "  config: bashTimeoutSeconds   Longest a bash call waits, in seconds (default 10); a command",
     "                              still running then becomes a job and keeps running.",
     "  config: jobReminderMinutes   Minutes between reminders that a job still runs (default 5).",
+    "  config: collapseHeadLimitPercent  The agent's collapse is refused when the new head would",
+    "                              start above this % of the window (default 75; 10–100).",
     "  config: visionModels         Array of exact llama-swap model IDs that support images.",
     "  --root <dir>                Project root holding .brain/. Default: the current directory.",
     "  --headless                  Run the line driver instead of the workspace.",
@@ -182,6 +184,7 @@ try {
     ...(config.treePageSize === undefined ? {} : { treePageSize: config.treePageSize }),
     ...(config.bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds: config.bashTimeoutSeconds }),
     ...(config.jobReminderMinutes === undefined ? {} : { jobReminderMinutes: config.jobReminderMinutes }),
+    ...(config.collapseHeadLimitPercent === undefined ? {} : { collapseHeadLimitPercent: config.collapseHeadLimitPercent }),
     ...(refreshCapacity === undefined ? {} : { refreshCapacity }),
   });
   const stdinIsTty = (process.stdin as { isTTY?: boolean }).isTTY === true;

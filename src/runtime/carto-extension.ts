@@ -39,9 +39,8 @@ import {
   type MarkLine,
   type StateBlockInput,
 } from "../domain/state-block.js";
-import { projectContext } from "../domain/projection.js";
 import { estimateTokens } from "../domain/estimate.js";
-import { pinnedFileTexts, pinnedFileTextsCached, type PinnedTextCache } from "./collapse.js";
+import { forecastCollapse, pinnedFileTexts, pinnedFileTextsCached, type PinnedTextCache } from "./collapse.js";
 import { buildSnapshot, parseSnapshot, renderFooter, withPlainTextNudge, type StateSnapshot } from "../domain/state-footer.js";
 import { scratchHolds, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
@@ -506,11 +505,16 @@ export async function gatherStateInput(
   // systemTokens would count the head twice. The block's own size comes from
   // a first pass without the line; the line itself costs a few tokens more,
   // smaller than any error in the estimate.
+  //
+  // The part that is not the head (system, tools and a block) is kept on the
+  // session too: the `collapse` tool adds it to the head it forecasts, so its
+  // head limit and this line are one sum (§4).
   if (options.session.contextWindow > 0) {
     const fileTexts = options.pinnedCache === undefined ? pinnedFileTexts(options.root, brain) : pinnedFileTextsCached(options.root, brain, options.pinnedCache);
-    const projection = projectContext(brain, fileTexts, options.session.person);
-    input.afterCollapseTokens =
-      input.systemTokens - (input.frozenHeadTokens ?? 0) + projection.total + estimateTokens(renderStateBlock(input));
+    const { projection } = forecastCollapse(options.root, brain, options.session.person, { fileTexts });
+    const besideHead = input.systemTokens - (input.frozenHeadTokens ?? 0) + estimateTokens(renderStateBlock(input));
+    options.session.collapseBesideHeadTokens = besideHead;
+    input.afterCollapseTokens = besideHead + projection.total;
   }
   return input;
 }
