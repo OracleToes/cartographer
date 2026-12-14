@@ -36,6 +36,7 @@ import {
   createJobTable,
   formatExit,
   hasJob,
+  missingJobMessage,
   readJob,
   sendJob,
   startJob,
@@ -826,7 +827,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "collapse",
       description:
-        `End this context and rebuild cleanly from the Brain and pinned files; everything unpinned outside the Brain is swept. \`message\` (at least 1 character) is a brief Chat update to ${them}: why you collapse and what comes next. \`next\` (at least 1 character) is the next step of the plan, or that the work is done; Carto keeps it in one Ledger record. \`keep\` lists the handles the next step needs (F or a project path, X, R, S): they are pinned, and every pin of yours not listed is removed; an exited job leaves at this collapse unless its J is listed. \`archive\` lists finished or stale Brain records (A, L, C) to archive at this collapse; either list may be empty. If a handle is wrong, nothing happens and the error lists each one.`,
+        `End this context and rebuild cleanly from the Brain and pinned files; everything unpinned outside the Brain is swept. \`message\` (at least 1 character) is a brief Chat update to ${them}: why you collapse and what comes next. \`next\` (at least 1 character) is the next step of the plan, or that the work is done; Carto keeps it in one Ledger record. \`keep\` lists the handles the next step needs (F or a project path, X, R, S): they are pinned, and every pin of yours not listed is removed; an exited job whose output you have read leaves at this collapse unless its J is listed. \`archive\` lists finished or stale Brain records (A, L, C) to archive at this collapse; either list may be empty. If a handle is wrong, nothing happens and the error lists each one.`,
       parameters: obj({
         message: str({
           minLength: 1,
@@ -867,7 +868,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           if (/^J\d+$/i.test(handle.trim())) {
             const job = handle.trim().toUpperCase();
             if (hasJob(jobs, job)) keptJobs.push(job);
-            else problems.push(`keep ${job}: no job has the handle ${job}.`);
+            else problems.push(`keep ${job}: ${missingJobMessage(jobs, job)}`);
             continue;
           }
           try { kept.push(await planPin(existing, handle, "pin", true)); }
@@ -998,7 +999,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "proc",
       description:
-        `Run and drive long-running commands in the project root: persistent processes (REPLs, dev servers, interactive testing harnesses) and one-shot work that may exceed the bash time limit (builds, installs, big test runs). Running jobs stay alive across turns and context collapse until stopped or Carto exits; an exited job leaves at the next collapse unless its J is in \`collapse\` \`keep\`. Actions: "start" spawns \`command\` (optional \`label\`, \`waitMs\` default 1000, max 30000, pass 0 to return immediately) and returns a J handle; "send" writes \`input\` to stdin (newline appended unless \`raw\` is true) or sends \`signal\` ("SIGINT" or "SIGTERM") to \`handle\`; "read" returns unread output since the last read (or the last \`tailLines\` lines, from 1 up to 2000, optional \`waitMs\` default 0, max 30000); "stop" terminates \`handle\` and removes it. \`start\` and \`send\` settle after 150ms of quiet output (capped at \`waitMs\`) and return without killing the process if it stays active. Output is buffered up to 2000 lines per job and shared live with ${them} in the jobs view. Not sandboxed in read only mode, where what stops a command that writes is you. It runs in the same environment as \`bash\`: \`TMPDIR\` points at the scratch folder when this project has one, and the file tools may write there even in read-only mode.`,
+        `Run and drive long-running commands in the project root: persistent processes (REPLs, dev servers, interactive testing harnesses) and one-shot work that may exceed the bash time limit (builds, installs, big test runs). Running jobs stay alive across turns and context collapse until stopped or Carto exits; an exited job whose output you have read leaves at the next collapse unless its J is in \`collapse\` \`keep\`. Actions: "start" spawns \`command\` (optional \`label\`, \`waitMs\` default 1000, max 30000, pass 0 to return immediately) and returns a J handle; "send" writes \`input\` to stdin (newline appended unless \`raw\` is true) or sends \`signal\` ("SIGINT" or "SIGTERM") to \`handle\`; "read" returns unread output since the last read (or the last \`tailLines\` lines, from 1 up to 2000, optional \`waitMs\` default 0, max 30000); "stop" terminates \`handle\` and removes it. \`start\` and \`send\` settle after 150ms of quiet output (capped at \`waitMs\`) and return without killing the process if it stays active. Output is buffered up to 2000 lines per job and shared live with ${them} in the jobs view. Not sandboxed in read only mode, where what stops a command that writes is you. It runs in the same environment as \`bash\`: \`TMPDIR\` points at the scratch folder when this project has one, and the file tools may write there even in read-only mode.`,
       parameters: obj({
         action: oneOf(["start", "send", "read", "stop"], {
           description: 'Operation to perform: "start", "send", "read", or "stop".',

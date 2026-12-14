@@ -306,14 +306,18 @@ async function waitForSettle(
   });
 }
 
+/** The error for a handle the table does not hold, listing the jobs it does hold. */
+export function missingJobMessage(table: JobTable, handle: string): string {
+  const normalized = normalizeHandle(handle);
+  const active = [...table.entries.keys()].join(", ");
+  return `No job has the handle ${normalized}.${active.length > 0 ? ` Active jobs: ${active}.` : " No jobs are running."}`;
+}
+
 function getRecord(table: JobTable, handle: string): JobRecord {
   const normalized = normalizeHandle(handle);
   const record = table.entries.get(normalized);
   if (record === undefined) {
-    const active = [...table.entries.keys()].join(", ");
-    throw new Error(
-      `No job has the handle ${normalized}.${active.length > 0 ? ` Active jobs: ${active}.` : " No jobs are running."}`,
-    );
+    throw new Error(missingJobMessage(table, normalized));
   }
   return record;
 }
@@ -578,14 +582,15 @@ export function hasJob(table: JobTable, handle: string): boolean {
 
 /**
  * The collapse's job sweep (§5.3): remove every exited job, with its buffered
- * output, as `stop` removes one. Running jobs stay. A handle in `keep` is
- * exempt from this one sweep. Returns the removed handles.
+ * output, as `stop` removes one. Running jobs stay. An exited job whose output
+ * the agent has not read stays (the person viewing it does not count), and a
+ * handle in `keep` is exempt from this one sweep. Returns the removed handles.
  */
 export function sweepExitedJobs(table: JobTable, keep: Iterable<string> = []): string[] {
   const kept = new Set([...keep].map(normalizeHandle));
   const removed: string[] = [];
   for (const record of [...table.entries.values()]) {
-    if (record.status !== "exited" || kept.has(record.handle)) continue;
+    if (record.status !== "exited" || kept.has(record.handle) || unreadCountOf(record) > 0) continue;
     table.entries.delete(record.handle);
     removed.push(record.handle);
   }

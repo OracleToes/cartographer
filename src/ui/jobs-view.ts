@@ -400,7 +400,7 @@ export class JobsView implements Component, Focusable {
     if (job === undefined) {
       return [
         canvasLine("", width),
-        canvasLine(`${GUTTER}${tokens.muted("Persistent piped processes live in memory and survive context collapse.")}`, width),
+        canvasLine(`${GUTTER}${tokens.muted("Persistent piped processes live in memory. Running ones survive context collapse; an exited one leaves at a collapse once Carto has read its output.")}`, width),
         canvasLine(`${GUTTER}${tokens.faint("Commands started here or by Carto's `proc` tool share the same live output.")}`, width),
       ];
     }
