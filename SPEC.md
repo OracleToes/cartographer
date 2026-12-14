@@ -437,6 +437,22 @@ such as a timed rest waking.
   the rebuild is under way waits for the new session. A paused agent is not
   restarted, but the person's own messages are still delivered.
 - **The agent's collapse decides what carries.** `collapse` also takes three required fields, so these decisions are made at the moment of collapsing. `next` names the next step of the plan, or that the work is done; Carto writes it into one Ledger `progress` record that `next` owns, updated in place at every collapse, so it keeps its `L` handle; the `ledger` tool and `mark` cannot change it, and the context labels it as set by `collapse`. `keep` lists what the next step needs: after the call exactly these are pinned by the agent; a listed item not yet pinned is pinned by `pin`'s rules, and every pin the agent placed that is not listed is removed. A pin the person placed is never removed (§2.4, §3.2). A `J` in `keep` is not pinned: it only keeps that exited job through this one collapse; a running one is unaffected. An exited job with unread output is spared one collapse without it. `archive` lists Brain records (`A`, `L`, `C`) to mark for archive by `mark`'s rules; the collapse the call requests applies them (§4.1). Every handle is checked first: if any is wrong, the call writes nothing, does not collapse, and its error lists each bad handle and why. A collapse Carto forces has none of these fields.
+- **The head limit.** When the agent calls `collapse`, Carto forecasts the head the
+  collapse would build — the Brain after this call's `archive` and `keep` and the
+  collapse's own marks, pinned files read fresh — plus system, tools and a state
+  block, the same sum as the after-collapse line (§5.3). If that would start the
+  next context above the head limit (`collapseHeadLimitPercent` in the global
+  config, default 75% of the window, moved into 10–100), the call is refused: it
+  writes nothing and does not collapse. Its error gives the forecast percentage
+  and the limit, the largest items of the head with their handles and estimated
+  tokens (each pinned file with its path), the size of each part, and what to do:
+  leave out of `keep` the files not needed whole, archive finished records, keep
+  fewer, then call `collapse` again. What the person pinned is counted but cannot
+  be removed by the agent. The limit is not checked when the window is unknown,
+  before any state was rendered, or when what the agent cannot remove (system,
+  tools, the state, the person's pins, `next` and the call's own message) is
+  itself above the limit, so the agent is never left with no collapse at all. A
+  collapse by the person and a collapse Carto forces are never refused.
 - **Collapse communication.** When the agent calls `collapse`, it passes a required `message` recorded into Chat so the person and the rebuilt agent know why it collapsed and what comes next. When a forced automatic collapse happens (overflow, declined compaction, or recoverable length limit), Cartographer records a System Chat notice before freezing the new head so both sides see that an automatic collapse occurred.
 - **The cost is accepted.** A collapse forced by a limit loses whatever the agent
   had not written to the Brain. Nothing removes unmarked Brain records.
@@ -644,7 +660,8 @@ still comes, empty between its delimiters, since it carries the snapshot. The fu
   number to judge fullness by. The person's views show fullness at all times.
 - **After-collapse fill** — the percentage the context would occupy if a
   collapse ran now: system and tools, the Brain projection with pinned files
-  re-read, and a fresh block. Shown beside the fill it predicts, only with the
+  re-read and records marked for archive or delete left out, and a fresh block.
+  The agent's `collapse` checks its head limit against the same sum (§4). Shown beside the fill it predicts, only with the
   warning and only where collapse is available.
 - **Space breakdown** — by Brain part (Ledger, Atlas, Chat), separately from
   tool work, from the stable system and tool prompts, and from the frozen head
@@ -1199,7 +1216,7 @@ the handle works once that call has finished.
 | `bash` | Runs a command inside the project, or types a line into a running job (`J`). A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
-| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). |
+| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (default 75% of the window) writes nothing, and the error lists what takes the space (§4). |
 | `sleep` | Waits: forever, or for a number of seconds. |
 
 `read` and `edit` are taken from the durable package. Cartographer supplies

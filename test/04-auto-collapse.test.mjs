@@ -6,7 +6,7 @@
  */
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
@@ -473,6 +473,113 @@ describe("automatic collapse", { concurrency: 4 }, () => {
   });
 });
 
+describe("the head limit of the agent's collapse", { concurrency: 4 }, () => {
+  // A 20,000-token window: the limit (75%) is 15,000 tokens. BIG is ~20,000
+  // tokens on its own; the rest of the head and the system are well under it.
+  const WINDOW = 20_000;
+  const BIG = "fn big() {}\n".repeat(6_000);
+  const agentCollapse = (factory, id, keep) =>
+    factory(() => fauxAssistantMessage([fauxToolCall("collapse", { message: "Tidy, then go on.", next: "Go on from the Ledger.", keep, archive: [] }, { id })], { stopReason: "toolUse" }));
+  const resultOf = (messages, id) => {
+    const message = messages.find((candidate) => candidate.role === "toolResult" && candidate.toolCallId === id);
+    assert.ok(message, `the result of ${id} reached the model`);
+    return { text: textOf(message), isError: message.isError === true };
+  };
+  const pinnedFixture = async (author) => {
+    const env = await fixture();
+    writeFileSync(join(env.root, "big.rs"), BIG);
+    writeFileSync(join(env.root, "small.rs"), "fn small() {}\n");
+    return { ...env, big: join(env.root, "big.rs"), small: join(env.root, "small.rs"), author };
+  };
+
+  test("a collapse whose head would start above the limit is refused, writes nothing, and names the big pinned file first; without the pin it goes through", async () => {
+    const env = await pinnedFixture("agent");
+    const { faux, models, captured, factory, ref } = fauxFor({ contextWindow: WINDOW });
+    faux.setResponses([
+      agentCollapse(factory, "collapse-over", [env.big, env.small]),
+      sleepCall(factory),
+      agentCollapse(factory, "collapse-under", [env.small]),
+      sleepCall(factory),
+    ]);
+    const opts = options({ ...env, models, ref });
+    const session = await openLiveSession(opts);
+    let next;
+    try {
+      // Pinned after the head froze: the live context is small, the next head is not.
+      await env.brain.apply({ kind: "file.pin", path: env.big, pinned: "agent" }, NOW());
+      await env.brain.apply({ kind: "file.pin", path: env.small, pinned: "agent" }, NOW());
+      const head = readFileSync(session.markdownPath, "utf8");
+      const before = await env.brain.read();
+      await ask(session, "tidy up, then collapse");
+      const refusal = resultOf(captured[1], "collapse-over");
+      assert.equal(refusal.isError, true);
+      assert.match(refusal.text, /(?:^|\n)The context did not collapse, and nothing was written\. After this collapse, the new head would start the next context at ~(\d+)% of the window \(~[\d,]+ of 20,000 tokens\)\. The limit for your collapse is 75%\.\n/);
+      assert.ok(Number(/at ~(\d+)%/.exec(refusal.text)[1]) > 100, "the forecast counts the whole pinned file");
+      // The largest item comes first: the big file, by its handle and path, with its size.
+      assert.match(refusal.text, /\nWhat takes the space, largest first:\n- (F\d+ )?\S*big\.rs · pinned file · ~(\d{2},\d{3}) tokens\n/);
+      assert.match(refusal.text, /\nParts: pinned files ~[\d,]+ · .*system, tools and state ~[\d,]+\.\n/);
+      assert.match(refusal.text, /Leave out of `keep` each file you do not need whole\./);
+      assert.match(refusal.text, /cannot archive it or unpin it\./);
+      // Nothing changed: no collapse asked, same generation and head bytes, and the Brain as it was but for the person's words.
+      assert.equal(session.reviewCollapseRequest().kind, "none");
+      assert.equal(readFileSync(session.markdownPath, "utf8"), head);
+      const after = await env.brain.read();
+      for (const part of ["atlas", "ledger", "files", "ephemera"]) assert.deepEqual(after[part], before[part], `${part} unchanged`);
+      assert.deepEqual(after.chat.filter((record) => record.author !== "user"), before.chat.filter((record) => record.author !== "user"), "no Chat message from the refused call");
+      assert.equal(after.chat.length, before.chat.length + 1, "only the person's message was recorded");
+
+      // The same collapse without the big file goes through.
+      await ask(session, "now without the big file");
+      const outcome = await carryOut(session, opts);
+      next = outcome.session;
+      assert.notEqual(next.generation, session.generation);
+      assert.deepEqual((await env.brain.read()).files.map((file) => file.path), [env.small]);
+      assert.doesNotMatch(readFileSync(next.markdownPath, "utf8"), /fn big\(\)/);
+    } finally {
+      await closeLiveSession(next ?? session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+
+  test("the person's collapse is never refused, however large the head", async () => {
+    const env = await pinnedFixture("agent");
+    const { models, ref } = fauxFor({ contextWindow: WINDOW });
+    const opts = options({ ...env, models, ref });
+    const session = await openLiveSession(opts);
+    let next;
+    try {
+      await env.brain.apply({ kind: "file.pin", path: env.big, pinned: "agent" }, NOW());
+      next = (await collapseLiveSession(session, opts, "the person collapsed")).session;
+      assert.notEqual(next.generation, session.generation);
+      const head = readFileSync(next.markdownPath, "utf8");
+      assert.match(head, /fn big\(\)/, "the big file is in the new head");
+      assert.ok(head.length / 3.5 > WINDOW * 0.75, "the new head is above the agent's limit");
+    } finally {
+      await closeLiveSession(next ?? session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+
+  test("when what the agent cannot remove is itself above the limit, its collapse goes through instead of looping", async () => {
+    const env = await pinnedFixture("user");
+    const { faux, models, factory, ref } = fauxFor({ contextWindow: WINDOW });
+    faux.setResponses([agentCollapse(factory, "collapse-stuck", []), sleepCall(factory)]);
+    const opts = options({ ...env, models, ref });
+    const session = await openLiveSession(opts);
+    let next;
+    try {
+      // The person's pin: the agent cannot unpin it, so no refusal could be answered.
+      await env.brain.apply({ kind: "file.pin", path: env.big, pinned: "user" }, NOW());
+      await ask(session, "collapse");
+      // Not refused: the collapse was asked for, and it is carried out.
+      next = (await carryOut(session, opts)).session;
+      assert.match(readFileSync(next.markdownPath, "utf8"), /fn big\(\)/);
+    } finally {
+      await closeLiveSession(next ?? session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+});
 describe("automatic collapse in the headless driver", { concurrency: 4 }, () => {
   const captureStream = (onWrite = () => {}) => {
     let text = "";
