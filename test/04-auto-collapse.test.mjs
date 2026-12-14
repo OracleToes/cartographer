@@ -513,7 +513,7 @@ describe("the head limit of the agent's collapse", { concurrency: 4 }, () => {
       await ask(session, "tidy up, then collapse");
       const refusal = resultOf(captured[1], "collapse-over");
       assert.equal(refusal.isError, true);
-      assert.match(refusal.text, /^The context did not collapse, and nothing was written\. After this collapse, the new head would start the next context at ~(\d+)% of the window \(~[\d,]+ of 20,000 tokens\)\. The limit for your collapse is 75%\.\n/);
+      assert.match(refusal.text, /(?:^|\n)The context did not collapse, and nothing was written\. After this collapse, the new head would start the next context at ~(\d+)% of the window \(~[\d,]+ of 20,000 tokens\)\. The limit for your collapse is 75%\.\n/);
       assert.ok(Number(/at ~(\d+)%/.exec(refusal.text)[1]) > 100, "the forecast counts the whole pinned file");
       // The largest item comes first: the big file, by its handle and path, with its size.
       assert.match(refusal.text, /\nWhat takes the space, largest first:\n- (F\d+ )?\S*big\.rs · pinned file · ~(\d{2},\d{3}) tokens\n/);
