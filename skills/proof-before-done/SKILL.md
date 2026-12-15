@@ -24,10 +24,11 @@ description: Use before you tell the person that a fix, feature or task is done,
 
 ## Long runs
 
-- `still running as J3` means the run is not finished. It is not a failure.
-- Do not start the command again while J3 runs.
-- To see less output, add `2>&1 | tail -n 40` to the test command, then read J3
-  until `exited`.
+- `still running as J3` means the run is not finished, not failed. Do not start
+  it again while J3 runs.
+- To see less output, run `bash -o pipefail -c '<test command> 2>&1 | tail -n 40'`,
+  then read J3 until `exited`. Without `pipefail`, `exited` shows the exit
+  status of `tail`, not of the tests: then trust the pass/fail counts.
 - Read J3 with `bash`, `job` `"J3"` and an empty `command`. Leave `wait` out:
   the call then waits the longest, and returns early on new output or exit.
 - A test run that prints nothing yet is not waiting for input. Do not type into it.
