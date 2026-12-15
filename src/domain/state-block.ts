@@ -303,7 +303,7 @@ export function contextFillLines(input: StateBlockInput): { shown: boolean; full
   // is replaced by what to remove first (§5.3).
   const blocked = afterCollapsePercent === undefined ? undefined : input.collapseBlocked;
   const order = blocked !== undefined
-    ? ` · [COLLAPSE WOULD NOT HELP] A collapse now would not get under the ${warningPercent}% warning: the new head would start above the ${blocked.limitPercent}% limit.`
+    ? ` · [COLLAPSE WOULD NOT HELP] The new head would start at ~${Math.ceil(afterCollapsePercent ?? 0)}%, above the ${blocked.limitPercent}% limit (${blocked.limitPercent < warningPercent ? `${warningPercent - blocked.limitPercent} points under the ${warningPercent}% warning` : `the lowest limit; the warning is ${warningPercent}%`}). \`collapse\` will refuse it.`
     : capabilities.has("collapse")
       ? " · [COLLAPSE NEEDED] Write down what you need to continue, mark obsolete records, then collapse."
       : " · [CONTEXT WARNING] The context is approaching its limit.";
@@ -313,11 +313,15 @@ export function contextFillLines(input: StateBlockInput): { shown: boolean; full
   return { shown, fullness, percentageLine, blockedLine, afterCollapseLine };
 }
 
-/** What to remove before a collapse can help: the largest pins, then the way out. */
+/**
+ * What to remove before a collapse can help: the largest pins, then the way
+ * out. `collapse` pins exactly what `keep` lists, so the way to drop a pin is
+ * to leave it out of `keep`, as the refusal says.
+ */
 export function collapseBlockedAdvice(blocked: CollapseBlocked): string {
   return blocked.largest.length === 0
-    ? "Archive records, then collapse."
-    : `largest pins: ${blocked.largest.map((pin) => `${pin.name} ~${thousands(pin.tokens)} tokens`).join(" · ")}. Unpin them or archive records, then collapse.`;
+    ? "List finished or stale records (A, L, C) in `archive`, then collapse."
+    : `largest pins: ${blocked.largest.map((pin) => `${pin.name} ~${thousands(pin.tokens)} tokens`).join(" · ")}. Leave them out of \`keep\` and read the lines you need when you need them. List finished or stale records (A, L, C) in \`archive\`. Then collapse.`;
 }
 
 export function renderStateBlock(input: StateBlockInput): string {

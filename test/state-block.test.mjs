@@ -525,8 +525,8 @@ test("at the warning, a collapse that would not get under the head limit names t
       markdownPath: join(root, "snap.md"),
     }, []);
     const ORDER = /context fill: ~72% · \[COLLAPSE NEEDED\] Write down what you need to continue, mark obsolete records, then collapse\.\n/;
-    const BLOCKED = /^context fill: ~72% · \[COLLAPSE WOULD NOT HELP\] A collapse now would not get under the 70% warning: the new head would start above the 60% limit\.$/m;
-    const ADVICE = /^largest pins: F7 \S*big\.rs ~65,\d{3} tokens · \S*small\.rs ~\d+ tokens\. Unpin them or archive records, then collapse\.$/m;
+    const BLOCKED = /^context fill: ~72% · \[COLLAPSE WOULD NOT HELP\] The new head would start at ~6[56]%, above the 60% limit \(10 points under the 70% warning\)\. `collapse` will refuse it\.$/m;
+    const ADVICE = /^largest pins: F7 \S*big\.rs ~65,\d{3} tokens · \S*small\.rs ~\d+ tokens\. Leave them out of `keep` and read the lines you need when you need them\. List finished or stale records \(A, L, C\) in `archive`\. Then collapse\.$/m;
 
     // Fill 72%, the head a collapse would build ~65%: the order is replaced.
     writeFileSync(big, fileOf(65));
@@ -548,6 +548,9 @@ test("at the warning, a collapse that would not get under the head limit names t
     writeFileSync(big, fileOf(68));
     const grown = await gather(brainWith("agent"), 72_000);
     assert.match(renderFooter(grown, buildSnapshot(stuck)).text, /^largest pins: F7 \S*big\.rs ~68,\d{3} tokens/m);
+    // The forecast the tag states is never under the warning's gap: here ~69%, still under the 70% warning, and the line says so truly.
+    assert.match(renderStateBlock(grown), /^context fill: ~72% · \[COLLAPSE WOULD NOT HELP\] The new head would start at ~6[89]%, above the 60% limit \(10 points under the 70% warning\)\./m);
+    assert.match(renderStateBlock(grown), /^after collapse: ~6[78]% /m);
 
     // A head that a collapse gets under the limit (~55%): the normal order.
     writeFileSync(big, fileOf(55));

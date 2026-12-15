@@ -422,9 +422,11 @@ such as a timed rest waking.
   unknown window gets no percentage and so no warning; the fill lines stay
   hidden. When a collapse now would not help — the after-collapse forecast is
   itself above the head limit below, and the agent could change that — the
-  fill line says `[COLLAPSE WOULD NOT HELP]` instead, and the next line names
-  the largest pins the agent placed and says to unpin them or archive records,
-  then collapse (§5.3). An order to collapse there would loop: the new head
+  fill line says `[COLLAPSE WOULD NOT HELP]` instead, with the forecast, the
+  limit and that `collapse` will refuse it. The next line names the largest
+  pins the agent placed and says to leave them out of `keep` (reading the lines
+  needed instead) and to list finished records in `archive`, then collapse
+  (§5.3). An order to collapse there would loop: the new head
   would trip the warning again at once.
 - **Limits are the other trigger.** Cartographer uses the signals pi already provides
   and adds no threshold of its own. A recognised provider overflow error, and a
@@ -676,6 +678,10 @@ still comes, empty between its delimiters, since it carries the snapshot. The fu
   against the same sum (§4); above it, the fill line's order to collapse
   becomes `[COLLAPSE WOULD NOT HELP]`. Shown beside the fill it predicts, only with the
   warning and only where collapse is available.
+- **Tool declarations** — the tools the model is offered are sent beside the
+  messages. Their estimated size (name, description and schema as the provider
+  receives them) is counted in the system and tools figure, so the fill, the
+  after-collapse forecast and the head limit include them.
 - **Space breakdown** — by Brain part (Ledger, Atlas, Chat), separately from
   tool work, from the stable system and tool prompts, and from the frozen head
   (the Brain projection and the pinned files' text), which is named rather than

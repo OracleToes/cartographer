@@ -636,6 +636,50 @@ describe("the head limit sits 10 points under the collapse warning", { concurren
   });
 });
 
+describe("the estimate counts the tool declarations", () => {
+  test("the first block's estimate matches the request the model receives, tools included, and a later footer forecasts the same head", async () => {
+    const { estimateMessageTokens, estimateTextTokens } = await import("@earendil-works/pi-ai/utils/estimate");
+    const { toToolDeclaration } = await import("@earendil-works/pi-ai/utils/transcript");
+    const env = await fixture();
+    // A small window, so each percent is 200 tokens and missing tools (~3k) would be ~15 points.
+    const { faux, models, factory, ref } = fauxFor({ contextWindow: 20_000 });
+    const contexts = [];
+    const keep = (build) => factory((context) => { contexts.push(structuredClone({ messages: context.messages, tools: context.tools, systemPrompt: context.systemPrompt })); return build(context); });
+    faux.setResponses([
+      keep(() => fauxAssistantMessage([fauxToolCall("bash", { command: "echo hi" }, { id: "b-est" })], { stopReason: "toolUse" })),
+      keep(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "s-est" })], { stopReason: "toolUse" })),
+    ]);
+    const session = await openLiveSession(options({ ...env, models, ref }, { collapseWarningPercent: 1 }));
+    try {
+      await ask(session, "go");
+      const [first, second] = contexts;
+      // What the model received, estimated the way pi-ai estimates it: every
+      // message, plus the tools wherever the provider sends them.
+      const toolsInSystem = first.messages.some((message) => message.role === "system" && (message.toolsAdded?.length ?? 0) > 0);
+      const offered = toolsInSystem ? first.messages.filter((message) => message.role === "system").flatMap((message) => message.toolsAdded ?? []) : (first.tools ?? []).map(toToolDeclaration);
+      const toolTokens = estimateTextTokens(JSON.stringify(offered));
+      const block = blockOf(first.messages);
+      assert.ok(block, "the first request carries a block");
+      const blockText = textOf(block);
+      const received = first.messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0)
+        + (toolsInSystem ? 0 : toolTokens) + (first.systemPrompt === undefined ? 0 : estimateTextTokens(first.systemPrompt));
+      // The block counts everything before it: the request less the block itself.
+      const expected = received - estimateTextTokens(blockText);
+      const estimated = Number(/^context: ~([\d,]+) \/ 20,000 tokens/m.exec(blockText)[1].replace(/,/g, ""));
+      assert.ok(toolTokens > 2_000, `the product tools are a real cost (~${toolTokens} tokens)`);
+      assert.ok(Math.abs(estimated - expected) <= expected * 0.03, `start estimate ~${estimated} vs the request's ~${expected} tokens (tools ~${toolTokens})`);
+      // A footer later in the generation forecasts the same head (± 2 points), so the tools are counted there too.
+      const after = (text) => Number(/^after collapse: ~(\d+)%/m.exec(text)[1]);
+      const footer = second.messages.filter((message) => message.role === "toolResult").map(textOf).find((text) => text.includes("<carto-state-delta>"));
+      assert.ok(footer, "the bash result carries a footer");
+      assert.ok(Math.abs(after(footer) - after(blockText)) <= 2, `block forecast ~${after(blockText)}% vs footer forecast ~${after(footer)}%`);
+    } finally {
+      await closeLiveSession(session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+});
+
 describe("automatic collapse in the headless driver", { concurrency: 4 }, () => {
   const captureStream = (onWrite = () => {}) => {
     let text = "";

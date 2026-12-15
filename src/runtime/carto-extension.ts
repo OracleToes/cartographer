@@ -40,6 +40,7 @@ import {
   type StateBlockInput,
 } from "../domain/state-block.js";
 import { estimateTokens } from "../domain/estimate.js";
+import { toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
 import { forecastCollapse, pinnedFileTexts, pinnedFileTextsCached, type PinnedTextCache } from "./collapse.js";
 import { headCosts, headLimitPercent, largestCosts, unremovableTokens } from "./head-limit.js";
 import { buildSnapshot, parseSnapshot, renderFooter, withPlainTextNudge, type StateSnapshot } from "../domain/state-footer.js";
@@ -786,6 +787,23 @@ export function createCartoExtension(given: CartoExtensionOptions) {
   const jobs = options.jobs ?? createJobTable({ root: options.root });
   /** `bash` calls whose read is undone if their result is cut off; the result hook takes each out. */
   const undoReads = new Map<string, () => void>();
+  const tools = [
+    ...createTools({
+      root: options.root,
+      brain: options.brain,
+      session: options.session,
+      jobs,
+      ...(options.skillRoots === undefined ? {} : { skillRoots: options.skillRoots }),
+    }),
+    // `bash` runs every command through the job table (§7): a command still
+    // running at its wait stays a job, and an abort never kills it. Its
+    // spill file comes from the env wired in live-session (§1).
+    bashTool(options.bashTimeoutSeconds, jobs, options.session.scratch, undoReads),
+  ];
+  // The declarations as the model receives them. pi-durable writes them into
+  // the leading system message (`toolsAdded`), where pi-ai's estimate counts
+  // them; before that message exists, the state stands one in that carries them.
+  const declarations = tools.map((tool) => toToolDeclaration(tool as unknown as Parameters<typeof toToolDeclaration>[0]));
   // pi rebuilds the provider body from whatever `beforeRequest` returns; the
   // block message is a plain user message by construction, so the cast only
   // widens what the compiler can prove, never what is sent.
@@ -841,12 +859,14 @@ export function createCartoExtension(given: CartoExtensionOptions) {
     const committed = stripLegacyMarkers(read === undefined ? [] : await read());
     // No request exists yet, and the committed context holds no system message,
     // so the stable prompt and the frozen head are counted from their sources;
-    // otherwise a fresh start would report an empty window. The tool schemas
-    // are not counted (a provider report corrects this from the first answer).
+    // otherwise a fresh start would report an empty window. The stand-in
+    // carries the tool declarations too, as pi-durable's own system message
+    // will: without them the fill and the after-collapse forecast run several
+    // thousand tokens low, and the head limit with them.
     const head = await readFile(options.markdownPath, "utf8").catch(() => "");
     const messages = committed.some((message) => message.role === "system")
       ? committed
-      : [{ role: "system", content: cartoInstructions(session.person), sections: { "carto-context": head } }, ...committed];
+      : [{ role: "system", content: cartoInstructions(session.person), sections: { "carto-context": head }, toolsAdded: declarations }, ...committed];
     const live = (await liveItemsOf(options)) ?? (pending.length > 0 ? new Map<string, PendingOutput>() : undefined);
     for (const item of pending) if (item.handle !== undefined) live?.set(item.handle, item);
     const input = await gatherStateInput(options, messages, live);
@@ -1141,19 +1161,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
         },
       }),
     ],
-    tools: [
-      ...createTools({
-        root: options.root,
-        brain: options.brain,
-        session: options.session,
-        jobs,
-        ...(options.skillRoots === undefined ? {} : { skillRoots: options.skillRoots }),
-      }),
-      // `bash` runs every command through the job table (§7): a command still
-      // running at its wait stays a job, and an abort never kills it. Its
-      // spill file comes from the env wired in live-session (§1).
-      bashTool(options.bashTimeoutSeconds, jobs, options.session.scratch, undoReads),
-    ],
+    tools,
   });
 }
 
