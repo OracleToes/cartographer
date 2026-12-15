@@ -54,7 +54,7 @@ test("skills are found by SKILL.md, the person's wins a shared name, and a toggl
     assert.deepEqual(readProjectSettings(root).skills, []);
     writeProjectSettings(root, { skills: ["alpha"] });
     writeProjectSettings(root, { readOnly: true });
-    assert.deepEqual(readProjectSettings(root), { readOnly: true, pathScope: "strict", skills: ["alpha"] });
+    assert.deepEqual(readProjectSettings(root), { readOnly: true, pathScope: "strict", skills: ["alpha"], sleep: true });
     writeProjectSettings(root, { skills: [] });
     assert.deepEqual(JSON.parse(readFileSync(join(root, ".brain", "settings.json"), "utf8")), { version: 1, readOnly: true, pathScope: "strict" });
 

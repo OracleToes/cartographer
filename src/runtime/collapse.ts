@@ -41,7 +41,7 @@ import { HandleNumbering, advanceBase, baseOf, type HandleBase } from "../domain
 import { withoutResultFooter } from "../domain/state-footer.js";
 import { applyWrite, type BrainWrite } from "../domain/brain.js";
 import { assertFileScope, isImageFile, lexicalProjectPath, readProjectSettings, resolvePinnedFile, resolveReadReference } from "./workspace.js";
-import { contextDirectory, orderProjection, removeSnapshot, snapshotPaths, writeSnapshot, type SnapshotUnit } from "./projection-files.js";
+import { contextDirectory, orderProjection, readGenerationFacts, removeSnapshot, snapshotPaths, writeSnapshot, type SnapshotUnit } from "./projection-files.js";
 
 /** The previous head's units. A sidecar written before units existed has none: the default order, once. */
 function snapshotUnitOrder(path: string): SnapshotUnit[] {
@@ -946,6 +946,10 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   if (live === undefined) throw new Error("No live generation exists to collapse.");
   if (!live.hasMarkdown || !live.hasSidecar) throw new Error("The live generation is missing its snapshot; all files were preserved.");
   const generation = newGenerationId(new Date(now));
+  // The new generation takes its snapshot of the person's sleep setting now,
+  // read before anything moves, so a bad settings file stops the collapse
+  // before it has changed anything (§10).
+  const facts = { sleep: readProjectSettings(root).sleep };
 
   // What leaves, what is swept, and the Brain writes that record it (§3.1,
   // §3.4, §4.1): one plan, shared with the forecast the `collapse` tool checks.
@@ -1017,7 +1021,7 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   });
   // 1. Snapshot first: no store exists for the new generation until the bytes
   //    are frozen on disk.
-  writeSnapshot(root, generation, projection, now);
+  writeSnapshot(root, generation, projection, now, facts);
   // 1b. The generation exists only when its store does: an empty, valid
   //     database, so an open-time reconcile cannot mistake the frozen
   //     snapshot for a crash remainder and delete it. Pi creates its tables on
@@ -1091,7 +1095,8 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
     if (handle !== undefined && fileTexts.get(file.path) !== undefined) fileHandles.set(file.path, handle);
   }
   const projection = projectContext(brain, fileTexts, person, { ...(held === undefined ? {} : { chat: held }), fileHandles });
-  writeSnapshot(root, generation, orderProjection(projection, snapshotUnitOrder(paths.sidecar)), now);
+  // The re-frozen head is the same generation: it keeps that generation's facts.
+  writeSnapshot(root, generation, orderProjection(projection, snapshotUnitOrder(paths.sidecar)), now, readGenerationFacts(paths.sidecar));
 }
 
 /** A Brain record a collapse is about to act on, and the archive row it becomes when it is archived. */

@@ -28,7 +28,7 @@ export type SendMode = "steer" | "after run" | "now";
 
 export interface HeaderState {
   project: string;
-  readonly session: { generation: string; state: { contextWindow: number; readOnly: boolean; paused: boolean; pathScope?: "strict" | "relaxed" } };
+  readonly session: { generation: string; state: { contextWindow: number; readOnly: boolean; paused: boolean; pathScope?: "strict" | "relaxed"; sleep?: boolean; sleepSetting?: boolean } };
   modelLabel: string;
   view: ViewMode;
   layer: Layer;
@@ -46,6 +46,17 @@ const VIEW_TITLES: Record<ViewMode, string> = {
   context: "context",
   skills: "skills",
 };
+
+/**
+ * The sleep flag (§10): nothing while the agent has `sleep` and keeps it; else
+ * what it has now, and when that changes. The generation keeps its snapshot
+ * until the next collapse, so a toggle shows here before the agent sees it.
+ */
+export function sleepLabel(now: boolean, next: boolean): string {
+  if (now && next) return "";
+  if (now) return tokens.warn(tokens.bold("NO SLEEP at collapse"));
+  return tokens.warn(tokens.bold(next ? "NO SLEEP until collapse" : "NO SLEEP"));
+}
 
 export class HeaderView implements Component {
   constructor(private readonly state: HeaderState) {}
@@ -74,6 +85,7 @@ export class HeaderView implements Component {
     const middle = [
       this.state.session.state.readOnly ? tokens.warn(tokens.bold("READ ONLY")) : "",
       this.state.session.state.pathScope === "relaxed" ? tokens.warn(tokens.bold("RELAXED")) : "",
+      sleepLabel(this.state.session.state.sleep !== false, this.state.session.state.sleepSetting ?? this.state.session.state.sleep !== false),
       paused ? tokens.accent(tokens.bold("PAUSED")) : "",
     ].filter((part) => part !== "").join(" ");
     const status = paused

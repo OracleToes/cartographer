@@ -5,7 +5,7 @@
  * the generation; deleted whole when the generation ends. A crash
  * reopens the identical bytes.
  */
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createHash } from "node:crypto";
 
@@ -84,8 +84,36 @@ export function snapshotPaths(root: string, generation: string): SnapshotPaths {
   };
 }
 
-/** Atomic: temp file, then rename. Either both files exist or neither does, for a reader that checks both. */
-export function writeSnapshot(root: string, generation: string, projection: Projection, createdAt: number): SnapshotPaths {
+/**
+ * What a generation fixes about itself when it is built, besides its head,
+ * kept in its sidecar: everything the agent is sent in that generation
+ * follows these, so a resume or a restart reads them back and never the
+ * current settings (§10).
+ */
+export interface GenerationFacts {
+  /** The generation has the `sleep` tool, its system prompt line and its nudge wording. */
+  sleep: boolean;
+}
+
+/**
+ * The facts a generation's sidecar holds. A sidecar from before a fact
+ * existed, or one that cannot be read, gives the default: sleep on, which is
+ * what every generation had before the setting existed.
+ */
+export function readGenerationFacts(sidecarPath: string): GenerationFacts {
+  try {
+    const sidecar = JSON.parse(readFileSync(sidecarPath, "utf8")) as { sleep?: unknown };
+    return { sleep: sidecar.sleep !== false };
+  } catch {
+    return { sleep: true };
+  }
+}
+
+/**
+ * Atomic: temp file, then rename. Either both files exist or neither does, for
+ * a reader that checks both. `facts` absent: sleep on.
+ */
+export function writeSnapshot(root: string, generation: string, projection: Projection, createdAt: number, facts: GenerationFacts = { sleep: true }): SnapshotPaths {
   const paths = snapshotPaths(root, generation);
   const tempMarkdown = `${paths.markdown}.tmp-${process.pid}`;
   const tempSidecar = `${paths.sidecar}.tmp-${process.pid}`;
@@ -101,6 +129,8 @@ export function writeSnapshot(root: string, generation: string, projection: Proj
     // generation keeps to these, so a message said since is not read twice.
     chat: projection.chatIds,
     ephemeralItems: projection.ephemeralItems ?? [],
+    // The generation's snapshot of the sleep setting (§10).
+    sleep: facts.sleep,
   };
   writeFileSync(tempMarkdown, projection.text, { mode: 0o644 });
   writeFileSync(tempSidecar, `${JSON.stringify(sidecar, null, 2)}\n`, { mode: 0o644 });

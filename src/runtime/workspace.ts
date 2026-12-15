@@ -69,6 +69,11 @@ export interface ProjectSettings {
   pathScope: PathScope;
   /** Names of the skills that are on for this project. */
   skills: string[];
+  /**
+   * The agent has the `sleep` tool (§10). Default on. A generation takes its
+   * snapshot of this when it is built; a change reaches the agent at the next collapse.
+   */
+  sleep: boolean;
 }
 
 export function readProjectSettings(root: string): ProjectSettings {
@@ -76,7 +81,7 @@ export function readProjectSettings(root: string): ProjectSettings {
   let raw: string;
   try { raw = readFileSync(path, "utf8"); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { readOnly: false, pathScope: "strict", skills: [] };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { readOnly: false, pathScope: "strict", skills: [], sleep: true };
     throw error;
   }
   let value: unknown;
@@ -86,22 +91,24 @@ export function readProjectSettings(root: string): ProjectSettings {
   const data = value as Record<string, unknown>;
   if (data.version !== 1 || (data.readOnly !== undefined && typeof data.readOnly !== "boolean") ||
       (data.pathScope !== undefined && data.pathScope !== "strict" && data.pathScope !== "relaxed") ||
-      (data.skills !== undefined && (!Array.isArray(data.skills) || data.skills.some((name) => typeof name !== "string")))) {
-    throw new Error(`Invalid project settings at ${path}: expected version 1, a boolean readOnly, strict or relaxed pathScope, and a list of skill names.`);
+      (data.skills !== undefined && (!Array.isArray(data.skills) || data.skills.some((name) => typeof name !== "string"))) ||
+      (data.sleep !== undefined && typeof data.sleep !== "boolean")) {
+    throw new Error(`Invalid project settings at ${path}: expected version 1, a boolean readOnly, strict or relaxed pathScope, a list of skill names, and a boolean sleep.`);
   }
   return {
     readOnly: data.readOnly === true,
     pathScope: data.pathScope === "relaxed" ? "relaxed" : "strict",
     skills: data.skills === undefined ? [] : [...new Set(data.skills as string[])],
+    sleep: data.sleep !== false,
   };
 }
 
 /** Merge and atomically replace the settings file before updating live state. */
 export function writeProjectSettings(root: string, update: Partial<ProjectSettings>): ProjectSettings {
   const next: ProjectSettings = { ...readProjectSettings(root), ...update };
-  // A project with no skill on keeps the file it always had.
-  const { skills, ...modes } = next;
-  const stored = skills.length === 0 ? modes : next;
+  // A project with no skill on, and sleep on, keeps the file it always had.
+  const { skills, sleep, ...modes } = next;
+  const stored = { ...modes, ...(skills.length === 0 ? {} : { skills }), ...(sleep ? {} : { sleep }) };
   const directory = join(root, ".brain");
   const path = join(directory, "settings.json");
   mkdirSync(directory, { recursive: true });

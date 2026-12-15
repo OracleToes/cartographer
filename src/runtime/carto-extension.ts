@@ -60,8 +60,10 @@ import type { EntryId } from "@earendil-works/pi-durable";
 /**
  * The system prompt (§7): who Carto is, what it holds, and the six-step loop it
  * works in. The tools describe themselves; this carries only what they cannot.
+ * `sleep` is the generation's snapshot of the sleep setting (§10): off, the
+ * line that names it is left out and nothing takes its place.
  */
-export function cartoInstructions(person: string): string {
+export function cartoInstructions(person: string, sleep = true): string {
   return [
     `You are Carto, working on one project for ${person}.`,
     `${person} sees only what you send with \`chat\`. Your plain text is private.`,
@@ -75,7 +77,11 @@ export function cartoInstructions(person: string): string {
 5. Record: in the Ledger, write what is done and what might break.
 6. Tidy: make Atlas and Ledger match what is true now. Then call \`collapse\`: name the next step, what to keep, and what to archive.`,
     `Repeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.\nNever skip a step of the loop, and never reason your way around one, even when skipping looks faster or more efficient.`,
-    `If ${person} asks a question, answer it. Change nothing unless asked.\nWhen nothing is left to do, \`sleep\`.\nIn read-only mode, change no project files except in scratch.`,
+    [
+      `If ${person} asks a question, answer it. Change nothing unless asked.`,
+      ...(sleep ? ["When nothing is left to do, `sleep`."] : []),
+      "In read-only mode, change no project files except in scratch.",
+    ].join("\n"),
   ].join("\n\n");
 }
 
@@ -122,6 +128,18 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
   chatCalledThisRun: boolean;
   /** The one-shot nudge has already been given this run, so a second leak cannot loop it. */
   textNudgeGiven: boolean;
+  /**
+   * This generation's snapshot of the sleep setting (§10), fixed when the
+   * generation was built and kept in its sidecar. The tool list, the system
+   * prompt and the nudge follow it, never the live setting, so the head stays
+   * byte-stable until the next collapse.
+   */
+  sleep: boolean;
+  /**
+   * The person's current sleep setting: what the next generation will be built
+   * with. Only the collapse forecast reads it.
+   */
+  sleepSetting: boolean;
   /** Tool-work estimate as of the last provider report. */
   toolWorkAtLastReport: number;
   /** Tool-work estimate as of the last request; folds into the report at afterResponse. */
@@ -201,6 +219,13 @@ export interface CartoExtensionOptions {
   now?: () => number;
   /** Pinned-file texts by stat, so the after-collapse estimate does not re-read unchanged files every round. */
   pinnedCache?: PinnedTextCache;
+  /**
+   * Estimated tokens of the system prompt and tool list a generation is sent,
+   * with `sleep` on or off. The after-collapse forecast uses it to count the
+   * next generation's list when the setting differs from this generation's
+   * snapshot. Set by `createCartoExtension`; absent, no correction is made.
+   */
+  systemTokensFor?: (sleep: boolean) => number;
 }
 
 const estimatePart = estimateSerialized;
@@ -517,7 +542,13 @@ export async function gatherStateInput(
   if (options.session.contextWindow > 0) {
     const fileTexts = options.pinnedCache === undefined ? pinnedFileTexts(options.root, brain) : pinnedFileTextsCached(options.root, brain, options.pinnedCache);
     const forecast = forecastCollapse(options.root, brain, options.session.person, { fileTexts });
-    const besideHead = input.systemTokens - (input.frozenHeadTokens ?? 0) + estimateTokens(renderStateBlock(input));
+    // The next generation is built with the current sleep setting, not this
+    // generation's snapshot: when they differ, its prompt and tool list are
+    // counted in place of this one's (§10).
+    const sleepNow = options.session.sleep !== false;
+    const sleepNext = options.session.sleepSetting ?? sleepNow;
+    const nextSystem = sleepNext === sleepNow || options.systemTokensFor === undefined ? 0 : options.systemTokensFor(sleepNext) - options.systemTokensFor(sleepNow);
+    const besideHead = input.systemTokens - (input.frozenHeadTokens ?? 0) + nextSystem + estimateTokens(renderStateBlock(input));
     options.session.collapseBesideHeadTokens = besideHead;
     input.afterCollapseTokens = besideHead + forecast.projection.total;
     // A collapse that would not help (§5.3): the warning holds, and the head
@@ -785,9 +816,14 @@ export function createCartoExtension(given: CartoExtensionOptions) {
   const withJobs = given.jobs === undefined ? { ...given, jobs: createJobTable({ root: given.root, ...(given.now === undefined ? {} : { now: given.now }) }) } : given;
   const options: CartoExtensionOptions = withJobs.pinnedCache === undefined ? { ...withJobs, pinnedCache: new Map() } : withJobs;
   const jobs = options.jobs ?? createJobTable({ root: options.root });
+  // This generation's snapshot of the sleep setting, read once: everything the
+  // model is sent in this generation follows it (§10).
+  const sleep = options.session.sleep !== false;
   /** `bash` calls whose read is undone if their result is cut off; the result hook takes each out. */
   const undoReads = new Map<string, () => void>();
-  const tools = [
+  // Built with `sleep` so the forecast can count either list; the generation's
+  // own list is filtered by its snapshot below.
+  const allTools = [
     ...createTools({
       root: options.root,
       brain: options.brain,
@@ -800,10 +836,21 @@ export function createCartoExtension(given: CartoExtensionOptions) {
     // spill file comes from the env wired in live-session (§1).
     bashTool(options.bashTimeoutSeconds, jobs, options.session.scratch, undoReads),
   ];
+  const withSleep = (on: boolean) => (on ? allTools : allTools.filter((tool) => tool.name !== "sleep"));
+  const tools = withSleep(sleep);
   // The declarations as the model receives them. pi-durable writes them into
   // the leading system message (`toolsAdded`), where pi-ai's estimate counts
   // them; before that message exists, the state stands one in that carries them.
-  const declarations = tools.map((tool) => toToolDeclaration(tool as unknown as Parameters<typeof toToolDeclaration>[0]));
+  const declare = (list: typeof allTools) => list.map((tool) => toToolDeclaration(tool as unknown as Parameters<typeof toToolDeclaration>[0]));
+  const declarations = declare(tools);
+  const systemCost = new Map<boolean, number>();
+  options.systemTokensFor = (on) => {
+    const known = systemCost.get(on);
+    if (known !== undefined) return known;
+    const cost = estimateSerialized({ role: "system", content: cartoInstructions(options.session.person, on), toolsAdded: declare(withSleep(on)) });
+    systemCost.set(on, cost);
+    return cost;
+  };
   // pi rebuilds the provider body from whatever `beforeRequest` returns; the
   // block message is a plain user message by construction, so the cast only
   // widens what the compiler can prove, never what is sent.
@@ -866,7 +913,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
     const head = await readFile(options.markdownPath, "utf8").catch(() => "");
     const messages = committed.some((message) => message.role === "system")
       ? committed
-      : [{ role: "system", content: cartoInstructions(session.person), sections: { "carto-context": head }, toolsAdded: declarations }, ...committed];
+      : [{ role: "system", content: cartoInstructions(session.person, sleep), sections: { "carto-context": head }, toolsAdded: declarations }, ...committed];
     const live = (await liveItemsOf(options)) ?? (pending.length > 0 ? new Map<string, PendingOutput>() : undefined);
     for (const item of pending) if (item.handle !== undefined) live?.set(item.handle, item);
     const input = await gatherStateInput(options, messages, live);
@@ -919,7 +966,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
        * extension section, which would put them last, so they are a section of
        * this extension and sit before the projection.
        */
-      section("carto-instructions", () => cartoInstructions(options.session.person), { tag: false }),
+      section("carto-instructions", () => cartoInstructions(options.session.person, sleep), { tag: false }),
       /**
        * The frozen projection for this generation: written once at creation,
        * read verbatim ever since, so the prompt prefix stays byte-stable
@@ -1121,7 +1168,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           if (session.plainTextPending && !session.chatCalledThisRun && !session.textNudgeGiven) {
             session.textNudgeGiven = true;
             session.plainTextPending = false;
-            return { kind: "continue", continue: withPlainTextNudge(turn, session.person) };
+            return { kind: "continue", continue: withPlainTextNudge(turn, session.person, sleep) };
           }
           return { kind: "continue", continue: turn };
         },
