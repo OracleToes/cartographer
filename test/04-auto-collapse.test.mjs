@@ -475,7 +475,12 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       await submitInput(second, "try again, I changed something").then((submission) => submission.wait(BACKGROUND_CONTEXT));
       await waitForRunEnd(second);
       assert.equal(second.state.rebuiltAutomatically, false);
-      assert.equal((await second.reviewCollapseRequest()).kind, "collapse");
+      // A lean verdict that was never carried out does not outlive the next review.
+      second.state.collapseLean = true;
+      const verdict = await second.reviewCollapseRequest();
+      assert.equal(verdict.kind, "collapse");
+      assert.equal(verdict.lean, undefined);
+      assert.equal(second.state.collapseLean, undefined, "an ordinary collapse is not made lean by a stale verdict");
     } finally {
       await closeLiveSession(second ?? first).catch(() => undefined);
       await env.cleanup();
