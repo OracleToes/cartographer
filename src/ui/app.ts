@@ -632,11 +632,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // The generation whose store these entries are in: an item's pin id is built
     // from it, so the pin names the item the sweep will name (§3.1).
     const generation = state.session.generation;
+    // The list this generation was given: its snapshot of the sleep setting
+    // decides whether `sleep` is in it (§10), never the live setting.
     const productTools = createTools({
       root: options.root,
       brain,
       session: state.session.state,
       jobs,
+      sleep: state.session.state.sleep,
     });
     // The tools the model is offered, as the extension registers them: `bash`
     // is Carto's own, over the same job table.
@@ -768,7 +771,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (session !== state.session || state.collapsing) return;
     contextView.setData({
       brain: brainState,
-      systemPrompt: cartoInstructions(state.session.state.person),
+      systemPrompt: cartoInstructions(state.session.state.person, state.session.state.sleep),
       person: state.session.state.person,
       // Never replace a missing frozen snapshot with today's mutable Brain.
       // Keep the last snapshot of this generation if one was read already.
@@ -2182,6 +2185,17 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
     } catch (error) { pushStatus(`scope not changed: ${errorText(error)}`); }
   };
+  /**
+   * Whether the agent has `sleep` (§10). The setting is saved now; the agent's
+   * tools and prompt change only when the next collapse builds a generation.
+   */
+  const toggleSleep = () => {
+    try {
+      const settings = setProjectModes(state.session, { sleep: !state.session.state.sleepSetting });
+      tui.flash(settings.sleep ? "sleep on — the agent gets it at the next collapse" : "sleep off — the agent loses it at the next collapse", 2_400);
+      tui.requestRender();
+    } catch (error) { pushStatus(`sleep not changed: ${errorText(error)}`); }
+  };
   /** A skill is the person's to turn on or off; the agent sees it in its next state block. */
   const toggleSkill = (name: string) => {
     try {
@@ -3158,6 +3172,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       available: () => true,
     },
     {
+      id: "sleep",
+      group: "the workspace",
+      label: "sleep on / off",
+      hint: "whether the agent has the sleep tool; it changes at the next collapse",
+      run: () => toggleSleep(),
+      available: () => true,
+    },
+    {
       id: "sidebar",
       group: "the workspace",
       label: "sidebar",
@@ -3586,6 +3608,21 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       label: state.session.state.pathScope === "relaxed" ? "File scope: strict" : "File scope: relaxed",
       run: () => togglePathScope(),
     });
+    {
+      // Named for what choosing it does. The generation keeps its own snapshot
+      // until the next collapse, so the hint says when the two differ.
+      const now = state.session.state.sleep !== false;
+      const next = state.session.state.sleepSetting !== false;
+      list.push({
+        id: "sleep-name",
+        group: "the workspace",
+        label: next ? "Sleep: off" : "Sleep: on",
+        hint: now === next
+          ? "takes effect at the next collapse"
+          : `the agent ${now ? "has" : "lacks"} sleep until the next collapse`,
+        run: () => toggleSleep(),
+      });
+    }
     // One entry per skill found, named for what choosing it does now.
     for (const skill of scanSkills()) {
       const on = state.session.state.skills?.includes(skill.name) === true;

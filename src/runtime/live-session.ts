@@ -56,7 +56,7 @@ import {
   type CollapseOptions,
   type CollapseReport,
 } from "./collapse.js";
-import { snapshotPaths, writeSnapshot } from "./projection-files.js";
+import { readGenerationFacts, snapshotPaths, writeSnapshot } from "./projection-files.js";
 import {
   appendCollapseLog,
   brainCountsOf,
@@ -179,9 +179,13 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     generation = newGenerationId(stamp);
     const brain = await options.brain.read();
     const projection = projectContext(brain, pinnedFileTexts(root, brain), options.person ?? personName());
-    writeSnapshot(root, generation, projection, stamp.getTime());
+    writeSnapshot(root, generation, projection, stamp.getTime(), { sleep: projectSettings.sleep });
   }
   const paths = generationPaths(root, generation);
+  // What this generation fixed about itself when it was built. A resume or a
+  // restart reads it back from the sidecar, never from the current settings,
+  // so the tools and the prompt the model is sent stay byte-stable (§10).
+  const facts = readGenerationFacts(paths.sidecar);
   if (options.scratch?.on === true && options.scratch.scratchDir !== undefined) {
     await removeStaleSpillFolders(join(options.scratch.scratchDir, "spills"), generation);
   }
@@ -223,6 +227,8 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     pathScope: projectSettings.pathScope,
     ...(options.scratch === undefined ? {} : { scratch: options.scratch }),
     skills: projectSettings.skills,
+    sleep: facts.sleep,
+    sleepSetting: projectSettings.sleep,
     generation,
     // Where this generation's X/R/S numbering starts: the counters the last collapse left (never moved mid-generation).
     handleBase: baseOf(openingBrain.handles.counters),
@@ -1056,6 +1062,9 @@ export function setProjectModes(session: LiveSession, update: Partial<ProjectSet
   session.state.readOnly = settings.readOnly;
   session.state.pathScope = settings.pathScope;
   session.state.skills = settings.skills;
+  // Only the setting: the generation keeps its own snapshot (`sleep`) until
+  // the next collapse builds one from this (§10).
+  session.state.sleepSetting = settings.sleep;
   return settings;
 }
 

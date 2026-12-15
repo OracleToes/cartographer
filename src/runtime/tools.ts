@@ -96,6 +96,12 @@ export interface ToolDeps {
   jobs?: JobTable;
   /** Where skills are looked for; absent means the person's and Carto's own. */
   skillRoots?: readonly string[];
+  /**
+   * The generation's snapshot of the sleep setting (§10). False leaves the
+   * `sleep` tool out of the list, so a call to it fails as an unknown tool.
+   * Absent: on.
+   */
+  sleep?: boolean;
 }
 
 // §1 and §2.5: no length limit the person did not set. An empty entry is the
@@ -629,7 +635,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     return target;
   };
 
-  return [
+  const tools: ToolRegistration[] = [
     defineTool({
       name: "chat",
       description:
@@ -1053,4 +1059,6 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       },
     }),
   ];
+  // Off: the tool is not offered at all, so nothing the model is sent names it.
+  return deps.sleep === false ? tools.filter((tool) => tool.name !== "sleep") : tools;
 }

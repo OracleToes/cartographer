@@ -954,9 +954,14 @@ the next collapse or by an apply-now rebuild.
 
 ### 5.7 The state is the continuation
 
-There is no separate nudge and no "you are not done" message. A run ends when a
-reply carries no tool call. To continue the agent's work, a state message is
-delivered as the next turn, and the agent reads the current state and acts.
+There is no separate nudge and no "you are not done" message. A reply with no
+tool call does not end the run: Carto continues it with a state message as the
+next turn, and the agent reads the current state and acts. The agent ends its
+own run only with `sleep` or `collapse`. A collapse ends the run, but the rebuilt
+generation starts again on its own (§4), so only `sleep` (§10) makes the agent
+stop and wait. In a round that mixes calls, the run ends only if a call really
+asked to end it: a `sleep` or `collapse` that failed, or was not offered, asks
+for nothing.
 
 - It arrives as a user-role message. A system message cannot start a turn.
 - A plain-text continuation carries the compact delta (§5.3), a full block only
@@ -967,7 +972,8 @@ delivered as the next turn, and the agent reads the current state and acts.
 - One line may follow the state text: the one-shot plain-text nudge. It is not a
   message of its own. When a final answer is plain text and calls no tool, in a run
   that has not called `chat`, its continuation carries this line. The line says
-  the person cannot see plain text, so call `chat` or sleep. Text beside a tool call is
+  the person cannot see plain text, so call `chat` or sleep. In a generation
+  without `sleep` (§10) it says only to call `chat`. Text beside a tool call is
   mid-run work and is never nudged. The nudge is given at most once per run. It is part
   of the continuation's kept message, so it stays where it was sent, and every later
   request carries it unchanged.
@@ -1068,7 +1074,9 @@ Cartographer is always in one of two modes. A toggle in the workspace switches b
 them; headless `/mode read-only` and `/mode edit` set them. The person sets it;
 nothing else does. Read-only/edit and strict/relaxed are independent and are
 stored in that project's `.brain/settings.json`, surviving restart and collapse.
-New projects default to edit and strict. A failed settings write leaves the live
+New projects default to edit and strict. The same file holds the enabled skills
+(below) and the sleep setting (§10); each is written only when it differs from
+its default, so a project that changes none keeps the file it always had. A failed settings write leaves the live
 mode unchanged; malformed settings are reported rather than silently discarded.
 
 - **Edit mode** is the default. The harness enforces nothing, and the agent edits
@@ -1239,7 +1247,7 @@ the handle works once that call has finished.
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
-| `sleep` | Waits: forever, or for a number of seconds. |
+| `sleep` | Waits: forever, or for a number of seconds. Offered only in a generation whose snapshot of the sleep setting is on (§10). |
 
 `read` and `edit` are taken from the durable package. Cartographer supplies
 their descriptions and scopes file access according to the person’s selected
@@ -1666,7 +1674,8 @@ sent.
 ## 10. Sleep
 
 `sleep` is a tool call that ends the current turn with nothing to say, and it is
-the only way the agent stops working.
+the only way the agent stops working. `collapse` also ends the run, but the
+rebuilt generation starts again on its own (§4, §5.7), so it is not a stop.
 
 - **`sleep` with no argument** stops and stays stopped. The agent rests until the
   person sends it a message.
@@ -1684,6 +1693,55 @@ pending, and no second start.
 
 The wait is durable: the agent rests across a restart, and the time is an argument
 to the call.
+
+**The person can turn sleep off, per project.** A toggle in the workspace (the
+palette's `Sleep: off` / `Sleep: on`) sets it. It is stored as `sleep` in the
+project's `.brain/settings.json` (§6.1). The default is on, and on is not written
+to the file; a file without the key reads as on. Any value but a boolean is
+refused as malformed settings.
+
+**A generation takes a snapshot of the setting when it is built**: at a start
+with no live generation, and at every collapse. The snapshot is kept in the
+generation's sidecar (`<generation>.projection.json`, key `sleep`) with its other
+frozen facts. Everything the agent is sent in that generation follows the
+snapshot, not the setting. The head must stay byte-stable within a generation
+(§5.1, §5.6), so a toggle changes nothing the model is sent until the next
+collapse. A restart or resume of a generation reads its snapshot back from the
+sidecar; a sidecar without the key reads as on. Re-freezing the head in place
+(§4.1) keeps the snapshot.
+
+**In a generation whose snapshot is off, the agent is told nothing of sleep**:
+
+- the `sleep` tool is not in the tool list, so a call to it fails as a call to
+  a tool that was not offered, and nothing rests;
+- the system prompt leaves out the line "When nothing is left to do, `sleep`."
+  and puts nothing in its place;
+- the plain-text nudge (§5.7) ends at "call chat now", without "else sleep".
+
+Nothing else Carto sends names sleep. Carto removes only its own text: what the
+Brain already holds (Atlas, Ledger, the `next` record, Chat), written while sleep
+was on, may still mention sleep, and it stays until the agent or the person
+changes it.
+
+With sleep off the agent cannot stop itself: a reply with no tool call is
+continued (§5.7). The agent's own `collapse` and an automatic collapse start
+the rebuilt generation again on their own, so the work goes on. A collapse the
+person starts by hand does not restart the agent, so it is one more way the
+person stops it. The automatic-collapse bound (§4, "Bounded") can also stop the
+run and wait for the person. The run ends only when the person pauses or stops
+it, or when it fails. A timed rest
+already running when the person turns sleep off is left alone, and wakes as
+usual. A pending timed rest lives in its generation's store, so any collapse,
+one the person starts by hand included, sweeps it away with the store: the agent
+does not wake from it.
+
+Headless sets the setting with `/mode sleep-off` and `/mode sleep-on`; like the
+palette, it says the agent loses or gets sleep at the next collapse.
+
+The after-collapse estimate and the head limit (§4, §5.3) count the system prompt
+and tool list the next generation will have, which follow the current setting,
+not this generation's snapshot. The header shows `NO SLEEP` while the generation
+has no `sleep`, and says when that changes at the next collapse.
 
 ## 11. Runtime shape
 

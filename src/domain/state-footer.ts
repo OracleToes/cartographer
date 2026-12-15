@@ -452,13 +452,15 @@ export function withoutResultFooter<T>(message: T): T {
  * continuation's own kept message, after the state text and a blank line, so it
  * is stored with that message and every later request sends it unchanged.
  */
-export function plainTextNudge(person: string): string {
-  return `your last answer was plain text; ${person} cannot see it — if you meant to tell them something, call chat now, else sleep`;
+export function plainTextNudge(person: string, sleep = true): string {
+  // A generation without `sleep` is never told of it, here included (§10).
+  const base = `your last answer was plain text; ${person} cannot see it — if you meant to tell them something, call chat now`;
+  return sleep ? `${base}, else sleep` : base;
 }
 
-/** A continuation's state text with the nudge kept after it, in the same message. */
-export function withPlainTextNudge(state: string, person: string): string {
-  return `${state}\n\n${plainTextNudge(person)}`;
+/** A continuation's state text with the nudge kept after it, in the same message. `sleep`: the generation's snapshot. */
+export function withPlainTextNudge(state: string, person: string, sleep = true): string {
+  return `${state}\n\n${plainTextNudge(person, sleep)}`;
 }
 
 /** Whether a kept state message carries the nudge after its closing tag. */
