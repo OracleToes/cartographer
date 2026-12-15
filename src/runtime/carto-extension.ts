@@ -41,6 +41,7 @@ import {
 } from "../domain/state-block.js";
 import { estimateTokens } from "../domain/estimate.js";
 import { forecastCollapse, pinnedFileTexts, pinnedFileTextsCached, type PinnedTextCache } from "./collapse.js";
+import { headCosts, headLimitPercent, largestCosts, unremovableTokens } from "./head-limit.js";
 import { buildSnapshot, parseSnapshot, renderFooter, withPlainTextNudge, type StateSnapshot } from "../domain/state-footer.js";
 import { scratchHolds, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
@@ -202,6 +203,9 @@ export interface CartoExtensionOptions {
 }
 
 const estimatePart = estimateSerialized;
+
+/** How many pins the "collapse would not help" advice names. */
+const COLLAPSE_BLOCKED_LISTED = 3;
 
 /** Inaccessible or out-of-scope references are stale, not a crash. */
 function lexicalProjectPathSafe(root: string, path: string): string | null {
@@ -511,10 +515,27 @@ export async function gatherStateInput(
   // head limit and this line are one sum (§4).
   if (options.session.contextWindow > 0) {
     const fileTexts = options.pinnedCache === undefined ? pinnedFileTexts(options.root, brain) : pinnedFileTextsCached(options.root, brain, options.pinnedCache);
-    const { projection } = forecastCollapse(options.root, brain, options.session.person, { fileTexts });
+    const forecast = forecastCollapse(options.root, brain, options.session.person, { fileTexts });
     const besideHead = input.systemTokens - (input.frozenHeadTokens ?? 0) + estimateTokens(renderStateBlock(input));
     options.session.collapseBesideHeadTokens = besideHead;
-    input.afterCollapseTokens = besideHead + projection.total;
+    input.afterCollapseTokens = besideHead + forecast.projection.total;
+    // A collapse that would not help (§5.3): the warning holds, and the head
+    // this forecast builds is over the head limit, so a collapse now would
+    // trip the warning again at once. The units come from the same forecast
+    // and are named the way the `collapse` refusal names them. When what the
+    // agent cannot remove is alone over the limit, the tool lets the collapse
+    // through, so the order to collapse stays.
+    const window = options.session.contextWindow;
+    const warningPercent = options.session.collapseWarningPercent;
+    const limitPercent = headLimitPercent(warningPercent);
+    const fill = contextFillPercent(input);
+    if (fill !== undefined && fill >= warningPercent && input.afterCollapseTokens > (window * limitPercent) / 100) {
+      const costs = await headCosts(forecast, options.session.person, async (path) => fileHandles.get(path));
+      if (unremovableTokens(besideHead, costs) <= (window * limitPercent) / 100) {
+        const pins = costs.filter((cost) => cost.pin === true && cost.fixed === undefined);
+        input.collapseBlocked = { limitPercent, largest: largestCosts(pins, COLLAPSE_BLOCKED_LISTED).map(({ name, tokens }) => ({ name, tokens })) };
+      }
+    }
   }
   return input;
 }

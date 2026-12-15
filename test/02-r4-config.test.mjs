@@ -83,22 +83,16 @@ test("bash timeout is validated and survives loading and model changes", async (
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test("the collapse head limit is moved into 10 to 100, rejects a non-number, and survives loading and model changes", async () => {
-  const home = tempDir();
-  try {
-    const base = { version: 1, model: "llama-swap/x" };
-    assert.equal(parseConfig(base).collapseHeadLimitPercent, undefined);
-    for (const [value, expected] of [[5, 10], [0, 10], [-3, 10], [150, 100], [60, 60], [72.5, 72.5], [100, 100]]) {
-      assert.equal(parseConfig({ ...base, collapseHeadLimitPercent: value }).collapseHeadLimitPercent, expected, `${value}`);
-    }
-    for (const value of ["75", null, Number.NaN, Number.POSITIVE_INFINITY, true]) {
-      assert.throws(() => parseConfig({ ...base, collapseHeadLimitPercent: value }), /collapseHeadLimitPercent must be a number from 10 to 100/);
-    }
-    await saveGlobalConfig({ ...base, collapseHeadLimitPercent: 60 }, home);
-    assert.equal((await loadGlobalConfig({ home })).config.collapseHeadLimitPercent, 60);
-    await updateConfigModel("llama-swap/y", home);
-    assert.equal((await loadGlobalConfig({ home })).config.collapseHeadLimitPercent, 60);
-  } finally { rmSync(home, { recursive: true, force: true }); }
+test("the head limit follows the collapse warning: no setting of its own, 10 points under the warning, never below the floor", async () => {
+  const { headLimitPercent, HEAD_LIMIT_GAP_POINTS, HEAD_LIMIT_FLOOR_PERCENT } = await import("../dist/runtime/head-limit.js");
+  const base = { version: 1, model: "llama-swap/x" };
+  // A key left from an older config is not read, and is no error.
+  assert.equal("collapseHeadLimitPercent" in parseConfig({ ...base, collapseHeadLimitPercent: 60 }), false);
+  assert.equal(HEAD_LIMIT_GAP_POINTS, 10);
+  assert.equal(HEAD_LIMIT_FLOOR_PERCENT, 20);
+  for (const [warning, limit] of [[undefined, 65], [75, 65], [70, 60], [100, 90], [31, 21], [30, 20], [25, 20], [1, 20]]) {
+    assert.equal(headLimitPercent(warning), limit, `warning ${warning}`);
+  }
 });
 
 test("the tree page size is validated and survives config loading and model changes", async () => {

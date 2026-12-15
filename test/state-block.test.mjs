@@ -497,3 +497,70 @@ test("Chat pins reach the agent through the state: the full block lists each one
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("at the warning, a collapse that would not get under the head limit names the big pins instead of ordering a collapse; the footer repeats the names only when they change", async () => {
+  const root = mkdtempSync(join(tmpdir(), "carto-blocked-"));
+  try {
+    const { applyWrite } = await import("../dist/domain/brain.js");
+    const { buildSnapshot, renderFooter } = await import("../dist/domain/state-footer.js");
+    const big = join(root, "big.rs");
+    const small = join(root, "small.rs");
+    // A 100,000-token window and a 70% warning: the limit is 60%. A file of N percent is N,000 tokens.
+    const fileOf = (percent) => "fn a() {}\n".repeat(Math.round((percent * 1_000 * 3.5) / 10));
+    writeFileSync(small, "fn small() {}\n");
+    const brainWith = (pinnedBy) => {
+      let brain = emptyBrain();
+      brain = applyWrite(brain, { kind: "file.pin", path: big, pinned: pinnedBy }, 1);
+      return applyWrite(brain, { kind: "file.pin", path: small, pinned: "agent" }, 1);
+    };
+    const gather = (brain, reported) => gatherStateInput({
+      root,
+      brain: { read: async () => brain, treeHandles: async () => ({ handleOfPath: async (path) => (path === big ? "F7" : undefined) }) },
+      session: {
+        person: "OracleToes", contextWindow: 100_000, collapseWarningPercent: 70, paused: false, pending: [],
+        tree: { anchor: root, depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-blocked",
+        lastReportedInput: reported, desiredMaxOutput: 4000, work: newGenerationWork(), rebuiltAutomatically: false,
+        toolWorkAtLastReport: 0, toolWorkAtLastRequest: 0, liveEphemera: new Map(),
+      },
+      markdownPath: join(root, "snap.md"),
+    }, []);
+    const ORDER = /context fill: ~72% · \[COLLAPSE NEEDED\] Write down what you need to continue, mark obsolete records, then collapse\.\n/;
+    const BLOCKED = /^context fill: ~72% · \[COLLAPSE WOULD NOT HELP\] A collapse now would not get under the 70% warning: the new head would start above the 60% limit\.$/m;
+    const ADVICE = /^largest pins: F7 \S*big\.rs ~65,\d{3} tokens · \S*small\.rs ~\d tokens\. Unpin them or archive records, then collapse\.$/m;
+
+    // Fill 72%, the head a collapse would build ~65%: the order is replaced.
+    writeFileSync(big, fileOf(65));
+    const stuck = await gather(brainWith("agent"), 72_000);
+    const block = renderStateBlock(stuck);
+    assert.match(block, BLOCKED);
+    assert.match(block, ADVICE);
+    assert.doesNotMatch(block, /COLLAPSE NEEDED/);
+    assert.match(block, /\[COLLAPSE WOULD NOT HELP\].*\nlargest pins: .*\nafter collapse: ~6\d%/);
+
+    // The footer: the advice once, then not again while it is the same.
+    const first = renderFooter(stuck, undefined).text;
+    assert.match(first, BLOCKED);
+    assert.match(first, ADVICE);
+    const again = renderFooter(stuck, buildSnapshot(stuck)).text;
+    assert.match(again, BLOCKED);
+    assert.doesNotMatch(again, /largest pins:/);
+    // The big file grows: the advice changes, so it comes again.
+    writeFileSync(big, fileOf(68));
+    const grown = await gather(brainWith("agent"), 72_000);
+    assert.match(renderFooter(grown, buildSnapshot(stuck)).text, /^largest pins: F7 \S*big\.rs ~68,\d{3} tokens/m);
+
+    // A head that a collapse gets under the limit (~55%): the normal order.
+    writeFileSync(big, fileOf(55));
+    const fine = await gather(brainWith("agent"), 72_000);
+    assert.match(renderStateBlock(fine), ORDER);
+    assert.doesNotMatch(renderFooter(fine, undefined).text, /COLLAPSE WOULD NOT HELP|largest pins/);
+
+    // The person pinned the big file: the agent's collapse goes through, so the order stays.
+    writeFileSync(big, fileOf(65));
+    assert.match(renderStateBlock(await gather(brainWith("user"), 72_000)), ORDER);
+    // Below the warning: no fill lines at all.
+    assert.doesNotMatch(renderStateBlock(await gather(brainWith("agent"), 50_000)), /context fill|largest pins/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

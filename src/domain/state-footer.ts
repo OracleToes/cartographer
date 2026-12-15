@@ -6,7 +6,8 @@
  * Pure functions; no runtime wiring.
  *
  *   <carto-state-delta>
- *   context fill: ~81% · [COLLAPSE NEEDED] ...
+ *   context fill: ~81% · [COLLAPSE NEEDED] ...   (or [COLLAPSE WOULD NOT HELP] ...,
+ *                                                 then its advice line when it changed)
  *   after collapse: ~12% · what the context would hold if you collapsed now
  *   attention:
  *     - ...
@@ -69,6 +70,12 @@ export interface StateSnapshot {
   /** The highest `X` number the agent has been told of (a block lists every item; a footer names the output since): what the next footer starts after. */
   named: number;
   scratch: { state: "off"; reason: string } | { state: "on"; dir: string } | null;
+  /**
+   * The advice line while a collapse now would not help (§5.3): the footer
+   * shows it when it differs from the previous one, not every round.
+   * Optional: absent while a collapse would help, and in older snapshots.
+   */
+  blocked?: string;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -95,6 +102,7 @@ export function parseSnapshot(value: unknown): StateSnapshot | undefined {
     listOf(v.skills, (i) => isStr(i.name) && isStr(i.description)) &&
     listOf(v.items, (i) => isStr(i.handle) && isStr(i.kind)) &&
     Number.isFinite(v.named) &&
+    (v.blocked === undefined || isStr(v.blocked)) &&
     (scratch === null || (isObj(scratch) && ((scratch.state === "off" && isStr(scratch.reason)) || (scratch.state === "on" && isStr(scratch.dir)))));
   return ok ? (value as unknown as StateSnapshot) : undefined;
 }
@@ -133,7 +141,14 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
       : !input.scratch.on ? { state: "off", reason: input.scratch.reason }
       : input.scratch.holds ? { state: "on", dir: input.scratch.dir }
       : null,
+    ...blockedOf(input),
   };
+}
+
+/** The advice line while a collapse would not help, as the fill lines show it. */
+function blockedOf(input: StateBlockInput): { blocked?: string } {
+  const [line] = contextFillLines(input).blockedLine;
+  return line === undefined ? {} : { blocked: line };
 }
 
 export const FOOTER_BASELINE_RESET = "state baseline reset: no earlier footer to compare against";
@@ -319,12 +334,15 @@ export function diffSnapshots(stored: StateSnapshot | undefined, next: StateSnap
 export function renderFooter(input: StateBlockInput, prev: StateSnapshot | undefined): { text: string; snapshot: StateSnapshot } {
   const snapshot = buildSnapshot(input);
   const { shown, percentageLine, afterCollapseLine } = contextFillLines(input);
+  // The advice under a "collapse would not help" order names the largest
+  // pins; it is shown again only when it changes.
+  const blockedLine = snapshot.blocked !== undefined && snapshot.blocked !== parseSnapshot(prev)?.blocked ? [snapshot.blocked] : [];
   const attention = input.attention !== undefined && input.attention.length > 0
     ? ["attention:", ...input.attention.map((line) => `  - ${line}`)]
     : [];
   const text = [
     STATE_FOOTER_OPEN,
-    ...(shown ? [...percentageLine, ...afterCollapseLine] : []),
+    ...(shown ? [...percentageLine, ...blockedLine, ...afterCollapseLine] : []),
     ...attention,
     ...diffSnapshots(prev, snapshot),
     ...ownOutputLine(input.working, parseSnapshot(prev)?.named ?? 0),

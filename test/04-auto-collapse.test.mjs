@@ -20,6 +20,7 @@ import { RunActivity } from "../dist/ui/run-activity.js";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
+import { createTools } from "../dist/runtime/tools.js";
 import { isStateBlockText, userText } from "../dist/domain/chat-identity.js";
 import { runHeadless } from "../dist/runtime/headless.js";
 import { stopAllJobs } from "../dist/runtime/jobs.js";
@@ -474,8 +475,9 @@ describe("automatic collapse", { concurrency: 4 }, () => {
 });
 
 describe("the head limit of the agent's collapse", { concurrency: 4 }, () => {
-  // A 20,000-token window: the limit (75%) is 15,000 tokens. BIG is ~20,000
-  // tokens on its own; the rest of the head and the system are well under it.
+  // A 20,000-token window: at the default warning (75%) the limit is 65%,
+  // 13,000 tokens. BIG is ~20,000 tokens on its own; the rest of the head and
+  // the system are well under it.
   const WINDOW = 20_000;
   const BIG = "fn big() {}\n".repeat(6_000);
   const agentCollapse = (factory, id, keep) =>
@@ -513,7 +515,7 @@ describe("the head limit of the agent's collapse", { concurrency: 4 }, () => {
       await ask(session, "tidy up, then collapse");
       const refusal = resultOf(captured[1], "collapse-over");
       assert.equal(refusal.isError, true);
-      assert.match(refusal.text, /(?:^|\n)The context did not collapse, and nothing was written\. After this collapse, the new head would start the next context at ~(\d+)% of the window \(~[\d,]+ of 20,000 tokens\)\. The limit for your collapse is 75%\.\n/);
+      assert.match(refusal.text, /(?:^|\n)The context did not collapse, and nothing was written\. After this collapse, the new head would start the next context at ~(\d+)% of the window \(~[\d,]+ of 20,000 tokens\)\. The limit is 65%: 10 points under the 75% collapse warning, so you have room to work after the collapse\.\n/);
       assert.ok(Number(/at ~(\d+)%/.exec(refusal.text)[1]) > 100, "the forecast counts the whole pinned file");
       // The largest item comes first: the big file, by its handle and path, with its size.
       assert.match(refusal.text, /\nWhat takes the space, largest first:\n- (F\d+ )?\S*big\.rs · pinned file · ~(\d{2},\d{3}) tokens\n/);
@@ -553,7 +555,7 @@ describe("the head limit of the agent's collapse", { concurrency: 4 }, () => {
       assert.notEqual(next.generation, session.generation);
       const head = readFileSync(next.markdownPath, "utf8");
       assert.match(head, /fn big\(\)/, "the big file is in the new head");
-      assert.ok(head.length / 3.5 > WINDOW * 0.75, "the new head is above the agent's limit");
+      assert.ok(head.length / 3.5 > WINDOW * 0.65, "the new head is above the agent's limit");
     } finally {
       await closeLiveSession(next ?? session).catch(() => undefined);
       await env.cleanup();
@@ -580,6 +582,60 @@ describe("the head limit of the agent's collapse", { concurrency: 4 }, () => {
     }
   });
 });
+describe("the head limit sits 10 points under the collapse warning", { concurrency: 4 }, () => {
+  // The tool alone, on a real Brain, with nothing beside the head: the
+  // forecast is the head itself. A 100,000-token window, so a percent is
+  // 1,000 tokens; a pinned file of N percent is N,000 tokens (3.5 chars each).
+  const WINDOW = 100_000;
+  const fileOf = (percent) => "fn a() {}\n".repeat(Math.round((percent * 1_000 * 3.5) / 10));
+  const attempt = async ({ percent, warning, pinnedBy = "agent" }) => {
+    const env = await fixture();
+    try {
+      const path = join(env.root, "big.rs");
+      writeFileSync(path, fileOf(percent));
+      await env.brain.apply({ kind: "file.pin", path, pinned: pinnedBy }, NOW());
+      const session = {
+        person: "OracleToes", pending: [], tree: { anchor: env.root, depth: 2 }, collapseRequested: null,
+        generation: "gen-limit", readOnly: false, contextWindow: WINDOW, collapseBesideHeadTokens: 0,
+        ...(warning === undefined ? {} : { collapseWarningPercent: warning }),
+      };
+      const collapse = createTools({ root: env.root, brain: env.brain, session }).find((tool) => tool.name === "collapse");
+      const result = await collapse.execute({ message: "Tidy.", next: "Go on.", keep: pinnedBy === "agent" ? [path] : [], archive: [] }, { callId: "c-limit", now: NOW }, {});
+      return { refused: result.isError === true, text: result.output.map((part) => part.text).join(""), asked: session.collapseRequested };
+    } finally {
+      await env.cleanup();
+    }
+  };
+
+  test("with a 70% warning, a head at ~65% is refused and one at ~55% goes through", async () => {
+    const over = await attempt({ percent: 65, warning: 70 });
+    assert.equal(over.refused, true);
+    assert.equal(over.asked, null);
+    assert.match(over.text, /new head would start the next context at ~6[56]% of the window .* The limit is 60%: 10 points under the 70% collapse warning, so you have room to work after the collapse\.\n/);
+    assert.match(over.text, /\n- (F\d+ )?\S*big\.rs · pinned file · ~65,\d{3} tokens\n/);
+    const under = await attempt({ percent: 55, warning: 70 });
+    assert.equal(under.refused, false, under.text);
+    assert.equal(under.asked, "the agent collapsed");
+  });
+
+  test("the configured warning moves the limit: the same ~65% head goes through under a 90% warning, and the default 75% warning refuses ~70%", async () => {
+    const high = await attempt({ percent: 65, warning: 90 });
+    assert.equal(high.refused, false, high.text);
+    const byDefault = await attempt({ percent: 70 });
+    assert.equal(byDefault.refused, true);
+    assert.match(byDefault.text, /The limit is 65%: 10 points under the 75% collapse warning/);
+    const low = await attempt({ percent: 25, warning: 25 });
+    assert.equal(low.refused, true);
+    assert.match(low.text, /The limit is 20%: the lowest limit Carto uses\. The collapse warning is 25%\./);
+  });
+
+  test("a head over the limit that the agent cannot shrink goes through instead of deadlocking", async () => {
+    const stuck = await attempt({ percent: 65, warning: 70, pinnedBy: "user" });
+    assert.equal(stuck.refused, false, stuck.text);
+    assert.equal(stuck.asked, "the agent collapsed");
+  });
+});
+
 describe("automatic collapse in the headless driver", { concurrency: 4 }, () => {
   const captureStream = (onWrite = () => {}) => {
     let text = "";

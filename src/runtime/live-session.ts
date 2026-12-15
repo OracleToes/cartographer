@@ -77,7 +77,6 @@ import { promptItemsOf } from "../ui/prompt-handles.js";
 import { readProjectSettings, writeProjectSettings, type ProjectSettings } from "./workspace.js";
 import { skillPageMessage, type Skill } from "./skills.js";
 import { ensureBrainDirectory, type ScratchDecision } from "./paths.js";
-import { DEFAULT_COLLAPSE_HEAD_LIMIT_PERCENT } from "./config.js";
 
 export interface LiveSessionOptions {
   /**
@@ -110,8 +109,6 @@ export interface LiveSessionOptions {
   bashTimeoutSeconds?: number;
   /** Minutes between the footer's reminders that a job is still running (default 5). */
   jobReminderMinutes?: number;
-  /** The head limit of the agent's `collapse`, in percent of the window (default 75). */
-  collapseHeadLimitPercent?: number;
   scratch?: ScratchDecision;
   /** Persistent piped jobs owned by the host; preserved across context collapses. */
   jobs?: JobTable;
@@ -217,7 +214,6 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     person: options.person ?? personName(),
     contextWindow,
     collapseWarningPercent: options.collapseWarningPercent ?? COLLAPSE_WARNING_PERCENT,
-    collapseHeadLimitPercent: options.collapseHeadLimitPercent ?? DEFAULT_COLLAPSE_HEAD_LIMIT_PERCENT,
     paused: false,
     pending: [],
     tree: { anchor: root, depth: 2, ...(options.treePageSize === undefined ? {} : { limit: options.treePageSize }) },
