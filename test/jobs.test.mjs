@@ -2,7 +2,7 @@ import "./agent-reminder.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -11,7 +11,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
 import { emptyBrain } from "../dist/domain/records.js";
-import { renderStateBlock } from "../dist/domain/state-block.js";
+import { formatJobSummary, renderStateBlock } from "../dist/domain/state-block.js";
 import { openBrain } from "../dist/runtime/brain-store.js";
 import {
   createJobTable,
@@ -457,40 +457,91 @@ test("bash: ^C to SIGKILL also ends a child that left the job's process group", 
   }
 });
 
-test("removing an exited job ends what it left running in its own session, by stop or by the collapse sweep", LINUX, async () => {
+/** Wait until a job has exited. */
+const jobExited = (jobs, handle) => within((async () => { while (summarizeJobs(jobs).find((job) => job.handle === handle)?.status !== "exited") await new Promise((r) => setTimeout(r, 10)); })(), 3000, `${handle}'s exit`);
+/** A process started from the test itself, in its own session, with `env` as its whole environment. */
+const decoy = (env) => {
+  const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore", env: { PATH: process.env.PATH, ...env } });
+  child.unref();
+  return child.pid;
+};
+
+test("an exited job that left programs running stays through the sweep and shows them; stopping it stops them and nothing else", LINUX, async () => {
   const root = tempDir();
   const jobs = createJobTable({ root });
-  const orphans = [];
+  const leftovers = [];
+  const decoys = [];
   try {
-    // Each job starts a detached child that ignores SIGTERM, then exits by itself: the child is reparented.
-    const leaveOrphan = async (name) => {
-      const started = await startJob(jobs, { command: `${ESCAPED(join(root, name), true)} echo left`, waitMs: 2000 });
-      orphans.push(await pidIn(join(root, name)));
-      await within((async () => { while (summarizeJobs(jobs).find((job) => job.handle === started.handle)?.status !== "exited") await new Promise((r) => setTimeout(r, 10)); })(), 3000, `${started.handle}'s exit`);
-      return started.handle;
+    // Each job prints its tag, starts a detached child that ignores SIGTERM, then exits by itself.
+    const leave = async (name) => {
+      const started = await startJob(jobs, { command: `echo "tag=$CARTO_JOB"; ${ESCAPED(join(root, name), true)} true`, waitMs: 2000 });
+      leftovers.push(await pidIn(join(root, name)));
+      await jobExited(jobs, started.handle);
+      return { handle: started.handle, tag: /tag=(\S+)/.exec(started.output)?.[1] };
     };
-    const stopped = await leaveOrphan("stopped.pid");
-    const swept = await leaveOrphan("swept.pid");
-    await stopJob(jobs, stopped);
-    await ended(orphans[0], "the stopped job's orphan's end");
-    assert.deepEqual(sweepExitedJobs(jobs), [swept]);
-    await ended(orphans[1], "the swept job's orphan's end");
+    const stopped = await leave("stopped.pid");
+    const interrupted = await leave("interrupted.pid");
+    assert.ok(stopped.tag?.includes("-"), stopped.tag);
+    // Not the job's: no tag, another Carto run's tag, and the job's tag with a digit more (-12 is not -1).
+    decoys.push(decoy({}), decoy({ CARTO_JOB: "1-deadbeef-1" }), decoy({ CARTO_JOB: `${stopped.tag}2` }));
+
+    assert.deepEqual(sweepExitedJobs(jobs), []);
+    const line = summarizeJobs(jobs).find((job) => job.handle === stopped.handle);
+    assert.equal(line?.leftovers, 1);
+    assert.equal(formatJobSummary(line, true), `  ${stopped.handle} "${line.label}" · exited(0) · 1 program left`);
+
+    await stopJob(jobs, stopped.handle);
+    await ended(leftovers[0], "the stopped job's leftover's end");
+    const said = (await bash(bashTool(5, jobs), { command: "^C", job: interrupted.handle })).text;
+    assert.match(said, /sent SIGTERM to 1 program left \(\^C\); SIGKILL follows/);
+    await ended(leftovers[1], "the interrupted job's leftover's end");
+    await new Promise((r) => setTimeout(r, 300));
+    for (const pid of decoys) assert.ok(isAlive(pid), `decoy ${pid} survives`);
   } finally {
-    for (const pid of orphans) if (isAlive(pid)) process.kill(-pid, "SIGKILL");
+    for (const pid of [...leftovers, ...decoys]) if (isAlive(pid)) process.kill(-pid, "SIGKILL");
     await stopAllJobs(jobs);
     rmSync(root, { recursive: true, force: true });
   }
 });
 
+test("stopping an exited job leaves a program it left that a running job's process descends from", LINUX, async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  let daemon;
+  try {
+    const tagFile = join(root, "running.tag");
+    // The leftover waits for the running job's tag, then starts a child carrying it: that child is the running job's.
+    const daemonCmd = `setsid sh -c "echo \\$\\$ > ${join(root, "daemon.pid")}; while [ ! -s ${tagFile} ]; do sleep 0.02; done; CARTO_JOB=\\$(cat ${tagFile}) sleep 30 & wait" > /dev/null 2>&1 < /dev/null & true`;
+    const left = await startJob(jobs, { command: daemonCmd, waitMs: 2000 });
+    daemon = await pidIn(join(root, "daemon.pid"));
+    await jobExited(jobs, left.handle);
+    await startJob(jobs, { command: `echo "$CARTO_JOB" > ${tagFile}; sleep 30`, waitMs: 200 });
+    await new Promise((r) => setTimeout(r, 200));
+    await stopJob(jobs, left.handle);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.ok(isAlive(daemon), "the leftover a running job descends from survives");
+  } finally {
+    if (daemon !== undefined && isAlive(daemon)) process.kill(-daemon, "SIGKILL");
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// `script` gives its command a terminal: a tagged program holding one is never stopped.
+const HAS_SCRIPT = process.platform === "linux" && spawnSync("sh", ["-c", "command -v script"], { stdio: "ignore" }).status === 0;
+
 for (const ending of ["a signal", "process.exit"]) {
-  test(`Carto ending by ${ending} ends a job that ignores SIGTERM with SIGKILL, its child in its own session, and what a finished command left`, LINUX, async () => {
+  test(`Carto ending by ${ending} ends a job that ignores SIGTERM with SIGKILL, its child in its own session, and what a finished command left, but not a program with a terminal`, LINUX, async (t) => {
     const root = tempDir();
     let escaped;
     let orphan;
+    let terminal;
     try {
       const pidFile = join(root, "job.pid");
       const escapedFile = join(root, "escaped.pid");
       const orphanFile = join(root, "orphan.pid");
+      const terminalFile = join(root, "terminal.pid");
+      if (!HAS_SCRIPT) t.diagnostic("no `script`: the terminal case is not checked");
       const end = ending === "a signal" ? 'process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);' : "process.exit(0);";
       const script = [
         'import { readFileSync } from "node:fs";',
@@ -498,9 +549,10 @@ for (const ending of ["a signal", "process.exit"]) {
         `const jobs = createJobTable({ root: ${JSON.stringify(root)} });`,
         // A command that exits at once and leaves no job, but a detached child.
         `await runCommand(jobs, { command: ${JSON.stringify(ESCAPED(orphanFile, true))}, waitMs: 2000 });`,
+        ...(HAS_SCRIPT ? [`await runCommand(jobs, { command: ${JSON.stringify(`setsid script -qc 'echo $$ > ${terminalFile}; exec sleep 30' /dev/null > /dev/null 2>&1 < /dev/null &`)}, waitMs: 2000 });`] : []),
         `await startJob(jobs, { command: ${JSON.stringify(`${ESCAPED(escapedFile)} trap '' TERM; echo $$ > ${pidFile}; while :; do sleep 0.05; done`)}, waitMs: 200 });`,
         // The job writes its pid after its trap is set: then it ignores SIGTERM.
-        `for (const file of ${JSON.stringify([pidFile, escapedFile, orphanFile])}) while (true) { try { if (readFileSync(file, "utf8").trim()) break; } catch {} await new Promise((r) => setTimeout(r, 10)); }`,
+        `for (const file of ${JSON.stringify([pidFile, escapedFile, orphanFile, ...(HAS_SCRIPT ? [terminalFile] : [])])}) while (true) { try { if (readFileSync(file, "utf8").trim()) break; } catch {} await new Promise((r) => setTimeout(r, 10)); }`,
         end,
       ].join("\n");
       const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "ignore" });
@@ -508,15 +560,17 @@ for (const ending of ["a signal", "process.exit"]) {
       const pid = Number(readFileSync(pidFile, "utf8").trim());
       escaped = Number(readFileSync(escapedFile, "utf8").trim());
       orphan = Number(readFileSync(orphanFile, "utf8").trim());
+      if (HAS_SCRIPT) terminal = Number(readFileSync(terminalFile, "utf8").trim());
       try {
         await ended(pid, "the job's end");
         await ended(escaped, "the escaped child's end");
         await ended(orphan, "the finished command's orphan's end");
+        if (terminal !== undefined) assert.ok(isAlive(terminal), "the program with a terminal survives Carto's end");
       } finally {
         if (isAlive(pid)) process.kill(-pid, "SIGKILL");
       }
     } finally {
-      for (const left of [escaped, orphan]) if (left > 0 && isAlive(left)) process.kill(-left, "SIGKILL");
+      for (const left of [escaped, orphan, terminal]) if (left > 0 && isAlive(left)) process.kill(-left, "SIGKILL");
       rmSync(root, { recursive: true, force: true });
     }
   });

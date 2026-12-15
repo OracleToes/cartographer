@@ -79,6 +79,7 @@ import {
   onJobsChange,
   sendJob,
   snapshotJobs,
+  countLeftovers,
   startJob,
   stopAllJobs,
   stopJob,
@@ -812,6 +813,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const brainState = await brain.read();
 
     if (view === "jobs") {
+      // Opening the jobs view counts what exited jobs left running.
+      countLeftovers(jobs);
       jobsView.setData(snapshotJobs(jobs));
     } else if (view === "atlas") {
       atlasView.setData(brainState, liveStaleMarks(brainState, options.root));

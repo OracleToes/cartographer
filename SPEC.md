@@ -1270,17 +1270,28 @@ because the package's shell kills a command at its timeout.
   command is also spawned with `CARTO_JOB` in its environment, a tag of this
   Carto run (its pid and a random part) and of the command, which every
   descendant inherits; on Linux and Android a scan of the person's own
-  processes' `/proc/<pid>/environ` adds each process carrying the job's tag to
-  its tree, one reparented to PID 1 included. Stopping a job, and Carto's end
-  (SIGTERM, then SIGKILL after 200 ms), signal the same tree; removing an
-  exited job (stopping it, or the collapse sweep) sends what it left running
-  SIGTERM, then SIGKILL after 250 ms; and Carto's end signals every process
-  still carrying a tag of its run, one left by a command that exited within
-  its wait included. A process tagged by an earlier Carto run is never
-  matched. A program that a separate daemon owns (`docker run -d`) is not in
-  the tree and stays. The tree comes from `/proc` on Linux and Android, from
-  `ps` elsewhere, where there is no tag scan and only parent links are
-  followed; where neither works (Windows), only the group is signalled.
+  processes' `/proc/<pid>/environ` finds each process carrying the job's tag,
+  one reparented to PID 1 included. A process found only by the tag or by a
+  remembered link is never signalled when it, or a process under it, has a
+  controlling terminal (a tmux or screen server, an editor); the running
+  job's own group and its live tree are signalled as they are. Stopping a
+  running job sends SIGTERM, then SIGKILL after 250 ms while it still runs;
+  if it exits within that grace, only what left its group gets the SIGKILL.
+  An exited job that left programs running (by its tag or a remembered link,
+  without a terminal, and neither a running job's process nor above one) is
+  not removed by the collapse: it stays, its line in the state and the
+  `jobs` view says `N programs left` (one per process group), counted at each collapse sweep and
+  when the `jobs` view opens, never on a timer. Stopping it (`^C` to it, or
+  deleting it in the `jobs` view) sends them SIGTERM, then SIGKILL after
+  250 ms; once none is left, the usual collapse rules apply. Carto's end
+  sends SIGTERM, then SIGKILL after 200 ms, to every running job's tree and
+  to every process still carrying a tag of its run (one left by a command
+  that exited within its wait included), except one holding a terminal. A
+  process tagged by an earlier Carto run is never matched. A program that a
+  separate daemon owns (`docker run -d`) is not in the tree and stays. The
+  tree comes from `/proc` on Linux and Android, from `ps` elsewhere, where
+  there is no tag scan and only parent links are followed; where neither
+  works (Windows), only the group is signalled.
   `wait` is how long the call waits, in seconds: at most the limit, 10 seconds
   by default, configurable with `bashTimeoutSeconds` in the global config; the
   limit is also the default. A `wait` below 0.5 seconds counts as 0.5 (or the

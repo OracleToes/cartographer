@@ -84,6 +84,8 @@ export interface JobSummaryLine {
   readonly active: boolean;
   /** How long a running job has run; the footer reminds at each `jobReminderMinutes` mark. */
   readonly runningMs?: number;
+  /** Programs an exited job left running, at the last count; shown when above 0. */
+  readonly leftovers?: number;
 }
 
 /** Why a collapse now would not get the next context under the warning (§5.3). */
@@ -187,7 +189,8 @@ export function formatJobSummary(job: JobSummaryLine, canRead: boolean): string 
   const guidance = unread !== null && canRead ? ` · \`bash\` job ${job.handle} with an empty command reads it` : "";
   if (job.status === "exited") {
     const code = job.exitSignal !== null ? job.exitSignal : job.exitCode === null ? "?" : String(job.exitCode);
-    return `  ${job.handle} "${job.label}" · exited(${code})${unread === null ? "" : ` · ${unread}`}${guidance}`;
+    const left = (job.leftovers ?? 0) > 0 ? ` · ${job.leftovers} program${job.leftovers === 1 ? "" : "s"} left` : "";
+    return `  ${job.handle} "${job.label}" · exited(${code})${left}${unread === null ? "" : ` · ${unread}`}${guidance}`;
   }
   if (unread !== null) {
     const activity = job.active ? "active" : `quiet ${Math.max(1, Math.round(job.quietMs / 1000))}s`;

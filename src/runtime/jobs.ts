@@ -14,7 +14,10 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { ensureScratchForCommand } from "./paths.js";
-import { JOB_TAG_VAR, canReadTags, createProcessTree, newJobTag, refreshTree, scanProcesses, signalDescendants, signalTagged, type ProcessScan, type ProcessTree } from "./process-tree.js";
+import {
+  JOB_TAG_VAR, canReadTags, createProcessTree, holdsTerminal, newJobTag, processesOf, scanProcesses, signalProcesses, signalTagged, withAncestors,
+  type ProcessScan, type ProcessTree,
+} from "./process-tree.js";
 
 export const DEFAULT_WAIT_MS = 1_000;
 export const QUIET_SETTLE_MS = 150;
@@ -44,6 +47,8 @@ export interface JobSummary {
   readonly active: boolean;
   /** How long a running job has run, by the table's clock; 0 for an exited one. */
   readonly runningMs: number;
+  /** Programs an exited job left running, at the last count (`leftoversOf`); 0 for a running one. */
+  readonly leftovers: number;
 }
 
 export interface JobSnapshot {
@@ -59,6 +64,8 @@ export interface JobSnapshot {
   readonly unreadLines: number;
   readonly lines: readonly JobLine[];
   readonly pendingPartial: string;
+  /** Programs an exited job left running, at the last count. */
+  readonly leftovers: number;
 }
 
 interface JobRecord {
@@ -101,6 +108,11 @@ interface JobRecord {
   outputChunks: number;
   /** The job's process tree, as far as signalling it has seen; undefined when the spawn gave no pid. */
   readonly tree: ProcessTree | undefined;
+  /**
+   * Programs the exited job left running, at the last count: a collapse
+   * sweep, the jobs view opening, or stopping them. Not counted on a timer.
+   */
+  leftovers: number;
 }
 
 export interface JobTable {
@@ -131,6 +143,7 @@ const END_GRACE_MS = 200;
  * (`signalJob`), and every process still carrying a tag of this run (one a
  * removed job or a finished command left behind). SIGTERM first; what is
  * still running after `END_GRACE_MS` gets SIGKILL. `then` runs after that.
+ * A stray that holds a terminal (a tmux server, an editor) is left alone.
  * With `sync`, at the `exit` event where no timer can fire, the grace is a
  * blocking wait, and only when something was signalled.
  */
@@ -356,40 +369,106 @@ function sendGroupSignal(child: ChildProcessByStdio<Writable, Readable, Readable
 }
 
 /**
- * Signal a job's whole process tree: its group, while it runs, and every
- * descendant that left the group (its own session or group: headless Chrome, a
- * daemon), by that one's group. The tree is read before any signal, while each
- * parent still links its children; descendants seen once are remembered, so a
- * later signal reaches one whose parent has died. An exited job is signalled
- * only through the descendants it is known to have left running.
+ * Signal a running job's whole process tree: its group, and every descendant
+ * that left the group (its own session or group: headless Chrome, a daemon),
+ * by that one's group. The tree is read before any signal, while each parent
+ * still links its children. A stray (found by the job's tag, or by a parent
+ * link remembered from an earlier signal: its parent has died) is skipped when
+ * it, or a process under it, holds a terminal.
  */
 function signalJob(record: JobRecord, signal: NodeJS.Signals, scan?: ProcessScan): boolean {
-  const running = record.status === "running";
   const tree = record.tree;
-  if (tree === undefined) return running && sendGroupSignal(record.child, signal);
-  if (!running && tree.known.size === 0 && !canReadTags()) return false;
+  if (tree === undefined) return sendGroupSignal(record.child, signal);
   const processes = scan ?? scanProcesses();
-  refreshTree(tree, processes);
-  const group = running && sendGroupSignal(record.child, signal);
-  return signalDescendants(tree, processes.list, signal, running) > 0 || group;
+  const { direct, strays } = processesOf(tree, processes);
+  const group = sendGroupSignal(record.child, signal);
+  const targets = new Set([...direct, ...[...strays].filter((pid) => !holdsTerminal(processes, pid))]);
+  return signalProcesses(processes, targets, signal, new Set([tree.root])) > 0 || group;
+}
+
+/** Whether an exited job's leftovers can be looked for here: by tag (`/proc`), or by remembered parent links. */
+const mayHaveLeftovers = (record: JobRecord): boolean =>
+  record.status === "exited" && record.tree !== undefined && (canReadTags() || record.tree.known.size > 0);
+
+/** Every running job's processes, and every process above one: what no leftover stop may reach. */
+function runningGuard(table: JobTable, scan: ProcessScan): Set<number> {
+  const pids: number[] = [];
+  for (const record of table.entries.values()) {
+    if (record.status !== "running" || record.tree === undefined) continue;
+    const { direct, strays } = processesOf(record.tree, scan);
+    pids.push(record.tree.root, ...direct, ...strays);
+  }
+  return withAncestors(scan, pids);
+}
+
+/** How many programs `pids` are: one per process group, so a browser with its helpers is one. */
+const programCount = (scan: ProcessScan, pids: Iterable<number>): number =>
+  new Set([...pids].map((pid) => scan.list.get(pid)?.pgid ?? -pid)).size;
+
+/**
+ * The processes an exited job left running (a browser a script did not
+ * close, a daemon) that stopping it may stop (`targets`), how many programs
+ * they are, and how many programs are left alone (`spared`): one that holds
+ * a terminal (or has one under it), or that is a running job's process or
+ * above one.
+ */
+function leftoversOf(table: JobTable, record: JobRecord, scan: ProcessScan, guard?: ReadonlySet<number>): { targets: Set<number>; programs: number; spared: number } {
+  if (record.tree === undefined || record.status !== "exited") return { targets: new Set(), programs: 0, spared: 0 };
+  const { direct, strays } = processesOf(record.tree, scan);
+  const all = new Set([...direct, ...strays]);
+  const keep = guard ?? runningGuard(table, scan);
+  const targets = new Set([...all].filter((pid) => !keep.has(pid) && !holdsTerminal(scan, pid)));
+  return { targets, programs: programCount(scan, targets), spared: programCount(scan, [...all].filter((pid) => !targets.has(pid))) };
 }
 
 /**
- * Removing exited jobs: what they left running (a browser a script did not
- * close, a daemon) is an orphan of a finished job. It gets SIGTERM, then
- * SIGKILL after `STOP_GRACE_MS`. One process list serves them all.
+ * Stop what an exited job left running: SIGTERM now, SIGKILL after
+ * `STOP_GRACE_MS` to what is still there. With `escapedOnly`, only programs
+ * outside the job's own process group (a job just stopped: its group already
+ * had its signals). Returns the targets now and how many were left alone.
  */
-function reapLeftovers(records: readonly JobRecord[]): void {
-  const exited = records.filter((record) => record.status === "exited" && record.tree !== undefined);
-  if (exited.length === 0 || (!canReadTags() && exited.every((record) => record.tree?.known.size === 0))) return;
+function stopLeftovers(table: JobTable, record: JobRecord, options: { escapedOnly?: boolean; signal?: "SIGTERM" | "SIGKILL" } = {}): { stopped: number; spared: number } {
+  if (!mayHaveLeftovers(record) || record.tree === undefined) return { stopped: 0, spared: 0 };
+  const root = record.tree.root;
+  const pick = (scan: ProcessScan): { targets: Set<number>; spared: number } => {
+    const found = leftoversOf(table, record, scan);
+    if (options.escapedOnly !== true) return found;
+    return { targets: new Set([...found.targets].filter((pid) => scan.list.get(pid)?.pgid !== root)), spared: found.spared };
+  };
   const scan = scanProcesses();
-  const signalled = exited.filter((record) => signalJob(record, "SIGTERM", scan));
-  if (signalled.length === 0) return;
-  setTimeout(() => {
-    const later = scanProcesses();
-    for (const record of signalled) signalJob(record, "SIGKILL", later);
-  }, STOP_GRACE_MS).unref();
+  const { targets, spared } = pick(scan);
+  const stopped = programCount(scan, targets);
+  const signal = options.signal ?? "SIGTERM";
+  signalProcesses(scan, targets, signal, options.escapedOnly === true ? new Set([root]) : new Set());
+  if (targets.size > 0 && signal === "SIGTERM") {
+    setTimeout(() => {
+      const later = scanProcesses();
+      signalProcesses(later, pick(later).targets, "SIGKILL", options.escapedOnly === true ? new Set([root]) : new Set());
+      if (record.leftovers !== 0) {
+        record.leftovers = 0;
+        notify(table);
+      }
+    }, STOP_GRACE_MS).unref();
+  }
+  return { stopped, spared };
 }
+
+/** Count what each exited job left running, as the jobs view opens; tells listeners when a count changed. */
+export function countLeftovers(table: JobTable): void {
+  const exited = [...table.entries.values()].filter((record) => !record.pending && mayHaveLeftovers(record));
+  if (exited.length === 0) return;
+  const scan = scanProcesses();
+  const guard = runningGuard(table, scan);
+  let changed = false;
+  for (const record of exited) {
+    const count = leftoversOf(table, record, scan, guard).programs;
+    if (count !== record.leftovers) changed = true;
+    record.leftovers = count;
+  }
+  if (changed) notify(table);
+}
+
+const programs = (n: number): string => `${n} program${n === 1 ? "" : "s"}`;
 
 /**
  * Wait briefly for output to arrive and settle (quiet for `QUIET_SETTLE_MS`),
@@ -539,6 +618,7 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
     unreadFlag: false,
     outputChunks: 0,
     tree: child.pid === undefined ? undefined : createProcessTree(child.pid, tag),
+    leftovers: 0,
   };
   table.entries.set(handle, record);
   activeTables.add(table);
@@ -699,11 +779,18 @@ export async function typeIntoJob(
   }
   const text = options.command;
   if (record.status === "exited") {
+    // `^C` to an exited job stops what it left running, if anything.
+    const stopped = text === "^C" ? stopLeftovers(table, record) : { stopped: 0, spared: 0 };
+    if (stopped.stopped > 0) pushLine(table, record, "system", `sent SIGTERM to ${programs(stopped.stopped)} left (^C); SIGKILL follows`);
+    if (stopped.spared > 0) pushLine(table, record, "system", `${programs(stopped.spared)} left running: holds a terminal, or a running job uses it`);
+    if (stopped.stopped > 0 && options.onLine !== undefined) {
+      for (const line of retained(record)) if (line.seq > record.agentReadSeq && line.kind === "system") options.onLine(formatLine(line));
+    }
     const partial = pendingPartialOf(record);
     if (partial.length > 0 && partial !== record.agentReadPartial) options.onLine?.(partial);
     const read = readForAgent(record);
     notify(table);
-    const refused = text === "" ? undefined : `${record.handle} has exited (${formatExit(record.exitCode, record.exitSignal)}) and takes no more input.${jobListClause(table)}`;
+    const refused = text === "" || stopped.stopped > 0 ? undefined : `${record.handle} has exited (${formatExit(record.exitCode, record.exitSignal)}) and takes no more input.${jobListClause(table)}`;
     const unread = (): void => { read.unread(); notify(table); };
     return { ...resultOf(record, true, read.output, read.omittedLines), kept: true, unread, silent: false, ...(refused === undefined ? {} : { refused }) };
   }
@@ -845,8 +932,9 @@ export async function stopJob(table: JobTable, handle: string): Promise<JobActio
       const finish = (): void => {
         if (done) return;
         done = true;
-        // A descendant that left the job group may outlive the job: it still gets the SIGKILL.
-        if (record.tree === undefined || record.tree.known.size === 0) clearTimeout(killTimer);
+        // Exited within the grace: its group gets no SIGKILL, but what left the group still does.
+        if (mayHaveLeftovers(record)) killTimer.unref();
+        else clearTimeout(killTimer);
         clearTimeout(hardTimer);
         record.waiters.delete(onWake);
         resolve();
@@ -855,11 +943,16 @@ export async function stopJob(table: JobTable, handle: string): Promise<JobActio
         if (record.status === "exited") finish();
       };
       record.waiters.add(onWake);
-      const killTimer = setTimeout(() => signalJob(record, "SIGKILL"), STOP_GRACE_MS);
+      const killTimer = setTimeout(() => {
+        if (record.status === "running") signalJob(record, "SIGKILL");
+        else stopLeftovers(table, record, { escapedOnly: true, signal: "SIGKILL" });
+      }, STOP_GRACE_MS);
       const hardTimer = setTimeout(finish, STOP_GRACE_MS * 2);
     });
   } else {
-    reapLeftovers([record]);
+    // Stopping an exited job stops what it left running.
+    const { spared } = stopLeftovers(table, record);
+    if (spared > 0) pushLine(table, record, "system", `${programs(spared)} left running: holds a terminal, or a running job uses it`);
   }
   const { output, omittedLines } = readAgentDelta(record);
   table.entries.delete(record.handle);
@@ -887,25 +980,33 @@ export function hasJob(table: JobTable, handle: string): boolean {
  * output, as `stop` removes one. Running jobs stay. A handle in `keep` is
  * exempt from this one sweep. An exited job whose output the agent has not
  * read (the person viewing it does not count) is spared once: the next
- * collapse removes it, read or not. What a removed job left running gets
- * SIGTERM, then SIGKILL (`reapLeftovers`). Returns the removed handles.
+ * collapse removes it, read or not. An exited job that left programs running
+ * (`leftoversOf`) is not removed: it stays, with their count, until they end
+ * or it is stopped. Nothing is signalled. Returns the removed handles.
  */
 export function sweepExitedJobs(table: JobTable, keep: Iterable<string> = []): string[] {
   const kept = new Set([...keep].map(normalizeHandle));
   const removed: string[] = [];
-  const removedRecords: JobRecord[] = [];
-  for (const record of [...table.entries.values()]) {
-    if (record.status !== "exited" || record.pending || kept.has(record.handle)) continue;
+  const candidates = [...table.entries.values()].filter((record) => record.status === "exited" && !record.pending && !kept.has(record.handle));
+  // One count of what each left running; a job that left programs stays, and shows them.
+  const scan = candidates.some(mayHaveLeftovers) ? scanProcesses() : undefined;
+  const guard = scan === undefined ? undefined : runningGuard(table, scan);
+  let changed = false;
+  for (const record of candidates) {
+    if (scan !== undefined && mayHaveLeftovers(record)) {
+      const count = leftoversOf(table, record, scan, guard).programs;
+      if (count !== record.leftovers) changed = true;
+      record.leftovers = count;
+      if (count > 0) continue;
+    }
     if (!record.spared && unreadCountOf(record) > 0) {
       record.spared = true;
       continue;
     }
     table.entries.delete(record.handle);
     removed.push(record.handle);
-    removedRecords.push(record);
   }
-  reapLeftovers(removedRecords);
-  if (removed.length > 0) notify(table);
+  if (removed.length > 0 || changed) notify(table);
   return removed;
 }
 
@@ -934,6 +1035,7 @@ export function summarizeJobs(table: JobTable): JobSummary[] {
       quietMs,
       active: record.status === "running" && unreadLines > 0 && quietMs < 500,
       runningMs: record.status === "running" ? Math.max(0, now - record.startedAt) : 0,
+      leftovers: record.status === "exited" ? record.leftovers : 0,
     });
   }
   return out;
@@ -957,6 +1059,7 @@ export function snapshotJobs(table: JobTable): JobSnapshot[] {
       unreadLines: unreadCountOf(record),
       lines: [...retained(record)],
       pendingPartial: pendingPartialOf(record),
+      leftovers: record.status === "exited" ? record.leftovers : 0,
     });
   }
   return out;

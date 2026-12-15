@@ -21,6 +21,11 @@
  * Linux and Android a scan of `/proc/<pid>/environ` (the person's own
  * processes only) finds them. Elsewhere there is no such scan and only the
  * parent links are followed.
+ *
+ * A process found only by its tag or by an old parent link (a stray: not in
+ * the running job's live tree) is never signalled when it, or a process under
+ * it, has a controlling terminal (`holdsTerminal`): a tmux or screen server,
+ * an editor, a shell someone uses.
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -31,6 +36,8 @@ export interface ProcessEntry {
   readonly pgid: number;
   /** The start time as the system gives it: compared, never interpreted. */
   readonly start: string;
+  /** The controlling terminal (`tty_nr`); 0 for none, and always 0 from `ps`. */
+  readonly tty: number;
 }
 
 /** Every process the system shows: pid to entry. Empty when it cannot be read. */
@@ -43,13 +50,14 @@ const PS_TIMEOUT_MS = 500;
 function parseStat(text: string): ProcessEntry | undefined {
   const close = text.lastIndexOf(")");
   if (close < 0) return undefined;
-  // After ")": state(3) ppid(4) pgrp(5) ... starttime(22), so field n is at n - 3.
+  // After ")": state(3) ppid(4) pgrp(5) session(6) tty_nr(7) ... starttime(22), so field n is at n - 3.
   const fields = text.slice(close + 2).split(" ");
   const ppid = Number(fields[1]);
   const pgid = Number(fields[2]);
+  const tty = Number(fields[4]);
   const start = fields[19];
   if (!Number.isInteger(ppid) || !Number.isInteger(pgid) || start === undefined) return undefined;
-  return { ppid, pgid, start };
+  return { ppid, pgid, start, tty: Number.isInteger(tty) ? tty : 0 };
 }
 
 function hasProc(): boolean {
@@ -92,7 +100,7 @@ function listFromPs(): Map<number, ProcessEntry> {
     for (const line of result.stdout.split("\n")) {
       const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
       if (match === null) continue;
-      out.set(Number(match[1]), { ppid: Number(match[2]), pgid: Number(match[3]), start: match[4] ?? "" });
+      out.set(Number(match[1]), { ppid: Number(match[2]), pgid: Number(match[3]), start: match[4] ?? "", tty: 0 });
     }
   } catch {
     // No `ps`: the caller signals the job group only.
@@ -101,7 +109,7 @@ function listFromPs(): Map<number, ProcessEntry> {
 }
 
 /** The system's processes now. Empty on Windows or when nothing can be read. */
-export function listProcesses(): ProcessList {
+function listProcesses(): ProcessList {
   if (process.platform === "win32") return new Map();
   procAvailable ??= hasProc();
   return procAvailable ? listFromProc() : listFromPs();
@@ -124,10 +132,15 @@ export function newJobTag(): string {
   return `${RUN_TAG}-${tagCount}`;
 }
 
-/** The process list, and each process in it that carries a tag of this run: pid to tag. */
+/** One reading of the system's processes, for one round of signals. */
 export interface ProcessScan {
   readonly list: ProcessList;
+  /** Each process carrying a tag of this run: pid to tag. */
   readonly tagged: ReadonlyMap<number, string>;
+  readonly children: ReadonlyMap<number, readonly number[]>;
+  readonly groups: ReadonlyMap<number, readonly number[]>;
+  /** `holdsTerminal`'s answers so far. */
+  readonly terminal: Map<number, boolean>;
 }
 
 /** Whether tags can be read here (`/proc`): when not, only parent links find a job's processes. */
@@ -163,42 +176,69 @@ function scanTags(list: ProcessList): Map<number, string> {
   return out;
 }
 
-/** The process list and this run's tagged processes, read once for one round of signals. */
+/** Read the process list, the tags of this run and the parent and group links, once. */
 export function scanProcesses(): ProcessScan {
   const list = listProcesses();
-  return { list, tagged: scanTags(list) };
+  const children = new Map<number, number[]>();
+  const groups = new Map<number, number[]>();
+  for (const [pid, entry] of list) {
+    const siblings = children.get(entry.ppid);
+    if (siblings === undefined) children.set(entry.ppid, [pid]);
+    else siblings.push(pid);
+    const members = groups.get(entry.pgid);
+    if (members === undefined) groups.set(entry.pgid, [pid]);
+    else members.push(pid);
+  }
+  return { list, tagged: scanTags(list), children, groups, terminal: new Map() };
+}
+
+/** Whether `pid`, or any process under it, has a controlling terminal. */
+export function holdsTerminal(scan: ProcessScan, pid: number): boolean {
+  const known = scan.terminal.get(pid);
+  if (known !== undefined) return known;
+  const seen = new Set<number>([pid]);
+  const stack = [pid];
+  let holds = false;
+  while (stack.length > 0 && !holds) {
+    const next = stack.pop() as number;
+    if ((scan.list.get(next)?.tty ?? 0) !== 0 || scan.terminal.get(next) === true) holds = true;
+    for (const child of scan.children.get(next) ?? []) {
+      if (!seen.has(child)) {
+        seen.add(child);
+        stack.push(child);
+      }
+    }
+  }
+  scan.terminal.set(pid, holds);
+  return holds;
+}
+
+/** Each of `pids`, and every process above it, up to PID 1. */
+export function withAncestors(scan: ProcessScan, pids: Iterable<number>): Set<number> {
+  const out = new Set<number>();
+  for (const pid of pids) {
+    let at: number | undefined = pid;
+    while (at !== undefined && at > 1 && !out.has(at)) {
+      out.add(at);
+      at = scan.list.get(at)?.ppid;
+    }
+  }
+  return out;
 }
 
 /**
- * Signal every process that carries any tag of this run: Carto's end, for a
- * process whose job left the table (removed, or a command that exited within
- * its wait). Its group is signalled when the group's leader is tagged too.
- * Returns how many signals were sent.
+ * Signal every process carrying any tag of this run (Carto's end): one a
+ * removed job or a finished command left behind. A process that holds a
+ * terminal is left alone. Returns how many signals were sent.
  */
 export function signalTagged(scan: ProcessScan, signal: NodeJS.Signals): number {
-  const ownGroup = scan.list.get(process.pid)?.pgid;
-  const groups = new Set<number>();
-  let sent = 0;
-  for (const pid of scan.tagged.keys()) {
-    const pgid = scan.list.get(pid)?.pgid;
-    const group = pgid !== undefined && pgid > 1 && pgid !== ownGroup && pgid !== process.pid && scan.tagged.has(pgid);
-    if (group && groups.has(pgid)) continue;
-    if (group) groups.add(pgid);
-    try {
-      process.kill(group ? -pgid : pid, signal);
-      sent += 1;
-    } catch {
-      // It ended already.
-    }
-  }
-  return sent;
+  const targets = new Set([...scan.tagged.keys()].filter((pid) => !holdsTerminal(scan, pid)));
+  return signalProcesses(scan, targets, signal, new Set());
 }
 
 /** One process's start time, for a pid just spawned; only from `/proc`, so it costs one file read. */
-export function startTimeOf(pid: number): string | undefined {
-  if (process.platform === "win32") return undefined;
-  procAvailable ??= hasProc();
-  if (!procAvailable) return undefined;
+function startTimeOf(pid: number): string | undefined {
+  if (!canReadTags()) return undefined;
   try {
     return parseStat(readFileSync(`/proc/${pid}/stat`, "utf8"))?.start;
   } catch {
@@ -224,58 +264,62 @@ export function createProcessTree(root: number, tag: string): ProcessTree {
   return { root, tag, rootStart: startTimeOf(root), known: new Map() };
 }
 
+/** A job's processes now: its live tree, and the strays found otherwise. */
+export interface JobProcesses {
+  /** Under the root by parent links, now, while the root is the job's own. */
+  readonly direct: ReadonlySet<number>;
+  /** Remembered descendants and processes carrying the job's tag, outside `direct`. */
+  readonly strays: ReadonlySet<number>;
+}
+
 /**
- * Update `tree` from `scan`: forget each known process that ended or whose
- * pid now names another program, add every process carrying the job's tag,
- * then every process now descending from the root (while the root is still
- * the job's own) or from a known one.
+ * Update `tree` from `scan` and return its processes: forget each known
+ * process that ended or whose pid now names another program, then add every
+ * process descending from the live root or from a known one.
  */
-export function refreshTree(tree: ProcessTree, scan: ProcessScan): void {
+export function processesOf(tree: ProcessTree, scan: ProcessScan): JobProcesses {
   const list = scan.list;
-  if (list.size === 0) return;
+  if (list.size === 0) return { direct: new Set(), strays: new Set() };
   for (const [pid, start] of tree.known) {
     if (list.get(pid)?.start !== start) tree.known.delete(pid);
-  }
-  for (const [pid, tag] of scan.tagged) {
-    const entry = list.get(pid);
-    if (tag === tree.tag && entry !== undefined && pid !== tree.root) tree.known.set(pid, entry.start);
   }
   const rootEntry = list.get(tree.root);
   if (tree.rootStart === undefined && rootEntry !== undefined && tree.known.size === 0) tree.rootStart = rootEntry.start;
   const rootIsOurs = rootEntry !== undefined && rootEntry.start === tree.rootStart;
-  const children = new Map<number, number[]>();
-  for (const [pid, entry] of list) {
-    const siblings = children.get(entry.ppid);
-    if (siblings === undefined) children.set(entry.ppid, [pid]);
-    else siblings.push(pid);
-  }
-  const queue = [...(rootIsOurs ? [tree.root] : []), ...tree.known.keys()];
-  const seen = new Set(queue);
-  while (queue.length > 0) {
-    const parent = queue.pop() as number;
-    for (const child of children.get(parent) ?? []) {
-      if (seen.has(child) || child <= 1 || child === process.pid) continue;
-      seen.add(child);
-      const entry = list.get(child);
-      if (entry === undefined) continue;
-      tree.known.set(child, entry.start);
-      queue.push(child);
+  const walk = (from: readonly number[]): Set<number> => {
+    const found = new Set<number>();
+    const queue = [...from];
+    while (queue.length > 0) {
+      const parent = queue.pop() as number;
+      for (const child of scan.children.get(parent) ?? []) {
+        if (found.has(child) || child <= 1 || child === process.pid || child === tree.root) continue;
+        const entry = list.get(child);
+        if (entry === undefined) continue;
+        found.add(child);
+        tree.known.set(child, entry.start);
+        queue.push(child);
+      }
     }
+    return found;
+  };
+  const direct = rootIsOurs ? walk([tree.root]) : new Set<number>();
+  walk([...tree.known.keys()]);
+  const strays = new Set<number>();
+  for (const pid of tree.known.keys()) if (!direct.has(pid)) strays.add(pid);
+  for (const [pid, tag] of scan.tagged) {
+    if (tag === tree.tag && pid !== tree.root && !direct.has(pid) && list.has(pid)) strays.add(pid);
   }
+  return { direct, strays };
 }
 
 /**
- * Signal every known descendant: its whole group when the group's leader is
- * the root or a known descendant, else the process alone. With
- * `jobGroupSent`, the caller already signalled the job group (the root's), so
- * it is not signalled again; without it, the job group is signalled only while
- * a known descendant is in it (the system does not reuse a group's id while
- * the group has a member). Never signals Carto, Carto's group, or PID 1.
- * Returns how many signals were sent.
+ * Signal `targets`: a whole group when every member of it is a target, else
+ * each process alone. A group in `sentGroups` was signalled already and is
+ * skipped. Never signals Carto, Carto's group, or PID 1. Returns how many
+ * signals were sent.
  */
-export function signalDescendants(tree: ProcessTree, list: ProcessList, signal: NodeJS.Signals, jobGroupSent: boolean): number {
-  const ownGroup = list.get(process.pid)?.pgid;
-  const groups = new Set<number>(jobGroupSent ? [tree.root] : []);
+export function signalProcesses(scan: ProcessScan, targets: ReadonlySet<number>, signal: NodeJS.Signals, sentGroups: Set<number>): number {
+  const ownGroup = scan.list.get(process.pid)?.pgid;
   let sent = 0;
   const send = (target: number): void => {
     try {
@@ -285,13 +329,13 @@ export function signalDescendants(tree: ProcessTree, list: ProcessList, signal: 
       // It ended already.
     }
   };
-  for (const pid of tree.known.keys()) {
+  for (const pid of targets) {
     if (pid <= 1 || pid === process.pid) continue;
-    const pgid = list.get(pid)?.pgid;
-    const groupIsOurs = pgid !== undefined && pgid > 1 && pgid !== ownGroup && pgid !== process.pid && (pgid === tree.root || tree.known.has(pgid));
-    if (groupIsOurs) {
-      if (groups.has(pgid)) continue;
-      groups.add(pgid);
+    const pgid = scan.list.get(pid)?.pgid;
+    if (pgid === undefined || sentGroups.has(pgid)) continue;
+    const wholeGroup = pgid > 1 && pgid !== ownGroup && pgid !== process.pid && (scan.groups.get(pgid) ?? []).every((member) => targets.has(member));
+    if (wholeGroup) {
+      sentGroups.add(pgid);
       send(-pgid);
     } else {
       send(pid);
