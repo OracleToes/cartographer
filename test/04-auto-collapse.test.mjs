@@ -30,6 +30,8 @@ import {
   collapseLiveSession,
   interruptRun,
   openLiveSession,
+  restoreEphemeral,
+  resumeSession,
   sessionTranscript,
   submitInput,
   waitForRunEnd,
@@ -535,10 +537,14 @@ describe("a stalled rebuild drops the agent's pins once, then stops", { concurre
       assert.match(told, /Read only the lines you need, when you need them\./);
       assert.doesNotMatch(told, /small\.rs · pinned file · ~/, "the person's pin is not listed as removed");
       assert.equal(captured.length, 3, "the run went on in the lean generation without the person");
-      // The lean generation also got nowhere: nothing is left to drop, so stop.
+      // The agent pins the big file again in the lean generation, which also
+      // gets nowhere: the chain has had its one lean rebuild, so stop.
+      await env.brain.apply({ kind: "file.pin", path: env.big, pinned: "agent" }, NOW());
       const verdict = await third.reviewCollapseRequest();
-      assert.equal(verdict.kind, "stop");
+      assert.equal(verdict.kind, "stop", "one lean rebuild per chain, even with agent pins again");
       assert.match(verdict.explanation, /^Collapse stopped: the context was rebuilt from the Brain without the agent's pins, then ended again/);
+      assert.match(verdict.explanation, /Carto already dropped the agent's pins once in this chain/);
+      assert.match(verdict.explanation, /\n- (F\d+ )?\S*big\.rs · pinned file · ~[\d,]+ tokens\n/, "the re-placed agent pin is named among what is left");
       assert.match(verdict.explanation, /\nThe largest items left in the head:\n/);
       assert.match(verdict.explanation, /\n- (F\d+ )?\S*small\.rs · pinned file · ~\d+ tokens \(your pin\)\n/);
       assert.ok(verdict.largest.length > 0 && verdict.largest.length <= 5);
@@ -552,6 +558,131 @@ describe("a stalled rebuild drops the agent's pins once, then stops", { concurre
       const history = formatCollapseHistory(log);
       assert.match(history, /### collapse #2 \(lean rebuild: the agent's pins removed\) · .*\n[^]*?pins removed:\n- \S*.*big\.rs · pinned file · ~[\d,]+ tokens\n/);
       assert.match(history, /### collapse stopped · [^]*after a lean rebuild: yes\n[^]*largest items left in the head:\n[^]*small\.rs · pinned file · ~\d+ tokens \(pinned by the person\)/);
+      // The person starting the agent also ends the chain.
+      await resumeSession(third);
+      await waitForRunEnd(third);
+      assert.equal(third.state.rebuiltLean, false);
+      assert.equal(third.state.rebuiltAutomatically, false);
+    } finally {
+      for (const session of sessions.reverse()) await closeLiveSession(session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+
+  test("a lean collapse that fails leaves the Brain and the archive as they were, and is logged", async () => {
+    const env = await pinned();
+    const { faux, models, factory, ref } = fauxFor();
+    faux.setResponses([overflow(factory), overflow(factory), sleepCall(factory)]);
+    const opts = options({ ...env, models, ref });
+    const first = await openLiveSession(opts);
+    const sessions = [first];
+    try {
+      await ask(first, "go");
+      const second = (await carryOut(first, opts)).session;
+      sessions.push(second);
+      const verdict = await second.reviewCollapseRequest();
+      assert.equal(verdict.lean, true);
+      const brainBefore = await env.brain.read();
+      const archiveBefore = await env.brain.readArchive();
+      const failing = new Proxy(env.brain, {
+        get(target, key) {
+          if (key === "applyCollapse") return async () => { throw new Error("disk full"); };
+          const value = target[key];
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      await assert.rejects(collapseLiveSession(second, { ...opts, brain: failing }, verdict.reason, {}, { automatic: true, trigger: verdict.trigger }), /disk full/);
+      const brainAfter = await env.brain.read();
+      for (const part of ["files", "ephemera", "chat", "atlas", "ledger"]) assert.deepEqual(brainAfter[part], brainBefore[part], `${part} as before`);
+      assert.deepEqual(await env.brain.readArchive(), archiveBefore);
+      const log = readCollapseLog(env.root);
+      assert.equal(log.at(-1).kind, "failed");
+      assert.equal(log.at(-1).lean, true);
+      assert.match(log.at(-1).error, /disk full/);
+      assert.match(formatCollapseHistory(log), /### collapse failed \(lean rebuild\) · [^]*error: disk full/);
+    } finally {
+      for (const session of sessions.reverse()) await closeLiveSession(session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+
+  test("the agent's pinned items go to the archive, restorable, whatever generation pinned them; the person's item stays", async () => {
+    const env = await fixture();
+    const small = join(env.root, "slice.rs");
+    writeFileSync(small, Array.from({ length: 40 }, (_, i) => `fn line_${i}() {}`).join("\n"));
+    await env.brain.apply({ kind: "ephemeral.pin", item: { id: "eph:earlier", text: "EARLIER_ITEM ".repeat(200), kind: "toolResult", entity: { callId: "c-earlier", tool: "bash" }, createdAt: NOW(), pinned: "agent", handle: "S90" } }, NOW());
+    await env.brain.apply({ kind: "ephemeral.pin", item: { id: "eph:slice", text: "old slice", kind: "readResult", entity: { callId: "c-slice", tool: "read", path: small, offset: 3, limit: 2 }, createdAt: NOW(), pinned: "agent", handle: "R90" } }, NOW());
+    await env.brain.apply({ kind: "ephemeral.pin", item: { id: "eph:person", text: "PERSON_ITEM kept", kind: "toolResult", createdAt: NOW(), pinned: "user", handle: "S91" } }, NOW());
+    const { faux, models, captured, factory, ref } = fauxFor();
+    // A 1% warning: every rebuilt generation starts above it, so one that works still gets nowhere.
+    faux.setResponses([
+      overflow(factory),
+      factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf CURRENT_ITEM" }, { id: "bash-current" })], { stopReason: "toolUse" })),
+      factory((context) => {
+        const result = [...context.messages].reverse().find((message) => message.role === "toolResult");
+        const handle = /\bS\d+\b/.exec(textOf(result))[0];
+        return fauxAssistantMessage([fauxToolCall("pin", { action: "pin", handle }, { id: "pin-current" })], { stopReason: "toolUse" });
+      }),
+      overflow(factory),
+      sleepCall(factory),
+    ]);
+    const opts = options({ ...env, models, ref }, { collapseWarningPercent: 1 });
+    const first = await openLiveSession(opts);
+    const sessions = [first];
+    try {
+      await ask(first, "go");
+      const second = (await carryOut(first, opts)).session;
+      sessions.push(second);
+      const current = (await env.brain.read()).ephemera.find((item) => item.pinned === "agent" && item.text.includes("CURRENT_ITEM"));
+      assert.ok(current, "the agent pinned an item of the stalled generation");
+      const lean = await carryOut(second, opts);
+      sessions.push(lean.session);
+      assert.equal(lean.lean, true);
+      const after = await env.brain.read();
+      assert.deepEqual(after.ephemera.map((item) => [item.id, item.pinned]), [["eph:person", "user"]], "every agent item is unpinned; the person's stays");
+      const head = readFileSync(lean.session.markdownPath, "utf8");
+      assert.match(head, /PERSON_ITEM kept/);
+      assert.doesNotMatch(head, /EARLIER_ITEM|CURRENT_ITEM|fn line_3/);
+      assert.equal(lean.removedPins.length, 3);
+      assert.ok(lean.removedPins.every((item) => item.kind === "pinned item"));
+      const told = flat(captured.at(-1));
+      assert.match(told, /Keep pinned only what the next step needs\./);
+      assert.doesNotMatch(told, /Do not pin whole files/, "no file pin was removed");
+      assert.doesNotMatch(told, /Carto stops and waits/);
+      // All three are in the archive once each, and an earlier generation's can be put back.
+      const archive = (await env.brain.readArchive()).items;
+      for (const id of ["eph:earlier", "eph:slice", current.id]) assert.equal(archive.filter((item) => item.id === id).length, 1, `${id} archived once`);
+      assert.equal(archive.filter((item) => item.ephemeral?.kind === "toolResult" && item.ephemeral.text.includes("CURRENT_ITEM")).length, 1, "the current generation's item is not archived twice");
+      assert.ok(!archive.some((item) => item.id === "eph:person"));
+      const slice = archive.find((item) => item.id === "eph:slice");
+      assert.deepEqual(slice.ephemeral.model[0].content[0].arguments, { path: small, offset: 3, limit: 2 });
+      assert.equal(await restoreEphemeral(lean.session, archive.find((item) => item.id === "eph:earlier")), true, "the person can restore it");
+      assert.match(flat((await lean.session.conversation.context(BACKGROUND_CONTEXT)).messages), /EARLIER_ITEM/);
+    } finally {
+      for (const session of sessions.reverse()) await closeLiveSession(session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+
+  test("a person's message during the review drops the stalled request: no lean rebuild, no stop", async () => {
+    const env = await pinned();
+    const { faux, models, factory, ref } = fauxFor();
+    faux.setResponses([overflow(factory), overflow(factory)]);
+    const opts = options({ ...env, models, ref });
+    const first = await openLiveSession(opts);
+    const sessions = [first];
+    try {
+      await ask(first, "go");
+      const second = (await carryOut(first, opts)).session;
+      sessions.push(second);
+      const pending = second.reviewCollapseRequest();
+      // What submitInput does when the person speaks.
+      second.state.rebuiltAutomatically = false;
+      second.state.rebuiltLean = false;
+      assert.deepEqual(await pending, { kind: "none" });
+      assert.equal(second.state.collapseLean, undefined);
+      assert.deepEqual(readCollapseLog(env.root).map((entry) => entry.kind), [undefined], "no stop was logged");
+      assert.equal((await env.brain.read()).files.length, 2, "no pin was removed");
     } finally {
       for (const session of sessions.reverse()) await closeLiveSession(session).catch(() => undefined);
       await env.cleanup();

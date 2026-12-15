@@ -439,25 +439,41 @@ such as a timed rest waking.
   fill, got nowhere. Collapsing again as usual would build the same head. The
   usual cause is a head too large for the window: whole files the agent pinned,
   read again at every collapse. So Carto does a **lean rebuild** once: an
-  automatic collapse that first removes every pin the agent placed. The pins are
-  removed from the Brain, so no later collapse brings them back. The person's
-  pins and the Brain's records (Atlas, Ledger, Chat) stay. The agent goes on by
-  itself, as after any automatic collapse, and queued messages of the person
-  are carried. A System Chat record in the new head tells the agent that Carto
-  removed its pins because the rebuilt context got nowhere, names each removed
-  pin by its handle or path with its size in tokens, and tells it to read only
-  the lines it needs instead of pinning whole files. If the lean generation
-  also gets nowhere, or the agent had no pin to remove, Carto does not collapse
-  again. The host says plainly that the rebuild got nowhere, names the largest
-  items left in the head with their sizes (only the person's pins and Brain
-  records can be left), and waits for the person. At most one lean rebuild
-  happens in a chain of generations that get nowhere; a message from the person,
-  or the person starting the agent, ends the chain. The session makes this
+  automatic collapse that also removes every pin the agent placed. The removal
+  and the System Chat record below are written in the collapse's own Brain
+  transaction: if the collapse fails, the Brain is as it was, and the failed
+  collapse is written to the collapse log. The pins are removed from the Brain,
+  so no later collapse brings them back. A removed item goes to the archive like
+  any swept item (§3.1), and the person can restore it; an item pinned in an
+  earlier generation, which only the Brain held, is archived from its pin. The
+  person's pins and the Brain's records (Atlas, Ledger, Chat) stay. The agent
+  goes on by itself, as after any automatic collapse, and queued messages of the
+  person are carried. A System Chat record in the new head tells the agent that
+  Carto removed its pins because the rebuilt context got nowhere, and names each
+  removed pin by its handle or path with its size in tokens (or "size unknown"
+  when the forecast cannot count it). When a file pin was removed it tells the
+  agent to read only the lines it needs instead of pinning whole files; when an
+  item was removed, to keep pinned only what the next step needs.
+
+  If the lean generation also gets nowhere, or the agent had no pin to remove,
+  Carto does not collapse again. The host says plainly that the rebuild got
+  nowhere, names the largest items left in the head with their sizes, and waits
+  for the person. What is left is the person's pins, the Brain records, and any
+  pin the agent placed again in the lean generation: Carto drops the agent's
+  pins only once in a chain.
+
+  A chain is the run of automatic rebuilds that got nowhere. It ends, and the
+  next stall may have its own lean rebuild, when the person sends a message,
+  when the person starts the agent, when a generation makes progress before it
+  asks to collapse, when the person collapses by hand, or when Carto restarts
+  (the chain is not kept on disk). A person's message that arrives while Carto
+  is judging a stall ends the chain at once: the stalled request is dropped, and
+  neither a lean rebuild nor a stop follows from it. The session makes this
   decision, so the terminal UI and headless behave the same. The `J` handles a
   withdrawn request's `keep` exempted are withdrawn with it, for a lean rebuild
-  and for a stop. Every lean rebuild and every stop is written to the
-  collapse log (`.brain/collapse-log.jsonl`) with the pins removed or the
-  largest items left.
+  and for a stop. Every lean rebuild, every stop and every failed collapse is
+  written to the collapse log (`.brain/collapse-log.jsonl`), with the pins
+  removed or the largest items left.
 - **Nothing the person said is lost.** Messages queued when the collapse runs,
   and a message whose run the model's limit killed before it was answered, are
   carried into the new generation and are what it starts on. A message sent while

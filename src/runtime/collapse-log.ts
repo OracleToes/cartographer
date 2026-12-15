@@ -31,7 +31,8 @@ export interface CollapseLogItem {
   name: string;
   /** What it is: `Atlas`, `pinned file`, … */
   kind: string;
-  tokens: number;
+  /** Absent when the forecast could not count it. */
+  tokens?: number;
   /** The person placed this pin. */
   pinnedByPerson?: true;
 }
@@ -101,10 +102,30 @@ export interface CollapseStopLogEntry {
   explanation: string;
 }
 
+/** A collapse that was started and failed: no generation was built, and the Brain is as it was. */
+export interface CollapseFailedLogEntry {
+  kind: "failed";
+  at: string;
+  fromGeneration: string;
+  trigger: CollapseTrigger;
+  reason: string;
+  /** The failed collapse was a lean rebuild. */
+  lean: boolean;
+  error: string;
+}
+
 /** One line of the collapse log. */
-export type CollapseLogRecord = CollapseLogEntry | CollapseStopLogEntry;
+export type CollapseLogRecord = CollapseLogEntry | CollapseStopLogEntry | CollapseFailedLogEntry;
 
 const isStop = (entry: CollapseLogRecord): entry is CollapseStopLogEntry => entry.kind === "stop";
+const isFailed = (entry: CollapseLogRecord): entry is CollapseFailedLogEntry => entry.kind === "failed";
+
+/** How many entries are collapses that happened, stops, and failed collapses: for a heading. */
+export function countCollapseLog(entries: readonly CollapseLogRecord[]): { collapses: number; stops: number; failed: number } {
+  const stops = entries.filter(isStop).length;
+  const failed = entries.filter(isFailed).length;
+  return { collapses: entries.length - stops - failed, stops, failed };
+}
 
 const DEFAULT_MAX_LOG_ENTRIES = 20;
 const MAX_TOOL_RESULT_CHARS = 2_500;
@@ -189,7 +210,7 @@ export function appendCollapseLog(root: string, entry: CollapseLogRecord, maxEnt
 const fmtDelta = (before: number, after: number): string => (before === after ? String(after) : `${before}→${after}`);
 
 const fmtItem = (item: CollapseLogItem): string =>
-  `- ${item.name} · ${item.kind} · ~${item.tokens.toLocaleString("en-US")} tokens${item.pinnedByPerson === true ? " (pinned by the person)" : ""}`;
+  `- ${item.name} · ${item.kind} · ${item.tokens === undefined ? "size unknown" : `~${item.tokens.toLocaleString("en-US")} tokens`}${item.pinnedByPerson === true ? " (pinned by the person)" : ""}`;
 
 const fmtFill = (entry: Pick<CollapseLogEntry, "fillPercent" | "lastReportedInput" | "toolWorkAtLastReport" | "contextWindow">): string =>
   entry.fillPercent !== null
@@ -204,6 +225,15 @@ export function formatCollapseHistory(entries: readonly CollapseLogRecord[]): st
   const lines: string[] = [];
   let collapses = 0;
   entries.forEach((record, index) => {
+    if (isFailed(record)) {
+      lines.push(
+        `### collapse failed${record.lean ? " (lean rebuild)" : ""} · ${record.at}`,
+        `${record.fromGeneration} · trigger: ${record.trigger} · reason: ${record.reason}`,
+        `error: ${record.error}`,
+      );
+      if (index < entries.length - 1) lines.push("");
+      return;
+    }
     if (isStop(record)) {
       const startFill = record.work.startFill === null ? "?" : `${record.work.startFill}%`;
       lines.push(

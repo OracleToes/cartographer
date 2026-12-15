@@ -27,7 +27,7 @@ import { randomBytes } from "node:crypto";
 import { staleAtlasNodeIds } from "../domain/freshness.js";
 import { projectContext, type Projection } from "../domain/projection.js";
 import { personName } from "../domain/person.js";
-import type { CartoBrain } from "../domain/records.js";
+import type { CartoBrain, ChatRecord } from "../domain/records.js";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createReadTool } from "@earendil-works/pi-durable/tools";
 import type { Tool, ToolCall } from "@earendil-works/pi-ai";
@@ -895,6 +895,65 @@ export interface CollapseOptions {
   carriedTexts?: readonly string[];
   /** Exact Chat identities of handed-on inputs, when known. */
   carriedChatIds?: readonly string[];
+  /**
+   * A lean rebuild (§4, "Bounded"): every pin the agent placed is removed, and
+   * `chat` (the System Chat record that tells the agent) is written, inside the
+   * collapse's own Brain transaction, so they commit or fail with it. A removed
+   * item that only the Brain holds (pinned in an earlier generation) goes to the
+   * archive like a swept one; `model` names the model its restore payload is
+   * stamped with, because the original messages are gone with their store.
+   */
+  lean?: { chat: ChatRecord; model: { api: string; provider: string; model: string } };
+}
+
+/** The Brain writes that remove every pin the agent placed (§4, "Bounded"). The person's pins stay. */
+export function agentPinRemovals(brain: CartoBrain): BrainWrite[] {
+  return [
+    ...brain.ephemera.filter((item) => item.pinned === "agent").map((item): BrainWrite => ({ kind: "ephemeral.unpin", id: item.id, author: "agent" })),
+    ...brain.files.filter((file) => file.pinned === "agent").map((file): BrainWrite => ({ kind: "file.pin", path: file.path, pinned: null })),
+  ];
+}
+
+/**
+ * A pinned item that only the Brain holds, on its way to the archive. Its
+ * store is gone, so the messages a restore needs are rebuilt from the pin:
+ * the call (named by the pin's entity) and its result, or the one message the
+ * item was. Usage is zero, because the original response's is gone.
+ */
+export function archivedPinOf(item: PinnedEphemeral, model: { api: string; provider: string; model: string }, now: number): IncomingItem {
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  const callId = item.entity?.callId ?? `call_pin_${item.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(-40)}`;
+  const tool = item.entity?.tool ?? (item.kind === "readResult" ? "read" : "bash");
+  const args: Record<string, unknown> = {};
+  if (item.entity?.path !== undefined) args.path = item.entity.path;
+  if (item.entity?.offset !== undefined) args.offset = item.entity.offset;
+  if (item.entity?.limit !== undefined) args.limit = item.entity.limit;
+  const assistant = (content: unknown[], stopReason: string) => ({ role: "assistant", content, ...model, usage, stopReason, timestamp: item.createdAt });
+  let messages: unknown[];
+  if (item.kind === "readResult" || item.kind === "toolResult") {
+    messages = [
+      assistant([{ type: "toolCall", id: callId, name: tool, arguments: args }], "toolUse"),
+      { role: "toolResult", toolCallId: callId, toolName: tool, content: [{ type: "text", text: item.text }], isError: false, timestamp: item.createdAt },
+    ];
+  } else if (item.kind === "toolCall") {
+    messages = [assistant([{ type: "toolCall", id: callId, name: tool, arguments: args }], "toolUse")];
+  } else if (item.kind === "reasoning") {
+    messages = [assistant([{ type: "thinking", thinking: item.text }], "stop")];
+  } else if (item.kind === "plainText") {
+    messages = [assistant([{ type: "text", text: item.text }], "stop")];
+  } else {
+    messages = [{ role: "user", content: item.text, timestamp: item.createdAt }];
+  }
+  return {
+    id: item.id,
+    layer: "ephemeral",
+    ephemeral: {
+      kind: item.kind,
+      text: item.text,
+      model: messages,
+      ...(item.entity === undefined ? {} : { data: { callId, tool, ...(item.entity.path === undefined ? {} : { path: item.entity.path }) } }),
+    },
+  };
 }
 
 export interface CollapseReport {
@@ -951,9 +1010,19 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   // before it has changed anything (§10).
   const facts = { sleep: readProjectSettings(root).sleep };
 
+  // A lean rebuild removes the agent's pins and writes its System Chat first,
+  // in the same transaction as everything below; the plan is worked out on
+  // the Brain without those pins, so a pinned read is not refreshed back in
+  // and a removed item is swept like any unpinned one.
+  const leanWrites: { write: BrainWrite; now: number }[] = options.lean === undefined
+    ? []
+    : [...agentPinRemovals(refreshed), { kind: "chat.record", record: options.lean.chat } as BrainWrite].map((write) => ({ write, now }));
+  let planned = refreshed;
+  for (const step of leanWrites) planned = applyWrite(planned, step.write, step.now);
+
   // What leaves, what is swept, and the Brain writes that record it (§3.1,
   // §3.4, §4.1): one plan, shared with the forecast the `collapse` tool checks.
-  const plan = planCollapseWrites(root, refreshed, now);
+  const plan = planCollapseWrites(root, planned, now);
   const { leaving, pins, deletions, fileTexts } = plan;
   // A person's message is Chat once it is sent (§2.3), and Chat is swept like
   // any Brain record: only when it is marked for archive, and then as the
@@ -968,15 +1037,25 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
     recorded.set(item.ephemeral.text, left - 1);
     return true;
   };
-  const swept = (await readGenerationEphemera(live.store, live.generation)).filter(
+  const stored = await readGenerationEphemera(live.store, live.generation);
+  const swept = stored.filter(
     (item) => !pins.has(item.id) && !deletions.has(item.id) && !isRecordedPerson(item),
   );
+  // A lean rebuild's removed pins that this store does not hold were pinned in
+  // an earlier generation: only the Brain has them, so they are archived from
+  // the pin, never simply deleted (§3.1).
+  if (options.lean !== undefined) {
+    const inStore = new Set(stored.map((item) => item.id));
+    for (const item of refreshed.ephemera) {
+      if (item.pinned === "agent" && !inStore.has(item.id) && !deletions.has(item.id)) swept.push(archivedPinOf(item, options.lean.model, now));
+    }
+  }
 
   // The Brain the new generation is built from: the marks applied, so a record
   // that is archived or deleted is not in the head it was swept out of (§2,
   // §4.1). The same writes go into the transaction below, so what is rendered
   // and what is committed are the same Brain.
-  const writes: { write: BrainWrite; now: number }[] = [...plan.first];
+  const writes: { write: BrainWrite; now: number }[] = [...leanWrites, ...plan.first];
   // The next generation numbers its items above every number this one used.
   const used = await readGenerationHandleTotals(live.store, baseOf(refreshed.handles.counters));
   writes.push({ write: { kind: "handles.advance", counters: advanceBase(used, refreshed.ephemera.flatMap((item) => (item.handle === undefined ? [] : [item.handle]))) }, now });

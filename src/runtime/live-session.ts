@@ -163,8 +163,11 @@ const STALL_LISTED = 5;
 
 /** One head item as the person reads it: handle or path, what it is, size, and who pinned it. */
 function personItemLine(item: CollapseLogItem): string {
-  return `- ${item.name} · ${item.kind} · ~${thousands(item.tokens)} tokens${item.pinnedByPerson === true ? " (your pin)" : ""}`;
+  return `- ${item.name} · ${item.kind} · ${sizeOf(item)}${item.pinnedByPerson === true ? " (your pin)" : ""}`;
 }
+
+/** An item's size as a line reads it: `~1,234 tokens`, or `size unknown` when the forecast could not count it. */
+const sizeOf = (item: CollapseLogItem): string => (item.tokens === undefined ? "size unknown" : `~${thousands(item.tokens)} tokens`);
 
 /** A head cost as the collapse log and the person read it. */
 function logItemOf(cost: HeadCost): CollapseLogItem {
@@ -195,19 +198,21 @@ export function stalledCollapseExplanation(reason: string, details: { afterLean?
  * The words the agent reads in the head after a lean rebuild, as a System
  * Chat record (§4, "Bounded"). `removed`: the agent's pins Carto took away.
  */
-export function leanRebuildText(reason: string, removed: readonly CollapseLogItem[], person: string): string {
+export function leanRebuildText(reason: string, removed: readonly CollapseLogItem[]): string {
+  const files = removed.some((item) => item.kind === "pinned file");
+  const items = removed.some((item) => item.kind !== "pinned file");
   return [
     `Automatic context collapse (${reason}). The last rebuilt context got nowhere: it asked to collapse again before it did any work.`,
     "So Carto rebuilt the context from the Brain without your pins. These pins are removed, and they do not come back:",
-    ...removed.map((item) => `- ${item.name} · ${item.kind} · ~${thousands(item.tokens)} tokens`),
-    "Do not pin whole files. Read only the lines you need, when you need them.",
-    `If this context also gets nowhere, Carto stops and waits for ${person}.`,
+    ...removed.map((item) => `- ${item.name} · ${item.kind} · ${sizeOf(item)}`),
+    ...(files ? ["Do not pin whole files. Read only the lines you need, when you need them."] : []),
+    ...(items ? ["Keep pinned only what the next step needs."] : []),
   ].join("\n");
 }
 
 /** The one line a host shows the person after a lean rebuild. */
 export function leanRebuildStatus(removed: readonly CollapseLogItem[]): string {
-  const list = removed.length === 0 ? "no pin was left to remove" : `removed ${removed.map((item) => `${item.name} (~${thousands(item.tokens)} tokens)`).join(", ")}`;
+  const list = removed.length === 0 ? "no pin was left to remove" : `removed ${removed.map((item) => `${item.name} (${sizeOf(item)})`).join(", ")}`;
   return `the last rebuild got nowhere, so Carto rebuilt without the agent's pins: ${list}`;
 }
 
@@ -216,14 +221,34 @@ export function leanRebuildStatus(removed: readonly CollapseLogItem[]): string {
  * head limit names it. Empty when it cannot be worked out: the caller then
  * names nothing rather than failing the collapse or the stop.
  */
-async function currentHeadCosts(root: string, brain: BrainStore, person: string): Promise<HeadCost[]> {
+async function currentHeadCosts(root: string, brain: BrainStore, person: string): Promise<HeadCost[] | undefined> {
   try {
     const forecast = forecastCollapse(root, await brain.read(), person, { archive: await brain.readArchive() });
     const handles = await pinnedFileHandles(brain, root, forecast.brain.files);
     return await headCosts(forecast, person, async (path) => handles.get(path));
   } catch {
-    return [];
+    return undefined;
   }
+}
+
+/**
+ * The agent's pins a lean rebuild removes, as the agent and the person read
+ * them: from the forecast, with sizes. When the forecast cannot be worked out,
+ * or misses a pin, each pin is named from the Brain itself with its size
+ * unknown, so the list is never empty while pins are removed.
+ */
+async function removedPinsOf(root: string, brain: BrainStore, person: string): Promise<CollapseLogItem[]> {
+  const current = await brain.read().catch(() => undefined);
+  if (current === undefined) return [];
+  const files = current.files.filter((file) => file.pinned === "agent");
+  const items = current.ephemera.filter((item) => item.pinned === "agent");
+  const costs = await currentHeadCosts(root, brain, person);
+  const forecast = costs === undefined ? [] : agentPins(costs).map(logItemOf);
+  if (costs !== undefined && forecast.length >= files.length + items.length) return forecast;
+  return [
+    ...files.map((file): CollapseLogItem => ({ name: file.path === "" ? "." : file.path, kind: "pinned file" })),
+    ...items.map((item): CollapseLogItem => ({ name: item.handle ?? item.id, kind: "pinned item" })),
+  ];
 }
 
 /** The agent's own pins in a head: what a lean rebuild can drop. */
@@ -463,15 +488,23 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         if (state.rebuiltAutomatically && !generationProgressed(state.work, state.collapseWarningPercent)) {
           // The request is withdrawn, and with it the J handles its `keep` exempted.
           delete state.collapseKeepJobs;
+          // Read before the awaits below: they are what a person's message can overtake.
+          const afterLean = state.rebuiltLean;
+          // The person spoke while the Brain was read: that ends the stall chain
+          // (submitInput, resumeSession), so the stalled request is dropped. The
+          // person's own run is what happens next; no lean rebuild, no stale stop.
+          const overtaken = (): boolean => !state.rebuiltAutomatically;
           // The usual cause is a head the agent's own pins made too large. Drop
           // them once per stall chain; a second stall, or no pin to drop, stops.
-          if (!state.rebuiltLean && await holdsAgentPins(options.brain)) {
+          if (!afterLean && await holdsAgentPins(options.brain)) {
+            if (overtaken()) return { kind: "none" };
             state.collapseLean = true;
             return { kind: "collapse", reason, trigger: resolvedTrigger, lean: true };
           }
-          const costs = await currentHeadCosts(root, options.brain, state.person);
+          const costs = await currentHeadCosts(root, options.brain, state.person) ?? [];
+          if (overtaken()) return { kind: "none" };
           const largest = largestCosts(costs, STALL_LISTED).map(logItemOf);
-          const explanation = stalledCollapseExplanation(reason, { afterLean: state.rebuiltLean, largest });
+          const explanation = stalledCollapseExplanation(reason, { afterLean, largest });
           const fillPercent = reportedFillPercent(state.lastReportedInput, state.toolWorkAtLastReport, state.contextWindow);
           appendCollapseLog(root, {
             kind: "stop",
@@ -479,7 +512,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
             fromGeneration: generation,
             trigger: resolvedTrigger,
             reason,
-            afterLean: state.rebuiltLean,
+            afterLean,
             model: `${state.activeModel.provider}/${state.activeModel.modelId}`,
             contextWindow: state.contextWindow,
             lastReportedInput: state.lastReportedInput ?? null,
@@ -1547,29 +1580,17 @@ export async function collapseLiveSession(
   // person's pins stay. The agent reads why, and what went, in a System Chat
   // record frozen into the new head.
   let removedPins: CollapseLogItem[] = [];
+  let leanCeremony: CollapseOptions["lean"];
   if (lean) {
-    removedPins = agentPins(await currentHeadCosts(session.root, options.brain, session.state.person)).map(logItemOf);
+    // Nothing is written here: the collapse removes the pins and writes this
+    // record in its own transaction, so a failed collapse leaves the Brain as it was.
+    removedPins = await removedPinsOf(session.root, options.brain, session.state.person);
     const at = options.now?.() ?? Date.now();
-    const current = await options.brain.read();
-    for (const item of current.ephemera) {
-      if (item.pinned === "agent") await options.brain.apply({ kind: "ephemeral.unpin", id: item.id, author: "agent" }, at);
-    }
-    for (const file of current.files) {
-      if (file.pinned === "agent") await options.brain.apply({ kind: "file.pin", path: file.path, pinned: null }, at);
-    }
-    await options.brain.apply(
-      {
-        kind: "chat.record",
-        record: {
-          id: `chat:system-collapse:${snapshotMeta.fromGeneration}:${at}`,
-          author: "system",
-          text: leanRebuildText(reason, removedPins, session.state.person),
-          createdAt: at,
-          updatedAt: at,
-        },
-      },
-      at,
-    );
+    const active = session.state.activeModel;
+    leanCeremony = {
+      chat: { id: `chat:system-collapse:${snapshotMeta.fromGeneration}:${at}`, author: "system", text: leanRebuildText(reason, removedPins), createdAt: at, updatedAt: at },
+      model: { api: options.models.getModel(active.provider, active.modelId)?.api ?? "unknown", provider: active.provider, model: active.modelId },
+    };
   } else if (trigger === "automatic") {
     // A forced automatic collapse (context overflow, declined compaction, or
     // recoverable length limit) happened without the agent calling `collapse`, so
@@ -1595,11 +1616,27 @@ export async function collapseLiveSession(
   // prefill is built from is the Brain as it stands after that move (§3.3).
   // The head the next generation freezes names the same person every other
   // string names: one name, carried from the session that built it.
-  const report = await collapse(session.root, options.brain, {
-    person: session.state.person,
-    carriedChatIds: carry.flatMap((input) => input.recordId === undefined ? [] : [input.recordId]),
-    ...ceremony,
-  });
+  let report: CollapseReport;
+  try {
+    report = await collapse(session.root, options.brain, {
+      person: session.state.person,
+      carriedChatIds: carry.flatMap((input) => input.recordId === undefined ? [] : [input.recordId]),
+      ...ceremony,
+      ...(leanCeremony === undefined ? {} : { lean: leanCeremony }),
+    });
+  } catch (error) {
+    // A failed collapse is logged too, so a stuck run can be read afterwards.
+    appendCollapseLog(session.root, {
+      kind: "failed",
+      at: new Date(options.now?.() ?? Date.now()).toISOString(),
+      fromGeneration: snapshotMeta.fromGeneration,
+      trigger,
+      reason,
+      lean,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
   const brainAfter = brainCountsOf(await options.brain.read());
   // The job sweep (§5.3): every exited job leaves with the generation, except
   // a J the agent's `collapse` named in `keep`. It runs after the collapse has

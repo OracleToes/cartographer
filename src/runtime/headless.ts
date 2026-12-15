@@ -239,7 +239,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       // without a chat call, and that needs no remark from the driver.
       await printVisibleChat();
       const verdict = await session.reviewCollapseRequest();
-      if (verdict.kind === "none") break;
+      // The review reads the Brain: the driver may have begun closing meanwhile.
+      if (verdict.kind === "none" || closing) break;
       if (verdict.kind === "stop") {
         writeLine(error, `(${verdict.explanation})`);
         break;
