@@ -1,59 +1,62 @@
 ---
 name: running-apps
-description: Use before you start a game, server or app that the person will test or that you will look at, and when you restart one after a rebuild. Teaches how to keep exactly one instance running, read its output, take screenshots, and stop it.
+description: Use before you start or restart (after a rebuild) a game, server or app that the person will test or you will look at. Keeps one instance running; reads its output, takes screenshots, stops it.
 ---
 
 # running-apps
 
-Run one instance of an app at a time. Two copies confuse the person and hold
-ports, windows and files.
+Run one instance of an app at a time.
 
 ## Before you start it
 
-1. Read the `jobs:` lines in the state. Example: `J4 "cargo run" · running · idle`.
-   A running job with the app's command is an instance.
-2. Check the system too: `pgrep -af <name>`. Example: `pgrep -af mygame`.
-   No output and `exited (1)` means none runs. Ignore the line of your own `pgrep`.
+1. Read the `jobs:` lines in the state. A running job with the app's command,
+   such as `J4 "cargo run" · running · idle`, is an instance.
+2. Check the system too: `pgrep -af <the app's binary or script name>`, such
+   as `pgrep -af target/release/mygame`. Never search for a generic name such
+   as `node`, `python`, `java` or `cargo`. A line for an editor, a shell,
+   `carto` or a file you edit is not an instance. No output and `exited (1)`
+   means none runs.
 3. If an instance runs, stop it first:
-   - Your job: `bash` with `job` `J4` and `command` `^C`. Read the job with an
-     empty command. If it is not `exited`, send `^C` again: the second sends
-     SIGTERM, the third SIGKILL.
-   - Not a job: `kill <pid>` with the pid from `pgrep`, then run `pgrep` again.
-     If the person may have started it, ask in `chat` first.
-4. Start only when no instance runs. After a rebuild too: never start a new
-   instance beside an old one.
+   - Your job: `bash` with `job` `J4` and `command` `^C`. The `^C` result
+     ends with the job's status. If it is not `exited`, send `^C` again: the
+     second sends SIGTERM, the third SIGKILL.
+   - Not a job: do not kill it. Tell the person in `chat` the pid and the line
+     from `pgrep`, ask whether to stop it, and wait for the answer. Do not
+     start a second instance meanwhile.
+4. Start only when no instance runs. This holds after a rebuild too.
 
 ## Start it
 
-1. Start it with `bash`, without `&` or `nohup`. Example: `cargo run --release`
-   with `wait` 5.
-2. `still running as J<n>` is not an error. The app runs as job J<n> until
-   you stop it.
-3. Read new output with `bash`, `job` J<n> and an empty `command`.
+1. Start it with `bash` and `wait` 5, without `&` or `nohup`.
+2. `still running as J<n>` is not an error: the app runs as job J<n>.
+3. Read new output with `bash`, `job` J<n> and an empty `command`. Use
+   `wait` 1 to read a silent app.
 4. A game, GUI or server often prints nothing. Ignore the "may be waiting for
-   input" hint for it. Do not type into it and do not send `^D`.
-5. `exited (<code>)` means it stopped or crashed. Read the output for the error.
+   input" hint. Do not type into it or send `^D`.
+5. `exited` means it stopped or crashed. The output shows the error.
 
 ## Look at it
 
 - Take a screenshot only with a command the README or the project scripts
-  name. Do not guess one.
-- Then `read` the image file. If there is no such command, or `read` refuses
-  the image, tell the person you could not look.
+  name. Do not guess one. Write the image into the folder of the `scratch:`
+  line in the state, not into the project.
+- Then `read` the image. No such command, or `read` refuses it? Tell the
+  person you could not look.
 
 ## While it runs
 
-- The footer says `J<n> "<label>" running <m> min` every few minutes (config
-  `jobReminderMinutes`, default 5). It is a reminder, not an error.
-- When Carto ends, its jobs end too.
+- Every few minutes the footer says `J<n> "<label>" running <m> min`
+  (config `jobReminderMinutes`). It is a reminder, not an error.
+- When Carto ends, it stops its jobs. A program the app started in its own
+  background session can stay. Check with `pgrep` and tell the person.
 
 ## Hand back to the person
 
 1. Stop every job you no longer need.
 2. Tell the person in `chat` which job runs the app. Example: "The game runs
-   as J4 (`cargo run --release`). Nothing else runs."
+   as J4."
 
 ## Stop
 
-You are done when exactly one instance runs (or none, if the person does not
-need it), and the person knows its job handle from `chat`.
+You are done when at most one instance runs, and the person knows its job
+handle from `chat`.
