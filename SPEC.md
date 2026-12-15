@@ -956,8 +956,12 @@ the next collapse or by an apply-now rebuild.
 
 There is no separate nudge and no "you are not done" message. A reply with no
 tool call does not end the run: Carto continues it with a state message as the
-next turn, and the agent reads the current state and acts. Only `sleep` (§10)
-ends a run by the agent's choice.
+next turn, and the agent reads the current state and acts. The agent ends its
+own run only with `sleep` or `collapse`. A collapse ends the run, but the rebuilt
+generation starts again on its own (§4), so only `sleep` (§10) makes the agent
+stop and wait. In a round that mixes calls, the run ends only if a call really
+asked to end it: a `sleep` or `collapse` that failed, or was not offered, asks
+for nothing.
 
 - It arrives as a user-role message. A system message cannot start a turn.
 - A plain-text continuation carries the compact delta (§5.3), a full block only
@@ -1670,7 +1674,8 @@ sent.
 ## 10. Sleep
 
 `sleep` is a tool call that ends the current turn with nothing to say, and it is
-the only way the agent stops working.
+the only way the agent stops working. `collapse` also ends the run, but the
+rebuilt generation starts again on its own (§4, §5.7), so it is not a stop.
 
 - **`sleep` with no argument** stops and stays stopped. The agent rests until the
   person sends it a message.
@@ -1713,11 +1718,21 @@ sidecar; a sidecar without the key reads as on. Re-freezing the head in place
   and puts nothing in its place;
 - the plain-text nudge (§5.7) ends at "call chat now", without "else sleep".
 
-Nothing else the model is sent names sleep. With sleep off the agent cannot end
-its own run: a reply with no tool call is continued (§5.7), so the run goes on
-until the person pauses or stops it, the agent collapses, or the run fails. A
-timed rest already running when the person turns sleep off is left alone, and
-wakes as usual.
+Nothing else Carto sends names sleep. Carto removes only its own text: what the
+Brain already holds (Atlas, Ledger, the `next` record, Chat), written while sleep
+was on, may still mention sleep, and it stays until the agent or the person
+changes it.
+
+With sleep off the agent cannot stop itself: a reply with no tool call is
+continued (§5.7), and a collapse starts the rebuilt generation again, so the
+work goes on until the person pauses or stops it, or the run fails. A timed rest
+already running when the person turns sleep off is left alone, and wakes as
+usual. A pending timed rest lives in its generation's store, so any collapse,
+one the person starts by hand included, sweeps it away with the store: the agent
+does not wake from it.
+
+Headless sets the setting with `/mode sleep-off` and `/mode sleep-on`; like the
+palette, it says the agent loses or gets sleep at the next collapse.
 
 The after-collapse estimate and the head limit (§4, §5.3) count the system prompt
 and tool list the next generation will have, which follow the current setting,

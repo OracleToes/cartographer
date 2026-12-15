@@ -79,7 +79,7 @@ const HELP = [
   "  /resume    start or resume the agent with a fresh state block (no message)",
   "  /collapse  collapse the context now — the Brain rebuilds it",
   "  /pause     hold the run where it is (/pause off lets it go on)",
-  "  /mode      show modes; /mode edit, read-only, strict or relaxed changes them",
+  "  /mode      show modes; /mode edit, read-only, strict, relaxed, sleep-on or sleep-off changes them",
   "  /skill     list skills; /skill <name> turns one on or off for this project",
   "  /use       /use <skill> <message> sends the message with that skill's page in front of it",
   "  /wipe      permanently delete this project’s .brain after confirmation and start fresh",
@@ -376,8 +376,14 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         try {
           if (argument === "edit" || argument === "read-only") setProjectModes(session, { readOnly: argument === "read-only" });
           else if (argument === "strict" || argument === "relaxed") setProjectModes(session, { pathScope: argument });
-          else if (argument !== "") { writeLine(error, "(/mode edit, read-only, strict, or relaxed)"); continue; }
-          writeLine(output, `mode: ${session.state.readOnly ? "read-only" : "edit"} · file scope: ${session.state.pathScope ?? "strict"}`);
+          else if (argument === "sleep-on" || argument === "sleep-off") {
+            // Saved now; the agent's tools and prompt change at the next collapse (§10).
+            const on = setProjectModes(session, { sleep: argument === "sleep-on" }).sleep;
+            writeLine(output, on ? "sleep on — the agent gets it at the next collapse" : "sleep off — the agent loses it at the next collapse");
+          } else if (argument !== "") { writeLine(error, "(/mode edit, read-only, strict, relaxed, sleep-on, or sleep-off)"); continue; }
+          const sleepNow = session.state.sleep !== false;
+          const sleepNext = session.state.sleepSetting !== false;
+          writeLine(output, `mode: ${session.state.readOnly ? "read-only" : "edit"} · file scope: ${session.state.pathScope ?? "strict"} · sleep: ${sleepNow ? "on" : "off"}${sleepNow === sleepNext ? "" : ` (${sleepNext ? "on" : "off"} at the next collapse)`}`);
         } catch (err) { writeLine(error, `(mode not changed: ${err instanceof Error ? err.message : String(err)})`); }
         continue;
       }

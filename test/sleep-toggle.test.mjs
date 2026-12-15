@@ -21,6 +21,10 @@ import { carriesPlainTextNudge, plainTextNudge, withPlainTextNudge } from "../di
 import { RestDoc } from "../dist/runtime/sleep-task.js";
 import { createTools } from "../dist/runtime/tools.js";
 import { cartoInstructions } from "../dist/runtime/carto-extension.js";
+import { generationPaths, rewriteHeadSnapshot } from "../dist/runtime/collapse.js";
+import { readGenerationFacts } from "../dist/runtime/projection-files.js";
+import { runHeadless } from "../dist/runtime/headless.js";
+import { PassThrough, Writable } from "node:stream";
 
 const PERSON = "OracleToes";
 const NOW = () => 1_700_000_000_000;
@@ -54,6 +58,8 @@ const textOf = (message) => typeof message.content === "string" ? message.conten
 const systemOf = (request) => JSON.stringify({ systemPrompt: request.systemPrompt, tools: request.tools, system: request.messages.filter((message) => message.role === "system") });
 const offersSleep = (request) => /"name":"sleep"/.test(systemOf(request));
 const LINE = "When nothing is left to do, `sleep`.";
+/** One answer with several calls in one round. */
+const round = (factory, calls) => factory(() => fauxAssistantMessage(calls.map(([name, args, id]) => fauxToolCall(name, args, { id })), { stopReason: "toolUse" }));
 const run = async (session, text) => (await submitInput(session, text)).wait(BACKGROUND_CONTEXT);
 
 describe("the sleep setting", () => {
@@ -83,6 +89,36 @@ describe("the sleep setting", () => {
     assert.ok(carriesPlainTextNudge(withPlainTextNudge(state, PERSON, true)));
     assert.ok(carriesPlainTextNudge(withPlainTextNudge(state, PERSON, false)));
     assert.equal(carriesPlainTextNudge(state), false);
+  });
+
+  test("an old sidecar without the key reads as on; one that cannot be read too", () => {
+    const dir = mkdtempSync(join(tmpdir(), "carto-st-"));
+    try {
+      const path = join(dir, "g.projection.json");
+      writeFileSync(path, JSON.stringify({ generation: "g", units: [] }));
+      assert.deepEqual(readGenerationFacts(path), { sleep: true });
+      writeFileSync(path, JSON.stringify({ generation: "g", sleep: false }));
+      assert.deepEqual(readGenerationFacts(path), { sleep: false });
+      assert.deepEqual(readGenerationFacts(join(dir, "missing.json")), { sleep: true });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test("headless /mode sleep-off and sleep-on save the setting and say it takes effect at the next collapse", async () => {
+    const env = await fixture();
+    const { models, ref } = fauxFor();
+    let text = "";
+    const output = new Writable({ write(chunk, _encoding, callback) { text += chunk.toString(); callback(); } });
+    const input = new PassThrough();
+    input.end(["/mode sleep-off", "/mode", "/mode sleep-on", "/mode", "/quit"].join("\n") + "\n");
+    try {
+      const code = await runHeadless({ root: env.root, brain: env.brain, models, model: ref, person: PERSON, input, output, now: NOW });
+      assert.equal(code, 0);
+      assert.match(text, /sleep off — the agent loses it at the next collapse/);
+      assert.match(text, /mode: edit · file scope: strict · sleep: on \(off at the next collapse\)/);
+      assert.match(text, /sleep on — the agent gets it at the next collapse/);
+      assert.match(text, /mode: edit · file scope: strict · sleep: on\n/);
+      assert.equal(readProjectSettings(env.root).sleep, true);
+    } finally { await env.cleanup(); }
   });
 
   test("the tool list and prompt the Context view shows follow the snapshot it is given", () => {
@@ -248,5 +284,71 @@ describe("a generation and its snapshot of the sleep setting", { concurrency: 4 
       await closeLiveSession(session).catch(() => undefined);
       await env.cleanup();
     }
+  });
+});
+
+describe("a mixed round ends the run only when a call really asked to", { concurrency: 4 }, () => {
+  const open = async (sleep) => {
+    const env = await fixture();
+    if (!sleep) writeProjectSettings(env.root, { sleep: false });
+    const f = fauxFor();
+    const session = await openLiveSession({ root: env.root, brain: env.brain, models: f.models, model: f.ref, person: PERSON, now: NOW });
+    return { env, ...f, session };
+  };
+
+  test("off: tree and sleep in one round goes on, because sleep is not offered", async () => {
+    const { env, faux, requests, factory, session } = await open(false);
+    faux.setResponses([round(factory, [["tree", {}, "m-t1"], ["sleep", {}, "m-s1"]]), collapseCall(factory, "m-c1")]);
+    try {
+      assert.equal((await run(session, "go")).status, "done");
+      assert.equal(requests.length, 2, "the round did not end the run");
+    } finally { await closeLiveSession(session).catch(() => undefined); await env.cleanup(); }
+  });
+
+  test("on: a sleep or a collapse that failed beside another call does not end the run", async () => {
+    const { env, faux, requests, factory, session } = await open(true);
+    faux.setResponses([
+      round(factory, [["tree", {}, "m-t2"], ["sleep", { seconds: 0 }, "m-s2"]]),
+      round(factory, [["tree", {}, "m-t3"], ["collapse", { message: "", next: "Go on.", keep: [], archive: [] }, "m-c3"]]),
+      call(factory, "sleep", {}, "m-s3"),
+    ]);
+    try {
+      assert.equal((await run(session, "go")).status, "done");
+      assert.equal(requests.length, 3, "neither failed call ended the run; the valid sleep did");
+      for (const id of ["m-s2", "m-c3"]) {
+        assert.ok(requests[2].messages.find((message) => message.role === "toolResult" && message.toolCallId === id)?.isError, `${id} failed`);
+      }
+      assert.equal(session.state.collapseRequested, null);
+    } finally { await closeLiveSession(session).catch(() => undefined); await env.cleanup(); }
+  });
+
+  test("on: a valid sleep beside another call still ends the run", async () => {
+    const { env, faux, requests, factory, session } = await open(true);
+    faux.setResponses([round(factory, [["tree", {}, "m-t4"], ["sleep", {}, "m-s4"]]), call(factory, "sleep", {}, "m-s5")]);
+    try {
+      assert.equal((await run(session, "go")).status, "done");
+      assert.equal(requests.length, 1, "the round's sleep ended the run");
+    } finally { await closeLiveSession(session).catch(() => undefined); await env.cleanup(); }
+  });
+
+  test("on: a valid collapse beside another call still ends the run", async () => {
+    const { env, faux, requests, factory, session } = await open(true);
+    faux.setResponses([round(factory, [["tree", {}, "m-t6"], ["collapse", { message: "Tidy and go on.", next: "Go on.", keep: [], archive: [] }, "m-c6"]]), call(factory, "sleep", {}, "m-s6")]);
+    try {
+      assert.equal((await run(session, "go")).status, "done");
+      assert.equal(requests.length, 1, "the round's collapse ended the run");
+      assert.equal(session.state.collapseRequested, "the agent collapsed");
+    } finally { await closeLiveSession(session).catch(() => undefined); await env.cleanup(); }
+  });
+
+  test("an apply-now re-freeze keeps the generation's snapshot in the sidecar", async () => {
+    const { env, session } = await open(false);
+    try {
+      const { sidecar } = generationPaths(env.root, session.generation);
+      assert.equal(JSON.parse(readFileSync(sidecar, "utf8")).sleep, false);
+      writeProjectSettings(env.root, { sleep: true });
+      rewriteHeadSnapshot(env.root, session.generation, await env.brain.read(), PERSON, NOW());
+      assert.equal(JSON.parse(readFileSync(sidecar, "utf8")).sleep, false, "the re-frozen head is the same generation");
+    } finally { await closeLiveSession(session).catch(() => undefined); await env.cleanup(); }
   });
 });

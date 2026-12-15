@@ -741,6 +741,43 @@ const RESULT_MAX_BYTES = 50 * 1024;
 const RESULT_MAX_LINES = 2000;
 const FOOTER_DETAILS_KEY = "cartoFooter";
 
+/**
+ * Set on a model call's result whose tool asked to end the run
+ * (`control.terminate`): the round's `afterTools` reads it to tell a mixed
+ * round that must end from one that must go on. Kept in the details, so it is
+ * committed with the result and never sent to the model.
+ */
+const TERMINATE_DETAILS_KEY = "cartoTerminates";
+
+/** Whether a stored result's details say its call asked to end the run. */
+function terminationAsked(details: unknown): boolean {
+  return details !== null && typeof details === "object" && !Array.isArray(details) && (details as Record<string, unknown>)[TERMINATE_DETAILS_KEY] === true;
+}
+
+/**
+ * The result `afterTool` returns, with the termination mark added when the
+ * call asked to end the run. A nested call, or a result the run was cut off
+ * before delivering, gets none.
+ */
+function askedToTerminate<R extends { control?: { terminate?: boolean } | undefined; details?: unknown; diagnostics?: ReadonlyArray<{ code?: string | undefined }> | undefined }>(
+  call: { parent?: unknown },
+  result: R,
+  context: { abortSignal?: AbortSignal | undefined },
+  hooked: R | undefined,
+): R | undefined {
+  const cutOff = result.diagnostics?.some((d) => d.code === "aborted" || d.code === "abandoned" || d.code === "restart_limit" || d.code === "interrupted") === true
+    || context.abortSignal?.aborted === true;
+  if (result.control?.terminate !== true || call.parent !== undefined || cutOff) return hooked;
+  const base = hooked ?? result;
+  const old = base.details;
+  const details = old === undefined || old === null
+    ? { [TERMINATE_DETAILS_KEY]: true }
+    : typeof old === "object" && !Array.isArray(old)
+      ? { ...old, [TERMINATE_DETAILS_KEY]: true }
+      : { value: old, [TERMINATE_DETAILS_KEY]: true };
+  return { ...base, details } as R;
+}
+
 type ResultContent = ReadonlyArray<{ type: string; text?: string }>;
 
 /**
@@ -1008,7 +1045,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
          * model tool call and gets none; neither do an abort or the restart
          * limit, where the hook must stay quick.
          */
-        afterTool: async (call, result, api, context) => {
+        afterTool: async (call, result, api, context) => askedToTerminate(call, result, context, await (async () => {
           // A result the run was interrupted before delivering: one the harness
           // replaced, or one returned while the call was being aborted.
           const cutOff = result.diagnostics?.some((d) => d.code === "aborted" || d.code === "abandoned" || d.code === "restart_limit" || d.code === "interrupted") === true
@@ -1088,7 +1125,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
               ? { ...old, ...added }
               : { value: old, ...added };
           return { ...result, output: output as NonNullable<typeof result.output>, ...(extra.length === 0 ? {} : { diagnostics: [...(result.diagnostics ?? []), ...extra] }), details: details as unknown as NonNullable<typeof result.details> };
-        },
+        })()),
       }),
       hook(GenerationTask, {
         beforeRequest: async (request, api, context) => {
@@ -1191,12 +1228,22 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           // asks for the terminate task only for the mixed case, and the task
           // completing with `{ terminate: true }` ends the run as a round whose
           // calls all asked to.
+          //
+          // A call counts only when it really asked to terminate: the same
+          // `control.terminate` pi reads for the every-call rule, recorded on
+          // its result by `afterTool`. A `sleep` that failed (bad arguments, or
+          // a generation without the tool) or a refused `collapse` asked for
+          // nothing, so it cannot end the run beside another call.
           const entry = await api.entry(assistant, context);
           const answer = entry?.model?.[0];
           if (answer?.role !== "assistant") return undefined;
-          const calls = answer.content.filter((part) => part.type === "toolCall").map((part) => part.name);
-          const terminating = (name: string): boolean => name === "sleep" || name === "collapse";
-          if (!calls.some(terminating) || calls.every(terminating)) return undefined;
+          const calls = answer.content.filter((part) => part.type === "toolCall").length;
+          let asked = 0;
+          for (const id of results) {
+            const stored = (await api.entry(id, context))?.model?.[0];
+            if (stored?.role === "toolResult" && terminationAsked(stored.details)) asked += 1;
+          }
+          if (asked === 0 || asked >= calls) return undefined;
           return { tasks: [hookTask(RoundTerminateTask, {})] };
         },
         afterRun: () => {
