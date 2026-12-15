@@ -16,11 +16,12 @@ new context starts nearly full, and you cannot work.
    waits for input. Example: `rg -n "drawWorld" src/`
 3. Searching with `rg -n` and counting with `wc -l` in `bash` is allowed. To see
    the lines, use `read`, never `cat`, `head` or `sed`.
-4. No output and `exited (1)` means no match. Try another name; it is not an error.
+4. No output and `exited (1)` means no match. Try another name. The result may
+   be flagged as an error. Ignore that.
 5. Read only the part you need: `read` with `offset` and `limit`. Example:
    match at line 1840, read `offset` 1820, `limit` 80. Need more? Read the next slice.
-6. Before you `edit`, read the range again if you edited or ran a command since
-   you last read it. Your `oldText` must match the file exactly.
+6. Before you `edit`, read the range again if you edited the file, or ran a
+   command that changes it, since you last read it. Your `oldText` must match the file exactly.
 
 ## Pins and `keep`
 
