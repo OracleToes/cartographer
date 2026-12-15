@@ -362,7 +362,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
           for (const job of list) {
             const state =
               job.status === "exited"
-                ? `exited(${formatExit(job.exitCode, job.exitSignal)})`
+                ? `exited(${formatExit(job.exitCode, job.exitSignal)})${job.leftovers > 0 ? ` · ${job.leftovers} program${job.leftovers === 1 ? "" : "s"} left` : ""}`
                 : job.unreadLines > 0
                   ? `running · ${job.unreadLines} unread`
                   : "running · idle";

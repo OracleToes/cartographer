@@ -47,6 +47,8 @@ export interface StateSnapshot {
     exitCode: number | null;
     exitSignal: string | null;
     unreadLines: number;
+    /** Programs an exited job left running; absent when none. */
+    leftovers?: number;
   }>;
   /**
    * Each running job's last reminder mark: whole minutes run, rounded down to
@@ -122,6 +124,7 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
       exitCode: job.exitCode,
       exitSignal: job.exitSignal,
       unreadLines: job.unreadLines,
+      ...((job.leftovers ?? 0) > 0 ? { leftovers: job.leftovers } : {}),
     })),
     jobMarks: jobMarksOf(input),
     marks: input.marks.map((mark) => ({ handle: mark.handle, action: mark.action, author: authorName(mark.author, input.person) })),

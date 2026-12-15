@@ -41,9 +41,10 @@ function statusBadge(job: JobSnapshot): string {
       : tokens.agent("● running");
   }
   const code = formatExit(job.exitCode, job.exitSignal);
+  const left = job.leftovers > 0 ? ` · ${job.leftovers} program${job.leftovers === 1 ? "" : "s"} left` : "";
   return job.exitCode === 0 && job.exitSignal === null
-    ? tokens.muted(`○ exited(${code})`)
-    : tokens.danger(`○ exited(${code})`);
+    ? tokens.muted(`○ exited(${code})${left}`)
+    : tokens.danger(`○ exited(${code})${left}`);
 }
 
 function shortStatus(job: JobSnapshot): string {

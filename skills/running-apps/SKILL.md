@@ -47,8 +47,11 @@ Run one instance of an app at a time.
 
 - Every few minutes the footer says `J<n> "<label>" running <m> min`
   (config `jobReminderMinutes`). It is a reminder, not an error.
-- When Carto ends, it stops its jobs. A program the app started in its own
-  background session can stay. Check with `pgrep` and tell the person.
+- An exited job can show `N programs left`: programs it started still run.
+  `^C` to the job stops them. Programs with a terminal are never stopped.
+- When Carto ends, it stops its jobs and every program they started. A
+  program that a separate daemon runs, such as a `docker` container, can
+  stay. Check with `pgrep` and tell the person.
 
 ## Hand back to the person
 
