@@ -35,6 +35,7 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 import {
   closeLiveSession,
   collapseLiveSession,
+  leanRebuildStatus,
   openLiveSession,
   interruptRun,
   setProjectModes,
@@ -134,6 +135,7 @@ async function runCollapse(
   reason: string,
   automatic = false,
   trigger?: "agent" | "automatic",
+  lean = false,
 ): Promise<LiveSession> {
   const previousGeneration = session.generation;
   const outcome = await collapseLiveSession(
@@ -141,7 +143,7 @@ async function runCollapse(
     options,
     reason,
     {},
-    { automatic, ...(trigger === undefined ? {} : { trigger }) },
+    { automatic, ...(trigger === undefined ? {} : { trigger }), ...(lean ? { lean } : {}) },
   );
   const swept = outcome.report.swept === undefined ? "" : `; swept ${outcome.report.swept}`;
   const archived = outcome.report.archived.length === 0 ? "" : `; archived ${outcome.report.archived.length}`;
@@ -151,6 +153,7 @@ async function runCollapse(
     const carried = outcome.carried === 0 ? "" : `; ${outcome.carried} unanswered message(s) carried over`;
     writeLine(output, `(${reason}${carried}${outcome.resumed ? " — the agent goes on" : " — paused, so it waits"})`);
   }
+  if (lean) writeLine(output, `(${leanRebuildStatus(outcome.removedPins)})`);
   return outcome.session;
 }
 
@@ -236,14 +239,14 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       // Silence is a real answer: an agent with nothing to say ends its turn
       // without a chat call, and that needs no remark from the driver.
       await printVisibleChat();
-      const verdict = session.reviewCollapseRequest();
+      const verdict = await session.reviewCollapseRequest();
       if (verdict.kind === "none") break;
       if (verdict.kind === "stop") {
         writeLine(error, `(${verdict.explanation})`);
         break;
       }
       try {
-        session = await runCollapse(session, sessionOptions(), output, verdict.reason, true, verdict.trigger);
+        session = await runCollapse(session, sessionOptions(), output, verdict.reason, true, verdict.trigger, verdict.lean === true);
         await printVisibleChat();
       } catch (err) {
         writeLine(error, `(the collapse failed: ${err instanceof Error ? err.message : String(err)})`);

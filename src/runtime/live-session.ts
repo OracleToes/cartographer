@@ -37,13 +37,15 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 
 import type { ArchivedItem } from "../domain/archive.js";
 import { projectContext } from "../domain/projection.js";
-import { createCartoExtension, footerSnapshotOf, generationProgressed, newGenerationWork, type LiveSessionState } from "./carto-extension.js";
+import { createCartoExtension, footerSnapshotOf, generationProgressed, newGenerationWork, pinnedFileHandles, type LiveSessionState } from "./carto-extension.js";
+import { headCosts, largestCosts, type HeadCost } from "./head-limit.js";
 import { personName } from "../domain/person.js";
 import type { BrainStore, ContextEditJournal } from "./brain-store.js";
 import type { ChatRecord, PinnedEphemeral } from "../domain/records.js";
 import { parseEditedRecord } from "../domain/record-editor.js";
 import {
   collapse,
+  forecastCollapse,
   generationPaths,
   ephemeralItemId,
   newGenerationId,
@@ -61,13 +63,14 @@ import {
   appendCollapseLog,
   brainCountsOf,
   collectCollapseBodyEntries,
+  type CollapseLogItem,
   type CollapseTrigger,
 } from "./collapse-log.js";
 import { createStreamFreeze, type StreamFreeze } from "./stream-freeze.js";
 import { RestDoc } from "./sleep-task.js";
 import { STATE_BLOCK_ENTRY_KIND, appendFooter, blockEntryData, blockSnapshotOf, footerOfParts, stripFooterParts } from "../domain/state-footer.js";
 import { createModelTelemetry } from "./model-telemetry.js";
-import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, isStateBlockText, splitContextMessages } from "../domain/state-block.js";
+import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, isStateBlockText, splitContextMessages, thousands } from "../domain/state-block.js";
 import { estimateContextTokens } from "../domain/estimate.js";
 import { createJobTable, sweepExitedJobs, type JobTable } from "./jobs.js";
 import { headEphemeraHandles } from "../ui/context-view.js";
@@ -138,24 +141,108 @@ export interface LiveSession {
   /** Set when a run ends with a requested collapse; the host performs it (see collapse request handling). */
   takeCollapseRequest(): string | null;
   /**
-   * Take the requested collapse and judge it: nothing was asked, or collapse
-   * (the host passes the verdict to `collapseLiveSession`), or stop and explain
-   * because collapsing again would only repeat the last one.
+   * Take the requested collapse and judge it (§4, "Bounded"): nothing was
+   * asked, or collapse (the host passes the verdict to `collapseLiveSession`),
+   * or a lean rebuild when the last automatic rebuild got nowhere and the
+   * agent has pins to drop, or stop and explain when nothing is left to drop.
+   * The request is taken before the first await, so it is judged once. A stop
+   * is written to the collapse log here, so every host logs it the same way.
    */
-  reviewCollapseRequest(): CollapseVerdict;
+  reviewCollapseRequest(): Promise<CollapseVerdict>;
 }
 
 /** What a requested collapse comes to once the bound on automatic collapse has judged it. */
 export type CollapseVerdict =
   | { readonly kind: "none" }
-  | { readonly kind: "collapse"; readonly reason: string; readonly trigger: "agent" | "automatic" }
-  | { readonly kind: "stop"; readonly reason: string; readonly explanation: string };
+  /** `lean`: rebuild without the agent's pins, because the last automatic rebuild got nowhere. */
+  | { readonly kind: "collapse"; readonly reason: string; readonly trigger: "agent" | "automatic"; readonly lean?: true }
+  | { readonly kind: "stop"; readonly reason: string; readonly explanation: string; readonly largest: readonly CollapseLogItem[] };
 
-/** The words a host shows when it declines to collapse a second time in a row. */
-export function stalledCollapseExplanation(reason: string): string {
-  return `Collapse stopped: the context was rebuilt from the Brain, then ended again (${reason}) before the agent got any work done, so another collapse would only repeat that. ` +
-    "The Brain's head may be too large for the window, or the model cannot answer in what is left. " +
-    "Mark records for archive or deletion, unpin what is not needed, or raise the context window, then send a message or collapse by hand.";
+/** How many of the largest head items a stop names. */
+const STALL_LISTED = 5;
+
+/** One head item as the person reads it: handle or path, what it is, size, and who pinned it. */
+function personItemLine(item: CollapseLogItem): string {
+  return `- ${item.name} · ${item.kind} · ~${thousands(item.tokens)} tokens${item.pinnedByPerson === true ? " (your pin)" : ""}`;
+}
+
+/** A head cost as the collapse log and the person read it. */
+function logItemOf(cost: HeadCost): CollapseLogItem {
+  return { name: cost.name, kind: cost.kind, tokens: cost.tokens, ...(cost.fixed?.startsWith("pinned by ") === true ? { pinnedByPerson: true as const } : {}) };
+}
+
+/**
+ * The words a host shows when it stops instead of collapsing again (§4,
+ * "Bounded"). `afterLean`: the generation that got nowhere was itself rebuilt
+ * without the agent's pins. `largest`: what is left in the head, largest first.
+ */
+export function stalledCollapseExplanation(reason: string, details: { afterLean?: boolean; largest?: readonly CollapseLogItem[] } = {}): string {
+  const largest = details.largest ?? [];
+  const lines = [
+    details.afterLean === true
+      ? `Collapse stopped: the context was rebuilt from the Brain without the agent's pins, then ended again (${reason}) before the agent got any work done, so another collapse would only repeat that. ` +
+        "Carto already dropped the agent's pins once in this chain, so it does not drop them again."
+      : `Collapse stopped: the context was rebuilt from the Brain, then ended again (${reason}) before the agent got any work done, so another collapse would only repeat that. ` +
+        "The agent has no pin that Carto could drop.",
+    "The Brain's head may be too large for the window, or the model cannot answer in what is left.",
+  ];
+  if (largest.length > 0) lines.push("The largest items left in the head:", ...largest.map(personItemLine));
+  lines.push("Mark records for archive or deletion, unpin what is not needed, or raise the context window, then send a message or collapse by hand.");
+  return lines.join("\n");
+}
+
+/**
+ * The words the agent reads in the head after a lean rebuild, as a System
+ * Chat record (§4, "Bounded"). `removed`: the agent's pins Carto took away.
+ */
+export function leanRebuildText(reason: string, removed: readonly CollapseLogItem[], person: string): string {
+  return [
+    `Automatic context collapse (${reason}). The last rebuilt context got nowhere: it asked to collapse again before it did any work.`,
+    "So Carto rebuilt the context from the Brain without your pins. These pins are removed, and they do not come back:",
+    ...removed.map((item) => `- ${item.name} · ${item.kind} · ~${thousands(item.tokens)} tokens`),
+    "Do not pin whole files. Read only the lines you need, when you need them.",
+    `If this context also gets nowhere, Carto stops and waits for ${person}.`,
+  ].join("\n");
+}
+
+/** The one line a host shows the person after a lean rebuild. */
+export function leanRebuildStatus(removed: readonly CollapseLogItem[]): string {
+  const list = removed.length === 0 ? "no pin was left to remove" : `removed ${removed.map((item) => `${item.name} (~${thousands(item.tokens)} tokens)`).join(", ")}`;
+  return `the last rebuild got nowhere, so Carto rebuilt without the agent's pins: ${list}`;
+}
+
+/**
+ * What the head would hold if the Brain collapsed now, unit by unit, as the
+ * head limit names it. Empty when it cannot be worked out: the caller then
+ * names nothing rather than failing the collapse or the stop.
+ */
+async function currentHeadCosts(root: string, brain: BrainStore, person: string): Promise<HeadCost[]> {
+  try {
+    const forecast = forecastCollapse(root, await brain.read(), person, { archive: await brain.readArchive() });
+    const handles = await pinnedFileHandles(brain, root, forecast.brain.files);
+    return await headCosts(forecast, person, async (path) => handles.get(path));
+  } catch {
+    return [];
+  }
+}
+
+/** The agent's own pins in a head: what a lean rebuild can drop. */
+const agentPins = (costs: readonly HeadCost[]): HeadCost[] => costs.filter((cost) => cost.pin === true && cost.fixed === undefined);
+
+/**
+ * Whether the Brain holds a pin the agent placed that a collapse would carry:
+ * what a lean rebuild has to drop. Read from the Brain itself, so a forecast
+ * that fails cannot hide a pin. An unreadable Brain counts as none.
+ */
+async function holdsAgentPins(brain: BrainStore): Promise<boolean> {
+  try {
+    const current = await brain.read();
+    const deleting = new Set(current.ephemeralDeletes ?? []);
+    return current.files.some((file) => file.pinned === "agent")
+      || current.ephemera.some((item) => item.pinned === "agent" && !deleting.has(item.id));
+  } catch {
+    return false;
+  }
 }
 
 export async function openLiveSession(options: LiveSessionOptions): Promise<LiveSession> {
@@ -237,6 +324,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     desiredMaxOutput: options.models.getModel(modelRef.provider, modelRef.modelId)?.maxTokens ?? 0,
     work: newGenerationWork(),
     rebuiltAutomatically: false,
+    rebuiltLean: false,
     plainTextPending: false,
     chatCalledThisRun: false,
     textNudgeGiven: false,
@@ -360,20 +448,47 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         state.collapseTrigger = null;
         return reason;
       },
-      reviewCollapseRequest() {
+      async reviewCollapseRequest() {
+        // Taken before the first await: a second call while this one reads the
+        // Brain finds nothing asked, so one request is judged once.
         const reason = state.collapseRequested;
         const trigger = state.collapseTrigger;
         state.collapseRequested = null;
         state.collapseTrigger = null;
         if (reason === null) return { kind: "none" };
+        const resolvedTrigger: "agent" | "automatic" = trigger ?? (reason === "the agent collapsed" ? "agent" : "automatic");
         // A generation that was itself rebuilt automatically and did nothing
         // before asking again is the loop this bound exists to break.
         if (state.rebuiltAutomatically && !generationProgressed(state.work, state.collapseWarningPercent)) {
           // The request is withdrawn, and with it the J handles its `keep` exempted.
           delete state.collapseKeepJobs;
-          return { kind: "stop", reason, explanation: stalledCollapseExplanation(reason) };
+          // The usual cause is a head the agent's own pins made too large. Drop
+          // them once per stall chain; a second stall, or no pin to drop, stops.
+          if (!state.rebuiltLean && await holdsAgentPins(options.brain)) {
+            return { kind: "collapse", reason, trigger: resolvedTrigger, lean: true };
+          }
+          const costs = await currentHeadCosts(root, options.brain, state.person);
+          const largest = largestCosts(costs, STALL_LISTED).map(logItemOf);
+          const explanation = stalledCollapseExplanation(reason, { afterLean: state.rebuiltLean, largest });
+          const fillPercent = reportedFillPercent(state.lastReportedInput, state.toolWorkAtLastReport, state.contextWindow);
+          appendCollapseLog(root, {
+            kind: "stop",
+            at: new Date(now()).toISOString(),
+            fromGeneration: generation,
+            trigger: resolvedTrigger,
+            reason,
+            afterLean: state.rebuiltLean,
+            model: `${state.activeModel.provider}/${state.activeModel.modelId}`,
+            contextWindow: state.contextWindow,
+            lastReportedInput: state.lastReportedInput ?? null,
+            toolWorkAtLastReport: state.toolWorkAtLastReport,
+            fillPercent,
+            work: { requests: state.work.requests, steps: state.work.steps, startFill: state.work.startFill ?? null },
+            largest,
+            explanation,
+          });
+          return { kind: "stop", reason, explanation, largest };
         }
-        const resolvedTrigger: "agent" | "automatic" = trigger ?? (reason === "the agent collapsed" ? "agent" : "automatic");
         return { kind: "collapse", reason, trigger: resolvedTrigger };
       },
     };
@@ -419,8 +534,10 @@ export async function waitForRunEnd(session: LiveSession): Promise<void> {
 export async function submitInput(session: LiveSession, text: UserInput, whenBusy: "steer" | "followUp" = "followUp") {
   await recoverContextEdit(session);
   // The person has spoken: whatever the agent was caught in, this is a new
-  // direction, so a collapse after it is not judged against the stall before it.
+  // direction, so a collapse after it is not judged against the stall before it,
+  // and a later stall may drop the agent's pins once again.
   session.state.rebuiltAutomatically = false;
+  session.state.rebuiltLean = false;
   // A person's word starts a fresh direction, so the plain-text nudge's
   // one-shot accounting restarts with it rather than carrying a spent flag.
   session.state.plainTextPending = false;
@@ -1158,6 +1275,7 @@ export async function resumeSession(session: LiveSession): Promise<ResumeOutcome
   const wasPaused = session.state.paused;
   session.state.paused = false;
   session.state.rebuiltAutomatically = false;
+  session.state.rebuiltLean = false;
   const submission = await admitInput(session, STATE_BLOCK_MARKER, "followUp");
   return {
     kind: "started",
@@ -1303,6 +1421,8 @@ export interface CollapseOutcome {
   readonly carried: number;
   /** The new generation was started on its own: the carried messages, or a state block. */
   readonly resumed: boolean;
+  /** A lean rebuild: the agent's pins it removed, with their sizes. Empty for any other collapse. */
+  readonly removedPins: readonly CollapseLogItem[];
 }
 
 /** How a collapse the agent or the model's limits asked for carries on afterwards. */
@@ -1315,6 +1435,13 @@ export interface CollapseFollow {
   readonly automatic?: boolean;
   /** Distinguish an agent `collapse` tool call from a forced automatic limit collapse. */
   readonly trigger?: "agent" | "automatic";
+  /**
+   * A lean rebuild (§4, "Bounded"): the last automatic rebuild got nowhere, so
+   * every pin the agent placed is removed before the head is built, and the
+   * agent is told which. Pins the person placed and Brain records stay. Only
+   * with `automatic`.
+   */
+  readonly lean?: boolean;
 }
 
 /** The text of a user input, for the places that need to show or compare it. */
@@ -1381,6 +1508,7 @@ export async function collapseLiveSession(
 ): Promise<CollapseOutcome> {
   await recoverContextEdit(session);
   const automatic = follow.automatic === true;
+  const lean = automatic && follow.lean === true;
   const trigger: CollapseTrigger = !automatic
     ? "person"
     : (follow.trigger ?? (reason === "the agent collapsed" ? "agent" : "automatic"));
@@ -1408,11 +1536,39 @@ export async function collapseLiveSession(
   if (automatic) await session.conversation.abort(BACKGROUND_CONTEXT, { background: true });
   else await interruptRun(session);
   await closeLiveSession(session);
-  // A forced automatic collapse (context overflow, declined compaction, or
-  // recoverable length limit) happened without the agent calling `collapse`, so
-  // record a System Chat message before freezing the new head: both the person
-  // and the rebuilt agent see why the context reset.
-  if (trigger === "automatic") {
+  // A lean rebuild (§4, "Bounded"): every pin the agent placed is removed from
+  // the Brain, so this head and every later one is built without it. The
+  // person's pins stay. The agent reads why, and what went, in a System Chat
+  // record frozen into the new head.
+  let removedPins: CollapseLogItem[] = [];
+  if (lean) {
+    removedPins = agentPins(await currentHeadCosts(session.root, options.brain, session.state.person)).map(logItemOf);
+    const at = options.now?.() ?? Date.now();
+    const current = await options.brain.read();
+    for (const item of current.ephemera) {
+      if (item.pinned === "agent") await options.brain.apply({ kind: "ephemeral.unpin", id: item.id, author: "agent" }, at);
+    }
+    for (const file of current.files) {
+      if (file.pinned === "agent") await options.brain.apply({ kind: "file.pin", path: file.path, pinned: null }, at);
+    }
+    await options.brain.apply(
+      {
+        kind: "chat.record",
+        record: {
+          id: `chat:system-collapse:${snapshotMeta.fromGeneration}:${at}`,
+          author: "system",
+          text: leanRebuildText(reason, removedPins, session.state.person),
+          createdAt: at,
+          updatedAt: at,
+        },
+      },
+      at,
+    );
+  } else if (trigger === "automatic") {
+    // A forced automatic collapse (context overflow, declined compaction, or
+    // recoverable length limit) happened without the agent calling `collapse`, so
+    // record a System Chat message before freezing the new head: both the person
+    // and the rebuilt agent see why the context reset.
     const at = options.now?.() ?? Date.now();
     const id = `chat:system-collapse:${snapshotMeta.fromGeneration}:${at}`;
     await options.brain.apply(
@@ -1451,6 +1607,8 @@ export async function collapseLiveSession(
   let resumed = false;
   if (automatic) {
     next.state.rebuiltAutomatically = true;
+    // One lean rebuild per stall chain: if this generation also gets nowhere, the bound stops.
+    next.state.rebuiltLean = lean;
     // A pause is the person's, and it outlives a collapse: nothing starts of its own.
     next.state.paused = paused;
     // The person's own words are never held back by a pause, which only stops
@@ -1460,13 +1618,9 @@ export async function collapseLiveSession(
     for (const [index, input] of carry.entries()) await admitInput(next, input.content, input.whenBusy, input.recordId, { block: index === 0 });
     resumed = carry.length > 0 || !paused;
   }
-  const reportedTotal =
-    snapshotMeta.lastReportedInput === null ? null : snapshotMeta.lastReportedInput + snapshotMeta.toolWorkAtLastReport;
-  const fillPercent =
-    reportedTotal !== null && snapshotMeta.contextWindow > 0
-      ? Math.round((reportedTotal / snapshotMeta.contextWindow) * 100)
-      : null;
+  const fillPercent = reportedFillPercent(snapshotMeta.lastReportedInput ?? undefined, snapshotMeta.toolWorkAtLastReport, snapshotMeta.contextWindow);
   appendCollapseLog(session.root, {
+    ...(lean ? { kind: "lean" as const, removedPins } : {}),
     at: new Date(options.now?.() ?? Date.now()).toISOString(),
     fromGeneration: snapshotMeta.fromGeneration,
     toGeneration: report.generation,
@@ -1491,7 +1645,13 @@ export async function collapseLiveSession(
   });
   // Opening retries committed ephemeral restores and acknowledges each one
   // only after placement. Do not submit the report's items a second time.
-  return { session: next, report, reason, carried: automatic ? carry.length : 0, resumed };
+  return { session: next, report, reason, carried: automatic ? carry.length : 0, resumed, removedPins };
+}
+
+/** The fill the last provider report gave, in percent of the window; null when unknown. */
+function reportedFillPercent(input: number | undefined, toolWork: number, window: number): number | null {
+  if (input === undefined || window <= 0) return null;
+  return Math.round(((input + toolWork) / window) * 100);
 }
 
 export interface SwitchModelResult {

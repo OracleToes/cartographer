@@ -25,7 +25,26 @@ export interface CollapseBrainCounts {
   ephemera: number;
 }
 
+/** One unit of a head as the log names it: a removed pin, or an item left in the head at a stop. */
+export interface CollapseLogItem {
+  /** The handle (and path, for a file). */
+  name: string;
+  /** What it is: `Atlas`, `pinned file`, … */
+  kind: string;
+  tokens: number;
+  /** The person placed this pin. */
+  pinnedByPerson?: true;
+}
+
 export interface CollapseLogEntry {
+  /**
+   * Absent (entries written before this field) or `"collapse"`: an ordinary
+   * collapse. `"lean"`: a rebuild without the agent's pins, because the last
+   * automatic rebuild got nowhere (§4, "Bounded").
+   */
+  kind?: "collapse" | "lean";
+  /** A lean rebuild: the agent's pins it removed. */
+  removedPins?: CollapseLogItem[];
   at: string;
   fromGeneration: string;
   toGeneration: string;
@@ -52,6 +71,40 @@ export interface CollapseLogEntry {
   lastStateBlock: string | null;
   bodyEntries: ContextDumpEntry[];
 }
+
+/**
+ * A stop: the bound on automatic collapse declined to collapse again because
+ * nothing was left to drop (§4, "Bounded"). No generation was built.
+ */
+export interface CollapseStopLogEntry {
+  kind: "stop";
+  at: string;
+  /** The generation that got nowhere and stays live. */
+  fromGeneration: string;
+  trigger: CollapseTrigger;
+  reason: string;
+  /** The generation was itself a lean rebuild. */
+  afterLean: boolean;
+  model: string;
+  contextWindow: number;
+  lastReportedInput: number | null;
+  toolWorkAtLastReport: number;
+  fillPercent: number | null;
+  work: {
+    requests: number;
+    steps: number;
+    startFill: number | null;
+  };
+  /** The largest items left in the head, largest first. */
+  largest: CollapseLogItem[];
+  /** What the person was shown. */
+  explanation: string;
+}
+
+/** One line of the collapse log. */
+export type CollapseLogRecord = CollapseLogEntry | CollapseStopLogEntry;
+
+const isStop = (entry: CollapseLogRecord): entry is CollapseStopLogEntry => entry.kind === "stop";
 
 const DEFAULT_MAX_LOG_ENTRIES = 20;
 const MAX_TOOL_RESULT_CHARS = 2_500;
@@ -92,17 +145,17 @@ export function collectCollapseBodyEntries(entries: readonly unknown[]): Context
 }
 
 /** Read valid entries from `.brain/collapse-log.jsonl`; empty array if absent or unreadable. */
-export function readCollapseLog(root: string): CollapseLogEntry[] {
+export function readCollapseLog(root: string): CollapseLogRecord[] {
   const path = collapseLogPath(root);
   if (!existsSync(path)) return [];
   try {
     const raw = readFileSync(path, "utf8");
-    const entries: CollapseLogEntry[] = [];
+    const entries: CollapseLogRecord[] = [];
     for (const line of raw.split("\n")) {
       const trimmed = line.trim();
       if (trimmed.length === 0) continue;
       try {
-        const parsed = JSON.parse(trimmed) as CollapseLogEntry;
+        const parsed = JSON.parse(trimmed) as CollapseLogRecord;
         if (typeof parsed === "object" && parsed !== null && typeof parsed.fromGeneration === "string") {
           entries.push(parsed);
         }
@@ -121,7 +174,7 @@ export function readCollapseLog(root: string): CollapseLogEntry[] {
  * recent collapses so disk usage stays bounded. Never throws: diagnostic logging
  * must never interfere with a real collapse.
  */
-export function appendCollapseLog(root: string, entry: CollapseLogEntry, maxEntries = DEFAULT_MAX_LOG_ENTRIES): void {
+export function appendCollapseLog(root: string, entry: CollapseLogRecord, maxEntries = DEFAULT_MAX_LOG_ENTRIES): void {
   const path = collapseLogPath(root);
   if (!existsSync(dirname(path))) return;
   try {
@@ -135,25 +188,49 @@ export function appendCollapseLog(root: string, entry: CollapseLogEntry, maxEntr
 
 const fmtDelta = (before: number, after: number): string => (before === after ? String(after) : `${before}→${after}`);
 
-/** Render prior collapses into a readable section for `/copy-session`. */
-export function formatCollapseHistory(entries: readonly CollapseLogEntry[]): string {
+const fmtItem = (item: CollapseLogItem): string =>
+  `- ${item.name} · ${item.kind} · ~${item.tokens.toLocaleString("en-US")} tokens${item.pinnedByPerson === true ? " (pinned by the person)" : ""}`;
+
+const fmtFill = (entry: Pick<CollapseLogEntry, "fillPercent" | "lastReportedInput" | "toolWorkAtLastReport" | "contextWindow">): string =>
+  entry.fillPercent !== null
+    ? `${entry.fillPercent}% (${(entry.lastReportedInput ?? 0).toLocaleString("en-US")} +${entry.toolWorkAtLastReport.toLocaleString("en-US")} / ${entry.contextWindow.toLocaleString("en-US")})`
+    : entry.lastReportedInput !== null
+      ? `${entry.lastReportedInput.toLocaleString("en-US")} +${entry.toolWorkAtLastReport.toLocaleString("en-US")} (window unknown)`
+      : "no provider report";
+
+/** Render prior collapses, lean rebuilds and stops into a readable section for `/copy-session`. */
+export function formatCollapseHistory(entries: readonly CollapseLogRecord[]): string {
   if (entries.length === 0) return "(no collapses recorded yet)";
   const lines: string[] = [];
-  entries.forEach((entry, index) => {
-    const fill =
-      entry.fillPercent !== null
-        ? `${entry.fillPercent}% (${(entry.lastReportedInput ?? 0).toLocaleString("en-US")} +${entry.toolWorkAtLastReport.toLocaleString("en-US")} / ${entry.contextWindow.toLocaleString("en-US")})`
-        : entry.lastReportedInput !== null
-          ? `${entry.lastReportedInput.toLocaleString("en-US")} +${entry.toolWorkAtLastReport.toLocaleString("en-US")} (window unknown)`
-          : "no provider report";
+  let collapses = 0;
+  entries.forEach((record, index) => {
+    if (isStop(record)) {
+      const startFill = record.work.startFill === null ? "?" : `${record.work.startFill}%`;
+      lines.push(
+        `### collapse stopped · ${record.at}`,
+        `${record.fromGeneration} stays live · trigger: ${record.trigger} · reason: ${record.reason} · after a lean rebuild: ${record.afterLean ? "yes" : "no"}`,
+        `model: ${record.model} · fill: ${fmtFill(record)} · work: ${record.work.steps} step(s), ${record.work.requests} req(s) (start ${startFill})`,
+      );
+      if (record.largest.length > 0) lines.push("largest items left in the head:", ...record.largest.map(fmtItem));
+      if (index < entries.length - 1) lines.push("");
+      return;
+    }
+    const entry = record;
+    collapses += 1;
+    const fill = fmtFill(entry);
     const startFill = entry.work.startFill === null ? "?" : `${entry.work.startFill}%`;
+    const lean = entry.kind === "lean";
     lines.push(
-      `### collapse #${index + 1} · ${entry.at}`,
+      `### collapse #${collapses}${lean ? " (lean rebuild: the agent's pins removed)" : ""} · ${entry.at}`,
       `${entry.fromGeneration} → ${entry.toGeneration} · trigger: ${entry.trigger} · reason: ${entry.reason}`,
       `model: ${entry.model} · fill: ${fill} · work: ${entry.work.steps} step(s), ${entry.work.requests} req(s) (start ${startFill}) · pending writes: ${entry.pendingWrites}`,
       `brain: atlas ${fmtDelta(entry.brainBefore.atlas, entry.brainAfter.atlas)} · ledger ${fmtDelta(entry.brainBefore.ledger, entry.brainAfter.ledger)} · chat ${fmtDelta(entry.brainBefore.chat, entry.brainAfter.chat)} · pinned files ${fmtDelta(entry.brainBefore.files, entry.brainAfter.files)} · pinned ephemera ${fmtDelta(entry.brainBefore.ephemera, entry.brainAfter.ephemera)}`,
       `sweep: ${entry.swept ?? "none"} · archived ${entry.archivedCount} · dropped ${entry.droppedCount} · carried ${entry.carried} · resumed ${entry.resumed}`,
     );
+    if (lean) {
+      const removed = entry.removedPins ?? [];
+      lines.push(removed.length > 0 ? "pins removed:" : "pins removed: none", ...removed.map(fmtItem));
+    }
     if (entry.lastStateBlock !== null && entry.lastStateBlock.trim().length > 0) {
       lines.push("", "#### last <carto-state> before collapse", entry.lastStateBlock);
     }

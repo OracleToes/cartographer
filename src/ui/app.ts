@@ -57,6 +57,7 @@ import {
   chatRecordForLiveWork,
   closeLiveSession,
   collapseLiveSession,
+  leanRebuildStatus,
   interruptRun,
   openLiveSession,
   setProjectModes,
@@ -1994,21 +1995,22 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     return run;
   };
 
-  const runCollapse = (reason: string, automatic = false, trigger?: "agent" | "automatic"): Promise<void> => {
+  const runCollapse = (reason: string, automatic = false, trigger?: "agent" | "automatic", lean = false): Promise<void> => {
     if (state.collapsing) return Promise.resolve();
     state.collapsing = true;
-    return admitting(() => collapseNow(reason, automatic, trigger));
+    return admitting(() => collapseNow(reason, automatic, trigger, lean));
   };
 
   /**
    * Take the collapse the agent asked for, or the model's limits forced, and
-   * carry it out — or, when the last automatic collapse got nowhere, say so and
-   * stop. Called from every place a run can end, because a run can end with no
-   * line of the person's behind it.
+   * carry it out — or, when the last automatic collapse got nowhere, rebuild
+   * once without the agent's pins, or say so and stop when nothing is left to
+   * drop. The session decides (§4, "Bounded"). Called from every place a run
+   * can end, because a run can end with no line of the person's behind it.
    */
   const serviceCollapseRequest = async (): Promise<void> => {
     if (state.collapsing || shutdownRequested) return;
-    const verdict = state.session.reviewCollapseRequest();
+    const verdict = await state.session.reviewCollapseRequest();
     if (verdict.kind === "none") return;
     if (verdict.kind === "stop") {
       state.notes.push(verdict.explanation);
@@ -2017,10 +2019,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
       return;
     }
-    await runCollapse(verdict.reason, true, verdict.trigger);
+    await runCollapse(verdict.reason, true, verdict.trigger, verdict.lean === true);
   };
 
-  const collapseNow = async (reason: string, automatic: boolean, trigger?: "agent" | "automatic") => {
+  const collapseNow = async (reason: string, automatic: boolean, trigger?: "agent" | "automatic", lean = false) => {
     const previous = state.session.generation;
     pushStatus(`collapsing context at ${suffix(previous)}: ${reason}…`);
     // The person's collapse drops what is queued. An automatic one carries it:
@@ -2049,7 +2051,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         sessionOptions(),
         reason,
         {},
-        { automatic, ...(trigger === undefined ? {} : { trigger }) },
+        { automatic, ...(trigger === undefined ? {} : { trigger }), ...(lean ? { lean } : {}) },
       );
       state.collapseEpoch += 1;
       state.session = outcome.session;
@@ -2064,6 +2066,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         const carried = outcome.carried === 0 ? "" : ` · ${outcome.carried} queued message(s) carried over`;
         pushStatus(`${reason}${carried}${outcome.resumed ? " · the agent goes on" : " · paused, so it waits"}`);
       }
+      if (lean) pushStatus(leanRebuildStatus(outcome.removedPins));
       // What the archive did is the person's business, so it is said. Nothing
       // here reaches the agent: the archive is not in any of its views (§3.3).
       if (outcome.report.restored.length > 0) pushStatus(`${outcome.report.restored.length} item(s) came back out of the archive`);

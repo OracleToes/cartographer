@@ -23,6 +23,7 @@ import { openBrain } from "../dist/runtime/brain-store.js";
 import { createTools } from "../dist/runtime/tools.js";
 import { isStateBlockText, userText } from "../dist/domain/chat-identity.js";
 import { runHeadless } from "../dist/runtime/headless.js";
+import { formatCollapseHistory, readCollapseLog } from "../dist/runtime/collapse-log.js";
 import { stopAllJobs } from "../dist/runtime/jobs.js";
 import {
   closeLiveSession,
@@ -80,11 +81,11 @@ const ask = async (session, text) => {
 const options = ({ root, brain, models, ref }, extra = {}) => ({ root, brain, models, model: ref, now: NOW, ...extra });
 /** Carry out the collapse the session asked for, as a host does. */
 const carryOut = async (session, opts) => {
-  const verdict = session.reviewCollapseRequest();
+  const verdict = await session.reviewCollapseRequest();
   assert.equal(verdict.kind, "collapse", `expected a collapse, got ${JSON.stringify(verdict)}`);
-  const outcome = await collapseLiveSession(session, opts, verdict.reason, {}, { automatic: true, trigger: verdict.trigger });
+  const outcome = await collapseLiveSession(session, opts, verdict.reason, {}, { automatic: true, trigger: verdict.trigger, lean: verdict.lean === true });
   await waitForRunEnd(outcome.session);
-  return outcome;
+  return { ...outcome, verdict };
 };
 const userTexts = async (session) =>
   (await session.conversation.context(BACKGROUND_CONTEXT)).messages.filter((message) => message.role === "user").map((message) => userText(message.content)).filter((text) => !isStateBlockText(text));
@@ -102,7 +103,7 @@ describe("automatic collapse", { concurrency: 4 }, () => {
     let next;
     try {
       await ask(first, "collapse then work");
-      const verdict = first.reviewCollapseRequest();
+      const verdict = await first.reviewCollapseRequest();
       assert.equal(verdict.kind, "collapse");
       const outcome = await collapseLiveSession(first, opts, verdict.reason, {}, { automatic: true, trigger: verdict.trigger });
       next = outcome.session;
@@ -173,7 +174,7 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       second = (await carryOut(first, opts)).session;
       assert.equal(second.state.collapseWarningPercent, 10, "the configured threshold survives collapse");
       assert.equal(second.state.tree.limit, 7, "the configured tree page size survives collapse");
-      assert.equal(second.reviewCollapseRequest().kind, "stop");
+      assert.equal((await second.reviewCollapseRequest()).kind, "stop");
     } finally {
       await closeLiveSession(second ?? first).catch(() => undefined);
       await env.cleanup();
@@ -301,7 +302,7 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       await ask(session, "write a lot");
       assert.equal(captured.length, 2, "continued with a state block, as any answer is");
       assert.equal(session.state.collapseRequested, null);
-      assert.equal(session.reviewCollapseRequest().kind, "none");
+      assert.equal((await session.reviewCollapseRequest()).kind, "none");
     } finally {
       await closeLiveSession(session);
       await env.cleanup();
@@ -411,18 +412,18 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       const second = (await carryOut(first, opts)).session;
       sessions.push(second);
       // The second generation did a step before asking again: allowed.
-      assert.equal(second.reviewCollapseRequest().kind, "collapse");
+      assert.equal((await second.reviewCollapseRequest()).kind, "collapse");
       assert.equal(captured.length, 3);
       second.state.collapseRequested = "the agent collapsed";
       const third = (await carryOut(second, opts)).session;
       sessions.push(third);
       // The third did nothing before asking: stopped, with the reason said.
-      const verdict = third.reviewCollapseRequest();
+      const verdict = await third.reviewCollapseRequest();
       assert.equal(verdict.kind, "stop");
       assert.match(verdict.explanation, /^Collapse stopped: the context was rebuilt from the Brain, then ended again/);
       assert.match(verdict.explanation, /the agent collapsed/);
       assert.equal(third.state.collapseRequested, null);
-      assert.equal(third.reviewCollapseRequest().kind, "none", "the request is taken once");
+      assert.equal((await third.reviewCollapseRequest()).kind, "none", "the request is taken once");
       assert.equal(captured.length, 4, "nothing more was requested of the model after the stop");
     } finally {
       for (const session of sessions) await closeLiveSession(session).catch(() => undefined);
@@ -441,11 +442,19 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       await ask(first, "a request that is too big");
       second = (await carryOut(first, opts)).session;
       assert.equal(captured.length, 2, "exactly one retry in the rebuilt context");
-      const verdict = second.reviewCollapseRequest();
-      assert.equal(verdict.kind, "stop");
+      const verdict = await second.reviewCollapseRequest();
+      assert.equal(verdict.kind, "stop", "no agent pin to drop: no pointless lean rebuild");
       assert.match(verdict.reason, /exceeds the available context size/);
+      assert.match(verdict.explanation, /The agent has no pin that Carto could drop\./);
+      assert.match(verdict.explanation, /\nThe largest items left in the head:\n- C\d+ · Chat · ~\d+ tokens\n/, "what is left in the head is named, with its size");
       assert.equal(captured.length, 2);
       assert.equal(faux.getPendingResponseCount(), 1, "the model was not asked again");
+      // The stop is in the collapse log beside the one collapse that happened.
+      const log = readCollapseLog(env.root);
+      assert.deepEqual(log.map((entry) => entry.kind), [undefined, "stop"]);
+      assert.equal(log[1].afterLean, false);
+      assert.equal(log[1].fromGeneration, second.generation);
+      assert.match(formatCollapseHistory(log), /### collapse stopped · .*\n.* stays live · .*after a lean rebuild: no\n/);
     } finally {
       await closeLiveSession(second ?? first).catch(() => undefined);
       await env.cleanup();
@@ -466,9 +475,112 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       await submitInput(second, "try again, I changed something").then((submission) => submission.wait(BACKGROUND_CONTEXT));
       await waitForRunEnd(second);
       assert.equal(second.state.rebuiltAutomatically, false);
-      assert.equal(second.reviewCollapseRequest().kind, "collapse");
+      assert.equal((await second.reviewCollapseRequest()).kind, "collapse");
     } finally {
       await closeLiveSession(second ?? first).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+});
+
+describe("a stalled rebuild drops the agent's pins once, then stops", { concurrency: 4 }, () => {
+  // Pins placed before the first generation: the agent's on a big file, the person's on a small one.
+  const pinned = async () => {
+    const env = await fixture();
+    const big = join(env.root, "big.rs");
+    const small = join(env.root, "small.rs");
+    writeFileSync(big, "fn big_one() {}\n".repeat(2_000));
+    writeFileSync(small, "fn small_one() {}\n");
+    await env.brain.apply({ kind: "file.pin", path: big, pinned: "agent" }, NOW());
+    await env.brain.apply({ kind: "file.pin", path: small, pinned: "user" }, NOW());
+    return { ...env, big, small };
+  };
+
+  test("the agent's pins are removed and named, the person's pins and the Brain stay, the run goes on; a second stall stops and names what is left", async () => {
+    const env = await pinned();
+    const { faux, models, captured, factory, ref } = fauxFor();
+    faux.setResponses([overflow(factory), overflow(factory), overflow(factory), overflow(factory), sleepCall(factory)]);
+    const opts = options({ ...env, models, ref });
+    const first = await openLiveSession(opts);
+    const sessions = [first];
+    try {
+      await ask(first, "a question zebra");
+      const second = (await carryOut(first, opts)).session;
+      sessions.push(second);
+      assert.match(readFileSync(second.markdownPath, "utf8"), /fn big_one\(\)/, "an ordinary rebuild keeps the agent's pin");
+      // The second generation got nowhere: Carto rebuilds once more, without the agent's pins.
+      const lean = await carryOut(second, opts);
+      const third = lean.session;
+      sessions.push(third);
+      assert.equal(lean.verdict.lean, true);
+      assert.equal(third.state.rebuiltLean, true);
+      assert.deepEqual((await env.brain.read()).files.map((file) => [file.path, file.pinned]), [[env.small, "user"]], "the agent's pin is really gone; the person's stays");
+      const head = readFileSync(third.markdownPath, "utf8");
+      assert.doesNotMatch(head, /fn big_one\(\)/);
+      assert.match(head, /fn small_one\(\)/);
+      assert.match(head, /\[system\][^]*Rebuilt from the Brain\./, "Brain records stay in the head: the earlier System Chat");
+      assert.ok((await env.brain.read()).chat.some((record) => record.text === "a question zebra"), "the person's Chat stays (carried as the turn, not the head)");
+      // The agent is told, in its head, which pins went and how large each was.
+      assert.equal(lean.removedPins.length, 1);
+      assert.match(lean.removedPins[0].name, /big\.rs$/);
+      const told = flat(captured[2]);
+      assert.match(told, /The last rebuilt context got nowhere: it asked to collapse again before it did any work\./);
+      assert.match(told, /So Carto rebuilt the context from the Brain without your pins\. These pins are removed, and they do not come back:\\n- (F\d+ )?\S*big\.rs · pinned file · ~\d{1,2},\d{3} tokens\\n/);
+      assert.match(told, /Read only the lines you need, when you need them\./);
+      assert.doesNotMatch(told, /small\.rs · pinned file · ~/, "the person's pin is not listed as removed");
+      assert.equal(captured.length, 3, "the run went on in the lean generation without the person");
+      // The lean generation also got nowhere: nothing is left to drop, so stop.
+      const verdict = await third.reviewCollapseRequest();
+      assert.equal(verdict.kind, "stop");
+      assert.match(verdict.explanation, /^Collapse stopped: the context was rebuilt from the Brain without the agent's pins, then ended again/);
+      assert.match(verdict.explanation, /\nThe largest items left in the head:\n/);
+      assert.match(verdict.explanation, /\n- (F\d+ )?\S*small\.rs · pinned file · ~\d+ tokens \(your pin\)\n/);
+      assert.ok(verdict.largest.length > 0 && verdict.largest.length <= 5);
+      assert.equal(captured.length, 3, "no third collapse: the model was not asked again");
+      // The log has both collapses, the lean one marked with what it removed, and the stop.
+      const log = readCollapseLog(env.root);
+      assert.deepEqual(log.map((entry) => entry.kind), [undefined, "lean", "stop"]);
+      assert.match(log[1].removedPins[0].name, /big\.rs$/);
+      assert.equal(log[2].afterLean, true);
+      assert.ok(log[2].largest.some((item) => item.pinnedByPerson === true && /small\.rs$/.test(item.name)));
+      const history = formatCollapseHistory(log);
+      assert.match(history, /### collapse #2 \(lean rebuild: the agent's pins removed\) · .*\n[^]*?pins removed:\n- \S*.*big\.rs · pinned file · ~[\d,]+ tokens\n/);
+      assert.match(history, /### collapse stopped · [^]*after a lean rebuild: yes\n[^]*largest items left in the head:\n[^]*small\.rs · pinned file · ~\d+ tokens \(pinned by the person\)/);
+    } finally {
+      for (const session of sessions.reverse()) await closeLiveSession(session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+
+  test("a person's message ends the stall chain, so a later stall drops the agent's pins again", async () => {
+    const env = await pinned();
+    const { faux, models, factory, ref } = fauxFor();
+    faux.setResponses([overflow(factory), overflow(factory), sleepCall(factory), overflow(factory), overflow(factory), sleepCall(factory)]);
+    const opts = options({ ...env, models, ref });
+    const first = await openLiveSession(opts);
+    const sessions = [first];
+    try {
+      await ask(first, "first");
+      const second = (await carryOut(first, opts)).session;
+      sessions.push(second);
+      const third = (await carryOut(second, opts)).session;
+      sessions.push(third);
+      assert.equal(third.state.rebuiltLean, true);
+      // The agent pins the file again, and the person speaks.
+      await env.brain.apply({ kind: "file.pin", path: env.big, pinned: "agent" }, NOW());
+      await ask(third, "I changed something, go on");
+      assert.equal(third.state.rebuiltLean, false);
+      assert.equal(third.state.rebuiltAutomatically, false);
+      // Its overflow is an ordinary collapse; the stall after it may drop the pins again.
+      const fourth = await carryOut(third, opts);
+      sessions.push(fourth.session);
+      assert.notEqual(fourth.verdict.lean, true);
+      const fifth = await carryOut(fourth.session, opts);
+      sessions.push(fifth.session);
+      assert.equal(fifth.verdict.lean, true, "a fresh chain gets its one lean rebuild");
+      assert.deepEqual((await env.brain.read()).files.map((file) => file.pinned), ["user"]);
+    } finally {
+      for (const session of sessions.reverse()) await closeLiveSession(session).catch(() => undefined);
       await env.cleanup();
     }
   });
@@ -523,7 +635,7 @@ describe("the head limit of the agent's collapse", { concurrency: 4 }, () => {
       assert.match(refusal.text, /Leave out of `keep` each file you do not need whole\./);
       assert.match(refusal.text, /cannot archive it or unpin it\./);
       // Nothing changed: no collapse asked, same generation and head bytes, and the Brain as it was but for the person's words.
-      assert.equal(session.reviewCollapseRequest().kind, "none");
+      assert.equal((await session.reviewCollapseRequest()).kind, "none");
       assert.equal(readFileSync(session.markdownPath, "utf8"), head);
       const after = await env.brain.read();
       for (const part of ["atlas", "ledger", "files", "ephemera"]) assert.deepEqual(after[part], before[part], `${part} unchanged`);
@@ -736,6 +848,31 @@ describe("automatic collapse in the headless driver", { concurrency: 4 }, () => 
       assert.match(err.text(), /Collapse stopped: the context was rebuilt from the Brain, then ended again/);
       assert.equal(captured.length, 2);
       assert.equal(out.text().match(/context collapsed and rebuilt/g).length, 1);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  test("a stall drops the agent's pins and goes on, and a second stall stops, as in the terminal UI", async () => {
+    const env = await fixture();
+    const big = join(env.root, "big.rs");
+    writeFileSync(big, "fn big_one() {}\n".repeat(2_000));
+    await env.brain.apply({ kind: "file.pin", path: big, pinned: "agent" }, NOW());
+    const { faux, models, captured, factory, ref } = fauxFor();
+    faux.setResponses([overflow(factory), overflow(factory), overflow(factory), sleepCall(factory)]);
+    const out = captureStream();
+    const err = captureStream();
+    try {
+      const code = await runHeadless({ ...options({ ...env, models, ref }), input: lines(["too big", "/quit"]), output: out.stream, error: err.stream });
+      assert.equal(code, 0);
+      assert.match(out.text(), /\(the last rebuild got nowhere, so Carto rebuilt without the agent's pins: removed (F\d+ )?\S*big\.rs \(~[\d,]+ tokens\)\)/);
+      assert.match(out.text(), /system: Automatic context collapse \([^]*So Carto rebuilt the context from the Brain without your pins/);
+      assert.match(err.text(), /Collapse stopped: the context was rebuilt from the Brain without the agent's pins/);
+      assert.equal(out.text().match(/context collapsed and rebuilt/g).length, 2);
+      assert.equal(captured.length, 3);
+      assert.deepEqual((await env.brain.read()).files, []);
+      const { readCollapseLog } = await import("../dist/runtime/collapse-log.js");
+      assert.deepEqual(readCollapseLog(env.root).map((entry) => entry.kind), [undefined, "lean", "stop"]);
     } finally {
       await env.cleanup();
     }

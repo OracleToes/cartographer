@@ -783,7 +783,7 @@ test("the agent's collapse sweeps exited jobs; a J in keep stays one collapse; t
     const submission = await submitInput(session, text);
     await submission.wait(BACKGROUND_CONTEXT);
     await waitForRunEnd(session);
-    const verdict = session.reviewCollapseRequest();
+    const verdict = await session.reviewCollapseRequest();
     assert.equal(verdict.kind, "collapse");
     const outcome = await collapseLiveSession(session, options, verdict.reason, {}, { automatic: true, trigger: verdict.trigger });
     session = outcome.session;

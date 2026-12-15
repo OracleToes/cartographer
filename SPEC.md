@@ -436,8 +436,28 @@ such as a timed rest waking.
   ended at the intended limit is an ordinary stop and continues as any answer.
 - **Bounded.** A generation that was itself rebuilt automatically and then asks
   to collapse again having done no work, or having started already at the warning
-  fill, is not collapsed a third time. The host says plainly that the rebuild got
-  nowhere (the head may be too large for the window) and waits for the person.
+  fill, got nowhere. Collapsing again as usual would build the same head. The
+  usual cause is a head too large for the window: whole files the agent pinned,
+  read again at every collapse. So Carto does a **lean rebuild** once: an
+  automatic collapse that first removes every pin the agent placed. The pins are
+  removed from the Brain, so no later collapse brings them back. The person's
+  pins and the Brain's records (Atlas, Ledger, Chat) stay. The agent goes on by
+  itself, as after any automatic collapse, and queued messages of the person
+  are carried. A System Chat record in the new head tells the agent that Carto
+  removed its pins because the rebuilt context got nowhere, names each removed
+  pin by its handle or path with its size in tokens, and tells it to read only
+  the lines it needs instead of pinning whole files. If the lean generation
+  also gets nowhere, or the agent had no pin to remove, Carto does not collapse
+  again. The host says plainly that the rebuild got nowhere, names the largest
+  items left in the head with their sizes (only the person's pins and Brain
+  records can be left), and waits for the person. At most one lean rebuild
+  happens in a chain of generations that get nowhere; a message from the person,
+  or the person starting the agent, ends the chain. The session makes this
+  decision, so the terminal UI and headless behave the same. The `J` handles a
+  withdrawn request's `keep` exempted are withdrawn with it, for a lean rebuild
+  and for a stop. Every lean rebuild and every stop is written to the
+  collapse log (`.brain/collapse-log.jsonl`) with the pins removed or the
+  largest items left.
 - **Nothing the person said is lost.** Messages queued when the collapse runs,
   and a message whose run the model's limit killed before it was answered, are
   carried into the new generation and are what it starts on. A message sent while
@@ -1728,7 +1748,8 @@ continued (§5.7). The agent's own `collapse` and an automatic collapse start
 the rebuilt generation again on their own, so the work goes on. A collapse the
 person starts by hand does not restart the agent, so it is one more way the
 person stops it. The automatic-collapse bound (§4, "Bounded") can also stop the
-run and wait for the person. The run ends only when the person pauses or stops
+run and wait for the person, once a lean rebuild has not helped or there was no
+pin of the agent to remove. The run ends only when the person pauses or stops
 it, or when it fails. A timed rest
 already running when the person turns sleep off is left alone, and wakes as
 usual. A pending timed rest lives in its generation's store, so any collapse,
