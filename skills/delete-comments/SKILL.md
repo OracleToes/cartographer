@@ -34,19 +34,28 @@ allowed. It lets the code explain its own dependencies, which a delete-comments
 pass would otherwise strip. Use a fixed, greppable convention so the ratchet can
 tell a pointer apart from noise:
 
-    // -> <what this depends on>
+    // -> <target>
+    // -> <target> -- <one short reason>
 
 Examples:
-    // -> sim::orbit::trace_steps owns the full-ellipse math
-    // -> cargo.rs TRACTOR_RANGE bounds how far a fragment may drift
-    // -> draw_world runs first, so the cockpit circle reveals the world
+    // -> sim::orbit::trace_steps
+    // -> src/cargo.rs TRACTOR_RANGE
+    // -> draw_world -- runs first, so the cockpit circle reveals the world
+    // -> ADR-0007
 
 Rules for a pointer comment:
 - One line only, and it must start with the exact marker `// ->`.
-- It names a real dependency (module, fn, const, or file) — never a restatement
-  of the line beneath it.
-- It must stay true: a pointer to deleted or renamed code is Stale and is deleted
-  in the next audit pass, like any other comment.
+- The target is one of `<identifier>`, `<path>`, `<path> <identifier>` or
+  `ADR-<nnnn>`. Everything before ` -- ` is the target. Never a description
+  or a restatement of the line beneath it.
+- At most one short reason may follow, after ` -- `. No other prose.
+- `ADR-0007` means the file `docs/adr/0007-*.md` (or the ADR folder the repo
+  uses). A Decision Record moved into an ADR leaves `// -> ADR-0007` at the
+  code it governs.
+- The ratchet lint you write checks each target: the path or ADR file exists,
+  and the identifier's last name (`trace_steps`, `TRACTOR_RANGE`) still
+  appears in code, not only in pointers. It fails on a stale pointer at once;
+  it does not wait for an audit pass.
 
 A pointer is NOT an Excuse and NOT a Tautology — it is a cross-reference, kept by
 design. The ratchet excludes `// ->` lines from the count and keeps the ban on
