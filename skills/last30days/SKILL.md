@@ -19,6 +19,9 @@ A run can take minutes. If the result says `still running as J<n>`, it is a
 job: read its output later with `bash`, `job` J<n> and an empty command. If it
 says `exited (<code>)`, the output is already there.
 
+Every run also prints `[Planner] No --plan passed … YOU ARE the planner`.
+Ignore it: the run went on, and the report follows. Never pass `--plan`.
+
 Options that change a run:
 
 - `--quick` is faster and shallower. `--deep` is slower and finds more.
@@ -46,9 +49,6 @@ it again so the engine plans itself:
 ```
 LAST30DAYS_ALLOW_ENGINE_PLAN=1 last30days "<topic>" <the same options as before>
 ```
-
-Every run also prints `[Planner] No --plan passed … YOU ARE the planner`.
-Ignore it: the run went on, and the report follows. Never pass `--plan`.
 
 ## The end of the report
 
