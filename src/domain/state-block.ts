@@ -35,7 +35,10 @@
  *
  * The three fill lines (`context:`, `context fill:`, `after collapse:`) appear
  * only at or above the collapse warning percentage of a known window; below
- * it, and while the window is unknown, the block has none of them.
+ * it, and while the window is unknown, the block has none of them. When a
+ * collapse now would not help (the forecast head is over the head limit), the
+ * fill line says `[COLLAPSE WOULD NOT HELP]` and a fourth line, `largest
+ * pins: …`, says what to remove first.
  *
  * Every item that names a record names it by handle, and a line adds only what
  * the handle does not already say: no line repeats the kind its letter gives.
@@ -83,6 +86,14 @@ export interface JobSummaryLine {
   readonly runningMs?: number;
 }
 
+/** Why a collapse now would not get the next context under the warning (§5.3). */
+export interface CollapseBlocked {
+  /** The head limit, in percent of the window. */
+  limitPercent: number;
+  /** The largest pins the agent can remove, largest first: handle (and path), estimated tokens. */
+  largest: ReadonlyArray<{ name: string; tokens: number }>;
+}
+
 export interface StateBlockInput {
   /**
    * The name the agent calls the person by: the configured name, or the
@@ -101,6 +112,13 @@ export interface StateBlockInput {
    * shown only at the collapse warning, where collapse is available.
    */
   afterCollapseTokens?: number | undefined;
+  /**
+   * Set when a collapse now would not help: the forecast head would start
+   * above the head limit (a fixed gap under the collapse warning, §4), and the
+   * agent could change that. It replaces the order to collapse with what to
+   * remove first. Never part of the frozen head.
+   */
+  collapseBlocked?: CollapseBlocked | undefined;
   /** Provider's own count for the last response, if one has arrived. */
   lastReportedInput?: number | undefined;
   /** Output of that response also occupies the context. */
@@ -252,7 +270,7 @@ export const JOB_REMINDER_MINUTES = 5;
  * judge fullness by; the numbers return with the warning. The person's views
  * compute fullness on their own and do not read these lines.
  */
-export function contextFillLines(input: StateBlockInput): { shown: boolean; fullness: string; percentageLine: string[]; afterCollapseLine: string[] } {
+export function contextFillLines(input: StateBlockInput): { shown: boolean; fullness: string; percentageLine: string[]; blockedLine: string[]; afterCollapseLine: string[] } {
   const reported = input.lastReportedInput;
   const output = input.lastReportedOutput ?? 0;
   const estimated = estimatedContextTokens(input);
@@ -280,14 +298,35 @@ export function contextFillLines(input: StateBlockInput): { shown: boolean; full
     afterCollapsePercent === undefined
       ? []
       : [`after collapse: ~${Math.floor(afterCollapsePercent)}% · what the context would hold if you collapsed now${afterCollapsePercent >= 100 ? " · the head alone would exceed the window" : ""}`];
-  const percentageLine = percentage === undefined ? [] : [`context fill: ~${Math.floor(percentage)}%${percentage >= warningPercent ? (capabilities.has("collapse") ? " · [COLLAPSE NEEDED] Write down what you need to continue, mark obsolete records, then collapse." : " · [CONTEXT WARNING] The context is approaching its limit.") : ""}`];
+  // When the head a collapse would build is itself over the head limit, an
+  // order to collapse would loop: the warning fires again at once. The order
+  // is replaced by what to remove first (§5.3).
+  const blocked = afterCollapsePercent === undefined ? undefined : input.collapseBlocked;
+  const order = blocked !== undefined
+    ? ` · [COLLAPSE WOULD NOT HELP] The new head would start at ~${Math.ceil(afterCollapsePercent ?? 0)}%, above the ${blocked.limitPercent}% limit (${blocked.limitPercent < warningPercent ? `${warningPercent - blocked.limitPercent} points under the ${warningPercent}% warning` : `the lowest limit; the warning is ${warningPercent}%`}). \`collapse\` will refuse it.`
+    : capabilities.has("collapse")
+      ? " · [COLLAPSE NEEDED] Write down what you need to continue, mark obsolete records, then collapse."
+      : " · [CONTEXT WARNING] The context is approaching its limit.";
+  const percentageLine = percentage === undefined ? [] : [`context fill: ~${Math.floor(percentage)}%${percentage >= warningPercent ? order : ""}`];
   const shown = percentage !== undefined && percentage >= warningPercent;
-  return { shown, fullness, percentageLine, afterCollapseLine };
+  const blockedLine = !shown || blocked === undefined ? [] : [collapseBlockedAdvice(blocked)];
+  return { shown, fullness, percentageLine, blockedLine, afterCollapseLine };
+}
+
+/**
+ * What to remove before a collapse can help: the largest pins, then the way
+ * out. `collapse` pins exactly what `keep` lists, so the way to drop a pin is
+ * to leave it out of `keep`, as the refusal says.
+ */
+export function collapseBlockedAdvice(blocked: CollapseBlocked): string {
+  return blocked.largest.length === 0
+    ? "List finished or stale records (A, L, C) in `archive`, then collapse."
+    : `largest pins: ${blocked.largest.map((pin) => `${pin.name} ~${thousands(pin.tokens)} tokens`).join(" · ")}. Leave them out of \`keep\` and read the lines you need when you need them. List finished or stale records (A, L, C) in \`archive\`. Then collapse.`;
 }
 
 export function renderStateBlock(input: StateBlockInput): string {
   const capabilities = new Set<StateCapability>(input.capabilities ?? ["read", "collapse", "bash"]);
-  const { shown, fullness, percentageLine, afterCollapseLine } = contextFillLines(input);
+  const { shown, fullness, percentageLine, blockedLine, afterCollapseLine } = contextFillLines(input);
   // The frozen head rides in the system message, so it is split out and named
   // rather than hiding inside "system and tools" (§5.1).
   const frozenHeadTokens = input.frozenHeadTokens ?? 0;
@@ -350,7 +389,7 @@ export function renderStateBlock(input: StateBlockInput): string {
     mode,
     input.vision === undefined ? "vision: unknown (model unavailable)" : input.vision ? "vision: enabled for this model; use `read` to see images" : "vision: not enabled for this model; image reads cannot be seen",
     input.pathScope === "relaxed" ? "file scope: relaxed (read/edit may access outside the project; create stays inside)" : "file scope: strict (read/edit/create stay inside the project)",
-    ...(shown ? [fullness, ...percentageLine, ...afterCollapseLine] : []),
+    ...(shown ? [fullness, ...percentageLine, ...blockedLine, ...afterCollapseLine] : []),
     space,
     pending,
     stale,

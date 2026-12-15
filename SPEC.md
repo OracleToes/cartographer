@@ -420,7 +420,14 @@ such as a timed rest waking.
   `[COLLAPSE NEEDED]` (`[CONTEXT WARNING]` where collapse is not available), in every footer and delta (§5.3) until the context is rebuilt: write what
   you need to continue to the Brain, mark what is obsolete, then collapse. An
   unknown window gets no percentage and so no warning; the fill lines stay
-  hidden.
+  hidden. When a collapse now would not help — the after-collapse forecast is
+  itself above the head limit below, and the agent could change that — the
+  fill line says `[COLLAPSE WOULD NOT HELP]` instead, with the forecast, the
+  limit and that `collapse` will refuse it. The next line names the largest
+  pins the agent placed and says to leave them out of `keep` (reading the lines
+  needed instead) and to list finished records in `archive`, then collapse
+  (§5.3). An order to collapse there would loop: the new head
+  would trip the warning again at once.
 - **Limits are the other trigger.** Cartographer uses the signals pi already provides
   and adds no threshold of its own. A recognised provider overflow error, and a
   `length` stop that pi's own check calls recoverable — the response ended below
@@ -440,11 +447,12 @@ such as a timed rest waking.
 - **The head limit.** When the agent calls `collapse`, Carto forecasts the head the
   collapse would build — the Brain after this call's `archive` and `keep` and the
   collapse's own marks, pinned files read fresh — plus system, tools and a state
-  block, the same sum as the after-collapse line (§5.3). If that would start the
-  next context above the head limit (`collapseHeadLimitPercent` in the global
-  config, default 75% of the window, moved into 10–100), the call is refused: it
-  writes nothing and does not collapse. Its error gives the forecast percentage
-  and the limit, the largest items of the head with their handles and estimated
+  block, the same sum as the after-collapse line (§5.3). The head limit is 10
+  percentage points under the collapse warning (60% for a 70% warning, 65% for
+  the default 75%), so the agent has room to work after the collapse; it is never
+  below 20% of the window. If the sum would start the next context above the
+  limit, the call is refused: it writes nothing and does not collapse. Its error
+  gives the forecast percentage and the limit as relative to the warning, the largest items of the head with their handles and estimated
   tokens (each pinned file with its path), the size of each part, and what to do:
   leave out of `keep` the files not needed whole, archive finished records, keep
   fewer, then call `collapse` again. What the person pinned is counted but cannot
@@ -607,7 +615,9 @@ It takes three forms:
 - **The footer**, `<carto-state-delta>`, appended once to the last tool result of
   each round and never changed afterwards. While the collapse warning holds it
   carries the context-fill line with the `[COLLAPSE NEEDED]` warning and the
-  after-collapse line; below the warning it carries neither. Then attention
+  after-collapse line; below the warning it carries neither. While a collapse
+  would not help (§4) the fill line says `[COLLAPSE WOULD NOT HELP]`, and the
+  line naming the largest pins comes again only when it changed. Then attention
   lines, and only what changed since the previous footer or block: stale
   entries, jobs, marks, pins, writes, mode, file scope, vision, skills, scratch,
   and `gone items:`, the handles that went away (a result the person omitted
@@ -652,7 +662,10 @@ still comes, empty between its delimiters, since it carries the snapshot. The fu
 
 - **Context fullness** — the server's input and output count for the last
   response, plus estimated tool work added since, and the estimated
-  percentage with `[COLLAPSE NEEDED]`. These lines (`context:`, `context fill:`
+  percentage with `[COLLAPSE NEEDED]`, or `[COLLAPSE WOULD NOT HELP]` and a
+  line naming the largest pins (handle, path, estimated tokens, largest first)
+  when the after-collapse fill is above the head limit (§4). These lines live
+  only in the state block and its footers, never in the frozen head. These lines (`context:`, `context fill:`
   and the after-collapse line) appear only when the window is known and the
   estimate reaches the configured collapse warning percentage (default 75%).
   Below it, and while the window is unknown, the model sees none of them: the
@@ -661,8 +674,14 @@ still comes, empty between its delimiters, since it carries the snapshot. The fu
 - **After-collapse fill** — the percentage the context would occupy if a
   collapse ran now: system and tools, the Brain projection with pinned files
   re-read and records marked for archive or delete left out, and a fresh block.
-  The agent's `collapse` checks its head limit against the same sum (§4). Shown beside the fill it predicts, only with the
+  The agent's `collapse` checks its head limit (10 points under the warning)
+  against the same sum (§4); above it, the fill line's order to collapse
+  becomes `[COLLAPSE WOULD NOT HELP]`. Shown beside the fill it predicts, only with the
   warning and only where collapse is available.
+- **Tool declarations** — the tools the model is offered are sent beside the
+  messages. Their estimated size (name, description and schema as the provider
+  receives them) is counted in the system and tools figure, so the fill, the
+  after-collapse forecast and the head limit include them.
 - **Space breakdown** — by Brain part (Ledger, Atlas, Chat), separately from
   tool work, from the stable system and tool prompts, and from the frozen head
   (the Brain projection and the pinned files' text), which is named rather than
@@ -1216,7 +1235,7 @@ the handle works once that call has finished.
 | `bash` | Runs a command inside the project, or types a line into a running job (`J`). A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
-| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (default 75% of the window) writes nothing, and the error lists what takes the space (§4). |
+| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
 | `sleep` | Waits: forever, or for a number of seconds. |
 
 `read` and `edit` are taken from the durable package. Cartographer supplies

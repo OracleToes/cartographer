@@ -30,10 +30,9 @@ import { assertFileScope, assertPinnableFile, canonicalUnderRoot, lexicalProject
 import { RestCallDoc, RestDoc, SleepTask } from "./sleep-task.js";
 import type { PendingWrite } from "../domain/state-block.js";
 import { applyWrite, type BrainWrite } from "../domain/brain.js";
-import { estimateTokens } from "../domain/estimate.js";
-import { thousands, treeLabel } from "../domain/state-block.js";
+import { COLLAPSE_WARNING_PERCENT, thousands, treeLabel } from "../domain/state-block.js";
 import { forecastCollapse } from "./collapse.js";
-import { DEFAULT_COLLAPSE_HEAD_LIMIT_PERCENT } from "./config.js";
+import { headCosts, headLimitPercent, headLimitSentence, largestCosts, unremovableTokens } from "./head-limit.js";
 import { enabledSkills } from "./skills.js";
 import { createJobTable, hasJob, missingJobMessage, type JobTable } from "./jobs.js";
 
@@ -58,10 +57,11 @@ export interface ToolSession {
   /** The context window in tokens. 0 or absent: unknown, and the head limit is not checked. */
   contextWindow?: number;
   /**
-   * The head limit of the agent's `collapse` (§4), in percent of the window
-   * (config `collapseHeadLimitPercent`). Absent: the default, 75.
+   * The collapse warning (config `collapseWarningPercent`), in percent of the
+   * window. The head limit of the agent's `collapse` sits a fixed gap under it
+   * (§4). Absent: the default, COLLAPSE_WARNING_PERCENT.
    */
-  collapseHeadLimitPercent?: number;
+  collapseWarningPercent?: number;
   /**
    * What the context holds beside the head, from the last state render: system,
    * tools and a state block, in estimated tokens. The after-collapse line adds
@@ -447,8 +447,9 @@ const HEAD_LIMIT_LISTED = 8;
  * build is forecast the way the state's after-collapse line is: the Brain as
  * this call would leave it, the collapse's own writes applied, pinned files
  * read fresh, plus what the last state render counted beside the head. When
- * that would start the next context above the limit, the refusal says so and
- * names what takes the space; undefined means the collapse goes on.
+ * that would start the next context above the limit (a fixed gap under the
+ * collapse warning, see head-limit.ts), the refusal says so and names what
+ * takes the space; undefined means the collapse goes on.
  *
  * The collapse goes on in three cases: the window is unknown, no state has
  * been rendered yet, or what the agent cannot remove (system, tools, the
@@ -460,44 +461,17 @@ async function headLimitRefusal(root: string, brain: BrainStore, session: ToolSe
   const window = session.contextWindow ?? 0;
   const beside = session.collapseBesideHeadTokens;
   if (window <= 0 || beside === undefined) return undefined;
-  const limitPercent = session.collapseHeadLimitPercent ?? DEFAULT_COLLAPSE_HEAD_LIMIT_PERCENT;
-  const limit = (window * limitPercent) / 100;
+  const warningPercent = session.collapseWarningPercent ?? COLLAPSE_WARNING_PERCENT;
+  const limit = (window * headLimitPercent(warningPercent)) / 100;
   const forecast = forecastCollapse(root, planned, session.person, { archive: await brain.readArchive() });
   const total = beside + forecast.projection.total;
   if (total <= limit) return undefined;
 
-  const next = forecast.brain;
-  const table = next.files.length === 0 ? undefined : await brain.treeHandles(root).catch(() => undefined);
-  const costs: Array<{ name: string; tokens: number; fixed?: string }> = [];
-  for (const unit of forecast.projection.units) {
-    const tokens = estimateTokens(unit.text);
-    if (unit.part === "atlas") {
-      costs.push({ name: `${handleOf(next.handles, "atlas", unit.key) ?? "an Atlas note"} · Atlas`, tokens });
-    } else if (unit.part === "ledger") {
-      const isNext = unit.key === NEXT_LEDGER_ID;
-      costs.push({ name: `${handleOf(next.handles, "ledger", unit.key) ?? "a Ledger record"} · Ledger${isNext ? " (next)" : ""}`, tokens, ...(isNext ? { fixed: "every collapse writes it" } : {}) });
-    } else if (unit.part === "chat") {
-      const record = next.chat.find((candidate) => candidate.id === unit.key);
-      const own = unit.key === messageId;
-      const fixed = record?.pinned !== undefined ? `pinned by ${them}: you cannot archive it` : own ? "this collapse's message" : undefined;
-      costs.push({ name: `${handleOf(next.handles, "chat", unit.key) ?? "your message"} · Chat`, tokens, ...(fixed === undefined ? {} : { fixed }) });
-    } else if (unit.part === "files") {
-      const file = next.files.find((candidate) => candidate.path === unit.key);
-      const path = unit.key === "" ? "." : unit.key;
-      const handle = table === undefined ? undefined : await table.handleOfPath(unit.key).catch(() => undefined);
-      costs.push({ name: `${handle === undefined ? path : `${handle} ${path}`} · pinned file`, tokens, ...(file?.pinned === "user" ? { fixed: `pinned by ${them}: you cannot unpin it` } : {}) });
-    } else {
-      const item = next.ephemera.find((candidate) => candidate.id === unit.key);
-      costs.push({ name: `${handleOf(next.handles, "ephemera", unit.key) ?? "an item"} · pinned item`, tokens, ...(item?.pinned === "user" ? { fixed: `pinned by ${them}: you cannot unpin it` } : {}) });
-    }
-  }
-  // What no change by the agent can remove. If that alone is above the limit,
-  // the collapse goes on: a refusal could not be answered.
-  const floor = beside + costs.reduce((sum, cost) => sum + (cost.fixed === undefined ? 0 : cost.tokens), 0);
-  if (floor > limit) return undefined;
+  const table = forecast.brain.files.length === 0 ? undefined : await brain.treeHandles(root).catch(() => undefined);
+  const costs = await headCosts(forecast, them, async (path) => table?.handleOfPath(path), messageId);
+  if (unremovableTokens(beside, costs) > limit) return undefined;
 
   const percent = Math.ceil((total / window) * 100);
-  const largest = [...costs].sort((left, right) => right.tokens - left.tokens).slice(0, HEAD_LIMIT_LISTED);
   const sizes = forecast.projection.sizes;
   const parts = [
     ["pinned files", sizes.files],
@@ -507,9 +481,9 @@ async function headLimitRefusal(root: string, brain: BrainStore, session: ToolSe
     ["pinned items", sizes.ephemera],
   ] as const;
   return [
-    `The context did not collapse, and nothing was written. After this collapse, the new head would start the next context at ~${percent}% of the window (~${thousands(total)} of ${thousands(window)} tokens). The limit for your collapse is ${limitPercent}%.`,
+    `The context did not collapse, and nothing was written. After this collapse, the new head would start the next context at ~${percent}% of the window (~${thousands(total)} of ${thousands(window)} tokens). ${headLimitSentence(warningPercent)}`,
     "What takes the space, largest first:",
-    ...largest.map((cost) => `- ${cost.name} · ~${thousands(cost.tokens)} tokens${cost.fixed === undefined ? "" : ` (${cost.fixed})`}`),
+    ...largestCosts(costs, HEAD_LIMIT_LISTED).map((cost) => `- ${cost.name} · ${cost.kind} · ~${thousands(cost.tokens)} tokens${cost.fixed === undefined ? "" : ` (${cost.fixed})`}`),
     `Parts: ${parts.filter(([, tokens]) => tokens > 0).map(([label, tokens]) => `${label} ~${thousands(tokens)}`).join(" · ")}${parts.some(([, tokens]) => tokens > 0) ? " · " : ""}system, tools and state ~${thousands(beside)}.`,
     "To get under the limit:",
     "- Leave out of `keep` each file you do not need whole. Read the lines you need when you need them.",

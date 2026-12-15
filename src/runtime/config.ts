@@ -21,10 +21,6 @@ import { COLLAPSE_WARNING_PERCENT, JOB_REMINDER_MINUTES } from "../domain/state-
 export const DEFAULT_BASH_TIMEOUT_SECONDS = 10;
 // Pi's Node environment uses a timer whose maximum is 2^31 - 1 milliseconds.
 export const MAX_BASH_TIMEOUT_SECONDS = 2_147_483_647 / 1000;
-/** The head limit of the agent's `collapse`, in percent of the window, and its bounds. */
-export const DEFAULT_COLLAPSE_HEAD_LIMIT_PERCENT = 75;
-export const MIN_COLLAPSE_HEAD_LIMIT_PERCENT = 10;
-export const MAX_COLLAPSE_HEAD_LIMIT_PERCENT = 100;
 
 export interface GlobalConfig {
   version: 1;
@@ -44,12 +40,6 @@ export interface GlobalConfig {
   bashTimeoutSeconds?: number;
   /** Minutes between the footer's reminders that a job is still running (default 5). */
   jobReminderMinutes?: number;
-  /**
-   * The agent's `collapse` is refused when the new head would start the next
-   * context above this percentage of the window (default 75; moved into 10–100).
-   * A collapse by the person or an automatic one is never refused.
-   */
-  collapseHeadLimitPercent?: number;
   /**
    * What the agent calls the person at the keyboard. Unset: the account that
    * launched Carto, resolved at run time — a name, never a role word.
@@ -119,15 +109,6 @@ export function parseJobReminderMinutes(value: unknown, where: string): number |
   return value;
 }
 
-/** A number is moved into 10–100; anything else is an error. */
-export function parseCollapseHeadLimitPercent(value: unknown, where: string): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new ConfigError(`${where}: collapseHeadLimitPercent must be a number from ${MIN_COLLAPSE_HEAD_LIMIT_PERCENT} to ${MAX_COLLAPSE_HEAD_LIMIT_PERCENT} (default ${DEFAULT_COLLAPSE_HEAD_LIMIT_PERCENT}); got ${JSON.stringify(value)}.`);
-  }
-  return Math.min(MAX_COLLAPSE_HEAD_LIMIT_PERCENT, Math.max(MIN_COLLAPSE_HEAD_LIMIT_PERCENT, value));
-}
-
 function parseEndpoint(value: unknown, where: string): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string") {
@@ -175,7 +156,6 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
   const treePageSize = parseTreePageSize(record.treePageSize, where);
   const bashTimeoutSeconds = parseBashTimeoutSeconds(record.bashTimeoutSeconds, where);
   const jobReminderMinutes = parseJobReminderMinutes(record.jobReminderMinutes, where);
-  const collapseHeadLimitPercent = parseCollapseHeadLimitPercent(record.collapseHeadLimitPercent, where);
   const visionModels = record.visionModels;
   if (visionModels !== undefined && (!Array.isArray(visionModels) || visionModels.some((id) => typeof id !== "string" || id.trim() === "" || id !== id.trim()))) {
     throw new ConfigError(`${where}: visionModels must be an array of exact, non-empty llama-swap model IDs.`);
@@ -190,7 +170,6 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
     ...(treePageSize === undefined ? {} : { treePageSize }),
     ...(bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds }),
     ...(jobReminderMinutes === undefined ? {} : { jobReminderMinutes }),
-    ...(collapseHeadLimitPercent === undefined ? {} : { collapseHeadLimitPercent }),
     ...(visionModels === undefined ? {} : { visionModels: visionModels as string[] }),
   };
 }
@@ -288,7 +267,6 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
   if (config.treePageSize !== undefined) merged.treePageSize = config.treePageSize;
   if (config.bashTimeoutSeconds !== undefined) merged.bashTimeoutSeconds = config.bashTimeoutSeconds;
   if (config.jobReminderMinutes !== undefined) merged.jobReminderMinutes = config.jobReminderMinutes;
-  if (config.collapseHeadLimitPercent !== undefined) merged.collapseHeadLimitPercent = config.collapseHeadLimitPercent;
   if (config.visionModels !== undefined) merged.visionModels = config.visionModels;
   const effectiveName = userName ?? config.userName;
   if (effectiveName !== undefined) merged.userName = effectiveName;
