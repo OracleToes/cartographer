@@ -142,9 +142,12 @@ export interface PinnedEphemeral {
    * The tool call's model-issued id, or the call a result answers: how the item
    * survives a rebuild as itself. A `read` result also carries the path it read,
    * because a pin on one is a promise about that file and the collapse reads it
-   * again (§5.5).
+   * again (§5.5). A `read` that took a slice also carries its `offset` and
+   * `limit`, as the agent passed them: the collapse reads that slice again,
+   * not the whole file. A pin stored before these fields existed has neither
+   * and is read whole.
    */
-  entity?: { callId: string; tool?: string | undefined; path?: string | undefined } | undefined;
+  entity?: { callId: string; tool?: string | undefined; path?: string | undefined; offset?: number | undefined; limit?: number | undefined } | undefined;
   /** Live result contains image data; text-only pins cannot carry it. */
   containsImage?: boolean;
   createdAt: number;

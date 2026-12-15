@@ -27,7 +27,7 @@ import { EMPTY_BASE, HandleNumbering, advanceBase, partKeysOf, stampOfResult, ty
 import { footerOfParts, stripFooterParts } from "../domain/state-footer.js";
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
-import { ephemeralItemId } from "../runtime/collapse.js";
+import { ephemeralItemId, readSliceOf } from "../runtime/collapse.js";
 import type { ContextStateMessage, ContextWorkItem } from "./context-view.js";
 
 export interface PromptItem {
@@ -125,14 +125,14 @@ export function promptItemsOf(given: readonly PromptContextEntry[], generation: 
   }
   const entries = wireOrdered(given);
   const callHandles = new Map<string, { x: string; result: string }>();
-  const calls = new Map<string, { name: string; path?: string | undefined }>();
+  const calls = new Map<string, { name: string; path?: string | undefined; offset?: number; limit?: number }>();
   for (const entry of entries) {
     const message = Array.isArray(entry.model) ? entry.model[0] : undefined;
     if (!object(message) || !Array.isArray(message.content)) continue;
     for (const part of message.content) {
       if (!object(part) || part.type !== "toolCall" || typeof part.id !== "string" || typeof part.name !== "string") continue;
       const path = object(part.arguments) && typeof part.arguments.path === "string" ? part.arguments.path : undefined;
-      calls.set(part.id, { name: part.name, path });
+      calls.set(part.id, { name: part.name, path, ...(part.name === "read" ? readSliceOf(part.arguments) : {}) });
     }
   }
   const items: PromptItem[] = [];
@@ -179,7 +179,9 @@ export function promptItemsOf(given: readonly PromptContextEntry[], generation: 
       if (typeof id === "number" && id < 0 && callId !== undefined && landed.has(callId)) continue;
       const call = callId === undefined ? undefined : calls.get(callId);
       const text = Array.isArray(message.content) ? (stripFooterParts(message.content, { details: message.details }) as unknown[]).flatMap((part: unknown) => object(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n") : typeof message.content === "string" ? stripFooterParts(message.content, { details: message.details }) : "";
-      const entity = callId === undefined ? undefined : { callId, tool: call?.name, path: call?.path };
+      // A sliced `read` keeps its slice, so a pin on it is re-read as that slice (§5.5).
+      const slice = call === undefined ? {} : { ...(call.offset === undefined ? {} : { offset: call.offset }), ...(call.limit === undefined ? {} : { limit: call.limit }) };
+      const entity = callId === undefined ? undefined : { callId, tool: call?.name, path: call?.path, ...slice };
       const containsImage = Array.isArray(message.content) && message.content.some((part: unknown) => object(part) && part.type === "image");
       // The stamp the result carries is what the agent was shown; the reservation is the same number for a result that has none.
       const stamp = stampOfResult(message.content, message.details);

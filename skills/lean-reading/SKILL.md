@@ -26,8 +26,8 @@ new context starts nearly full, and you cannot work.
 ## Pins and `keep`
 
 - Pin a file only if it is small (under ~300 lines), or the work needs most of it.
-- Do not pin or keep the R of a slice of a large file. At a collapse, Carto
-  reads that file again whole, not only the slice.
+- Pinning the R of a small slice keeps only that slice. Carto reads the same
+  lines again at each collapse, so their content can shift if the file changed.
 - In `collapse` `keep`, list only what the next step needs, not the last list.
 - Instead of keeping a large file, write in the Ledger or in `next` the file, the
   symbols and their line ranges. Example:

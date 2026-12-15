@@ -29,6 +29,9 @@ import { projectContext, type Projection } from "../domain/projection.js";
 import { personName } from "../domain/person.js";
 import type { CartoBrain } from "../domain/records.js";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { createReadTool } from "@earendil-works/pi-durable/tools";
+import type { Tool, ToolCall } from "@earendil-works/pi-ai";
+import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
 import { writeBackOf, type BrainStore } from "./brain-store.js";
 import { applyArchiveMarks, archivedRecordOf, type Archive, type ArchivedItem, type ArchivedRecord, type EphemeralKind, type IncomingItem } from "../domain/archive.js";
 import type { PinnedEphemeral } from "../domain/records.js";
@@ -559,6 +562,118 @@ function readPinnedFile(root: string, path: string, readResult = false): string 
   }
 }
 
+/** The read tool's own bounds on what one read returns (pi-durable's `read`). */
+const READ_MAX_LINES = 2000;
+const READ_MAX_BYTES = 50 * 1024;
+
+/** pi-durable's `formatSize`, so a note says a size the way `read` says it. */
+function formatReadSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+}
+
+/**
+ * The text a fresh `read` of `path` with this `offset` and `limit` would give,
+ * from the file's current `text`: the selected lines, then the harness notes
+ * the tool adds (lines left, truncation), rendered as pi-durable renders them.
+ * An offset past the end gives the tool's own error, never a throw. Used only
+ * for a sliced read; a whole-file pin keeps the file's text as it is.
+ */
+export function renderReadSlice(text: string, path: string, offset: number | undefined, limit: number | undefined): string {
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  const lines = body.split("\n");
+  const total = lines.length;
+  const note = (severity: string, message: string): string => `<harness>\n[${severity}] ${message}\n</harness>`;
+  const startLine = offset ? Math.max(0, offset - 1) : 0;
+  if (startLine >= total) return note("error", `Offset ${offset} is beyond end of file (${total} lines total)`);
+  const start = Math.trunc(startLine);
+  const startDisplay = startLine + 1;
+  let end = total;
+  let userLimited: number | undefined;
+  if (limit !== undefined) {
+    const endLine = Math.min(startLine + limit, total);
+    userLimited = endLine - startLine;
+    end = Math.max(start, Math.trunc(endLine) < 0 ? Math.max(total + Math.trunc(endLine), 0) : Math.trunc(endLine)); // a negative end counts from the last line, as `slice` does
+  }
+  const selected = lines.slice(start, end).join("\n");
+  // Counted like the tool's `truncateHead`: a trailing newline adds no line.
+  const counted = selected === "" ? [] : selected.endsWith("\n") ? selected.split("\n").slice(0, -1) : selected.split("\n");
+  const bytes = Buffer.byteLength(selected, "utf8");
+  let output = selected;
+  let message: { severity: string; text: string } | undefined;
+  if (counted.length > READ_MAX_LINES || bytes > READ_MAX_BYTES) {
+    const first = counted[0] ?? "";
+    const firstBytes = Buffer.byteLength(first, "utf8");
+    if (firstBytes > READ_MAX_BYTES) {
+      // The first line alone is over the byte limit: its start, cut on a character.
+      let cut = Buffer.from(first, "utf8").subarray(0, READ_MAX_BYTES).toString("utf8");
+      if (cut.endsWith("\uFFFD") && !first.startsWith(cut)) cut = cut.slice(0, -1);
+      const shown = Buffer.byteLength(cut, "utf8");
+      output = cut;
+      message = { severity: "warn", text: `Line ${startDisplay} is ${formatReadSize(firstBytes)}, exceeds the ${formatReadSize(READ_MAX_BYTES)} limit; showing its first ${formatReadSize(shown)}. Use bash: sed -n '${startDisplay}p' ${path} | tail -c +${shown + 1}` };
+    } else {
+      const kept: string[] = [];
+      let used = 0;
+      let byBytes = false;
+      for (let index = 0; index < counted.length && index < READ_MAX_LINES; index++) {
+        const lineBytes = Buffer.byteLength(counted[index] ?? "", "utf8") + (index > 0 ? 1 : 0);
+        if (used + lineBytes > READ_MAX_BYTES) { byBytes = true; break; }
+        kept.push(counted[index] ?? "");
+        used += lineBytes;
+      }
+      if (!byBytes && kept.length >= counted.length) byBytes = true;
+      output = kept.join("\n");
+      const endDisplay = startDisplay + kept.length - 1;
+      message = { severity: "info", text: `Showing lines ${startDisplay}-${endDisplay} of ${total}${byBytes ? ` (${formatReadSize(READ_MAX_BYTES)} limit)` : ""}. Use offset=${endDisplay + 1} to continue.` };
+    }
+  } else if (userLimited !== undefined && startLine + userLimited < total) {
+    message = { severity: "info", text: `${total - (startLine + userLimited)} more lines in file. Use offset=${startLine + userLimited + 1} to continue.` };
+  }
+  return [output, ...(message === undefined ? [] : [note(message.severity, message.text)])].filter((part) => part !== "").join("\n");
+}
+
+/** The package `read` tool's parameters, made once: the schema its calls are coerced by. */
+let readParameters: Tool["parameters"] | undefined;
+
+/**
+ * The slice a `read` call asked for: its `offset` and `limit`, coerced the way
+ * the harness coerces them before `read` runs (pi-ai's `validateToolArguments`
+ * with the `read` tool's own schema), so `"10"` from a small model is the 10 the
+ * read used. Each is kept only when it is then a finite number. A read without
+ * them is a whole-file read and gives `{}`. Arguments that fail the schema are
+ * taken as they are.
+ */
+export function readSliceOf(args: unknown): { offset?: number; limit?: number } {
+  if (args === null || typeof args !== "object") return {};
+  let coerced: unknown = args;
+  try {
+    readParameters ??= createReadTool().parameters as Tool["parameters"];
+    const tool = { name: "read", description: "", parameters: readParameters } as Tool;
+    coerced = validateToolArguments(tool, { type: "toolCall", id: "", name: "read", arguments: args } as ToolCall);
+  } catch { /* invalid arguments: as they are */ }
+  if (coerced === null || typeof coerced !== "object") return {};
+  const { offset, limit } = coerced as { offset?: unknown; limit?: unknown };
+  return {
+    ...(typeof offset === "number" && Number.isFinite(offset) ? { offset } : {}),
+    ...(typeof limit === "number" && Number.isFinite(limit) ? { limit } : {}),
+  };
+}
+
+/**
+ * A pinned `read` result as the collapse reads it again (§5.5): the slice the
+ * read took, from the file as it now stands, or the whole file when the read
+ * took none (and for a pin stored before reads kept their slice). `undefined`
+ * when the file cannot be read. The collapse and its forecast both come here,
+ * so what the head holds and what is measured are the same text.
+ */
+export function readPinnedRead(root: string, entity: NonNullable<PinnedEphemeral["entity"]>): string | undefined {
+  if (entity.path === undefined) return undefined;
+  const text = readPinnedFile(root, entity.path, true);
+  if (text === undefined || (entity.offset === undefined && entity.limit === undefined)) return text;
+  return renderReadSlice(text, entity.path, entity.offset, entity.limit);
+}
+
 /** Resolve project paths and their symlink targets, returning null when inaccessible. */
 function safeResolve(root: string, path: string): string | null {
   try {
@@ -703,9 +818,10 @@ function planCollapseWrites(root: string, refreshed: CartoBrain, now: number, te
   // A pinned file is read again here, at the collapse, so the head holds the
   // file as it now stands rather than a quotation of an earlier read (§5.1,
   // §5.5). A pinned `read` result is made true the same way (§5.5): its text
-  // becomes what the file holds now, and if the file is gone it keeps its text
-  // and is marked stale, because a pin that silently kept the old bytes would
-  // be the stale quotation the pin exists to prevent.
+  // becomes what the file holds now, in the same slice for a sliced read, and
+  // if the file is gone it keeps its text and is marked stale, because a pin
+  // that silently kept the old bytes would be the stale quotation the pin
+  // exists to prevent.
   const fileTexts = texts ?? pinnedFileTexts(root, refreshed);
   for (const file of refreshed.files) {
     const text = fileTexts.get(file.path);
@@ -715,9 +831,9 @@ function planCollapseWrites(root: string, refreshed: CartoBrain, now: number, te
   }
   for (const item of refreshed.ephemera) {
     if (item.pinned === undefined || deletions.has(item.id)) continue;
-    const path = item.kind === "readResult" ? item.entity?.path : undefined;
-    if (path === undefined) continue;
-    const text = readPinnedFile(root, path, true);
+    const entity = item.kind === "readResult" ? item.entity : undefined;
+    if (entity?.path === undefined) continue;
+    const text = readPinnedRead(root, entity);
     if (text === undefined) continue;
     const refreshedItem: PinnedEphemeral = { ...item, text };
     rest.push({ write: { kind: "ephemeral.pin", item: refreshedItem }, now });

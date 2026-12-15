@@ -922,7 +922,10 @@ nothing. Its whole effect is that the agent is told its note about that file may
 no longer be true.
 
 **At collapse, a pinned read result is made true.** The file is read again, and
-the result becomes what the file now holds. This is what a pin means here: the
+the result becomes what the file now holds. A pinned slice stays a slice: a read
+that took an `offset` or a `limit` is read again with the same `offset` and
+`limit`, so the result holds those lines of the file as it now stands, not the
+whole file. This is what a pin means here: the
 agent keeps its view of that file from being silently out of date, and pays for
 it in a fresh read at every collapse rather than in a stale quotation.
 

@@ -17,7 +17,8 @@ import { assertPinnableFile } from "../dist/runtime/workspace.js";
 import { collapse, discoverGenerations, reconcileGenerations, recoverCollapse, generationPaths, rewriteHeadSnapshot } from "../dist/runtime/collapse.js";
 import { orderProjection, partHash, writeSnapshot } from "../dist/runtime/projection-files.js";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { readGenerationEphemera } from "../dist/runtime/collapse.js";
+import { forecastCollapse, readGenerationEphemera } from "../dist/runtime/collapse.js";
+import { promptItemsOf } from "../dist/ui/prompt-handles.js";
 import { NEXT_LEDGER_ID, projectContext } from "../dist/domain/projection.js";
 import { ContextView, parseProjection } from "../dist/ui/context-view.js";
 import { frozenTranscript } from "../dist/ui/transcript.js";
@@ -1512,6 +1513,135 @@ test("a pinned read result is refreshed at the collapse, and says so when the fi
     const after = readFileSync(generationPaths(root, second.generation).markdown, "utf8");
     assert.ok(after.includes("the second thing"), "the last true reading survives");
     void live;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A pinned slice stays a slice (§5.5): the collapse reads the same offset and
+// limit again, not the whole file.
+const numbered = (count, edit = {}) => Array.from({ length: count }, (_, index) => edit[index + 1] ?? `line ${index + 1}`).join("\n") + "\n";
+const readEntries = (args) => [
+  { id: 1, kind: "a", model: [{ role: "assistant", content: [{ type: "toolCall", id: "c1", name: "read", arguments: args }], stopReason: "toolUse", timestamp: 1 }], partKeys: ["c0"] },
+  { id: 2, kind: "r", model: [{ role: "toolResult", toolCallId: "c1", toolName: "read", isError: false, timestamp: 2, content: [{ type: "text", text: "as read" }] }] },
+];
+const pinnedReadOf = (args) => promptItemsOf(readEntries(args), "gen-20261116T020000Z-slice").find((candidate) => candidate.kind === "result").item;
+
+test("a pinned slice of a read comes back as only that slice, from the file as it now stands", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    writeFileSync(join(root, "big.txt"), numbered(3000));
+    fakeGeneration(root, "gen-20261116T020000Z-slice", 1_700_000_100);
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    const item = pinnedReadOf({ path: "big.txt", offset: 10, limit: 5 });
+    assert.deepEqual(item.entity, { callId: "c1", tool: "read", path: "big.txt", offset: 10, limit: 5 }, "the pin keeps the slice the read took");
+    await store.apply({ kind: "ephemeral.pin", item: { ...item, pinned: "user" } }, at(1));
+
+    writeFileSync(join(root, "big.txt"), numbered(3000, { 11: "EDITED eleven" }));
+    const report = await collapse(root, store);
+    const expected = "line 10\nEDITED eleven\nline 12\nline 13\nline 14\n<harness>\n[info] 2987 more lines in file. Use offset=15 to continue.\n</harness>";
+    assert.equal((await store.read()).ephemera[0].text, expected, "the slice, read again, with the note a fresh read gives");
+    const head = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
+    assert.ok(head.includes(expected), "the head holds the slice");
+    assert.equal(head.includes("line 9\n"), false, "nothing before the slice");
+    assert.equal(head.includes("line 15\n"), false, "nothing after the slice");
+
+    // The file shrinks below the offset: the read's own answer, not a crash.
+    writeFileSync(join(root, "big.txt"), numbered(3));
+    await collapse(root, store);
+    assert.equal((await store.read()).ephemera[0].text, "<harness>\n[error] Offset 10 is beyond end of file (4 lines total)\n</harness>");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a read whose offset and limit came as strings is pinned as the slice the read took", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    writeFileSync(join(root, "big.txt"), numbered(3000));
+    fakeGeneration(root, "gen-20261116T020000Z-slice", 1_700_000_100);
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    // A small model sends "10"; the harness coerces it before `read` runs, the transcript keeps the string.
+    const item = pinnedReadOf({ path: "big.txt", offset: "10", limit: "5" });
+    assert.deepEqual(item.entity, { callId: "c1", tool: "read", path: "big.txt", offset: 10, limit: 5 });
+    await store.apply({ kind: "ephemeral.pin", item: { ...item, pinned: "user" } }, at(1));
+    await collapse(root, store);
+    assert.equal((await store.read()).ephemera[0].text, "line 10\nline 11\nline 12\nline 13\nline 14\n<harness>\n[info] 2987 more lines in file. Use offset=15 to continue.\n</harness>");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the agent's `pin` and `collapse` `keep` of a sliced R keep the slice", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    writeFileSync(join(root, "big.txt"), numbered(3000));
+    fakeGeneration(root, "gen-20261116T020000Z-slice", 1_700_000_100);
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    const first = { ...pinnedReadOf({ path: "big.txt", offset: 10, limit: 2 }), id: "gen-20261116T020000Z-slice:2:r", handle: "R1" };
+    const second = { ...pinnedReadOf({ path: "big.txt", offset: 50, limit: 2 }), id: "gen-20261116T020000Z-slice:4:r", handle: "R2" };
+    const session = { ...collapseFieldsSession(root, "gen-20261116T020000Z-slice"), liveEphemera: new Map([["R1", first], ["R2", second]]) };
+    const { pinTool, collapseTool } = toolsFor(root, store, session);
+    await pinTool.execute({ action: "pin", handle: "R1" }, { now: () => at(1), callId: "pin-r1" }, {});
+    const kept = await collapseTool.execute(fields({ keep: ["R1", "R2"] }), { now: () => at(2), callId: "collapse-keep-r" }, {});
+    assert.equal(kept.control?.terminate, true);
+    const entities = Object.fromEntries((await store.read()).ephemera.map((pin) => [pin.handle, pin.entity]));
+    assert.equal(entities.R1?.offset, 10, "pin keeps the offset");
+    assert.equal(entities.R2?.limit, 2, "keep keeps the limit");
+    await collapse(root, store, { person: "OracleToes" });
+    const texts = Object.fromEntries((await store.read()).ephemera.map((pin) => [pin.handle, pin.text]));
+    assert.ok(texts.R1.startsWith("line 10\nline 11\n<harness>"), "R1 comes back as its slice");
+    assert.ok(texts.R2.startsWith("line 50\nline 51\n<harness>"), "R2 comes back as its slice");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an unsliced pinned read, and an old pin without slice fields, are still read whole", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    // Over the read tool's 2,000 lines, so a whole-file pin rendered as a slice would show.
+    writeFileSync(join(root, "whole.txt"), numbered(2500));
+    writeFileSync(join(root, "old.txt"), numbered(2500));
+    fakeGeneration(root, "gen-20261116T020000Z-slice", 1_700_000_100);
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    const item = pinnedReadOf({ path: "whole.txt" });
+    assert.deepEqual(item.entity, { callId: "c1", tool: "read", path: "whole.txt" }, "no slice fields on a whole-file read");
+    await store.apply({ kind: "ephemeral.pin", item: { ...item, pinned: "user" } }, at(1));
+    // Stored before reads kept their slice: only callId, tool and path.
+    await store.apply({ kind: "ephemeral.pin", item: { id: "gen-old:e9:r", text: "line 1\n", kind: "readResult", createdAt: at(1), pinned: "user", entity: { callId: "c9", tool: "read", path: "old.txt" } } }, at(1));
+
+    writeFileSync(join(root, "whole.txt"), numbered(2500, { 7: "changed" }));
+    await collapse(root, store);
+    const texts = Object.fromEntries((await store.read()).ephemera.map((pin) => [pin.entity.path, pin.text]));
+    assert.equal(texts["whole.txt"], numbered(2500, { 7: "changed" }), "the whole file, byte for byte");
+    assert.equal(texts["old.txt"], numbered(2500), "the old pin is read whole");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the head-limit forecast counts only a pinned slice, not its whole file", () => {
+  const root = tempRoot();
+  try {
+    writeFileSync(join(root, "big.txt"), numbered(3000));
+    const pin = (id, entity) => ({ kind: "ephemeral.pin", item: { id, text: "x", kind: "readResult", createdAt: at(1), pinned: "agent", entity } });
+    const sliced = applyWrite(emptyBrain(), pin("g:1:r", { callId: "c1", tool: "read", path: "big.txt", offset: 100, limit: 80 }), at(1));
+    const whole = applyWrite(emptyBrain(), pin("g:1:r", { callId: "c1", tool: "read", path: "big.txt" }), at(1));
+    const slicedForecast = forecastCollapse(root, sliced, "OracleToes", { now: at(2) });
+    const wholeForecast = forecastCollapse(root, whole, "OracleToes", { now: at(2) });
+    const text = slicedForecast.brain.ephemera[0].text;
+    assert.ok(text.startsWith("line 100\n") && text.includes("line 179\n<harness>"), "the forecast reads the slice");
+    assert.equal(text.includes("line 180\n"), false);
+    assert.ok(slicedForecast.projection.sizes.ephemera * 10 < wholeForecast.projection.sizes.ephemera, "the slice costs a fraction of the whole file");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
