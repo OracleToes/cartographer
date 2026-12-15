@@ -1311,8 +1311,15 @@ selected skill's page below the list. `space` turns the selected skill on or off
 and `u` arms it for one message. The sidebar row shows how many skills are on
 out of how many were found.
 
-Cartographer ships one skill, `last30days`, which describes the `last30days` research
-command; the command itself is installed by the person.
+Cartographer ships these skills in `skills/`:
+
+- `last30days` describes the `last30days` research command; the command itself
+  is installed by the person.
+- `delete-comments` is a procedure to audit and remove code comments.
+- `lean-reading` teaches a small model to find code with `rg -n` and read only
+  the line range it needs, instead of pinning or keeping whole large files.
+- `proof-before-done` teaches a small model to run the build and tests, and quote
+  the result, before it tells the person that work is done.
 
 **Creation is separate from editing.** `create` writes a file that must not
 exist and refuses a path that already does. The package's own `write` tool
