@@ -57,6 +57,7 @@ import {
   chatRecordForLiveWork,
   closeLiveSession,
   collapseLiveSession,
+  leanRebuildStatus,
   interruptRun,
   openLiveSession,
   setProjectModes,
@@ -86,7 +87,7 @@ import {
   summarizeJobs,
 } from "../runtime/jobs.js";
 import { ephemeralItemId, generationPaths, readGenerationEphemera, refreshFreshness, rewriteHeadSnapshot } from "../runtime/collapse.js";
-import { formatArchiveSummary, formatCollapseHistory, readCollapseLog } from "../runtime/collapse-log.js";
+import { countCollapseLog, formatArchiveSummary, formatCollapseHistory, readCollapseLog } from "../runtime/collapse-log.js";
 import { restoreEphemeral } from "../runtime/live-session.js";
 import { scanSkills, skillRoots, toggledSkills } from "../runtime/skills.js";
 import { SkillsView } from "./skills-view.js";
@@ -2002,14 +2003,17 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   /**
    * Take the collapse the agent asked for, or the model's limits forced, and
-   * carry it out — or, when the last automatic collapse got nowhere, say so and
-   * stop. Called from every place a run can end, because a run can end with no
-   * line of the person's behind it.
+   * carry it out — or, when the last automatic collapse got nowhere, rebuild
+   * once without the agent's pins, or say so and stop when nothing is left to
+   * drop. The session decides (§4, "Bounded"). Called from every place a run
+   * can end, because a run can end with no line of the person's behind it.
    */
   const serviceCollapseRequest = async (): Promise<void> => {
     if (state.collapsing || shutdownRequested) return;
-    const verdict = state.session.reviewCollapseRequest();
-    if (verdict.kind === "none") return;
+    const verdict = await state.session.reviewCollapseRequest();
+    // The review reads the Brain: shutdown may have begun meanwhile. (A person's
+    // message meanwhile is the session's to judge; it then answers "none".)
+    if (verdict.kind === "none" || shutdownRequested) return;
     if (verdict.kind === "stop") {
       state.notes.push(verdict.explanation);
       pushStatus("collapse stopped: it would only repeat itself — see the transcript");
@@ -2017,6 +2021,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
       return;
     }
+    // A lean verdict needs nothing from the host: the session carries it to the collapse.
     await runCollapse(verdict.reason, true, verdict.trigger);
   };
 
@@ -2064,6 +2069,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         const carried = outcome.carried === 0 ? "" : ` · ${outcome.carried} queued message(s) carried over`;
         pushStatus(`${reason}${carried}${outcome.resumed ? " · the agent goes on" : " · paused, so it waits"}`);
       }
+      if (outcome.lean) pushStatus(leanRebuildStatus(outcome.removedPins));
       // What the archive did is the person's business, so it is said. Nothing
       // here reaches the agent: the archive is not in any of its views (§3.3).
       if (outcome.report.restored.length > 0) pushStatus(`${outcome.report.restored.length} item(s) came back out of the archive`);
@@ -2227,17 +2233,19 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const brainState = await brain.read();
     const archiveState = await brain.readArchive().catch(() => ({ version: 1 as const, items: [] }));
     const collapses = readCollapseLog(options.root);
+    const counted = countCollapseLog(collapses);
+    const collapseCounts = `collapses recorded: ${counted.collapses} · stops: ${counted.stops}${counted.failed > 0 ? ` · failed collapses: ${counted.failed}` : ""}`;
     const entries = (await sessionTranscript(state.session)) as unknown as ContextEntryLike[];
     const lines: string[] = [
       `# carto session dump — ${new Date().toISOString()}`,
       `project: ${options.root}`,
-      `generation: ${state.session.generation} · collapses recorded: ${collapses.length}`,
+      `generation: ${state.session.generation} · ${collapseCounts}`,
       `model: ${modelLabel()} · ${state.session.state.contextWindow > 0 ? `window ${state.session.state.contextWindow.toLocaleString("en-US")}` : "window unknown"}`,
       `last provider report: ${state.session.state.lastReportedInput?.toLocaleString("en-US") ?? "none"} + tool work since +${state.session.state.toolWorkAtLastReport.toLocaleString("en-US")}`,
       `atlas ${brainState.atlas.length} · ledger ${brainState.ledger.length} · chat ${brainState.chat.length} · pinned files ${brainState.files.length} · archive ${archiveState.items.length}`,
     ];
     if (collapses.length > 0) {
-      lines.push("", `## collapse history (${collapses.length} recorded; oldest first)`, formatCollapseHistory(collapses));
+      lines.push("", `## collapse history (${collapseCounts}; oldest first)`, formatCollapseHistory(collapses));
     }
     if (state.session.state.lastStateBlock !== undefined && state.session.state.lastStateBlock.trim().length > 0) {
       lines.push("", "## live <carto-state> (last sent to model)", state.session.state.lastStateBlock);

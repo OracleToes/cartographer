@@ -118,6 +118,19 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
    */
   rebuiltAutomatically: boolean;
   /**
+   * This generation was itself a lean rebuild: built without the agent's pins
+   * because the one before got nowhere (§4, "Bounded"). If it also gets
+   * nowhere, nothing is left to drop, so the host stops instead. A person's
+   * message clears it, as it clears `rebuiltAutomatically`.
+   */
+  rebuiltLean: boolean;
+  /**
+   * The last verdict on a collapse request was a lean rebuild: the next
+   * automatic collapse drops the agent's pins. Set and cleared by the session's
+   * review, taken by the collapse, so no host has to carry it (§4, "Bounded").
+   */
+  collapseLean?: boolean;
+  /**
    * The last answer was a final plain-text answer: non-empty text and no tool
    * call. Text beside a tool call is mid-run narration and never sets it. The
    * continuation of that answer carries the one-shot nudge, kept in the body;

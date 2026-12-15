@@ -35,6 +35,7 @@ import { LiveDoc } from "@earendil-works/pi-durable";
 import {
   closeLiveSession,
   collapseLiveSession,
+  leanRebuildStatus,
   openLiveSession,
   interruptRun,
   setProjectModes,
@@ -151,6 +152,7 @@ async function runCollapse(
     const carried = outcome.carried === 0 ? "" : `; ${outcome.carried} unanswered message(s) carried over`;
     writeLine(output, `(${reason}${carried}${outcome.resumed ? " — the agent goes on" : " — paused, so it waits"})`);
   }
+  if (outcome.lean) writeLine(output, `(${leanRebuildStatus(outcome.removedPins)})`);
   return outcome.session;
 }
 
@@ -236,8 +238,9 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       // Silence is a real answer: an agent with nothing to say ends its turn
       // without a chat call, and that needs no remark from the driver.
       await printVisibleChat();
-      const verdict = session.reviewCollapseRequest();
-      if (verdict.kind === "none") break;
+      const verdict = await session.reviewCollapseRequest();
+      // The review reads the Brain: the driver may have begun closing meanwhile.
+      if (verdict.kind === "none" || closing) break;
       if (verdict.kind === "stop") {
         writeLine(error, `(${verdict.explanation})`);
         break;
