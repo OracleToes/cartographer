@@ -26,3 +26,29 @@ Once this is done:
 - Take a ratchet approach, assuming not all comments will be deleted this PR
 - Create a `/delete-comment` skill in this repository so we can repeat this process later
 - Estimate for me how many lines of code we'll shed by deleting all comments
+
+## Exception: one-line dependency pointers (momo C482)
+
+A single full-line comment that POINTS at the code a function depends on is
+allowed. It lets the code explain its own dependencies, which a delete-comments
+pass would otherwise strip. Use a fixed, greppable convention so the ratchet can
+tell a pointer apart from noise:
+
+    // -> <what this depends on>
+
+Examples:
+    // -> sim::orbit::trace_steps owns the full-ellipse math
+    // -> cargo.rs TRACTOR_RANGE bounds how far a fragment may drift
+    // -> draw_world runs first, so the cockpit circle reveals the world
+
+Rules for a pointer comment:
+- One line only, and it must start with the exact marker `// ->`.
+- It names a real dependency (module, fn, const, or file) — never a restatement
+  of the line beneath it.
+- It must stay true: a pointer to deleted or renamed code is Stale and is deleted
+  in the next audit pass, like any other comment.
+
+A pointer is NOT an Excuse and NOT a Tautology — it is a cross-reference, kept by
+design. The ratchet excludes `// ->` lines from the count and keeps the ban on
+every other full-line comment, so this single exception cannot be used to smuggle
+ordinary commentary back in.
