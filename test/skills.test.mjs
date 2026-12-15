@@ -1,6 +1,6 @@
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,6 +90,14 @@ test("Carto ships a last30days page the scanner can read", () => {
   assert.ok(skill, "the shipped skill is found");
   assert.match(skill.description, /last 30 days/);
   assert.match(skill.body, /last30days "<topic>"/);
+});
+
+test("every shipped skill folder is a page named after its folder, with a description", () => {
+  const shipped = resolve(dirname(fileURLToPath(import.meta.url)), "..", "skills");
+  const folders = readdirSync(shipped, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort((left, right) => left.localeCompare(right));
+  const skills = scanSkills([shipped]);
+  assert.deepEqual(skills.map((skill) => skill.name), folders);
+  for (const skill of skills) assert.notEqual(skill.description, "", `${skill.name} has a description`);
 });
 
 test("the skills view groups by repository, toggles, arms and folds", async () => {
