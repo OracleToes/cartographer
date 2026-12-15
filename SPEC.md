@@ -1724,8 +1724,12 @@ was on, may still mention sleep, and it stays until the agent or the person
 changes it.
 
 With sleep off the agent cannot stop itself: a reply with no tool call is
-continued (§5.7), and a collapse starts the rebuilt generation again, so the
-work goes on until the person pauses or stops it, or the run fails. A timed rest
+continued (§5.7). The agent's own `collapse` and an automatic collapse start
+the rebuilt generation again on their own, so the work goes on. A collapse the
+person starts by hand does not restart the agent, so it is one more way the
+person stops it. The automatic-collapse bound (§4, "Bounded") can also stop the
+run and wait for the person. The run ends only when the person pauses or stops
+it, or when it fails. A timed rest
 already running when the person turns sleep off is left alone, and wakes as
 usual. A pending timed rest lives in its generation's store, so any collapse,
 one the person starts by hand included, sweeps it away with the store: the agent
