@@ -19,6 +19,8 @@ import { closeLiveSession, collapseLiveSession, openLiveSession, setProjectModes
 import { readProjectSettings, writeProjectSettings } from "../dist/runtime/workspace.js";
 import { carriesPlainTextNudge, plainTextNudge, withPlainTextNudge } from "../dist/domain/state-footer.js";
 import { RestDoc } from "../dist/runtime/sleep-task.js";
+import { createTools } from "../dist/runtime/tools.js";
+import { cartoInstructions } from "../dist/runtime/carto-extension.js";
 
 const PERSON = "OracleToes";
 const NOW = () => 1_700_000_000_000;
@@ -81,6 +83,18 @@ describe("the sleep setting", () => {
     assert.ok(carriesPlainTextNudge(withPlainTextNudge(state, PERSON, true)));
     assert.ok(carriesPlainTextNudge(withPlainTextNudge(state, PERSON, false)));
     assert.equal(carriesPlainTextNudge(state), false);
+  });
+
+  test("the tool list and prompt the Context view shows follow the snapshot it is given", () => {
+    const session = { pending: [], tree: { anchor: "/", depth: 2 }, collapseRequested: null, generation: "g", person: PERSON, readOnly: false };
+    const names = (sleep) => createTools({ root: "/", brain: {}, session, ...(sleep === undefined ? {} : { sleep }) }).map((tool) => tool.name);
+    assert.ok(names(undefined).includes("sleep"), "absent: on");
+    assert.ok(names(true).includes("sleep"));
+    assert.equal(names(false).includes("sleep"), false);
+    assert.deepEqual(names(false), names(true).filter((name) => name !== "sleep"), "nothing else changes");
+    assert.match(cartoInstructions(PERSON), /When nothing is left to do, `sleep`\./);
+    assert.doesNotMatch(cartoInstructions(PERSON, false), /sleep/i);
+    assert.match(cartoInstructions(PERSON, false), /Change nothing unless asked\.\nIn read-only mode/);
   });
 });
 
