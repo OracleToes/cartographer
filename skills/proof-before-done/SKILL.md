@@ -5,45 +5,45 @@ description: Use before you tell the person that a fix, feature or task is done,
 
 # proof-before-done
 
-"Done" is a claim. Prove it before you make it. Only the person's view counts,
-and they see only `chat`.
+"Done" is a claim. Prove it before you make it. The person sees only `chat`.
 
 ## Procedure
 
-1. Find the project's build and test commands. Look in the README,
-   `package.json`, `Makefile` or `Cargo.toml`. Example: `npm test`,
-   `cargo build && cargo test`, `pytest`.
+1. Find the build and test commands in the README, `package.json`, `Makefile`
+   or `Cargo.toml`.
 2. Run the build with `bash`.
-3. Run the tests that cover your change with `bash`.
-4. Read the last lines of the output. Find the result line and the exit status.
-   - Example: `test result: ok. 42 passed; 0 failed` and `exited (0)`.
-5. For a UI or a game, also look at it. Save a screenshot to a file with the
-   project's own tool, then `read` the image file. This works only when vision
-   is on; if `read` says it is not, tell the person you could not look.
-6. Tell the person in `chat`. Quote the result line and the exit status.
+3. Run the test files for the code you changed.
+4. Before you say done, run the full suite once, if that is the project's
+   normal test command.
+5. Find the result line and the exit status. Example:
+   `test result: ok. 42 passed; 0 failed` and `exited (0)`.
+6. UI or game: only if the README or scripts name a screenshot command, run it
+   and `read` the image file. Otherwise, or if `read` refuses the image, tell
+   the person you could not look at it.
+7. Tell the person in `chat`. Quote the result line and the exit status.
 
 ## Long runs
 
-- If `bash` returns `still running as J3`, the run is not finished. It is not a
-  failure either.
-- Read more output with `bash`, `job` `"J3"` and an empty `command`.
-- Wait until you see `exited (<code>)`. Do not guess the result.
+- `still running as J3` means the run is not finished. It is not a failure.
+- Do not start the command again while J3 runs.
+- To see less output, add `2>&1 | tail -n 40` to the test command, then read J3
+  until `exited`.
+- Read J3 with `bash`, `job` `"J3"` and an empty `command`. Leave `wait` out:
+  the call then waits the longest, and returns early on new output or exit.
+- A test run that prints nothing yet is not waiting for input. Do not type into it.
 
 ## When a check fails or does not run
 
 - Say so plainly: "The build fails: <error line>." or "I did not run the tests."
-- Do not write "done", "fixed" or "works" for something you did not check.
-- Fix the cause, then run the check again.
 - Never delete, skip or weaken a test to make it pass. Never change an expected
   value only so that it matches wrong output.
-- If you cannot fix it, stop. Tell the person what fails and what you tried.
+- If a test also failed before your change, say so. Do not fix it unless the
+  person asks.
+- Fix the cause and run the check again. After two tries at the same failure,
+  stop and tell the person what fails and what you tried.
 
 ## Stop
 
-You may say "done" only when:
-
-- the build exited with 0 (if the project has a build), and
-- the tests you ran passed, and
-- you quote both results in `chat`.
-
-Otherwise, report what is true: what passed, what failed, what you did not run.
+Say "done" only when the build exited with 0 (if there is a build), the tests
+you ran passed, and you quote both results in `chat`. Otherwise, report what
+passed, what failed, and what you did not run.

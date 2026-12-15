@@ -94,7 +94,7 @@ test("Carto ships a last30days page the scanner can read", () => {
 
 test("every shipped skill folder is a page named after its folder, with a description", () => {
   const shipped = resolve(dirname(fileURLToPath(import.meta.url)), "..", "skills");
-  const folders = readdirSync(shipped, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+  const folders = readdirSync(shipped, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort((left, right) => left.localeCompare(right));
   const skills = scanSkills([shipped]);
   assert.deepEqual(skills.map((skill) => skill.name), folders);
   for (const skill of skills) assert.notEqual(skill.description, "", `${skill.name} has a description`);
