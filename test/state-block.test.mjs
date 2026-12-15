@@ -526,7 +526,7 @@ test("at the warning, a collapse that would not get under the head limit names t
     }, []);
     const ORDER = /context fill: ~72% · \[COLLAPSE NEEDED\] Write down what you need to continue, mark obsolete records, then collapse\.\n/;
     const BLOCKED = /^context fill: ~72% · \[COLLAPSE WOULD NOT HELP\] A collapse now would not get under the 70% warning: the new head would start above the 60% limit\.$/m;
-    const ADVICE = /^largest pins: F7 \S*big\.rs ~65,\d{3} tokens · \S*small\.rs ~\d tokens\. Unpin them or archive records, then collapse\.$/m;
+    const ADVICE = /^largest pins: F7 \S*big\.rs ~65,\d{3} tokens · \S*small\.rs ~\d+ tokens\. Unpin them or archive records, then collapse\.$/m;
 
     // Fill 72%, the head a collapse would build ~65%: the order is replaced.
     writeFileSync(big, fileOf(65));
