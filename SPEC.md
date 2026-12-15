@@ -1266,11 +1266,21 @@ because the package's shell kills a command at its timeout.
   descendant that left it for its own session or group (headless Chrome, a
   daemon), by that descendant's group; the descendants are read before any
   signal, and ones seen once are remembered with their start time, so one
-  whose parent has died is still reached and a reused pid is not. Stopping a
-  job, and Carto's end (SIGTERM, then SIGKILL after 200 ms), signal the same
-  tree. A program that a separate daemon owns (`docker run -d`) is not in the
-  tree and stays. The tree comes from `/proc` on Linux and Android, from `ps`
-  elsewhere; where neither works (Windows), only the group is signalled.
+  whose parent has died is still reached and a reused pid is not. Every
+  command is also spawned with `CARTO_JOB` in its environment, a tag of this
+  Carto run (its pid and a random part) and of the command, which every
+  descendant inherits; on Linux and Android a scan of the person's own
+  processes' `/proc/<pid>/environ` adds each process carrying the job's tag to
+  its tree, one reparented to PID 1 included. Stopping a job, and Carto's end
+  (SIGTERM, then SIGKILL after 200 ms), signal the same tree; removing an
+  exited job (stopping it, or the collapse sweep) sends what it left running
+  SIGTERM, then SIGKILL after 250 ms; and Carto's end signals every process
+  still carrying a tag of its run, one left by a command that exited within
+  its wait included. A process tagged by an earlier Carto run is never
+  matched. A program that a separate daemon owns (`docker run -d`) is not in
+  the tree and stays. The tree comes from `/proc` on Linux and Android, from
+  `ps` elsewhere, where there is no tag scan and only parent links are
+  followed; where neither works (Windows), only the group is signalled.
   `wait` is how long the call waits, in seconds: at most the limit, 10 seconds
   by default, configurable with `bashTimeoutSeconds` in the global config; the
   limit is also the default. A `wait` below 0.5 seconds counts as 0.5 (or the

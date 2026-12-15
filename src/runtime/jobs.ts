@@ -14,7 +14,7 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { ensureScratchForCommand } from "./paths.js";
-import { createProcessTree, listProcesses, refreshTree, signalDescendants, type ProcessList, type ProcessTree } from "./process-tree.js";
+import { JOB_TAG_VAR, canReadTags, createProcessTree, newJobTag, refreshTree, scanProcesses, signalDescendants, signalTagged, type ProcessScan, type ProcessTree } from "./process-tree.js";
 
 export const DEFAULT_WAIT_MS = 1_000;
 export const QUIET_SETTLE_MS = 150;
@@ -128,26 +128,27 @@ const END_GRACE_MS = 200;
 /**
  * Jobs run in their own process groups, so nothing reaches them when Carto
  * ends: Carto ends them itself, each with its whole process tree
- * (`signalJob`). SIGTERM first; what is still running after `END_GRACE_MS`
- * gets SIGKILL. `then` runs after that. With `sync`, at the `exit` event where
- * no timer can fire, the grace is a blocking wait, and only when a job was
- * running (a normal shutdown has already stopped them all).
+ * (`signalJob`), and every process still carrying a tag of this run (one a
+ * removed job or a finished command left behind). SIGTERM first; what is
+ * still running after `END_GRACE_MS` gets SIGKILL. `then` runs after that.
+ * With `sync`, at the `exit` event where no timer can fire, the grace is a
+ * blocking wait, and only when something was signalled.
  */
 function terminateAll(sync: boolean, then?: () => void): void {
   const running = [...activeTables].flatMap((table) => [...table.entries.values()].filter((record) => record.status === "running"));
   activeTables.clear();
-  if (running.length > 0) {
-    const list = listProcesses();
-    for (const record of running) signalJob(record, "SIGTERM", list);
-  }
+  const signalAll = (signal: NodeJS.Signals): boolean => {
+    if (running.length === 0 && !canReadTags()) return false;
+    const scan = scanProcesses();
+    let sent = false;
+    for (const record of running) sent = signalJob(record, signal, scan) || sent;
+    return signalTagged(scan, signal) > 0 || sent;
+  };
   const kill = (): void => {
-    if (running.length > 0) {
-      const list = listProcesses();
-      for (const record of running) signalJob(record, "SIGKILL", list);
-    }
+    signalAll("SIGKILL");
     then?.();
   };
-  if (running.length === 0) { then?.(); return; }
+  if (!signalAll("SIGTERM")) { then?.(); return; }
   if (sync) {
     // No event can mark a job exited now, so each gets SIGKILL after the grace.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, END_GRACE_MS);
@@ -362,14 +363,32 @@ function sendGroupSignal(child: ChildProcessByStdio<Writable, Readable, Readable
  * later signal reaches one whose parent has died. An exited job is signalled
  * only through the descendants it is known to have left running.
  */
-function signalJob(record: JobRecord, signal: NodeJS.Signals, list?: ProcessList): void {
+function signalJob(record: JobRecord, signal: NodeJS.Signals, scan?: ProcessScan): boolean {
   const running = record.status === "running";
   const tree = record.tree;
-  if (!running && (tree === undefined || tree.known.size === 0)) return;
-  const processes = tree === undefined ? undefined : list ?? listProcesses();
-  if (tree !== undefined && processes !== undefined) refreshTree(tree, processes);
-  if (running) sendGroupSignal(record.child, signal);
-  if (tree !== undefined && processes !== undefined) signalDescendants(tree, processes, signal, running);
+  if (tree === undefined) return running && sendGroupSignal(record.child, signal);
+  if (!running && tree.known.size === 0 && !canReadTags()) return false;
+  const processes = scan ?? scanProcesses();
+  refreshTree(tree, processes);
+  const group = running && sendGroupSignal(record.child, signal);
+  return signalDescendants(tree, processes.list, signal, running) > 0 || group;
+}
+
+/**
+ * Removing exited jobs: what they left running (a browser a script did not
+ * close, a daemon) is an orphan of a finished job. It gets SIGTERM, then
+ * SIGKILL after `STOP_GRACE_MS`. One process list serves them all.
+ */
+function reapLeftovers(records: readonly JobRecord[]): void {
+  const exited = records.filter((record) => record.status === "exited" && record.tree !== undefined);
+  if (exited.length === 0 || (!canReadTags() && exited.every((record) => record.tree?.known.size === 0))) return;
+  const scan = scanProcesses();
+  const signalled = exited.filter((record) => signalJob(record, "SIGTERM", scan));
+  if (signalled.length === 0) return;
+  setTimeout(() => {
+    const later = scanProcesses();
+    for (const record of signalled) signalJob(record, "SIGKILL", later);
+  }, STOP_GRACE_MS).unref();
 }
 
 /**
@@ -481,12 +500,14 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
   const startedAt = table.now();
   const scratchDir = options.scratchDir ?? table.scratchDir;
   const ensured = scratchDir === undefined ? null : ensureScratchForCommand(scratchDir);
+  // Every process the job starts inherits the tag, so it is found after its parent is gone.
+  const tag = newJobTag();
   const child = spawn(command, {
     cwd: table.root,
     shell: true,
     detached: true,
     stdio: ["pipe", "pipe", "pipe"],
-    ...(ensured === null ? {} : { env: { ...process.env, TMPDIR: ensured, TMP: ensured, TEMP: ensured } }),
+    env: { ...process.env, [JOB_TAG_VAR]: tag, ...(ensured === null ? {} : { TMPDIR: ensured, TMP: ensured, TEMP: ensured }) },
   });
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
@@ -517,7 +538,7 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
     pending: options.pending === true,
     unreadFlag: false,
     outputChunks: 0,
-    tree: child.pid === undefined ? undefined : createProcessTree(child.pid),
+    tree: child.pid === undefined ? undefined : createProcessTree(child.pid, tag),
   };
   table.entries.set(handle, record);
   activeTables.add(table);
@@ -837,6 +858,8 @@ export async function stopJob(table: JobTable, handle: string): Promise<JobActio
       const killTimer = setTimeout(() => signalJob(record, "SIGKILL"), STOP_GRACE_MS);
       const hardTimer = setTimeout(finish, STOP_GRACE_MS * 2);
     });
+  } else {
+    reapLeftovers([record]);
   }
   const { output, omittedLines } = readAgentDelta(record);
   table.entries.delete(record.handle);
@@ -864,11 +887,13 @@ export function hasJob(table: JobTable, handle: string): boolean {
  * output, as `stop` removes one. Running jobs stay. A handle in `keep` is
  * exempt from this one sweep. An exited job whose output the agent has not
  * read (the person viewing it does not count) is spared once: the next
- * collapse removes it, read or not. Returns the removed handles.
+ * collapse removes it, read or not. What a removed job left running gets
+ * SIGTERM, then SIGKILL (`reapLeftovers`). Returns the removed handles.
  */
 export function sweepExitedJobs(table: JobTable, keep: Iterable<string> = []): string[] {
   const kept = new Set([...keep].map(normalizeHandle));
   const removed: string[] = [];
+  const removedRecords: JobRecord[] = [];
   for (const record of [...table.entries.values()]) {
     if (record.status !== "exited" || record.pending || kept.has(record.handle)) continue;
     if (!record.spared && unreadCountOf(record) > 0) {
@@ -877,7 +902,9 @@ export function sweepExitedJobs(table: JobTable, keep: Iterable<string> = []): s
     }
     table.entries.delete(record.handle);
     removed.push(record.handle);
+    removedRecords.push(record);
   }
+  reapLeftovers(removedRecords);
   if (removed.length > 0) notify(table);
   return removed;
 }

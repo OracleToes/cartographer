@@ -14,9 +14,17 @@
  *
  * Every process is named by its pid and its start time, so a pid the system
  * reused for another program is never signalled.
+ *
+ * Each job is also tagged: it is spawned with `CARTO_JOB=<tag>` in its
+ * environment, and every descendant inherits it, one reparented to PID 1
+ * (Chrome left by a script that exited, a double-forked daemon) included. On
+ * Linux and Android a scan of `/proc/<pid>/environ` (the person's own
+ * processes only) finds them. Elsewhere there is no such scan and only the
+ * parent links are followed.
  */
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 
 export interface ProcessEntry {
   readonly ppid: number;
@@ -99,6 +107,93 @@ export function listProcesses(): ProcessList {
   return procAvailable ? listFromProc() : listFromPs();
 }
 
+/** The environment variable that tags a job's processes. */
+export const JOB_TAG_VAR = "CARTO_JOB";
+
+/**
+ * This Carto run's part of every tag: its pid and a random part, so a tag
+ * from another Carto, or from an earlier run whose pid was reused, never matches.
+ */
+export const RUN_TAG = `${process.pid}-${randomBytes(4).toString("hex")}`;
+
+let tagCount = 0;
+
+/** A new job's tag: unique in this run, and starting with `RUN_TAG`. */
+export function newJobTag(): string {
+  tagCount += 1;
+  return `${RUN_TAG}-${tagCount}`;
+}
+
+/** The process list, and each process in it that carries a tag of this run: pid to tag. */
+export interface ProcessScan {
+  readonly list: ProcessList;
+  readonly tagged: ReadonlyMap<number, string>;
+}
+
+/** Whether tags can be read here (`/proc`): when not, only parent links find a job's processes. */
+export function canReadTags(): boolean {
+  if (process.platform === "win32") return false;
+  procAvailable ??= hasProc();
+  return procAvailable;
+}
+
+/**
+ * Read the tag of this run from each of the person's own processes in `list`.
+ * One that cannot be read (another user's, or ended) is skipped.
+ */
+function scanTags(list: ProcessList): Map<number, string> {
+  const out = new Map<number, string>();
+  if (!canReadTags() || list.size === 0) return out;
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const needle = `${JOB_TAG_VAR}=${RUN_TAG}-`;
+  for (const pid of list.keys()) {
+    if (pid <= 1 || pid === process.pid) continue;
+    try {
+      if (uid !== undefined && statSync(`/proc/${pid}`).uid !== uid) continue;
+      const environ = readFileSync(`/proc/${pid}/environ`, "latin1");
+      let at = environ.indexOf(needle);
+      while (at > 0 && environ[at - 1] !== "\0") at = environ.indexOf(needle, at + 1);
+      if (at < 0) continue;
+      const end = environ.indexOf("\0", at);
+      out.set(pid, environ.slice(at + JOB_TAG_VAR.length + 1, end < 0 ? undefined : end));
+    } catch {
+      // Not ours to read, or it ended.
+    }
+  }
+  return out;
+}
+
+/** The process list and this run's tagged processes, read once for one round of signals. */
+export function scanProcesses(): ProcessScan {
+  const list = listProcesses();
+  return { list, tagged: scanTags(list) };
+}
+
+/**
+ * Signal every process that carries any tag of this run: Carto's end, for a
+ * process whose job left the table (removed, or a command that exited within
+ * its wait). Its group is signalled when the group's leader is tagged too.
+ * Returns how many signals were sent.
+ */
+export function signalTagged(scan: ProcessScan, signal: NodeJS.Signals): number {
+  const ownGroup = scan.list.get(process.pid)?.pgid;
+  const groups = new Set<number>();
+  let sent = 0;
+  for (const pid of scan.tagged.keys()) {
+    const pgid = scan.list.get(pid)?.pgid;
+    const group = pgid !== undefined && pgid > 1 && pgid !== ownGroup && pgid !== process.pid && scan.tagged.has(pgid);
+    if (group && groups.has(pgid)) continue;
+    if (group) groups.add(pgid);
+    try {
+      process.kill(group ? -pgid : pid, signal);
+      sent += 1;
+    } catch {
+      // It ended already.
+    }
+  }
+  return sent;
+}
+
 /** One process's start time, for a pid just spawned; only from `/proc`, so it costs one file read. */
 export function startTimeOf(pid: number): string | undefined {
   if (process.platform === "win32") return undefined;
@@ -119,23 +214,31 @@ export function startTimeOf(pid: number): string | undefined {
  */
 export interface ProcessTree {
   readonly root: number;
+  /** The job's `CARTO_JOB` value. */
+  readonly tag: string;
   rootStart: string | undefined;
   readonly known: Map<number, string>;
 }
 
-export function createProcessTree(root: number): ProcessTree {
-  return { root, rootStart: startTimeOf(root), known: new Map() };
+export function createProcessTree(root: number, tag: string): ProcessTree {
+  return { root, tag, rootStart: startTimeOf(root), known: new Map() };
 }
 
 /**
- * Update `tree` from `list`: forget each known process that ended or whose
- * pid now names another program, then add every process now descending from
- * the root (while the root is still the job's own) or from a known one.
+ * Update `tree` from `scan`: forget each known process that ended or whose
+ * pid now names another program, add every process carrying the job's tag,
+ * then every process now descending from the root (while the root is still
+ * the job's own) or from a known one.
  */
-export function refreshTree(tree: ProcessTree, list: ProcessList): void {
+export function refreshTree(tree: ProcessTree, scan: ProcessScan): void {
+  const list = scan.list;
   if (list.size === 0) return;
   for (const [pid, start] of tree.known) {
     if (list.get(pid)?.start !== start) tree.known.delete(pid);
+  }
+  for (const [pid, tag] of scan.tagged) {
+    const entry = list.get(pid);
+    if (tag === tree.tag && entry !== undefined && pid !== tree.root) tree.known.set(pid, entry.start);
   }
   const rootEntry = list.get(tree.root);
   if (tree.rootStart === undefined && rootEntry !== undefined && tree.known.size === 0) tree.rootStart = rootEntry.start;
