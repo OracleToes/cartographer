@@ -25,9 +25,9 @@
 import { stampHandleOf, userText } from "../domain/chat-identity.js";
 import { EMPTY_BASE, HandleNumbering, advanceBase, partKeysOf, stampOfResult, type HandleBase } from "../domain/item-handles.js";
 import { footerOfParts, stripFooterParts } from "../domain/state-footer.js";
-import { readSliceOf, type PinnedEphemeral } from "../domain/records.js";
+import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
-import { ephemeralItemId } from "../runtime/collapse.js";
+import { ephemeralItemId, readSliceOf } from "../runtime/collapse.js";
 import type { ContextStateMessage, ContextWorkItem } from "./context-view.js";
 
 export interface PromptItem {

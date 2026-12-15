@@ -162,20 +162,6 @@ export interface PinnedEphemeral {
 }
 
 /**
- * The slice a `read` call asked for: its `offset` and `limit` arguments, each
- * kept only when it is a finite number. A read without them is a whole-file read
- * and gives `{}`.
- */
-export function readSliceOf(args: unknown): { offset?: number; limit?: number } {
-  if (args === null || typeof args !== "object") return {};
-  const { offset, limit } = args as { offset?: unknown; limit?: unknown };
-  return {
-    ...(typeof offset === "number" && Number.isFinite(offset) ? { offset } : {}),
-    ...(typeof limit === "number" && Number.isFinite(limit) ? { limit } : {}),
-  };
-}
-
-/**
  * A pin on a file (§5.1, §5.5).
  *
  * A file is not a Brain record (§2.1) and this is not a record of one: it is the

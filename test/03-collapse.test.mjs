@@ -1557,6 +1557,52 @@ test("a pinned slice of a read comes back as only that slice, from the file as i
   }
 });
 
+test("a read whose offset and limit came as strings is pinned as the slice the read took", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    writeFileSync(join(root, "big.txt"), numbered(3000));
+    fakeGeneration(root, "gen-20261116T020000Z-slice", 1_700_000_100);
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    // A small model sends "10"; the harness coerces it before `read` runs, the transcript keeps the string.
+    const item = pinnedReadOf({ path: "big.txt", offset: "10", limit: "5" });
+    assert.deepEqual(item.entity, { callId: "c1", tool: "read", path: "big.txt", offset: 10, limit: 5 });
+    await store.apply({ kind: "ephemeral.pin", item: { ...item, pinned: "user" } }, at(1));
+    await collapse(root, store);
+    assert.equal((await store.read()).ephemera[0].text, "line 10\nline 11\nline 12\nline 13\nline 14\n<harness>\n[info] 2987 more lines in file. Use offset=15 to continue.\n</harness>");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the agent's `pin` and `collapse` `keep` of a sliced R keep the slice", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    writeFileSync(join(root, "big.txt"), numbered(3000));
+    fakeGeneration(root, "gen-20261116T020000Z-slice", 1_700_000_100);
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    const first = { ...pinnedReadOf({ path: "big.txt", offset: 10, limit: 2 }), id: "gen-20261116T020000Z-slice:2:r", handle: "R1" };
+    const second = { ...pinnedReadOf({ path: "big.txt", offset: 50, limit: 2 }), id: "gen-20261116T020000Z-slice:4:r", handle: "R2" };
+    const session = { ...collapseFieldsSession(root, "gen-20261116T020000Z-slice"), liveEphemera: new Map([["R1", first], ["R2", second]]) };
+    const { pinTool, collapseTool } = toolsFor(root, store, session);
+    await pinTool.execute({ action: "pin", handle: "R1" }, { now: () => at(1), callId: "pin-r1" }, {});
+    const kept = await collapseTool.execute(fields({ keep: ["R1", "R2"] }), { now: () => at(2), callId: "collapse-keep-r" }, {});
+    assert.equal(kept.control?.terminate, true);
+    const entities = Object.fromEntries((await store.read()).ephemera.map((pin) => [pin.handle, pin.entity]));
+    assert.equal(entities.R1?.offset, 10, "pin keeps the offset");
+    assert.equal(entities.R2?.limit, 2, "keep keeps the limit");
+    await collapse(root, store, { person: "OracleToes" });
+    const texts = Object.fromEntries((await store.read()).ephemera.map((pin) => [pin.handle, pin.text]));
+    assert.ok(texts.R1.startsWith("line 10\nline 11\n<harness>"), "R1 comes back as its slice");
+    assert.ok(texts.R2.startsWith("line 50\nline 51\n<harness>"), "R2 comes back as its slice");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("an unsliced pinned read, and an old pin without slice fields, are still read whole", async () => {
   const root = tempRoot();
   let store;

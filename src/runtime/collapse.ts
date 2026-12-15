@@ -29,6 +29,9 @@ import { projectContext, type Projection } from "../domain/projection.js";
 import { personName } from "../domain/person.js";
 import type { CartoBrain } from "../domain/records.js";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { createReadTool } from "@earendil-works/pi-durable/tools";
+import type { Tool, ToolCall } from "@earendil-works/pi-ai";
+import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
 import { writeBackOf, type BrainStore } from "./brain-store.js";
 import { applyArchiveMarks, archivedRecordOf, type Archive, type ArchivedItem, type ArchivedRecord, type EphemeralKind, type IncomingItem } from "../domain/archive.js";
 import type { PinnedEphemeral } from "../domain/records.js";
@@ -591,7 +594,7 @@ export function renderReadSlice(text: string, path: string, offset: number | und
   if (limit !== undefined) {
     const endLine = Math.min(startLine + limit, total);
     userLimited = endLine - startLine;
-    end = Math.max(start, Math.trunc(endLine));
+    end = Math.max(start, Math.trunc(endLine) < 0 ? Math.max(total + Math.trunc(endLine), 0) : Math.trunc(endLine)); // a negative end counts from the last line, as `slice` does
   }
   const selected = lines.slice(start, end).join("\n");
   // Counted like the tool's `truncateHead`: a trailing newline adds no line.
@@ -628,6 +631,33 @@ export function renderReadSlice(text: string, path: string, offset: number | und
     message = { severity: "info", text: `${total - (startLine + userLimited)} more lines in file. Use offset=${startLine + userLimited + 1} to continue.` };
   }
   return [output, ...(message === undefined ? [] : [note(message.severity, message.text)])].filter((part) => part !== "").join("\n");
+}
+
+/** The package `read` tool's parameters, made once: the schema its calls are coerced by. */
+let readParameters: Tool["parameters"] | undefined;
+
+/**
+ * The slice a `read` call asked for: its `offset` and `limit`, coerced the way
+ * the harness coerces them before `read` runs (pi-ai's `validateToolArguments`
+ * with the `read` tool's own schema), so `"10"` from a small model is the 10 the
+ * read used. Each is kept only when it is then a finite number. A read without
+ * them is a whole-file read and gives `{}`. Arguments that fail the schema are
+ * taken as they are.
+ */
+export function readSliceOf(args: unknown): { offset?: number; limit?: number } {
+  if (args === null || typeof args !== "object") return {};
+  let coerced: unknown = args;
+  try {
+    readParameters ??= createReadTool().parameters as Tool["parameters"];
+    const tool = { name: "read", description: "", parameters: readParameters } as Tool;
+    coerced = validateToolArguments(tool, { type: "toolCall", id: "", name: "read", arguments: args } as ToolCall);
+  } catch { /* invalid arguments: as they are */ }
+  if (coerced === null || typeof coerced !== "object") return {};
+  const { offset, limit } = coerced as { offset?: unknown; limit?: unknown };
+  return {
+    ...(typeof offset === "number" && Number.isFinite(offset) ? { offset } : {}),
+    ...(typeof limit === "number" && Number.isFinite(limit) ? { limit } : {}),
+  };
 }
 
 /**
