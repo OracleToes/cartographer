@@ -83,7 +83,7 @@ const options = ({ root, brain, models, ref }, extra = {}) => ({ root, brain, mo
 const carryOut = async (session, opts) => {
   const verdict = await session.reviewCollapseRequest();
   assert.equal(verdict.kind, "collapse", `expected a collapse, got ${JSON.stringify(verdict)}`);
-  const outcome = await collapseLiveSession(session, opts, verdict.reason, {}, { automatic: true, trigger: verdict.trigger, lean: verdict.lean === true });
+  const outcome = await collapseLiveSession(session, opts, verdict.reason, {}, { automatic: true, trigger: verdict.trigger });
   await waitForRunEnd(outcome.session);
   return { ...outcome, verdict };
 };
@@ -513,6 +513,7 @@ describe("a stalled rebuild drops the agent's pins once, then stops", { concurre
       const third = lean.session;
       sessions.push(third);
       assert.equal(lean.verdict.lean, true);
+      assert.equal(lean.lean, true, "the session carries its own verdict to the collapse; the host passes nothing more");
       assert.equal(third.state.rebuiltLean, true);
       assert.deepEqual((await env.brain.read()).files.map((file) => [file.path, file.pinned]), [[env.small, "user"]], "the agent's pin is really gone; the person's stays");
       const head = readFileSync(third.markdownPath, "utf8");

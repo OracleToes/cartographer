@@ -135,7 +135,6 @@ async function runCollapse(
   reason: string,
   automatic = false,
   trigger?: "agent" | "automatic",
-  lean = false,
 ): Promise<LiveSession> {
   const previousGeneration = session.generation;
   const outcome = await collapseLiveSession(
@@ -143,7 +142,7 @@ async function runCollapse(
     options,
     reason,
     {},
-    { automatic, ...(trigger === undefined ? {} : { trigger }), ...(lean ? { lean } : {}) },
+    { automatic, ...(trigger === undefined ? {} : { trigger }) },
   );
   const swept = outcome.report.swept === undefined ? "" : `; swept ${outcome.report.swept}`;
   const archived = outcome.report.archived.length === 0 ? "" : `; archived ${outcome.report.archived.length}`;
@@ -153,7 +152,7 @@ async function runCollapse(
     const carried = outcome.carried === 0 ? "" : `; ${outcome.carried} unanswered message(s) carried over`;
     writeLine(output, `(${reason}${carried}${outcome.resumed ? " — the agent goes on" : " — paused, so it waits"})`);
   }
-  if (lean) writeLine(output, `(${leanRebuildStatus(outcome.removedPins)})`);
+  if (outcome.lean) writeLine(output, `(${leanRebuildStatus(outcome.removedPins)})`);
   return outcome.session;
 }
 
@@ -246,7 +245,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         break;
       }
       try {
-        session = await runCollapse(session, sessionOptions(), output, verdict.reason, true, verdict.trigger, verdict.lean === true);
+        session = await runCollapse(session, sessionOptions(), output, verdict.reason, true, verdict.trigger);
         await printVisibleChat();
       } catch (err) {
         writeLine(error, `(the collapse failed: ${err instanceof Error ? err.message : String(err)})`);

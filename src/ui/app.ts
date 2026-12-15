@@ -1995,10 +1995,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     return run;
   };
 
-  const runCollapse = (reason: string, automatic = false, trigger?: "agent" | "automatic", lean = false): Promise<void> => {
+  const runCollapse = (reason: string, automatic = false, trigger?: "agent" | "automatic"): Promise<void> => {
     if (state.collapsing) return Promise.resolve();
     state.collapsing = true;
-    return admitting(() => collapseNow(reason, automatic, trigger, lean));
+    return admitting(() => collapseNow(reason, automatic, trigger));
   };
 
   /**
@@ -2019,10 +2019,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
       return;
     }
-    await runCollapse(verdict.reason, true, verdict.trigger, verdict.lean === true);
+    // A lean verdict needs nothing from the host: the session carries it to the collapse.
+    await runCollapse(verdict.reason, true, verdict.trigger);
   };
 
-  const collapseNow = async (reason: string, automatic: boolean, trigger?: "agent" | "automatic", lean = false) => {
+  const collapseNow = async (reason: string, automatic: boolean, trigger?: "agent" | "automatic") => {
     const previous = state.session.generation;
     pushStatus(`collapsing context at ${suffix(previous)}: ${reason}…`);
     // The person's collapse drops what is queued. An automatic one carries it:
@@ -2051,7 +2052,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         sessionOptions(),
         reason,
         {},
-        { automatic, ...(trigger === undefined ? {} : { trigger }), ...(lean ? { lean } : {}) },
+        { automatic, ...(trigger === undefined ? {} : { trigger }) },
       );
       state.collapseEpoch += 1;
       state.session = outcome.session;
@@ -2066,7 +2067,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         const carried = outcome.carried === 0 ? "" : ` · ${outcome.carried} queued message(s) carried over`;
         pushStatus(`${reason}${carried}${outcome.resumed ? " · the agent goes on" : " · paused, so it waits"}`);
       }
-      if (lean) pushStatus(leanRebuildStatus(outcome.removedPins));
+      if (outcome.lean) pushStatus(leanRebuildStatus(outcome.removedPins));
       // What the archive did is the person's business, so it is said. Nothing
       // here reaches the agent: the archive is not in any of its views (§3.3).
       if (outcome.report.restored.length > 0) pushStatus(`${outcome.report.restored.length} item(s) came back out of the archive`);

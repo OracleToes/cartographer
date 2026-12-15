@@ -455,6 +455,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         const trigger = state.collapseTrigger;
         state.collapseRequested = null;
         state.collapseTrigger = null;
+        delete state.collapseLean;
         if (reason === null) return { kind: "none" };
         const resolvedTrigger: "agent" | "automatic" = trigger ?? (reason === "the agent collapsed" ? "agent" : "automatic");
         // A generation that was itself rebuilt automatically and did nothing
@@ -465,6 +466,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
           // The usual cause is a head the agent's own pins made too large. Drop
           // them once per stall chain; a second stall, or no pin to drop, stops.
           if (!state.rebuiltLean && await holdsAgentPins(options.brain)) {
+            state.collapseLean = true;
             return { kind: "collapse", reason, trigger: resolvedTrigger, lean: true };
           }
           const costs = await currentHeadCosts(root, options.brain, state.person);
@@ -1421,6 +1423,8 @@ export interface CollapseOutcome {
   readonly carried: number;
   /** The new generation was started on its own: the carried messages, or a state block. */
   readonly resumed: boolean;
+  /** This collapse was a lean rebuild (§4, "Bounded"). */
+  readonly lean: boolean;
   /** A lean rebuild: the agent's pins it removed, with their sizes. Empty for any other collapse. */
   readonly removedPins: readonly CollapseLogItem[];
 }
@@ -1439,7 +1443,8 @@ export interface CollapseFollow {
    * A lean rebuild (§4, "Bounded"): the last automatic rebuild got nowhere, so
    * every pin the agent placed is removed before the head is built, and the
    * agent is told which. Pins the person placed and Brain records stay. Only
-   * with `automatic`.
+   * with `automatic`. Absent: the session's own last verdict decides, so a
+   * host that passes the verdict's reason and trigger needs nothing more.
    */
   readonly lean?: boolean;
 }
@@ -1508,7 +1513,8 @@ export async function collapseLiveSession(
 ): Promise<CollapseOutcome> {
   await recoverContextEdit(session);
   const automatic = follow.automatic === true;
-  const lean = automatic && follow.lean === true;
+  const lean = automatic && (follow.lean ?? session.state.collapseLean === true);
+  delete session.state.collapseLean;
   const trigger: CollapseTrigger = !automatic
     ? "person"
     : (follow.trigger ?? (reason === "the agent collapsed" ? "agent" : "automatic"));
@@ -1645,7 +1651,7 @@ export async function collapseLiveSession(
   });
   // Opening retries committed ephemeral restores and acknowledges each one
   // only after placement. Do not submit the report's items a second time.
-  return { session: next, report, reason, carried: automatic ? carry.length : 0, resumed, removedPins };
+  return { session: next, report, reason, carried: automatic ? carry.length : 0, resumed, lean, removedPins };
 }
 
 /** The fill the last provider report gave, in percent of the window; null when unknown. */
