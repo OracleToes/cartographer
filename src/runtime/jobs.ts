@@ -14,6 +14,7 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import { ensureScratchForCommand } from "./paths.js";
+import { createProcessTree, listProcesses, refreshTree, signalDescendants, type ProcessList, type ProcessTree } from "./process-tree.js";
 
 export const DEFAULT_WAIT_MS = 1_000;
 export const QUIET_SETTLE_MS = 150;
@@ -98,6 +99,8 @@ interface JobRecord {
   unreadFlag: boolean;
   /** Output chunks (stdout or stderr) seen since the process started. */
   outputChunks: number;
+  /** The job's process tree, as far as signalling it has seen; undefined when the spawn gave no pid. */
+  readonly tree: ProcessTree | undefined;
 }
 
 export interface JobTable {
@@ -124,17 +127,24 @@ const END_GRACE_MS = 200;
 
 /**
  * Jobs run in their own process groups, so nothing reaches them when Carto
- * ends: Carto ends them itself. SIGTERM first; what is still running after
- * `END_GRACE_MS` gets SIGKILL. `then` runs after that. With `sync`, at the
- * `exit` event where no timer can fire, the grace is a blocking wait, and only
- * when a job was running (a normal shutdown has already stopped them all).
+ * ends: Carto ends them itself, each with its whole process tree
+ * (`signalJob`). SIGTERM first; what is still running after `END_GRACE_MS`
+ * gets SIGKILL. `then` runs after that. With `sync`, at the `exit` event where
+ * no timer can fire, the grace is a blocking wait, and only when a job was
+ * running (a normal shutdown has already stopped them all).
  */
 function terminateAll(sync: boolean, then?: () => void): void {
   const running = [...activeTables].flatMap((table) => [...table.entries.values()].filter((record) => record.status === "running"));
   activeTables.clear();
-  for (const record of running) sendGroupSignal(record.child, "SIGTERM");
+  if (running.length > 0) {
+    const list = listProcesses();
+    for (const record of running) signalJob(record, "SIGTERM", list);
+  }
   const kill = (): void => {
-    for (const record of running) if (record.status === "running") sendGroupSignal(record.child, "SIGKILL");
+    if (running.length > 0) {
+      const list = listProcesses();
+      for (const record of running) signalJob(record, "SIGKILL", list);
+    }
     then?.();
   };
   if (running.length === 0) { then?.(); return; }
@@ -345,6 +355,24 @@ function sendGroupSignal(child: ChildProcessByStdio<Writable, Readable, Readable
 }
 
 /**
+ * Signal a job's whole process tree: its group, while it runs, and every
+ * descendant that left the group (its own session or group: headless Chrome, a
+ * daemon), by that one's group. The tree is read before any signal, while each
+ * parent still links its children; descendants seen once are remembered, so a
+ * later signal reaches one whose parent has died. An exited job is signalled
+ * only through the descendants it is known to have left running.
+ */
+function signalJob(record: JobRecord, signal: NodeJS.Signals, list?: ProcessList): void {
+  const running = record.status === "running";
+  const tree = record.tree;
+  if (!running && (tree === undefined || tree.known.size === 0)) return;
+  const processes = tree === undefined ? undefined : list ?? listProcesses();
+  if (tree !== undefined && processes !== undefined) refreshTree(tree, processes);
+  if (running) sendGroupSignal(record.child, signal);
+  if (tree !== undefined && processes !== undefined) signalDescendants(tree, processes, signal, running);
+}
+
+/**
  * Wait briefly for output to arrive and settle (quiet for `QUIET_SETTLE_MS`),
  * bounded by `waitMs`. Respects `signal` without killing the process (§9).
  * Returns `true` when the output settled or the process exited; `false` when
@@ -489,6 +517,7 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
     pending: options.pending === true,
     unreadFlag: false,
     outputChunks: 0,
+    tree: child.pid === undefined ? undefined : createProcessTree(child.pid),
   };
   table.entries.set(handle, record);
   activeTables.add(table);
@@ -670,7 +699,7 @@ export async function typeIntoJob(
     const step = record.interruptStep >= 0 ? Math.min(record.interruptStep + 1, INTERRUPT_STEPS.length - 1) : 0;
     const signal = INTERRUPT_STEPS[step] ?? "SIGINT";
     record.interruptStep = step;
-    sendGroupSignal(record.child, signal);
+    signalJob(record, signal);
     pushLine(table, record, "system", `sent ${signal} (^C)`);
   } else if (text === "^D") {
     record.interruptStep = -1;
@@ -730,7 +759,7 @@ export async function sendJob(
   const initialPartial = pendingPartialOf(record);
 
   if (options.signal !== undefined) {
-    sendGroupSignal(record.child, options.signal);
+    signalJob(record, options.signal);
     pushLine(table, record, "system", `sent ${options.signal}`);
     if (source === "agent") record.agentReadSeq = record.nextSeq - 1;
   }
@@ -785,7 +814,7 @@ export async function sendJob(
 export async function stopJob(table: JobTable, handle: string): Promise<JobActionResult> {
   const record = getRecord(table, handle);
   if (record.status === "running") {
-    sendGroupSignal(record.child, "SIGTERM");
+    signalJob(record, "SIGTERM");
     await new Promise<void>((resolve) => {
       if (record.status === "exited") {
         resolve();
@@ -795,7 +824,8 @@ export async function stopJob(table: JobTable, handle: string): Promise<JobActio
       const finish = (): void => {
         if (done) return;
         done = true;
-        clearTimeout(killTimer);
+        // A descendant that left the job group may outlive the job: it still gets the SIGKILL.
+        if (record.tree === undefined || record.tree.known.size === 0) clearTimeout(killTimer);
         clearTimeout(hardTimer);
         record.waiters.delete(onWake);
         resolve();
@@ -804,9 +834,7 @@ export async function stopJob(table: JobTable, handle: string): Promise<JobActio
         if (record.status === "exited") finish();
       };
       record.waiters.add(onWake);
-      const killTimer = setTimeout(() => {
-        if (record.status === "running") sendGroupSignal(record.child, "SIGKILL");
-      }, STOP_GRACE_MS);
+      const killTimer = setTimeout(() => signalJob(record, "SIGKILL"), STOP_GRACE_MS);
       const hardTimer = setTimeout(finish, STOP_GRACE_MS * 2);
     });
   }

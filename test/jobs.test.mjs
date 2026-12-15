@@ -424,32 +424,66 @@ test("bash: ^C interrupts; ^C after ^C escalates to SIGTERM and then SIGKILL, ou
   }
 });
 
+// A child that starts its own session (as headless Chrome does) and ignores SIGINT and SIGTERM:
+// it leaves the job's process group. It writes its pid once its trap is set.
+const ESCAPED = (pidFile) => `setsid sh -c "trap '' INT TERM; echo \\$\\$ > ${pidFile}; while :; do sleep 0.05; done" &`;
+const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const pidIn = async (file) => {
+  let pid;
+  const read = async () => { while (!(pid > 0)) { try { pid = Number(readFileSync(file, "utf8").trim()); } catch {} await new Promise((r) => setTimeout(r, 10)); } };
+  await within(read(), 5000, `the pid in ${file}`);
+  return pid;
+};
+const ended = (pid, what) => within((async () => { while (isAlive(pid)) await new Promise((r) => setTimeout(r, 20)); })(), 3000, what);
+const LINUX = { skip: process.platform === "linux" ? false : "needs setsid and Linux process groups" };
+
+test("bash: ^C to SIGKILL also ends a child that left the job's process group", LINUX, async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  let escaped;
+  try {
+    const stay = (command, job) => bash(bashTool(0.05, jobs), { command, ...(job === undefined ? {} : { job }) });
+    assert.match((await stay(`${ESCAPED(join(root, "escaped.pid"))} wait`)).text, RUNNING("J1"));
+    escaped = await pidIn(join(root, "escaped.pid"));
+    // The shell dies at SIGINT; the child, orphaned by then, still gets SIGKILL on the third ^C.
+    for (let i = 0; i < 3; i++) await stay("^C", "J1");
+    await ended(escaped, "the escaped child's end");
+  } finally {
+    if (escaped !== undefined && isAlive(escaped)) process.kill(-escaped, "SIGKILL");
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 for (const ending of ["a signal", "process.exit"]) {
-  test(`Carto ending by ${ending} ends a job that ignores SIGTERM with SIGKILL`, async () => {
+  test(`Carto ending by ${ending} ends a job that ignores SIGTERM with SIGKILL, and its child in its own session`, LINUX, async () => {
     const root = tempDir();
+    let escaped;
     try {
       const pidFile = join(root, "job.pid");
+      const escapedFile = join(root, "escaped.pid");
       const end = ending === "a signal" ? 'process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);' : "process.exit(0);";
       const script = [
         'import { readFileSync } from "node:fs";',
         `import { createJobTable, startJob } from ${JSON.stringify(new URL("../dist/runtime/jobs.js", import.meta.url).href)};`,
         `const jobs = createJobTable({ root: ${JSON.stringify(root)} });`,
-        `await startJob(jobs, { command: ${JSON.stringify(`trap '' TERM; echo $$ > ${pidFile}; while :; do sleep 0.05; done`)}, waitMs: 200 });`,
+        `await startJob(jobs, { command: ${JSON.stringify(`${ESCAPED(escapedFile)} trap '' TERM; echo $$ > ${pidFile}; while :; do sleep 0.05; done`)}, waitMs: 200 });`,
         // The job writes its pid after its trap is set: then it ignores SIGTERM.
-        `while (true) { try { if (readFileSync(${JSON.stringify(pidFile)}, "utf8").trim()) break; } catch {} await new Promise((r) => setTimeout(r, 10)); }`,
+        `for (const file of ${JSON.stringify([pidFile, escapedFile])}) while (true) { try { if (readFileSync(file, "utf8").trim()) break; } catch {} await new Promise((r) => setTimeout(r, 10)); }`,
         end,
       ].join("\n");
       const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "ignore" });
       await within(new Promise((resolve) => child.on("exit", resolve)), 10000, "Carto's end");
       const pid = Number(readFileSync(pidFile, "utf8").trim());
-      const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
-      const gone = async () => { while (alive()) await new Promise((resolve) => setTimeout(resolve, 20)); };
+      escaped = Number(readFileSync(escapedFile, "utf8").trim());
       try {
-        await within(gone(), 3000, "the job's end");
+        await ended(pid, "the job's end");
+        await ended(escaped, "the escaped child's end");
       } finally {
-        if (alive()) process.kill(-pid, "SIGKILL");
+        if (isAlive(pid)) process.kill(-pid, "SIGKILL");
       }
     } finally {
+      if (escaped > 0 && isAlive(escaped)) process.kill(-escaped, "SIGKILL");
       rmSync(root, { recursive: true, force: true });
     }
   });

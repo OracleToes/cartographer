@@ -1260,9 +1260,17 @@ because the package's shell kills a command at its timeout.
   with no path) waits for it.
   With `job`, `command` is typed into that job's stdin as one line; an empty
   `command` types nothing and only waits for new output; exactly `^C` sends
-  SIGINT to the job's process group (a `^C` right after the agent's last `^C`,
+  SIGINT to the job's process tree (a `^C` right after the agent's last `^C`,
   no typed line or `^D` between, sends SIGTERM, then SIGKILL); exactly `^D`
-  closes its stdin.
+  closes its stdin. A job's process tree is its process group and every
+  descendant that left it for its own session or group (headless Chrome, a
+  daemon), by that descendant's group; the descendants are read before any
+  signal, and ones seen once are remembered with their start time, so one
+  whose parent has died is still reached and a reused pid is not. Stopping a
+  job, and Carto's end (SIGTERM, then SIGKILL after 200 ms), signal the same
+  tree. A program that a separate daemon owns (`docker run -d`) is not in the
+  tree and stays. The tree comes from `/proc` on Linux and Android, from `ps`
+  elsewhere; where neither works (Windows), only the group is signalled.
   `wait` is how long the call waits, in seconds: at most the limit, 10 seconds
   by default, configurable with `bashTimeoutSeconds` in the global config; the
   limit is also the default. A `wait` below 0.5 seconds counts as 0.5 (or the
