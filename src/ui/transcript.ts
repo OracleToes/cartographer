@@ -31,7 +31,10 @@
  * for the preview, a click on the body or `⋯ n lines …` rule shows it in full;
  * another body click returns to the preview. A click on a Chat block toggles its
  * pin, `ctrl+e` folds every card in view, and the wheel belongs to the page —
- * the one scrolling owner (§8) — so scrolling up simply stops following the tail.
+ * the one scrolling owner (§8) — so scrolling up simply stops following the
+ * tail. The one exception is the stage at the tail while a run is on: the
+ * wheel over it scrolls the round in flight on its own, and hands on to the
+ * page at the stage's edges.
  *
  * The three states are not decoration: open is a window on a body, so a very
  * long result stays readable inline without pushing the transcript off the
@@ -339,6 +342,10 @@ export class TranscriptView implements Component, Focusable {
   private liveCards: CardEntry[] = [];
   /** A run is on: the stage is reserved at the tail even between rounds. */
   private running = false;
+  /** The first live row the stage shows, when the person has scrolled it; `undefined` follows the tail. */
+  private stageScroll: number | undefined;
+  /** Where the stage drew: its rows, and how many live rows it is a window on. */
+  private stage: { start: number; end: number; total: number; capacity: number } | undefined;
   private views = new Map<string, CardView>();
   /** Turn fold state, keyed by model round id; a round the person opens stays open. */
   private turnViews = new Map<number, "folded" | "open">();
@@ -573,6 +580,8 @@ export class TranscriptView implements Component, Focusable {
 
   /** Replace the in-flight partial's cards (rendered after the landed list, before the queued lines). */
   setLive(cards: CardEntry[]): void {
+    // A new round starts with the stage following its tail again.
+    if (cards.length === 0 || cards[0]?.id !== this.liveCards[0]?.id) this.stageScroll = undefined;
     this.liveCards = [...cards];
     this.pruneState();
     this.cacheWidth = -1;
@@ -582,6 +591,7 @@ export class TranscriptView implements Component, Focusable {
   setRunning(running: boolean): void {
     if (this.running === running) return;
     this.running = running;
+    this.stageScroll = undefined;
     this.cacheWidth = -1;
   }
 
@@ -660,7 +670,9 @@ export class TranscriptView implements Component, Focusable {
    * is read for what it said, not for every argument it passed.
    */
   private viewOf(card: CardEntry): CardView {
-    return this.views.get(card.id) ?? (card.live === true ? "open" : "folded");
+    // Inside the stage the stage is the window, so a card in flight shows its
+    // whole body and the person scrolls the stage through it.
+    return this.views.get(card.id) ?? (card.live === true ? (this.running ? "full" : "open") : "folded");
   }
 
   private pruneState(): void {
@@ -778,7 +790,7 @@ export class TranscriptView implements Component, Focusable {
 
     if (view !== "folded") {
       const tail = marks.length > 0 ? ` ${marks.join(" ")}` : "";
-      const depth = view === "full" ? ` ${tokens.faint("· full")}` : "";
+      const depth = view === "full" && !(card.live === true && this.running) ? ` ${tokens.faint("· full")}` : "";
       return `${keyPrefix}${depth}${tail}`;
     }
     const summary = card.kind === "tool"
@@ -848,6 +860,7 @@ export class TranscriptView implements Component, Focusable {
    * those are keys, on a selected block. The wheel stays the page's.
    */
   handleMouse(event: import("@earendil-works/pi-tui").TuiMouseEvent): import("@earendil-works/pi-tui").TuiMouseEventResult | undefined {
+    if (event.type === "wheel") return this.wheelStage(event.y, event.wheelDelta ?? 0);
     const cardRange = this.rangeAt(event.y);
     if (cardRange === undefined) return undefined;
 
@@ -891,6 +904,23 @@ export class TranscriptView implements Component, Focusable {
     return undefined;
   }
 
+  /**
+   * The wheel over the stage scrolls the stage: its window moves through the
+   * live rows while the page stays put. At either edge the wheel is handed on,
+   * so a flick past the stage's top or tail scrolls the page as it always has.
+   */
+  private wheelStage(y: number, delta: number): import("@earendil-works/pi-tui").TuiMouseEventResult | undefined {
+    const stage = this.stage;
+    if (stage === undefined || delta === 0 || y < stage.start || y >= stage.end) return undefined;
+    const max = Math.max(0, stage.total - stage.capacity);
+    const current = this.stageScroll ?? max;
+    const next = Math.max(0, Math.min(max, current + delta));
+    if (next === current) return undefined;
+    this.stageScroll = next === max ? undefined : next;
+    this.cacheWidth = -1;
+    return { handled: true, render: true };
+  }
+
   /** The first thing a person sees: what this is, and the three keys that get them around. */
   private emptyState(width: number): string[] {
     const project = this.options.project ?? "this project";
@@ -919,6 +949,7 @@ export class TranscriptView implements Component, Focusable {
     const total = this.items.length + this.liveCards.length + this.queued.length;
     this.ranges = [];
     this.selectables = [];
+    this.stage = undefined;
     if (total === 0) {
       this.cacheLines = this.inset(this.emptyState(width), width);
       this.cacheWidth = width;
@@ -1108,46 +1139,60 @@ export class TranscriptView implements Component, Focusable {
   }
 
   /**
-   * The stage (see `STAGE_ROWS`): a rule, then a fixed number of rows holding
-   * the round in flight. The cards are drawn as usual and the stage keeps their
-   * last rows — a card in flight is read at its end — or pads with blank rows
-   * when they are shorter. A live card the person has opened in full is theirs
-   * to read, so the stage grows to hold it rather than cutting it.
+   * The stage (see `STAGE_ROWS`): a rule, then a fixed number of rows that are
+   * a window on the round in flight. The cards are drawn as usual and the
+   * window follows their tail — a card in flight is read at its end — unless
+   * the person has scrolled it: the wheel over the stage moves the window
+   * through the live rows on its own, and the page's scroll is untouched. The
+   * rule says how far below the tail is while the window is not on it.
    */
   private pushStage(lines: string[], width: number, headers: Set<number>, pushCard: (card: CardEntry) => void, suppressGap: () => void): void {
     if (lines.length > 0) lines.push("");
-    lines.push(`  ${tokens.rule("─".repeat(Math.max(1, width - INSET - 2)))}`);
+    const ruleRow = lines.length;
+    lines.push("");
     const bodyStart = lines.length;
     if (this.liveCards.length === 0) lines.push(`  ${statusLine("working…")}`);
     suppressGap();
     for (const card of this.liveCards) pushCard(card);
     const capacity = STAGE_ROWS - 1;
-    const used = lines.length - bodyStart;
-    const holdsFull = this.liveCards.some((card) => this.viewOf(card) === "full");
-    if (used <= capacity) {
-      for (let row = used; row < capacity; row++) lines.push("");
+    const total = lines.length - bodyStart;
+    const max = Math.max(0, total - capacity);
+    const top = this.stageScroll === undefined ? max : Math.min(max, this.stageScroll);
+    if (top >= max) this.stageScroll = undefined;
+    const below = max - top;
+    const rule = "─".repeat(Math.max(1, width - INSET - 2));
+    const hint = below > 0 ? ` ↓ ${below} line${below === 1 ? "" : "s"} below ` : "";
+    lines[ruleRow] = `  ${tokens.rule(hint.length === 0 ? rule : rule.slice(0, Math.max(0, rule.length - hint.length - 2)))}${hint.length === 0 ? "" : `${tokens.faint(hint)}${tokens.rule("──")}`}`;
+    this.stage = { start: ruleRow, end: bodyStart + capacity, total, capacity };
+    if (total <= capacity) {
+      for (let row = total; row < capacity; row++) lines.push("");
       return;
     }
-    if (holdsFull) return;
-    const cut = used - capacity;
-    lines.splice(bodyStart, cut);
-    const shift = (row: number): number => row - cut;
+    // Keep the window [top, top + capacity) of the live rows; everything the
+    // cards recorded about their rows moves with it, and rows outside it go.
+    lines.splice(bodyStart + top + capacity);
+    lines.splice(bodyStart, top);
+    const windowEnd = bodyStart + capacity;
+    const shift = (row: number): number => row - top;
     this.ranges = this.ranges.flatMap((range) => {
       if (range.start < bodyStart) return [range];
-      const end = shift(range.end);
-      if (end <= bodyStart) return [];
+      const start = Math.max(bodyStart, shift(range.start));
+      const end = Math.min(windowEnd, shift(range.end));
+      if (end <= start) return [];
       const header = shift(range.header);
-      return [{ ...range, start: Math.max(bodyStart, shift(range.start)), end, header: header < bodyStart ? -1 : header, ...(range.more === undefined ? {} : { more: shift(range.more) }) }];
+      const visible = (row: number): boolean => row >= bodyStart && row < windowEnd;
+      return [{ ...range, start, end, header: visible(header) ? header : -1, ...(range.more === undefined || !visible(shift(range.more)) ? {} : { more: shift(range.more) }) }];
     });
     for (const block of this.selectables) {
       if (block.start < bodyStart) continue;
-      block.start = Math.max(bodyStart, shift(block.start));
-      block.end = Math.max(block.start, shift(block.end));
+      block.start = Math.max(bodyStart, Math.min(windowEnd, shift(block.start)));
+      block.end = Math.max(block.start, Math.min(windowEnd, shift(block.end)));
     }
     for (const row of [...headers]) {
       if (row < bodyStart) continue;
       headers.delete(row);
-      if (shift(row) >= bodyStart) headers.add(shift(row));
+      const moved = shift(row);
+      if (moved >= bodyStart && moved < windowEnd) headers.add(moved);
     }
   }
 
