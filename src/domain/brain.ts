@@ -42,7 +42,15 @@ export type BrainWrite =
   | { kind: "file.stale"; path: string; stale: boolean }
   /** Pin, unpin, or re-pin one ephemeral item held in the live context (§3.2). Not `pin.set`: ephemera are not Brain records. */
   | { kind: "ephemeral.pin"; item: PinnedEphemeral }
-  | { kind: "ephemeral.unpin"; id: RecordId; author?: Author }
+  /**
+   * Remove an ephemeral item's pin. By default the item is released: it leaves
+   * the pinned list and waits in `releasedEphemera` for the next collapse,
+   * which archives it (§3.1). `drop` removes it from the Brain and archives
+   * nothing: for an item the person deleted, or one already archived.
+   */
+  | { kind: "ephemeral.unpin"; id: RecordId; author?: Author; drop?: boolean }
+  /** Empty `releasedEphemera`: written by a collapse, after it has swept them (§3.1). */
+  | { kind: "ephemeral.released-swept" }
   | { kind: "ephemeral.delete-mark"; id: RecordId; marked: boolean }
   /** Raise the `X`/`R`/`S` counters to what a finished generation used, so the next one starts above it and no number is reused (§5.4). Never lowers one. */
   | { kind: "handles.advance"; counters: { X: number; R: number; S: number } };
@@ -50,6 +58,15 @@ export type BrainWrite =
 export function applyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoBrain {
   const next = doApplyWrite(brain, write, now);
   return reconcileHandles(next);
+}
+
+/** The Brain with this released list; an empty list is no field, the shape a Brain had before the list existed. */
+function withReleased(brain: CartoBrain, released: PinnedEphemeral[]): CartoBrain {
+  if (released.length > 0) return { ...brain, releasedEphemera: released };
+  if (brain.releasedEphemera === undefined) return brain;
+  const copy: CartoBrain = { ...brain };
+  delete copy.releasedEphemera;
+  return copy;
 }
 
 function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoBrain {
@@ -75,8 +92,12 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
       const ephemera = exists
         ? brain.ephemera.map((item) => (item.id === write.item.id ? write.item : item))
         : [...brain.ephemera, write.item];
-      return { ...brain, ephemera };
+      // Pinned again before the collapse: it is carried, not swept.
+      return withReleased({ ...brain, ephemera }, (brain.releasedEphemera ?? []).filter((item) => item.id !== write.item.id));
     }
+
+    case "ephemeral.released-swept":
+      return withReleased(brain, []);
 
     case "file.pin": {
       // A pin is a boolean on the thing it marks (§3.2), so pinning again
@@ -110,7 +131,12 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
       if (write.author === "agent" && brain.ephemera.find((item) => item.id === write.id)?.pinned === "user") {
         throw new BrainError("Only the person can remove their pin");
       }
-      return { ...brain, ephemera: brain.ephemera.filter((item) => item.id !== write.id) };
+      const held = brain.ephemera.find((item) => item.id === write.id);
+      const others = (brain.releasedEphemera ?? []).filter((item) => item.id !== write.id);
+      let released = brain.releasedEphemera ?? [];
+      if (write.drop === true) released = others;
+      else if (held !== undefined) released = [...others, held];
+      return withReleased({ ...brain, ephemera: brain.ephemera.filter((item) => item.id !== write.id) }, released);
     }
 
     case "atlas.stale": {

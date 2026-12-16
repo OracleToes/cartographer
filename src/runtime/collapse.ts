@@ -808,7 +808,7 @@ function planCollapseWrites(root: string, refreshed: CartoBrain, now: number, te
   const first: { write: BrainWrite; now: number }[] = [];
   for (const id of deletions) {
     first.push({ write: { kind: "ephemeral.delete-mark", id, marked: false }, now });
-    if (pins.has(id)) first.push({ write: { kind: "ephemeral.unpin", id }, now });
+    if (pins.has(id)) first.push({ write: { kind: "ephemeral.unpin", id, drop: true }, now });
   }
   const rest: { write: BrainWrite; now: number }[] = [];
   for (const record of leaving) {
@@ -896,15 +896,22 @@ export interface CollapseOptions {
   /** Exact Chat identities of handed-on inputs, when known. */
   carriedChatIds?: readonly string[];
   /**
+   * The model an archived item's rebuilt restore payload is stamped with. An
+   * unpinned item that only the Brain held (pinned in an earlier generation)
+   * goes to the archive from its pin, because its original messages left with
+   * their store (§3.1). Absent: "unknown".
+   */
+  model?: { api: string; provider: string; model: string };
+  /**
    * A lean rebuild (§4, "Bounded"): every pin the agent placed is removed, and
    * `chat` (the System Chat record that tells the agent) is written, inside the
    * collapse's own Brain transaction, so they commit or fail with it. A removed
-   * item that only the Brain holds (pinned in an earlier generation) goes to the
-   * archive like a swept one; `model` names the model its restore payload is
-   * stamped with, because the original messages are gone with their store.
+   * item is released like any unpin, so it goes to the archive like a swept one.
    */
-  lean?: { chat: ChatRecord; model: { api: string; provider: string; model: string } };
+  lean?: { chat: ChatRecord };
 }
+
+const UNKNOWN_MODEL = { api: "unknown", provider: "unknown", model: "unknown" } as const;
 
 /** The Brain writes that remove every pin the agent placed (§4, "Bounded"). The person's pins stay. */
 export function agentPinRemovals(brain: CartoBrain): BrainWrite[] {
@@ -924,7 +931,18 @@ export function archivedPinOf(item: PinnedEphemeral, model: { api: string; provi
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
   const callId = item.entity?.callId ?? `call_pin_${item.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(-40)}`;
   const tool = item.entity?.tool ?? (item.kind === "readResult" ? "read" : "bash");
-  const args: Record<string, unknown> = {};
+  // A pinned call's text is the call itself, `name {arguments}`, so its
+  // arguments (a bash command among them) come back from it. A pinned result
+  // keeps only its output and entity: its command is not stored anywhere.
+  let args: Record<string, unknown> = {};
+  if (item.kind === "toolCall" && item.text.startsWith(`${tool} `)) {
+    try {
+      const parsed: unknown = JSON.parse(item.text.slice(tool.length + 1));
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) args = { ...(parsed as Record<string, unknown>) };
+    } catch {
+      // Not the call's own form: the entity is all there is.
+    }
+  }
   if (item.entity?.path !== undefined) args.path = item.entity.path;
   if (item.entity?.offset !== undefined) args.offset = item.entity.offset;
   if (item.entity?.limit !== undefined) args.limit = item.entity.limit;
@@ -951,7 +969,17 @@ export function archivedPinOf(item: PinnedEphemeral, model: { api: string; provi
       kind: item.kind,
       text: item.text,
       model: messages,
-      ...(item.entity === undefined ? {} : { data: { callId, tool, ...(item.entity.path === undefined ? {} : { path: item.entity.path }) } }),
+      ...(item.entity === undefined
+        ? {}
+        : {
+            data: {
+              callId,
+              tool,
+              ...(item.entity.path === undefined ? {} : { path: item.entity.path }),
+              ...(item.entity.offset === undefined ? {} : { offset: item.entity.offset }),
+              ...(item.entity.limit === undefined ? {} : { limit: item.entity.limit }),
+            },
+          }),
     },
   };
 }
@@ -1041,14 +1069,20 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   const swept = stored.filter(
     (item) => !pins.has(item.id) && !deletions.has(item.id) && !isRecordedPerson(item),
   );
-  // A lean rebuild's removed pins that this store does not hold were pinned in
-  // an earlier generation: only the Brain has them, so they are archived from
-  // the pin, never simply deleted (§3.1).
-  if (options.lean !== undefined) {
-    const inStore = new Set(stored.map((item) => item.id));
-    for (const item of refreshed.ephemera) {
-      if (item.pinned === "agent" && !inStore.has(item.id) && !deletions.has(item.id)) swept.push(archivedPinOf(item, options.lean.model, now));
-    }
+  // Every item unpinned since the last collapse, by the agent, the person or a
+  // lean rebuild, is released, not forgotten (§3.1). One this store holds is
+  // swept above, from the store, and only there. One it does not hold was
+  // pinned in an earlier generation: only the Brain has it, so it is archived
+  // from its pin. The person's delete mark wins: deleted, not archived. The
+  // list is emptied in the same transaction, so each is archived once.
+  const inStore = new Set(stored.map((item) => item.id));
+  const released = planned.releasedEphemera ?? [];
+  for (const item of released) {
+    if (inStore.has(item.id) || deletions.has(item.id) || pins.has(item.id)) continue;
+    const incoming = archivedPinOf(item, options.model ?? UNKNOWN_MODEL, now);
+    // A person's message the person pinned is Chat too: its record already
+    // holds the words, so it is not archived a second time as a line.
+    if (!isRecordedPerson(incoming)) swept.push(incoming);
   }
 
   // The Brain the new generation is built from: the marks applied, so a record
@@ -1056,6 +1090,7 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   // §4.1). The same writes go into the transaction below, so what is rendered
   // and what is committed are the same Brain.
   const writes: { write: BrainWrite; now: number }[] = [...leanWrites, ...plan.first];
+  if (released.length > 0) writes.push({ write: { kind: "ephemeral.released-swept" }, now });
   // The next generation numbers its items above every number this one used.
   const used = await readGenerationHandleTotals(live.store, baseOf(refreshed.handles.counters));
   writes.push({ write: { kind: "handles.advance", counters: advanceBase(used, refreshed.ephemera.flatMap((item) => (item.handle === undefined ? [] : [item.handle]))) }, now });
@@ -1155,9 +1190,16 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
   // not before, or the model would read the same words twice (§2.3). A
   // snapshot from before Chat was in the head listed none, so it holds none.
   let held: ReadonlySet<string> | undefined;
+  // An item unpinned since the freeze stays in the head until the collapse
+  // archives it (§3.1), under the handle and with the bytes the frozen head
+  // gave it: the rebuild changes only the entry the person acted on.
+  let released: Array<{ handle: string; item: PinnedEphemeral }> = [];
   try {
-    const sidecar = JSON.parse(readFileSync(snapshotPaths(root, generation).sidecar, "utf8")) as { chat?: unknown };
+    const sidecar = JSON.parse(readFileSync(snapshotPaths(root, generation).sidecar, "utf8")) as { chat?: unknown; ephemeralItems?: unknown };
     held = new Set(Array.isArray(sidecar.chat) ? sidecar.chat.filter((id): id is string => typeof id === "string") : []);
+    const frozen = Array.isArray(sidecar.ephemeralItems) ? sidecar.ephemeralItems as Array<{ handle?: unknown; item?: PinnedEphemeral }> : [];
+    const waiting = new Set((brain.releasedEphemera ?? []).map((item) => item.id));
+    released = frozen.flatMap((entry) => (typeof entry.handle === "string" && entry.item !== undefined && waiting.has(entry.item.id) ? [{ handle: entry.handle, item: entry.item }] : []));
   } catch {
     held = undefined;
   }
@@ -1173,7 +1215,7 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
     const handle = row === undefined ? undefined : row.slice(0, row.indexOf(" "));
     if (handle !== undefined && fileTexts.get(file.path) !== undefined) fileHandles.set(file.path, handle);
   }
-  const projection = projectContext(brain, fileTexts, person, { ...(held === undefined ? {} : { chat: held }), fileHandles });
+  const projection = projectContext(brain, fileTexts, person, { ...(held === undefined ? {} : { chat: held }), fileHandles, released });
   // The re-frozen head is the same generation: it keeps that generation's facts.
   writeSnapshot(root, generation, orderProjection(projection, snapshotUnitOrder(paths.sidecar)), now, readGenerationFacts(paths.sidecar));
 }

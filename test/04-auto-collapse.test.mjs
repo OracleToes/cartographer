@@ -25,7 +25,11 @@ import { isStateBlockText, userText } from "../dist/domain/chat-identity.js";
 import { runHeadless } from "../dist/runtime/headless.js";
 import { formatCollapseHistory, readCollapseLog } from "../dist/runtime/collapse-log.js";
 import { stopAllJobs } from "../dist/runtime/jobs.js";
+import { generationPaths, readGenerationEphemera } from "../dist/runtime/collapse.js";
 import {
+  applyEphemeralActionNow,
+  applyRecordActionNow,
+  togglePersonEphemeralPin,
   closeLiveSession,
   collapseLiveSession,
   interruptRun,
@@ -658,6 +662,114 @@ describe("a stalled rebuild drops the agent's pins once, then stops", { concurre
       assert.deepEqual(slice.ephemeral.model[0].content[0].arguments, { path: small, offset: 3, limit: 2 });
       assert.equal(await restoreEphemeral(lean.session, archive.find((item) => item.id === "eph:earlier")), true, "the person can restore it");
       assert.match(flat((await lean.session.conversation.context(BACKGROUND_CONTEXT)).messages), /EARLIER_ITEM/);
+    } finally {
+      for (const session of sessions.reverse()) await closeLiveSession(session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+
+  test("the agent's `pin` unpin of an earlier generation's item keeps it in this head; the next collapse archives it, restorable", async () => {
+    const env = await fixture();
+    await env.brain.apply({ kind: "ephemeral.pin", item: { id: "eph:mid", text: "MID_ITEM ".repeat(20), kind: "toolResult", entity: { callId: "c-mid", tool: "bash" }, createdAt: NOW(), pinned: "agent", handle: "S90" } }, NOW());
+    const { faux, models, captured, factory, ref } = fauxFor();
+    faux.setResponses([
+      factory(() => fauxAssistantMessage([fauxToolCall("pin", { action: "unpin", handle: "S90" }, { id: "unpin-mid" })], { stopReason: "toolUse" })),
+      sleepCall(factory),
+    ]);
+    const opts = options({ ...env, models, ref });
+    const first = await openLiveSession(opts);
+    const sessions = [first];
+    try {
+      const headBefore = readFileSync(first.markdownPath, "utf8");
+      assert.match(headBefore, /MID_ITEM/);
+      await ask(first, "go");
+      assert.match(flat(captured.at(-1)), /S90 is unpinned/);
+      const brain = await env.brain.read();
+      assert.deepEqual(brain.ephemera, [], "the pin is gone");
+      assert.deepEqual(brain.releasedEphemera.map((item) => item.id), ["eph:mid"], "the item waits for the collapse");
+      assert.equal(readFileSync(first.markdownPath, "utf8"), headBefore, "this generation's head is unchanged");
+      assert.match(flat(captured.at(-1)), /MID_ITEM/, "the model still reads it in this generation");
+
+      const outcome = await collapseLiveSession(first, opts, "the person collapsed");
+      sessions.push(outcome.session);
+      assert.doesNotMatch(readFileSync(outcome.session.markdownPath, "utf8"), /MID_ITEM/, "not in the next head");
+      assert.equal("releasedEphemera" in await env.brain.read(), false);
+      const archived = (await env.brain.readArchive()).items.filter((item) => item.id === "eph:mid");
+      assert.equal(archived.length, 1, "archived once");
+      assert.equal(archived[0].ephemeral.model[0].provider, "faux-test", "stamped with the session's model");
+      assert.equal(await restoreEphemeral(outcome.session, archived[0]), true, "the person can restore it");
+      assert.match(flat((await outcome.session.conversation.context(BACKGROUND_CONTEXT)).messages), /MID_ITEM/);
+    } finally {
+      for (const session of sessions.reverse()) await closeLiveSession(session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+
+  test("the person's actions on pinned and unpinned items: delete-now deletes, archive-now archives once and restorably, a re-pin keeps, an apply-now rebuild keeps a released item in place", async () => {
+    const env = await fixture();
+    const item = (id, text, kind, handle) => ({ id, text, kind, entity: { callId: `c-${id}`, tool: "bash" }, createdAt: NOW(), pinned: "agent", handle });
+    const doomed = item("eph:del", "DELETE_NOW_ITEM", "toolResult", "S90");
+    const archived = item("eph:arc", "ARCHIVE_NOW_ITEM", "toolResult", "S91");
+    const repinned = item("eph:repin", "REPIN_ITEM", "toolResult", "S92");
+    const stays = item("eph:stay", "STAY_ITEM", "toolResult", "S93");
+    for (const pin of [doomed, archived, repinned, stays]) await env.brain.apply({ kind: "ephemeral.pin", item: pin }, NOW());
+    await env.brain.apply({ kind: "ledger.upsert", entry: { id: "l-goal", kind: "goal", text: "GOAL_TEXT", status: "open", answer: null, createdAt: NOW(), updatedAt: NOW() } }, NOW());
+    const { faux, models, factory, ref } = fauxFor();
+    faux.setResponses([
+      factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf LIVE_ITEM" }, { id: "bash-live" })], { stopReason: "toolUse" })),
+      sleepCall(factory),
+    ]);
+    const opts = options({ ...env, models, ref });
+    const first = await openLiveSession(opts);
+    const sessions = [first];
+    try {
+      await ask(first, "go");
+      for (const pin of [archived, repinned, stays]) await env.brain.apply({ kind: "ephemeral.unpin", id: pin.id, author: "agent" }, NOW());
+      const frozenOf = (pin) => first.state.headEphemera.get(pin.handle);
+
+      // An apply-now rebuild changes only the entry acted on: the released items stay in place.
+      const headBefore = readFileSync(first.markdownPath, "utf8");
+      assert.equal(await applyRecordActionNow(first, env.brain, env.root, "ledger", "l-goal", "archive"), true);
+      const rebuilt = readFileSync(first.markdownPath, "utf8");
+      assert.doesNotMatch(rebuilt, /GOAL_TEXT/);
+      for (const text of ["DELETE_NOW_ITEM", "ARCHIVE_NOW_ITEM", "REPIN_ITEM", "STAY_ITEM"]) assert.match(rebuilt, new RegExp(`S9\\d \\[toolResult\\] ${text}`), `${text} is still in the head`);
+      assert.equal(rebuilt.slice(rebuilt.indexOf("S90 ")), headBefore.slice(headBefore.indexOf("S90 ")), "the pinned part is byte for byte the same");
+
+      // Delete-now of a pinned earlier item: deleted, not archived.
+      assert.equal(await applyEphemeralActionNow(first, doomed.id, "head", "delete", true, frozenOf(doomed)), "deleted");
+      assert.doesNotMatch(readFileSync(first.markdownPath, "utf8"), /DELETE_NOW_ITEM/);
+      // Archive-now of a released earlier item: archived from its pin, now, and not again at the collapse.
+      assert.equal(await applyEphemeralActionNow(first, archived.id, "head", "archive", true, frozenOf(archived)), "archived");
+      assert.doesNotMatch(readFileSync(first.markdownPath, "utf8"), /ARCHIVE_NOW_ITEM/);
+      const archivedNow = (await env.brain.readArchive()).items.filter((candidate) => candidate.id === archived.id);
+      assert.equal(archivedNow.length, 1, "archived now, once");
+      assert.equal(archivedNow[0].ephemeral.model[0].provider, "faux-test", "from its pin, stamped with the session's model");
+      assert.equal(await restoreEphemeral(first, archivedNow[0]), true, "the person can restore what they archived now");
+      assert.match(flat((await first.conversation.context(BACKGROUND_CONTEXT)).messages), /ARCHIVE_NOW_ITEM/);
+      // The person re-pins a released item before the collapse: carried, not archived.
+      assert.equal(await togglePersonEphemeralPin(env.brain, repinned.id, async () => frozenOf(repinned), NOW()), "pinned");
+      // A live item: the person pins it, unpins it, then archives it now.
+      const live = (await readGenerationEphemera(generationPaths(env.root, first.generation).store, first.generation)).find((candidate) => candidate.ephemeral?.kind === "toolResult" && candidate.ephemeral.text.includes("LIVE_ITEM"));
+      assert.ok(live, "the bash result is in the live store");
+      const liveItem = { id: live.id, text: live.ephemeral.text, kind: "toolResult", createdAt: NOW(), pinned: "agent" };
+      assert.equal(await togglePersonEphemeralPin(env.brain, live.id, async () => liveItem, NOW()), "pinned");
+      assert.equal(await togglePersonEphemeralPin(env.brain, live.id, async () => liveItem, NOW()), "unpinned");
+      assert.ok((await env.brain.read()).releasedEphemera.some((candidate) => candidate.id === live.id), "the person's unpin releases it");
+      assert.equal(await applyEphemeralActionNow(first, live.id, "live", "archive", true), "archived");
+      const waiting = (await env.brain.read()).releasedEphemera.map((candidate) => candidate.id);
+      assert.deepEqual(waiting, [stays.id], "only the untouched released item still waits");
+
+      const outcome = await collapseLiveSession(first, opts, "the person collapsed");
+      sessions.push(outcome.session);
+      const archive = (await env.brain.readArchive()).items;
+      assert.ok(!archive.some((candidate) => candidate.id === doomed.id), "deleted now: not archived");
+      for (const id of [stays.id]) assert.equal(archive.filter((candidate) => candidate.id === id).length, 1, `${id} archived once`);
+      // Archived now, between collapses: its grace ends at this collapse (§3.3), and the collapse does not archive it a second time.
+      for (const id of [archived.id, live.id]) assert.equal(archive.filter((candidate) => candidate.id === id).length, 0, `${id} is not swept again`);
+      assert.ok(!archive.some((candidate) => candidate.id === repinned.id), "re-pinned: not archived");
+      const head = readFileSync(outcome.session.markdownPath, "utf8");
+      assert.match(head, /REPIN_ITEM/);
+      assert.doesNotMatch(head, /STAY_ITEM|DELETE_NOW_ITEM/);
     } finally {
       for (const session of sessions.reverse()) await closeLiveSession(session).catch(() => undefined);
       await env.cleanup();

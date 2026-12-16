@@ -189,6 +189,15 @@ export interface CartoBrain {
   ephemera: PinnedEphemeral[];
   /** Live generation item identities chosen for deletion at the next collapse. */
   ephemeralDeletes?: string[];
+  /**
+   * Ephemeral items unpinned since the last collapse, as they stood when their
+   * pin was removed. They are not pinned and not in the next head; the next
+   * collapse sweeps them to the archive (§3.1) and empties this list. An item
+   * pinned in an earlier generation lives only here once unpinned, because its
+   * original messages left with their store. Absent in a Brain written before
+   * this list existed, which reads as empty.
+   */
+  releasedEphemera?: PinnedEphemeral[];
   /** Pinned files, read again at every collapse so the head holds the file (§5.1). */
   files: PinnedFile[];
   handles: HandleTable;

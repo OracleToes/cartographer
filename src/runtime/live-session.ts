@@ -44,8 +44,10 @@ import type { BrainStore, ContextEditJournal } from "./brain-store.js";
 import type { ChatRecord, PinnedEphemeral } from "../domain/records.js";
 import { parseEditedRecord } from "../domain/record-editor.js";
 import {
+  archivedPinOf,
   collapse,
   forecastCollapse,
+  readGenerationEphemera,
   generationPaths,
   ephemeralItemId,
   newGenerationId,
@@ -327,6 +329,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   const state: LiveSessionState = {
     activeModel: { ...modelRef },
     modelSupportsImages: () => options.models.getModel(state.activeModel.provider, state.activeModel.modelId)?.input.includes("image"),
+    modelStamp: () => ({ api: options.models.getModel(state.activeModel.provider, state.activeModel.modelId)?.api ?? "unknown", provider: state.activeModel.provider, model: state.activeModel.modelId }),
     person: options.person ?? personName(),
     contextWindow,
     collapseWarningPercent: options.collapseWarningPercent ?? COLLAPSE_WARNING_PERCENT,
@@ -1170,6 +1173,107 @@ export async function applyRecordActionNow(
   return true;
 }
 
+/** The model an item rebuilt for the archive is stamped with: the session's active one. */
+function modelStampOf(session: LiveSession): { api: string; provider: string; model: string } {
+  const active = session.state.activeModel;
+  return session.state.modelStamp?.() ?? { api: "unknown", provider: active.provider, model: active.modelId };
+}
+
+/** Where the person found an ephemeral item: in the frozen head's Pinned part, or in the live body. */
+export type EphemeralSource = "head" | "live";
+
+/** What the person's action on one ephemeral item did. */
+export type EphemeralActionResult =
+  /** The item is not where the person pointed. */
+  | "gone"
+  /** Marked for deletion at the collapse. */
+  | "marked"
+  /** In the archive now; the collapse does not archive it again. */
+  | "archived"
+  /** Deleted now: it is not archived. */
+  | "deleted"
+  /** Copied to the archive, but the live item could not be removed. */
+  | "copied"
+  /** The live item could not be removed, so its pin is unchanged (an archive-now has already copied it). */
+  | "not-removed";
+
+/**
+ * The person archives or deletes one ephemeral item, now or at the collapse
+ * (§3.1, §4.1). Deleting at the collapse is a mark. Acting now removes the item
+ * from the model's view, from its pin and from the released list, so the
+ * collapse neither carries it nor archives it again; archive-now copies it to
+ * the archive first. An item only the Brain holds (pinned in an earlier
+ * generation) is archived from its pin, stamped with the active model, so the
+ * person can restore it. `frozen` is the item as the frozen head shows it.
+ */
+export async function applyEphemeralActionNow(
+  session: LiveSession,
+  id: string,
+  source: EphemeralSource,
+  action: "archive" | "delete",
+  now: boolean,
+  frozen?: PinnedEphemeral,
+): Promise<EphemeralActionResult> {
+  const brain = session.brain;
+  const at = Date.now();
+  const before = await brain.read();
+  const held = before.ephemera.find((pin) => pin.id === id);
+  const released = before.releasedEphemera?.find((item) => item.id === id);
+  if (action === "delete" && !now) {
+    if (source === "head" && held === undefined && frozen === undefined) return "gone";
+    await brain.apply({ kind: "ephemeral.delete-mark", id, marked: true }, at);
+    return "marked";
+  }
+  const live = (await readGenerationEphemera(generationPaths(session.root, session.generation).store, session.generation)).find((candidate) => candidate.id === id);
+  if (source === "head") {
+    const item = held ?? released ?? frozen;
+    if (item === undefined) return "gone";
+    // Copy before omitting: an interrupted live write may leave a duplicate,
+    // but never destroys the only copy.
+    if (action === "archive") await brain.archiveEphemeral(live ?? archivedPinOf(item, modelStampOf(session), at), session.generation, at);
+    if (live !== undefined && !(await applyOmitNow(session, id))) return "not-removed";
+    let next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, at);
+    next = await brain.apply({ kind: "ephemeral.delete-mark", id, marked: false }, at);
+    rewriteHeadSnapshot(session.root, session.generation, next, session.state.person, at);
+    return action === "archive" ? "archived" : "deleted";
+  }
+  if (live === undefined) return "gone";
+  if (action === "archive") await brain.archiveEphemeral(live, session.generation, at);
+  if (!(await applyOmitNow(session, id))) return action === "archive" ? "copied" : "gone";
+  await brain.apply({ kind: "ephemeral.delete-mark", id, marked: false }, at);
+  if (held !== undefined) {
+    const next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, at);
+    rewriteHeadSnapshot(session.root, session.generation, next, session.state.person, at);
+  } else if (released !== undefined) {
+    await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, at);
+  }
+  return action === "archive" ? "archived" : "deleted";
+}
+
+/**
+ * The person pins or unpins one ephemeral item (§3.2). Unpinning releases it,
+ * whoever pinned it: the next collapse archives it (§3.1). Pinning keeps the
+ * item as `candidate` gives it, the way the head or the live context shows it,
+ * and takes it back out of the released list.
+ */
+export async function togglePersonEphemeralPin(
+  brain: Pick<BrainStore, "read" | "apply">,
+  id: string,
+  candidate: () => Promise<PinnedEphemeral | undefined>,
+  now: number,
+): Promise<"unpinned" | "pinned" | "image" | "gone"> {
+  const held = (await brain.read()).ephemera.find((item) => item.id === id);
+  if (held !== undefined) {
+    await brain.apply({ kind: "ephemeral.unpin", id }, now);
+    return "unpinned";
+  }
+  const item = await candidate();
+  if (item === undefined) return "gone";
+  if (item.containsImage) return "image";
+  await brain.apply({ kind: "ephemeral.pin", item: { ...item, pinned: "user" } }, now);
+  return "pinned";
+}
+
 /**
  * What a pause did, in the words the person is shown (§9).
  *
@@ -1586,10 +1690,8 @@ export async function collapseLiveSession(
     // record in its own transaction, so a failed collapse leaves the Brain as it was.
     removedPins = await removedPinsOf(session.root, options.brain, session.state.person);
     const at = options.now?.() ?? Date.now();
-    const active = session.state.activeModel;
     leanCeremony = {
       chat: { id: `chat:system-collapse:${snapshotMeta.fromGeneration}:${at}`, author: "system", text: leanRebuildText(reason, removedPins), createdAt: at, updatedAt: at },
-      model: { api: options.models.getModel(active.provider, active.modelId)?.api ?? "unknown", provider: active.provider, model: active.modelId },
     };
   } else if (trigger === "automatic") {
     // A forced automatic collapse (context overflow, declined compaction, or
@@ -1616,10 +1718,14 @@ export async function collapseLiveSession(
   // prefill is built from is the Brain as it stands after that move (§3.3).
   // The head the next generation freezes names the same person every other
   // string names: one name, carried from the session that built it.
+  // An unpinned item that only the Brain held is archived from its pin, and
+  // its restore payload is stamped with the model in use (§3.1).
+  const stamp = modelStampOf(session);
   let report: CollapseReport;
   try {
     report = await collapse(session.root, options.brain, {
       person: session.state.person,
+      model: stamp,
       carriedChatIds: carry.flatMap((input) => input.recordId === undefined ? [] : [input.recordId]),
       ...ceremony,
       ...(leanCeremony === undefined ? {} : { lean: leanCeremony }),
