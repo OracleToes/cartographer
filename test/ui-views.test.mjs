@@ -501,10 +501,9 @@ test("a completed turn folds into a compact card; enter opens and folds it", () 
     { kind: "status", text: "stopped: toolUse", turn: 7 },
   ]);
   let shown = plain(transcript.render(80).join("\n"));
-  assert.match(shown, /turn · bash/, "the folded turn names its calls");
-  assert.match(shown, /1 result · 2 lines/, "the results row counts them");
+  assert.match(shown, /▸ bash +1 result · 2 lines/, "the folded turn names its calls and counts the results on one row");
   assert.doesNotMatch(shown, /echo hi/, "a folded turn shows no call preview");
-  assert.doesNotMatch(shown, /stopped/, "the folded card is the three rows and nothing else");
+  assert.doesNotMatch(shown, /stopped/, "the folded card is one row and nothing else");
 
   assert.ok(transcript.startSelecting());
   transcript.handleInput("\r");
@@ -517,7 +516,7 @@ test("a completed turn folds into a compact card; enter opens and folds it", () 
   assert.doesNotMatch(shown, /echo hi/, "enter folds it again");
 });
 
-test("the folded turn card is one three-row object, one blank row between cards, and any click opens it", () => {
+test("folded turn cards are one row each and stack with no row between them; any click opens one", () => {
   const transcript = new TranscriptView();
   transcript.setEntries([
     { kind: "tool", id: "ctx-8-0", name: "bash", args: "echo hi", turn: 8 },
@@ -526,17 +525,15 @@ test("the folded turn card is one three-row object, one blank row between cards,
     { kind: "tool", id: "result-9", name: "read", args: "", output: "body", resultId: "r-9", turn: 9 },
   ]);
   const rows = transcript.render(80).map((line) => plain(line));
-  const first = rows.findIndex((row) => /turn · bash/.test(row));
-  const second = rows.findIndex((row) => /turn · read/.test(row));
+  const first = rows.findIndex((row) => /▸ bash/.test(row));
+  const second = rows.findIndex((row) => /▸ read/.test(row));
   assert.ok(first >= 0 && second > first, "both folded cards render");
-  assert.equal(second - first, 4, "three card rows plus the one blank row between cards");
-  assert.equal(rows[first + 1].trim(), "", "the spacer row is blank");
-  assert.match(rows[first + 2], /1 result · 1 line/, "the results row counts them");
+  assert.equal(second - first, 1, "consecutive folded turns stack with no row between them");
+  assert.match(rows[first], /1 result · 1 line$/, "the results count sits at the row's right edge");
 
-  // A click anywhere on the folded card opens it, not just its header row.
-  transcript.handleMouse({ type: "click", x: 0, y: first + 2 });
-  assert.match(plain(transcript.render(80).join("\n")), /echo hi/, "a click on the results row opens the card");
-  const headerRow = transcript.render(80).map((line) => plain(line)).findIndex((row) => /turn · bash/.test(row));
+  transcript.handleMouse({ type: "click", x: 0, y: first });
+  assert.match(plain(transcript.render(80).join("\n")), /echo hi/, "a click on the row opens the card");
+  const headerRow = transcript.render(80).map((line) => plain(line)).findIndex((row) => /▾ bash/.test(row));
   transcript.handleMouse({ type: "click", x: 0, y: headerRow });
   assert.doesNotMatch(plain(transcript.render(80).join("\n")), /echo hi/, "the header folds it again");
 });
@@ -549,7 +546,7 @@ test("a turn with Chat keeps the Chat in the burger slot, open by default", () =
     { kind: "tool", id: "result-9", name: "chat", args: "", output: "ok", resultId: "r-9", turn: 9 },
   ]);
   let shown = plain(transcript.render(80).join("\n"));
-  assert.match(shown, /turn · chat/);
+  assert.match(shown, /▸ chat/);
   assert.match(shown, /hello there/, "the Chat is visible while the turn is folded");
   assert.match(shown, /1 result · 1 line/);
 

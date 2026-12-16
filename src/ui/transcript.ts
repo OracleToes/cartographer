@@ -18,11 +18,12 @@
  *   watching is the end of it — and the moment the round lands it folds to its
  *   header.
  * - A **turn card** groups one completed model round: its tool calls, results,
- *   and any Chat it wrote, folded into a compact card. The card's three rows —
- *   calls on top, a spacer, results counted — are the whole card, one object on
- *   the card surface, and a click anywhere on it opens it. Chat inside the round
- *   fills the spacer row: visible at full weight, open by default, foldable
- *   like a card.
+ *   and any Chat it wrote, folded into one row — what it called, in each call's
+ *   own hue, and the results counted at the right edge. Consecutive folded
+ *   rounds stack with no row between them, so a run of work reads as a table,
+ *   and a click anywhere on a folded card opens it. Chat inside the round sits
+ *   under the row: visible at full weight, open by default, foldable like a
+ *   card. An open round indents its cards one step under its header.
  * - **Stop-reason lines** are a faint middot and a sentence attached to the
  *   current model work. UI notifications use pi's transient flash instead.
  *
@@ -681,7 +682,9 @@ export class TranscriptView implements Component, Focusable {
 
   /**
    * A voice block: a header row carrying the coloured spine, label and handle,
-   * followed by body lines in body ink so the header sits on its own surface.
+   * followed by body lines in body ink. The spine runs the block's full height,
+   * so a long reply reads as one object and the person's words and the agent's
+   * are told apart by the bar beside them, not only by the label at the top.
    */
   private block(who: "you" | "carto" | "system", text: string, width: number, handle?: string, extra?: string): string[] {
     const tint = who === "you" ? tokens.person : who === "system" ? tokens.warn : tokens.agent;
@@ -693,23 +696,24 @@ export class TranscriptView implements Component, Focusable {
       .filter((part) => part.length > 0)
       .map((part) => ` ${part}`)
       .join("");
-    const header = `${tint(SPINE)} ${tint(tokens.bold(label))}${marker}`;
+    const spine = `${tint(SPINE)} `;
+    const header = `${spine}${tint(tokens.bold(label))}${marker}`;
     const body = Math.max(1, width - INSET - 2);
     const lines: string[] = [header];
     if (who === "carto") {
       const rendered = renderMarkdown(text, body, tokens.text);
-      if (rendered.length === 0) lines.push("  ");
-      else for (const line of rendered) lines.push(`  ${line}`);
+      if (rendered.length === 0) lines.push(spine);
+      else for (const line of rendered) lines.push(`${spine}${line}`);
       return lines;
     }
     const bodyInk = who === "system" ? tokens.muted : tokens.text;
     for (const logical of text.split("\n")) {
       if (logical.length === 0) {
-        lines.push("  ");
+        lines.push(spine);
         continue;
       }
       for (const line of wrapTextWithAnsi(logical, body)) {
-        lines.push(`  ${bodyInk(line)}`);
+        lines.push(`${spine}${bodyInk(line)}`);
       }
     }
     return lines;
@@ -733,17 +737,17 @@ export class TranscriptView implements Component, Focusable {
     return lines;
   }
 
-  private cardHeader(card: CardEntry, width: number, view: CardView): string {
+  private cardHeader(card: CardEntry, width: number, view: CardView, depth: number): string {
     const tint = kindTint(card);
     // A caret opens or folds the card; the full glyph marks its deeper body.
     const glyph = view === "folded" ? "▸" : view === "open" ? "▾" : "⇣";
     const labelText = kindLabel(card);
     const label = tint(tokens.bold(labelText));
-    const gap = " ".repeat(Math.max(1, 6 - labelText.length)); // the label column: thinking/text/tool …
-    // The handle rides the header like every other row in the prompt (§5.4):
-    // three cells of faint type, so the column lines up down the transcript.
-    const handle = card.handle === undefined ? "" : `${tokens.faint(card.handle.padEnd(3))} `;
-    const keyPrefix = `  ${handle}${tint(glyph)} ${label}`;
+    const gap = "  ";
+    // The handle follows the label, as it does on a voice block (`you C1`), so
+    // every card's caret sits in the same column whether it has a handle or not.
+    const handle = card.handle === undefined ? "" : ` ${tokens.faint(card.handle)}`;
+    const keyPrefix = `${"  ".repeat(depth + 1)}${tint(glyph)} ${label}${handle}`;
 
     const marks: string[] = [];
     if (card.deleteMarked === true) marks.push(tokens.danger("· delete on collapse"));
@@ -772,35 +776,41 @@ export class TranscriptView implements Component, Focusable {
    * window on the end of what is arriving; the rule that counts the hidden
    * lines is the control that shows them, so the count is never a dead end.
    */
-  private renderCard(card: CardEntry, width: number, start: number): { lines: string[]; range: CardRange } {
+  private renderCard(card: CardEntry, width: number, start: number, depth = 0): { lines: string[]; range: CardRange } {
     const view = this.viewOf(card);
-    const lines = [this.cardHeader(card, width, view)];
+    const lines = [this.cardHeader(card, width, view, depth)];
     const range: CardRange = { id: card.id, start, end: start, header: start };
     if (view === "folded") {
       range.end = start + 1;
       return { lines, range };
     }
-    const body = this.wrapBody(card, width);
+    const body = this.wrapBody(card, width - depth * 2);
     const total = body.length;
-    const indent = " ".repeat(PREFIX_WIDTH - 2);
+    const indent = " ".repeat(PREFIX_WIDTH - 2 + depth * 2);
     const gutter = tokens.rule(GUTTER);
     const paint = (line: string): string =>
       card.kind === "reasoning" ? tokens.reasoning(line) : card.kind === "output" ? tokens.output(line) : tokens.text(line);
     // A card in flight keeps a window on the end of what is arriving — that is
-    // where the words are. A card that has landed is read from its start, and
-    // past the open window it keeps a head and asks to be opened fully. Either
-    // way the rule that counts the hidden lines is the control that shows them,
-    // and `full` is the page with no window on it at all.
+    // where the words are, so the rule counting what came earlier sits above
+    // them. A card that has landed is read from its start, and past the open
+    // window it keeps a head; the rule counting what is still below sits where
+    // the reader arrives at it, under the last shown line. Either way the rule
+    // is the control that shows the hidden lines, and `full` is the page with
+    // no window on it at all.
     const shown = card.live === true ? LIVE_TAIL : OPEN_WINDOW;
     const windowed = view !== "full" && total > shown;
     if (windowed) {
       const hidden = total - shown;
-      range.more = lines.length + start;
-      lines.push(
-        `${indent}${gutter}${tokens.faint(`⋯ ${hidden} line${hidden === 1 ? "" : "s"} ${card.live === true ? "earlier" : "more"} · click to show`)}`,
-      );
-      const kept = card.live === true ? body.slice(total - shown) : body.slice(0, shown);
-      for (const line of kept) lines.push(`${indent}${gutter}${paint(line)}`);
+      const rule = `${indent}${gutter}${tokens.faint(`⋯ ${hidden} line${hidden === 1 ? "" : "s"} ${card.live === true ? "earlier" : "more"} · click to show`)}`;
+      if (card.live === true) {
+        range.more = lines.length + start;
+        lines.push(rule);
+        for (const line of body.slice(total - shown)) lines.push(`${indent}${gutter}${paint(line)}`);
+      } else {
+        for (const line of body.slice(0, shown)) lines.push(`${indent}${gutter}${paint(line)}`);
+        range.more = lines.length + start;
+        lines.push(rule);
+      }
     } else {
       for (const line of body) lines.push(`${indent}${gutter}${paint(line)}`);
     }
@@ -896,15 +906,18 @@ export class TranscriptView implements Component, Focusable {
       return this.cacheLines;
     }
     let first = true;
+    /** True right after a folded, Chat-less turn row: the next such row stacks under it with no gap. */
+    let stacking = false;
     const gap = () => {
+      stacking = false;
       if (first) first = false;
       else lines.push("");
     };
-    const pushCard = (card: CardEntry) => {
+    const pushCard = (card: CardEntry, depth = 0) => {
       gap();
       const start = lines.length;
       headers.add(start);
-      const drawn = this.renderCard(card, width, start);
+      const drawn = this.renderCard(card, width, start, depth);
       lines.push(...drawn.lines);
       this.ranges.push(drawn.range);
       // Streaming cards can be copied, but only landed cards have a mark target.
@@ -940,51 +953,74 @@ export class TranscriptView implements Component, Focusable {
       this.ranges.push({ id: key, start, end: lines.length, header: start, kind: "chat" });
       this.selectables.push({ key: `chatblock:${key}`, ...(target === undefined ? {} : { target }), ...(target?.part === "tool-work" ? { unboundChat: true as const } : {}), text: entry.text, start, end: lines.length });
     };
-    /** One completed model round: its calls, results and Chat, folded into a compact card. */
+    /**
+     * One completed model round: its calls, results and Chat, folded into one
+     * row. The row names what the round called, each name in its own hue and a
+     * repeat counted rather than repeated, and counts the results at the right
+     * edge. The word that is the same on every round is left out, so what
+     * differs between rounds is what the eye lands on.
+     */
     const pushTurn = (segment: TranscriptEntry[]) => {
       const first = segment[0];
       if (first === undefined) return;
       const turn = turnOf(first) ?? 0;
       const folded = (this.turnViews.get(turn) ?? "folded") === "folded";
-      gap();
+      const burgers = segment.filter((entry): entry is Extract<TranscriptEntry, { kind: "agent" }> => entry.kind === "agent");
+      const stacks = folded && burgers.length === 0;
+      if (!(stacks && stacking)) gap();
       const start = lines.length;
       headers.add(start);
       const selectAt = this.selectables.length;
       const results = segment.filter((entry): entry is CardEntry => isCard(entry) && entry.resultId !== undefined);
       const calls = segment.filter((entry): entry is CardEntry => isCard(entry) && entry.resultId === undefined);
-      const labels = calls.map(kindLabel).join(", ");
+      const names: Array<{ label: string; tint: (text: string) => string; count: number }> = [];
+      for (const call of calls) {
+        const label = kindLabel(call);
+        const last = names.at(-1);
+        if (last !== undefined && last.label === label) last.count += 1;
+        else names.push({ label, tint: kindTint(call), count: 1 });
+      }
       const marks: string[] = [];
       if (segment.some((entry) => isCard(entry) && entry.deleteMarked === true)) marks.push(tokens.danger("· delete on collapse"));
       else if (results.some((entry) => entry.failed === true)) marks.push(tokens.danger("· failed"));
-      const glyph = folded ? "▸" : "▾";
-      const head = `  ${tokens.tool(glyph)} ${tokens.tool(tokens.bold("turn"))}`;
-      const tail = marks.length > 0 ? ` ${tokens.muted(marks.join(" "))}` : "";
-      if (labels.length === 0) lines.push(`${head}${tail}`);
-      else lines.push(`${head} ${tokens.muted(`· ${truncateToWidth(labels, Math.max(1, width - 12), "…")}`)}${tail}`);
+      const glyph = `  ${tokens.tool(folded ? "▸" : "▾")} `;
+      const plainLabels = names.map((name) => (name.count > 1 ? `${name.label} ×${name.count}` : name.label)).join(", ");
+      const resultLines = results.reduce((total, card) => total + (card.kind === "tool" ? card.output ?? card.args : card.text).split("\n").length, 0);
+      const summary = results.length === 0
+        ? "no results"
+        : `${results.length} result${results.length === 1 ? "" : "s"} · ${resultLines} line${resultLines === 1 ? "" : "s"}`;
+      // The row: caret, the names, any mark, then the count at the right edge.
+      // When the pane is too narrow for the names and the count, the names are
+      // truncated and the count follows them on the same row.
+      const markText = marks.length > 0 ? ` ${marks.join(" ")}` : "";
+      const markWidth = marks.length > 0 ? 1 + visibleWidth(marks.join(" ")) : 0;
+      const rowWidth = width - INSET;
+      const labelRoom = Math.max(1, rowWidth - visibleWidth(glyph) - markWidth - summary.length - 2);
+      const labels = plainLabels.length === 0
+        ? tokens.faint("no calls")
+        : plainLabels.length <= labelRoom
+          ? names.map((name) => name.tint(name.count > 1 ? `${name.label} ×${name.count}` : name.label)).join(tokens.faint(", "))
+          : tokens.tool(truncateToWidth(plainLabels, labelRoom, "…"));
+      const left = `${glyph}${labels}${markText}`;
+      const room = rowWidth - visibleWidth(left) - summary.length;
+      lines.push(room >= 2 ? `${left}${" ".repeat(room)}${tokens.faint(summary)}` : `${left} ${tokens.faint(`· ${summary}`)}`);
       if (folded) {
-        // The folded card is one object: its rows — calls, spacer, results —
-        // are the whole card, painted together on the card surface. Stop-reason
-        // lines are not part of it; they arrive when the turn opens. Chat fills
-        // the spacer slot, so the card's height follows the Chat it carries.
-        const burgers = segment.filter((entry): entry is Extract<TranscriptEntry, { kind: "agent" }> => entry.kind === "agent");
-        if (burgers.length === 0) lines.push("");
+        // The folded card is one row, painted on the card surface, and any Chat
+        // it carries sits under it at full weight. Stop-reason lines are not
+        // part of it; they arrive when the turn opens.
         for (const burger of burgers) pushChatBurger(burger, width);
-        const resultLines = results.reduce((total, card) => total + (card.kind === "tool" ? card.output ?? card.args : card.text).split("\n").length, 0);
-        const summary = results.length === 0
-          ? "no results"
-          : `${results.length} result${results.length === 1 ? "" : "s"} · ${resultLines} line${resultLines === 1 ? "" : "s"}`;
-        lines.push(`  ${tokens.faint(summary)}`);
         for (let row = start; row < lines.length; row++) headers.add(row);
       } else {
         for (const entry of segment) {
-          if (isCard(entry)) pushCard(entry);
+          if (isCard(entry)) pushCard(entry, 1);
           else if (entry.kind === "agent") pushChatBurger(entry, width);
           else if (entry.kind === "status") {
             const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
-            for (const line of wrapTextWithAnsi(text, width - 3)) lines.push(`  ${line}`);
+            for (const line of wrapTextWithAnsi(text, width - 5)) lines.push(`    ${line}`);
           }
         }
       }
+      stacking = stacks;
       // The turn is walked before its children, and copies whole, folded or not.
       this.selectables.splice(selectAt, 0, { key: `turn:${turn}`, text: segment.map(entryText).join("\n\n"), start, end: lines.length });
       // The range goes last, so a click on a child finds the child's range first.
