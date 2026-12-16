@@ -610,33 +610,45 @@ test("while a run is on, the stage at the tail keeps one height across rounds", 
   assert.equal(transcript.render(80).length, idle, "the stage leaves with the run");
 });
 
-test("the wheel over the stage scrolls the round in flight on its own, and hands on at the edges", () => {
+test("the wheel over the stage scrolls the round in flight on its own, with its own scrollbar and jump to latest", () => {
   const transcript = new TranscriptView();
   transcript.setEntries([{ kind: "person", text: "go", handle: "C1" }]);
   transcript.setRunning(true);
-  const long = Array.from({ length: 60 }, (_, index) => `line ${index + 1}`).join("\n");
-  transcript.setLive([{ kind: "reasoning", id: "live-1-0", live: true, text: long }]);
+  const thinking = Array.from({ length: 60 }, (_, index) => `line ${index + 1}`).join("\n");
+  const output = Array.from({ length: 30 }, (_, index) => `out ${index + 1}`).join("\n");
+  transcript.setLive([
+    { kind: "reasoning", id: "live-1-0", live: true, text: thinking },
+    { kind: "tool", id: "live-1-1", live: true, name: "bash", args: "", output, status: "running" },
+  ]);
   const height = transcript.render(80).length;
   const rows = () => transcript.render(80).map((line) => plain(line));
   const stageTop = rows().findIndex((row) => row.includes("───"));
   assert.ok(stageTop > 0, "the stage opens with a rule");
+  let shown = rows().join("\n");
+  assert.match(shown, /out 30/, "the window follows the tail");
+  assert.match(shown, /lines earlier/, "a card in flight keeps its own window inside the stage");
+  assert.ok(rows().slice(stageTop + 1).every((row) => /[┃│]$/.test(row)), "the stage has its own scrollbar down its right edge");
   const wheel = (y, wheelDelta) => transcript.handleMouse({ type: "wheel", button: "none", x: 10, y, screenX: 10, screenY: y, width: 80, height: 40, shift: false, alt: false, ctrl: false, wheelDelta });
   assert.equal(wheel(0, -3), undefined, "the wheel above the stage is the page's");
   assert.ok(wheel(stageTop + 3, -3)?.handled, "the wheel over the stage is the stage's");
   assert.equal(transcript.render(80).length, height, "scrolling the stage does not change its height");
-  let shown = rows().join("\n");
-  assert.doesNotMatch(shown, /line 60\b/, "the tail has scrolled out of the window");
-  assert.match(shown, /↓ 3 lines below/, "the rule says how far below the tail is");
+  shown = rows().join("\n");
+  assert.doesNotMatch(shown, /out 30/, "the tail has scrolled out of the window");
+  assert.match(rows()[stageTop], /↓ jump to latest · 3 lines below/, "off the tail, the rule is the jump control");
   assert.ok(wheel(stageTop + 3, -100)?.handled);
-  shown = rows().join("\n");
-  assert.match(shown, /thinking/, "the card's header is reached at the top");
+  assert.match(rows().join("\n"), /thinking/, "the card's header is reached at the top");
   assert.equal(wheel(stageTop + 3, -1), undefined, "at the top the wheel is handed on to the page");
-  assert.ok(wheel(stageTop + 3, 100)?.handled);
+  const click = (y) => transcript.handleMouse({ type: "click", button: "left", x: 10, y, screenX: 10, screenY: y, width: 80, height: 40, shift: false, alt: false, ctrl: false });
+  assert.ok(click(stageTop)?.handled, "a click on the rule");
   shown = rows().join("\n");
-  assert.match(shown, /line 60\b/, "scrolling down returns to the tail");
+  assert.match(shown, /out 30/, "returns the window to the tail");
+  assert.doesNotMatch(rows()[stageTop], /jump to latest/, "and the rule is a rule again");
   assert.equal(wheel(stageTop + 3, 1), undefined, "at the tail the wheel is handed on to the page");
-  transcript.setLive([{ kind: "reasoning", id: "live-1-0", live: true, text: `${long}\nline 61` }]);
-  assert.match(rows().join("\n"), /line 61\b/, "back on the tail, the window follows new lines");
+  transcript.setLive([
+    { kind: "reasoning", id: "live-1-0", live: true, text: thinking },
+    { kind: "tool", id: "live-1-1", live: true, name: "bash", args: "", output: `${output}\nout 31`, status: "running" },
+  ]);
+  assert.match(rows().join("\n"), /out 31/, "on the tail, the window follows new lines");
 });
 
 test("a streaming card keeps its tail, and the rule that counts the hidden lines shows them", () => {

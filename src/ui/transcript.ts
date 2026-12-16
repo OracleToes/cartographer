@@ -57,7 +57,7 @@ import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Compo
 
 import type { CartoBrain, Mark, PinnedEphemeral } from "../domain/records.js";
 import { parseProjection } from "./context-view.js";
-import { canvasLine, renderMarkdown, statusLine, statusWarnLine, surfaceLine, tokens } from "./tokens.js";
+import { canvasLine, padLine, renderMarkdown, scrollbarStyles, statusLine, statusWarnLine, surfaceLine, tokens } from "./tokens.js";
 import { RecordControls, type RecordAction } from "./record-controls.js";
 
 /**
@@ -69,6 +69,9 @@ export type BlockTarget = { part: "chat" | "tool-work" | "ephemera"; id: string 
 
 /** A block the keys can select: where it was drawn, and what it is. */
 type Selectable = { key: string; target?: BlockTarget; text: string; start: number; end: number; /** A landed plain-text card can be promoted to Chat (§2.3). */ promotable?: boolean; /** An agent Chat block with no Chat record (not written yet, failed, or gone): its target is the `chat` call, which `p` must not pin (§3.2). */ unboundChat?: true };
+
+/** The stage's scrollbar, in the page's own glyphs and colours. */
+const stageScrollbar = scrollbarStyles();
 
 /** What `p` says on an agent Chat block or `chat` call row that has no Chat record: there is nothing to pin (§3.2). */
 export const NO_CHAT_RECORD = "this message has no Chat record, so it cannot be pinned";
@@ -670,9 +673,7 @@ export class TranscriptView implements Component, Focusable {
    * is read for what it said, not for every argument it passed.
    */
   private viewOf(card: CardEntry): CardView {
-    // Inside the stage the stage is the window, so a card in flight shows its
-    // whole body and the person scrolls the stage through it.
-    return this.views.get(card.id) ?? (card.live === true ? (this.running ? "full" : "open") : "folded");
+    return this.views.get(card.id) ?? (card.live === true ? "open" : "folded");
   }
 
   private pruneState(): void {
@@ -790,7 +791,7 @@ export class TranscriptView implements Component, Focusable {
 
     if (view !== "folded") {
       const tail = marks.length > 0 ? ` ${marks.join(" ")}` : "";
-      const depth = view === "full" && !(card.live === true && this.running) ? ` ${tokens.faint("· full")}` : "";
+      const depth = view === "full" ? ` ${tokens.faint("· full")}` : "";
       return `${keyPrefix}${depth}${tail}`;
     }
     const summary = card.kind === "tool"
@@ -861,6 +862,14 @@ export class TranscriptView implements Component, Focusable {
    */
   handleMouse(event: import("@earendil-works/pi-tui").TuiMouseEvent): import("@earendil-works/pi-tui").TuiMouseEventResult | undefined {
     if (event.type === "wheel") return this.wheelStage(event.y, event.wheelDelta ?? 0);
+    if (this.stage !== undefined && event.y === this.stage.start) {
+      if (event.type === "click" && this.stageScroll !== undefined) {
+        this.stageScroll = undefined;
+        this.cacheWidth = -1;
+        return { handled: true, render: true };
+      }
+      return { handled: true };
+    }
     const cardRange = this.rangeAt(event.y);
     if (cardRange === undefined) return undefined;
 
@@ -1144,7 +1153,8 @@ export class TranscriptView implements Component, Focusable {
    * window follows their tail — a card in flight is read at its end — unless
    * the person has scrolled it: the wheel over the stage moves the window
    * through the live rows on its own, and the page's scroll is untouched. The
-   * rule says how far below the tail is while the window is not on it.
+   * stage has its own scrollbar down its right edge, and while the window is
+   * off the tail the rule becomes the "jump to latest" control, as on the page.
    */
   private pushStage(lines: string[], width: number, headers: Set<number>, pushCard: (card: CardEntry) => void, suppressGap: () => void): void {
     if (lines.length > 0) lines.push("");
@@ -1160,14 +1170,24 @@ export class TranscriptView implements Component, Focusable {
     const top = this.stageScroll === undefined ? max : Math.min(max, this.stageScroll);
     if (top >= max) this.stageScroll = undefined;
     const below = max - top;
-    const rule = "─".repeat(Math.max(1, width - INSET - 2));
-    const hint = below > 0 ? ` ↓ ${below} line${below === 1 ? "" : "s"} below ` : "";
-    lines[ruleRow] = `  ${tokens.rule(hint.length === 0 ? rule : rule.slice(0, Math.max(0, rule.length - hint.length - 2)))}${hint.length === 0 ? "" : `${tokens.faint(hint)}${tokens.rule("──")}`}`;
+    const ruleWidth = Math.max(1, width - INSET - 2);
+    // Off the tail, the rule carries the page's own "jump to latest" control:
+    // a click on it returns the window to the tail.
+    const chip = below > 0 ? ` ↓ jump to latest · ${below} line${below === 1 ? "" : "s"} below ` : "";
+    lines[ruleRow] = chip.length === 0
+      ? `  ${tokens.rule("─".repeat(ruleWidth))}`
+      : `  ${tokens.rule("─".repeat(Math.max(0, ruleWidth - chip.length - 2)))}${tokens.selectedBg(`${tokens.accent(" ↓")}${tokens.text(chip.slice(2))}`)}${tokens.rule("──")}`;
     this.stage = { start: ruleRow, end: bodyStart + capacity, total, capacity };
     if (total <= capacity) {
       for (let row = total; row < capacity; row++) lines.push("");
       return;
     }
+    // The stage's own scrollbar, down its right edge: a proportional thumb on
+    // a hairline track, as the page draws its own.
+    const thumbLength = Math.max(1, Math.round((capacity * capacity) / total));
+    const thumbStart = max === 0 ? 0 : Math.round((top / max) * (capacity - thumbLength));
+    const scrollbarAt = (row: number): string =>
+      row >= thumbStart && row < thumbStart + thumbLength ? stageScrollbar.thumb("┃") : stageScrollbar.track("│");
     // Keep the window [top, top + capacity) of the live rows; everything the
     // cards recorded about their rows moves with it, and rows outside it go.
     lines.splice(bodyStart + top + capacity);
@@ -1193,6 +1213,9 @@ export class TranscriptView implements Component, Focusable {
       headers.delete(row);
       const moved = shift(row);
       if (moved >= bodyStart && moved < windowEnd) headers.add(moved);
+    }
+    for (let row = 0; row < capacity; row++) {
+      lines[bodyStart + row] = `${padLine(lines[bodyStart + row] ?? "", width - INSET - 1)}${scrollbarAt(row)}`;
     }
   }
 
