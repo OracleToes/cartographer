@@ -189,6 +189,16 @@ const GUTTER = "│ ";
 /** How many lines of a streaming card are on screen while it is arriving. */
 const LIVE_TAIL = 8;
 /**
+ * The stage: the rows at the tail of the transcript reserved for the round in
+ * flight while a run is on. Its height is fixed, so a round that streams open
+ * and then lands as one folded row does not push the landed transcript up and
+ * drop it back down every round; the landed rows above move by one row per
+ * landed turn, and the work in flight plays inside the stage. A rule on top,
+ * then the stage's rows: the latest of what is arriving, or blank while the
+ * next round has not started.
+ */
+const STAGE_ROWS = 12;
+/**
  * How much of an open card is on screen before it asks to be opened fully. A
  * card that is open is read, not skimmed, so the window is generous; past it
  * the card is a window on a body, and `full` is the page.
@@ -327,6 +337,8 @@ export class TranscriptView implements Component, Focusable {
   private items: TranscriptEntry[] = [];
   private queued: Array<{ text: string; mode: string }> = [];
   private liveCards: CardEntry[] = [];
+  /** A run is on: the stage is reserved at the tail even between rounds. */
+  private running = false;
   private views = new Map<string, CardView>();
   /** Turn fold state, keyed by model round id; a round the person opens stays open. */
   private turnViews = new Map<number, "folded" | "open">();
@@ -563,6 +575,13 @@ export class TranscriptView implements Component, Focusable {
   setLive(cards: CardEntry[]): void {
     this.liveCards = [...cards];
     this.pruneState();
+    this.cacheWidth = -1;
+  }
+
+  /** Whether a run is in flight: while it is, the stage is reserved at the tail (see `STAGE_ROWS`). */
+  setRunning(running: boolean): void {
+    if (this.running === running) return;
+    this.running = running;
     this.cacheWidth = -1;
   }
 
@@ -1069,7 +1088,8 @@ export class TranscriptView implements Component, Focusable {
       }
     }
     flushTurnRun();
-    for (const card of this.liveCards) pushCard(card);
+    if (this.running) this.pushStage(lines, width, headers, pushCard, () => { first = true; });
+    else for (const card of this.liveCards) pushCard(card);
     for (const [index, item] of this.queued.entries()) {
       gap();
       const start = lines.length;
@@ -1085,6 +1105,50 @@ export class TranscriptView implements Component, Focusable {
     this.cacheWidth = width;
     this.cacheLines = this.inset(lines, width, this.cursorLines(), headers);
     return this.cacheLines;
+  }
+
+  /**
+   * The stage (see `STAGE_ROWS`): a rule, then a fixed number of rows holding
+   * the round in flight. The cards are drawn as usual and the stage keeps their
+   * last rows — a card in flight is read at its end — or pads with blank rows
+   * when they are shorter. A live card the person has opened in full is theirs
+   * to read, so the stage grows to hold it rather than cutting it.
+   */
+  private pushStage(lines: string[], width: number, headers: Set<number>, pushCard: (card: CardEntry) => void, suppressGap: () => void): void {
+    if (lines.length > 0) lines.push("");
+    lines.push(`  ${tokens.rule("─".repeat(Math.max(1, width - INSET - 2)))}`);
+    const bodyStart = lines.length;
+    if (this.liveCards.length === 0) lines.push(`  ${statusLine("working…")}`);
+    suppressGap();
+    for (const card of this.liveCards) pushCard(card);
+    const capacity = STAGE_ROWS - 1;
+    const used = lines.length - bodyStart;
+    const holdsFull = this.liveCards.some((card) => this.viewOf(card) === "full");
+    if (used <= capacity) {
+      for (let row = used; row < capacity; row++) lines.push("");
+      return;
+    }
+    if (holdsFull) return;
+    const cut = used - capacity;
+    lines.splice(bodyStart, cut);
+    const shift = (row: number): number => row - cut;
+    this.ranges = this.ranges.flatMap((range) => {
+      if (range.start < bodyStart) return [range];
+      const end = shift(range.end);
+      if (end <= bodyStart) return [];
+      const header = shift(range.header);
+      return [{ ...range, start: Math.max(bodyStart, shift(range.start)), end, header: header < bodyStart ? -1 : header, ...(range.more === undefined ? {} : { more: shift(range.more) }) }];
+    });
+    for (const block of this.selectables) {
+      if (block.start < bodyStart) continue;
+      block.start = Math.max(bodyStart, shift(block.start));
+      block.end = Math.max(block.start, shift(block.end));
+    }
+    for (const row of [...headers]) {
+      if (row < bodyStart) continue;
+      headers.delete(row);
+      if (shift(row) >= bodyStart) headers.add(shift(row));
+    }
   }
 
   /**

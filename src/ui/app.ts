@@ -1871,6 +1871,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const live = value.docs[LiveDoc.definition.kind] as LiveState | undefined;
       state.activity.observeRun(live?.run !== undefined);
       headerState.running = state.running;
+      transcript.setRunning(state.running);
       tui.requestRender();
     };
     // The run may already be active before the new watch is acquired.
@@ -1991,6 +1992,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       state.session = outcome.session;
       state.activity.observeRun(false);
       headerState.running = state.running;
+      transcript.setRunning(state.running);
       headerState.session = outcome.session;
       barState.session = outcome.session;
       bindTelemetry(outcome.session);
@@ -2020,6 +2022,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         state.session = recovered;
         state.activity.observeRun(false);
         headerState.running = state.running;
+      transcript.setRunning(state.running);
         headerState.session = recovered;
         barState.session = recovered;
         bindTelemetry(recovered);
@@ -2033,6 +2036,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     } finally {
       state.collapsing = false;
       headerState.running = state.running;
+      transcript.setRunning(state.running);
       await rebuildTranscript();
       tui.requestRender();
       // A run that started during the rebuild may already have asked again.
@@ -2072,6 +2076,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     state.notes = [];
     state.activity.beginSubmission();
     headerState.running = state.running;
+      transcript.setRunning(state.running);
     tui.requestRender();
     try {
       const whenBusy = state.sendMode === "after run" ? "followUp" : "steer";
@@ -2094,6 +2099,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
     state.activity.endSubmission();
     headerState.running = state.running;
+      transcript.setRunning(state.running);
     // The run settled after the person left: the session is closed, and every
     // read below would raise against a harness that is already gone.
     if (shutdownRequested) return;
@@ -2244,6 +2250,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       state.notes = [];
       state.activity.beginSubmission();
       headerState.running = state.running;
+      transcript.setRunning(state.running);
       pushStatus(outcome.line);
       tui.requestRender();
       try {
@@ -2257,6 +2264,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       }
       state.activity.endSubmission();
       headerState.running = state.running;
+      transcript.setRunning(state.running);
       if (shutdownRequested) return;
       await rebuildTranscript();
       await serviceCollapseRequest();
