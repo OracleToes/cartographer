@@ -1829,10 +1829,14 @@ test("unpinned items go to the archive at the collapse, once each, restorable; a
     const theirs = pin("gen-old:4:s", "THEIRS_RESULT", "toolResult", "S92", "user");
     const unpinnedByPerson = pin("gen-old:5:t", "PERSON_UNPINNED_THOUGHT", "reasoning", "X90", "user");
     for (const item of [earlier, slice, doomed, theirs, unpinnedByPerson]) await store.apply({ kind: "ephemeral.pin", item }, at(1));
-    const paths = await realGeneration(root, generation, 1_700_000_100, [{ kind: "pi.user", model: [{ role: "user", content: "CURRENT_LINE" }] }], await store.read());
+    const paths = await realGeneration(root, generation, 1_700_000_100, [
+      { kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "toolCall", id: "call-cur", name: "bash", arguments: { command: "true" } }], api: "orig-api", provider: "orig-provider", model: "orig-model", stopReason: "toolUse", timestamp: 1 }] },
+      { kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: "call-cur", toolName: "bash", isError: false, timestamp: 2, content: [{ type: "text", text: "CURRENT_LINE" }] }] },
+    ], await store.read());
     // Pinned in this generation: the store holds it too.
-    const [current] = await readGenerationEphemera(paths.store, generation);
-    await store.apply({ kind: "ephemeral.pin", item: { id: current.id, text: "CURRENT_LINE", kind: "personMessage", createdAt: at(2), pinned: "agent" } }, at(2));
+    const current = (await readGenerationEphemera(paths.store, generation)).find((item) => item.ephemeral?.text === "CURRENT_LINE");
+    assert.ok(current, "the store holds this generation's item");
+    await store.apply({ kind: "ephemeral.pin", item: { id: current.id, text: "CURRENT_LINE", kind: current.ephemeral.kind, entity: { callId: "call-cur", tool: "bash" }, createdAt: at(2), pinned: "agent" } }, at(2));
     const headBefore = readFileSync(paths.markdown, "utf8");
     assert.match(headBefore, /EARLIER_RESULT/);
 
@@ -1864,7 +1868,8 @@ test("unpinned items go to the archive at the collapse, once each, restorable; a
     const report = await collapse(root, store, { person: "OracleToes", model: stamp });
     const archive = (await store.readArchive()).items;
     for (const item of [earlier, slice, unpinnedByPerson, current]) assert.equal(archive.filter((candidate) => candidate.id === item.id).length, 1, `${item.id} archived once`);
-    assert.equal(archive.filter((candidate) => candidate.ephemeral?.text === "CURRENT_LINE").length, 1, "this generation's item is archived by the sweep only");
+    assert.equal(archive.filter((candidate) => candidate.ephemeral?.text === "CURRENT_LINE").length, 1, "this generation's item is archived once");
+    assert.equal(archive.find((candidate) => candidate.id === current.id).ephemeral.model[0].provider, "orig-provider", "by the sweep, with its original messages, not rebuilt from its pin");
     assert.ok(!archive.some((candidate) => candidate.id === doomed.id || candidate.ephemeral?.text === "DOOMED_RESULT"), "the person's delete mark wins");
     assert.ok(!archive.some((candidate) => candidate.id === theirs.id), "a pinned item is not archived");
     const archivedSlice = archive.find((candidate) => candidate.id === slice.id);
