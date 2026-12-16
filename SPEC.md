@@ -201,12 +201,15 @@ to delete it at that collapse (§4.1).
 Removing a pin does not delete the item. Whoever removes it (the agent's `pin`,
 an item left out of `collapse`'s `keep`, a lean rebuild, or the person), the
 item is unpinned from then on and the next collapse sweeps it to the archive,
-once, where the person can restore it. Until that collapse it stays in the head
-it is in, because the head is frozen. An item pinned in an earlier generation
+once, where the person can restore it. Until that collapse it stays where the
+model reads it: in the body if this generation pinned it, and in the frozen head
+if an earlier one did, where an apply-now rebuild (§4.1) keeps it in place. An item pinned in an earlier generation
 has no store left, so the Brain holds it, unpinned, until that collapse, which
-archives it from its pin. A person's delete mark still wins: the item is
-deleted, not archived. An item the person archives or deletes now leaves at
-once and is not archived again at the collapse.
+archives it from its pin; a person's message whose Chat record holds the same
+words is not archived again as a line. A person's delete mark still wins: the
+item is deleted, not archived. An item the person archives or deletes now leaves
+at once and is not archived again at the collapse; one archived now from its pin
+can be restored like any other.
 
 Brain records are not ephemeral. They stay in the Brain until they are deleted,
 or until they are marked for archive and a collapse moves them out (§4.1).
@@ -1284,7 +1287,7 @@ the handle works once that call has finished.
 | `chat` | Writes one Agent Chat record: something declared person-facing. |
 | `atlas` | Creates or updates one Atlas node, optionally linked to other nodes and attached to a reference. |
 | `ledger` | Writes to the Ledger: a goal, note, question, instruction, or progress. |
-| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item (`X`, `R`, `S`) by handle; the agent cannot remove the person's pin. An unpinned item stays in the frozen head and goes to the archive at the next collapse (§3.1). A `C` or a retired `U` handle is an error: only the person pins a Chat record (§3.2). |
+| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item (`X`, `R`, `S`) by handle; the agent cannot remove the person's pin. An unpinned item stays where the model reads it until the next collapse (in the frozen head if an earlier generation pinned it, in the body if this one did), and that collapse archives it (§3.1). A `C` or a retired `U` handle is an error: only the person pins a Chat record (§3.2). |
 | `mark` | Marks one Brain record (`A`, `L`, `C`) for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. An `X`, `R` or `S` is an error that points to `collapse`. A Chat record the person pinned is an error that names the pin; only the person can retire it (§3.2). |
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |

@@ -931,7 +931,18 @@ export function archivedPinOf(item: PinnedEphemeral, model: { api: string; provi
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
   const callId = item.entity?.callId ?? `call_pin_${item.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(-40)}`;
   const tool = item.entity?.tool ?? (item.kind === "readResult" ? "read" : "bash");
-  const args: Record<string, unknown> = {};
+  // A pinned call's text is the call itself, `name {arguments}`, so its
+  // arguments (a bash command among them) come back from it. A pinned result
+  // keeps only its output and entity: its command is not stored anywhere.
+  let args: Record<string, unknown> = {};
+  if (item.kind === "toolCall" && item.text.startsWith(`${tool} `)) {
+    try {
+      const parsed: unknown = JSON.parse(item.text.slice(tool.length + 1));
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) args = { ...(parsed as Record<string, unknown>) };
+    } catch {
+      // Not the call's own form: the entity is all there is.
+    }
+  }
   if (item.entity?.path !== undefined) args.path = item.entity.path;
   if (item.entity?.offset !== undefined) args.offset = item.entity.offset;
   if (item.entity?.limit !== undefined) args.limit = item.entity.limit;
@@ -958,7 +969,17 @@ export function archivedPinOf(item: PinnedEphemeral, model: { api: string; provi
       kind: item.kind,
       text: item.text,
       model: messages,
-      ...(item.entity === undefined ? {} : { data: { callId, tool, ...(item.entity.path === undefined ? {} : { path: item.entity.path }) } }),
+      ...(item.entity === undefined
+        ? {}
+        : {
+            data: {
+              callId,
+              tool,
+              ...(item.entity.path === undefined ? {} : { path: item.entity.path }),
+              ...(item.entity.offset === undefined ? {} : { offset: item.entity.offset }),
+              ...(item.entity.limit === undefined ? {} : { limit: item.entity.limit }),
+            },
+          }),
     },
   };
 }
@@ -1057,7 +1078,11 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   const inStore = new Set(stored.map((item) => item.id));
   const released = planned.releasedEphemera ?? [];
   for (const item of released) {
-    if (!inStore.has(item.id) && !deletions.has(item.id) && !pins.has(item.id)) swept.push(archivedPinOf(item, options.model ?? UNKNOWN_MODEL, now));
+    if (inStore.has(item.id) || deletions.has(item.id) || pins.has(item.id)) continue;
+    const incoming = archivedPinOf(item, options.model ?? UNKNOWN_MODEL, now);
+    // A person's message the person pinned is Chat too: its record already
+    // holds the words, so it is not archived a second time as a line.
+    if (!isRecordedPerson(incoming)) swept.push(incoming);
   }
 
   // The Brain the new generation is built from: the marks applied, so a record
@@ -1165,9 +1190,16 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
   // not before, or the model would read the same words twice (§2.3). A
   // snapshot from before Chat was in the head listed none, so it holds none.
   let held: ReadonlySet<string> | undefined;
+  // An item unpinned since the freeze stays in the head until the collapse
+  // archives it (§3.1), under the handle and with the bytes the frozen head
+  // gave it: the rebuild changes only the entry the person acted on.
+  let released: Array<{ handle: string; item: PinnedEphemeral }> = [];
   try {
-    const sidecar = JSON.parse(readFileSync(snapshotPaths(root, generation).sidecar, "utf8")) as { chat?: unknown };
+    const sidecar = JSON.parse(readFileSync(snapshotPaths(root, generation).sidecar, "utf8")) as { chat?: unknown; ephemeralItems?: unknown };
     held = new Set(Array.isArray(sidecar.chat) ? sidecar.chat.filter((id): id is string => typeof id === "string") : []);
+    const frozen = Array.isArray(sidecar.ephemeralItems) ? sidecar.ephemeralItems as Array<{ handle?: unknown; item?: PinnedEphemeral }> : [];
+    const waiting = new Set((brain.releasedEphemera ?? []).map((item) => item.id));
+    released = frozen.flatMap((entry) => (typeof entry.handle === "string" && entry.item !== undefined && waiting.has(entry.item.id) ? [{ handle: entry.handle, item: entry.item }] : []));
   } catch {
     held = undefined;
   }
@@ -1183,7 +1215,7 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
     const handle = row === undefined ? undefined : row.slice(0, row.indexOf(" "));
     if (handle !== undefined && fileTexts.get(file.path) !== undefined) fileHandles.set(file.path, handle);
   }
-  const projection = projectContext(brain, fileTexts, person, { ...(held === undefined ? {} : { chat: held }), fileHandles });
+  const projection = projectContext(brain, fileTexts, person, { ...(held === undefined ? {} : { chat: held }), fileHandles, released });
   // The re-frozen head is the same generation: it keeps that generation's facts.
   writeSnapshot(root, generation, orderProjection(projection, snapshotUnitOrder(paths.sidecar)), now, readGenerationFacts(paths.sidecar));
 }

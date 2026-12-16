@@ -48,7 +48,6 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ConversationTranscript, LiveDoc, type LiveState } from "@earendil-works/pi-durable";
 
 import {
-  applyOmitNow,
   applyRecordActionNow,
   readLiveWorkEdit,
   editLiveWork,
@@ -86,9 +85,9 @@ import {
   stopJob,
   summarizeJobs,
 } from "../runtime/jobs.js";
-import { ephemeralItemId, generationPaths, readGenerationEphemera, refreshFreshness, rewriteHeadSnapshot } from "../runtime/collapse.js";
+import { ephemeralItemId, refreshFreshness } from "../runtime/collapse.js";
 import { countCollapseLog, formatArchiveSummary, formatCollapseHistory, readCollapseLog } from "../runtime/collapse-log.js";
-import { restoreEphemeral } from "../runtime/live-session.js";
+import { applyEphemeralActionNow, restoreEphemeral, togglePersonEphemeralPin, type EphemeralActionResult } from "../runtime/live-session.js";
 import { scanSkills, skillRoots, toggledSkills } from "../runtime/skills.js";
 import { SkillsView } from "./skills-view.js";
 import { bashTool as cartoBashTool, cartoInstructions, liveStaleMarks, pinnedFileHandles } from "../runtime/carto-extension.js";
@@ -1139,41 +1138,20 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
    * the person's action, and the only thing that keeps an item through a
    * collapse: an unpinned ephemeral is swept, and the archive is where it goes.
    */
-  const toggleEphemeralPin = async (brainState: Awaited<ReturnType<BrainStore["read"]>>, rowId: string) => {
-    const held = brainState.ephemera.find((item) => item.id === rowId);
-    if (held !== undefined) {
-      // The person may remove either author's pin. The item is released, not
-      // deleted: the next collapse archives it, where the person can restore it (§3.1).
-      await brain.apply({ kind: "ephemeral.unpin", id: held.id }, Date.now());
-      pushStatus("unpinned an item in the live context");
-      await refreshSidebar();
-      if (state.view === "context") await syncContextView(await brain.read());
-      tui.requestRender();
-      return;
-    }
-    // The item is in the generation's store, not the Brain: read it from the
-    // context the way the Context view drew it and keep that text, because the
-    // store it came from is about to be gone and pinning keeps the text, not a
-    // live view of it (§5.5).
-    const frozen = [...(await frozenItemsOf()).values()].find((item) => item.id === rowId);
-    if (frozen !== undefined) {
-      if (frozen.containsImage) { pushStatus("image results cannot be pinned yet"); return; }
-      await brain.apply({ kind: "ephemeral.pin", item: { ...frozen, pinned: "user" } }, Date.now());
-      pushStatus("pinned an item in the frozen head");
-      await refreshSidebar();
-      if (state.view === "context") await syncContextView(await brain.read());
-      tui.requestRender();
-      return;
-    }
-    const live = promptItemsOf(await sessionTranscript(state.session) as unknown as ContextEntryLike[], state.session.generation, state.session.state.handleBase)
-      .find((candidate) => candidate.item?.id === rowId)?.item;
-    if (live === undefined) {
-      pushStatus("that item is no longer in the live context");
-      return;
-    }
-    if (live.containsImage) { pushStatus("image results cannot be pinned yet"); return; }
-    await brain.apply({ kind: "ephemeral.pin", item: { ...live, pinned: "user" } }, Date.now());
-    pushStatus("pinned an item in the live context");
+  const toggleEphemeralPin = async (_brainState: Awaited<ReturnType<BrainStore["read"]>>, rowId: string) => {
+    // The item as the frozen head shows it, or else as the live context does:
+    // its store is about to be gone, and pinning keeps the text, not a live view (§5.5).
+    let where: "frozen head" | "live context" = "live context";
+    const result = await togglePersonEphemeralPin(brain, rowId, async () => {
+      const frozen = [...(await frozenItemsOf()).values()].find((item) => item.id === rowId);
+      if (frozen !== undefined) { where = "frozen head"; return frozen; }
+      return promptItemsOf(await sessionTranscript(state.session) as unknown as ContextEntryLike[], state.session.generation, state.session.state.handleBase)
+        .find((candidate) => candidate.item?.id === rowId)?.item;
+    }, Date.now());
+    if (result === "image") { pushStatus("image results cannot be pinned yet"); return; }
+    if (result === "gone") { pushStatus("that item is no longer in the live context"); return; }
+    // An unpinned item is released, not deleted: the next collapse archives it (§3.1).
+    pushStatus(result === "unpinned" ? "unpinned an item in the live context" : `pinned an item in the ${where}`);
     await refreshSidebar();
     if (state.view === "context") await syncContextView(await brain.read());
     tui.requestRender();
@@ -1296,79 +1274,20 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
     if (partId === "transcript" || partId === "tool-work" || partId === "ephemera") {
       const id = String(itemId);
-      const held = brainState.ephemera.find((pin) => pin.id === id);
-      // An item unpinned since the collapse waits there to be archived (§3.1);
-      // one the person archives or deletes now leaves that list as well.
-      const releasedHere = held === undefined && brainState.releasedEphemera?.some((item) => item.id === id) === true;
-      if (partId === "ephemera") {
-        const frozen = [...(await frozenItemsOf()).values()].find((item) => item.id === id);
-        const item = held ?? frozen;
-        if (item === undefined) {
-          pushStatus("that item is no longer in the frozen head");
-          return;
-        }
-        if (action === "delete" && !now) {
-          await brain.apply({ kind: "ephemeral.delete-mark", id, marked: true }, Date.now());
-        } else {
-          const session = state.session;
-          const live = (await readGenerationEphemera(generationPaths(options.root, session.generation).store, session.generation)).find((candidate) => candidate.id === id);
-          if (action === "archive") {
-            await brain.archiveEphemeral(live ?? { id, layer: "ephemeral", ephemeral: { kind: item.kind, text: item.text, ...(item.entity === undefined ? {} : { data: item.entity }) } }, session.generation, Date.now());
-          }
-          if (live !== undefined && !(await applyOmitNow(session, id))) {
-            pushStatus("the live item could not be removed; its pin is unchanged");
-            return;
-          }
-          // Archived just now, or deleted by the person: nothing is left for the collapse to archive.
-          let next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, Date.now());
-          next = await brain.apply({ kind: "ephemeral.delete-mark", id, marked: false }, Date.now());
-          rewriteHeadSnapshot(options.root, session.generation, next, session.state.person, Date.now());
-        }
-        await rebuildTranscript();
-        await syncContextView(await brain.read());
-        await refreshSidebar();
-        tui.requestRender();
-        return;
-      }
-      if (action === "archive") {
-        // Copy before omitting: a failed or interrupted live write may leave a
-        // duplicate, but can never destroy the only copy.
-        const session = state.session;
-        const item = (await readGenerationEphemera(generationPaths(options.root, session.generation).store, session.generation)).find((candidate) => candidate.id === id);
-        if (item === undefined) {
-          pushStatus("that item is no longer in the live context");
-        } else {
-          await brain.archiveEphemeral(item, session.generation, Date.now());
-          const applied = await applyOmitNow(session, id);
-          if (applied) {
-            await brain.apply({ kind: "ephemeral.delete-mark", id, marked: false }, Date.now());
-            if (held !== undefined) {
-              // Archived just now: the collapse must not archive it again.
-              const next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, Date.now());
-              rewriteHeadSnapshot(options.root, session.generation, next, session.state.person, Date.now());
-            } else if (releasedHere) {
-              await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, Date.now());
-            }
-          }
-          pushStatus(applied ? "archived the item now" : "copied to the archive; the live item could not be removed");
-        }
-      } else if (now) {
-        const applied = await applyOmitNow(state.session, id);
-        if (applied) {
-          await brain.apply({ kind: "ephemeral.delete-mark", id, marked: false }, Date.now());
-          if (held !== undefined) {
-            // The person deleted it: it is not archived.
-            const next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, Date.now());
-            rewriteHeadSnapshot(options.root, state.session.generation, next, state.session.state.person, Date.now());
-          } else if (releasedHere) {
-            await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, Date.now());
-          }
-        }
-        pushStatus(applied ? "deleted from the model's view; bytes remain until collapse" : "that item is no longer in the live context");
-      } else {
-        await brain.apply({ kind: "ephemeral.delete-mark", id, marked: true }, Date.now());
-        pushStatus("marked the item for deletion at collapse");
-      }
+      // The decision is the runtime's (§3.1, §4.1); this only says what it did.
+      const source = partId === "ephemera" ? "head" : "live";
+      const frozen = source === "head" ? [...(await frozenItemsOf()).values()].find((item) => item.id === id) : undefined;
+      const result = await applyEphemeralActionNow(state.session, id, source, action, now, frozen);
+      const said: Record<EphemeralActionResult, string> = {
+        gone: source === "head" ? "that item is no longer in the frozen head" : "that item is no longer in the live context",
+        marked: "marked the item for deletion at collapse",
+        archived: "archived the item now",
+        deleted: source === "head" ? "deleted the item now" : "deleted from the model's view; bytes remain until collapse",
+        copied: "copied to the archive; the live item could not be removed",
+        "not-removed": "the live item could not be removed; its pin is unchanged",
+      };
+      pushStatus(said[result]);
+      if (source === "head" && (result === "gone" || result === "not-removed")) return;
       await rebuildTranscript();
       await syncContextView(await brain.read());
       await refreshSidebar();

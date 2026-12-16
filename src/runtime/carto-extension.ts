@@ -88,6 +88,8 @@ export function cartoInstructions(person: string, sleep = true): string {
 export interface LiveSessionState extends ToolSession, ModelTelemetry {
   /** The person's current model selection, including across recovered requests. */
   activeModel: ModelRef;
+  /** The active model as a message names it: what an item rebuilt for the archive is stamped with (§3.1). */
+  modelStamp?: () => { api: string; provider: string; model: string };
   /** What the agent calls the person: the configured name, or the launching account. */
   person: string;
   /** The active context window; the driver adjusts it when llama-swap advertises capacity. */

@@ -137,6 +137,12 @@ export interface ProjectionChoices {
    * path alone.
    */
   fileHandles?: ReadonlyMap<string, string>;
+  /**
+   * Items unpinned since this head was frozen, each with the handle it has in
+   * that head. A rebuild in the middle of a generation keeps them where they
+   * were: they leave the head at the collapse, which archives them (§3.1).
+   */
+  released?: ReadonlyArray<{ handle: string; item: PinnedEphemeral }>;
 }
 
 const tokens = estimateTokens;
@@ -257,6 +263,9 @@ export function projectContext(
   // whole content of their own part, and their size is reported as `ephemera`.
   const pinned = brain.ephemera.filter((item) => item.pinned !== undefined);
   for (const item of pinned) unit("ephemera", item.id, [`${partOf("ephemera", item.id)} [${item.kind}] ${item.text}`]);
+  const pinnedIds = new Set(pinned.map((item) => item.id));
+  const released = (choices.released ?? []).filter(({ item }) => !pinnedIds.has(item.id));
+  for (const { handle, item } of released) unit("ephemera", item.id, [`${handle} [${item.kind}] ${item.text}`]);
 
   const titles: Record<ProjectionPartId, string> = {
     atlas: "Atlas — what you understand about the project",
@@ -265,6 +274,9 @@ export function projectContext(
     files: "Pinned files — read again at this collapse",
     ephemera: `Pinned — what ${person} kept in front of you`,
   };
-  const ephemeralItems = pinned.flatMap((item) => { const handle = handleOf(handles, "ephemera", item.id); return handle === undefined ? [] : [{ handle, item }]; });
+  const ephemeralItems = [
+    ...pinned.flatMap((item) => { const handle = handleOf(handles, "ephemera", item.id); return handle === undefined ? [] : [{ handle, item }]; }),
+    ...released,
+  ];
   return assembleProjection({ titles, ephemeralItems }, units);
 }
