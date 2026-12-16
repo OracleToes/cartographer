@@ -198,6 +198,16 @@ An ephemeral item survives only if it is pinned on the live context layer.
 Otherwise it is swept to the archive at collapse, unless the person has chosen
 to delete it at that collapse (§4.1).
 
+Removing a pin does not delete the item. Whoever removes it (the agent's `pin`,
+an item left out of `collapse`'s `keep`, a lean rebuild, or the person), the
+item is unpinned from then on and the next collapse sweeps it to the archive,
+once, where the person can restore it. Until that collapse it stays in the head
+it is in, because the head is frozen. An item pinned in an earlier generation
+has no store left, so the Brain holds it, unpinned, until that collapse, which
+archives it from its pin. A person's delete mark still wins: the item is
+deleted, not archived. An item the person archives or deletes now leaves at
+once and is not archived again at the collapse.
+
 Brain records are not ephemeral. They stay in the Brain until they are deleted,
 or until they are marked for archive and a collapse moves them out (§4.1).
 
@@ -479,7 +489,7 @@ such as a timed rest waking.
   carried into the new generation and are what it starts on. A message sent while
   the rebuild is under way waits for the new session. A paused agent is not
   restarted, but the person's own messages are still delivered.
-- **The agent's collapse decides what carries.** `collapse` also takes three required fields, so these decisions are made at the moment of collapsing. `next` names the next step of the plan, or that the work is done; Carto writes it into one Ledger `progress` record that `next` owns, updated in place at every collapse, so it keeps its `L` handle; the `ledger` tool and `mark` cannot change it, and the context labels it as set by `collapse`. `keep` lists what the next step needs: after the call exactly these are pinned by the agent; a listed item not yet pinned is pinned by `pin`'s rules, and every pin the agent placed that is not listed is removed. A pin the person placed is never removed (§2.4, §3.2). A `J` in `keep` is not pinned: it only keeps that exited job through this one collapse; a running one is unaffected. An exited job with unread output is spared one collapse without it. `archive` lists Brain records (`A`, `L`, `C`) to mark for archive by `mark`'s rules; the collapse the call requests applies them (§4.1). Every handle is checked first: if any is wrong, the call writes nothing, does not collapse, and its error lists each bad handle and why. A collapse Carto forces has none of these fields.
+- **The agent's collapse decides what carries.** `collapse` also takes three required fields, so these decisions are made at the moment of collapsing. `next` names the next step of the plan, or that the work is done; Carto writes it into one Ledger `progress` record that `next` owns, updated in place at every collapse, so it keeps its `L` handle; the `ledger` tool and `mark` cannot change it, and the context labels it as set by `collapse`. `keep` lists what the next step needs: after the call exactly these are pinned by the agent; a listed item not yet pinned is pinned by `pin`'s rules, and every pin the agent placed that is not listed is removed; an item whose pin is removed goes to the archive at this collapse (§3.1). A pin the person placed is never removed (§2.4, §3.2). A `J` in `keep` is not pinned: it only keeps that exited job through this one collapse; a running one is unaffected. An exited job with unread output is spared one collapse without it. `archive` lists Brain records (`A`, `L`, `C`) to mark for archive by `mark`'s rules; the collapse the call requests applies them (§4.1). Every handle is checked first: if any is wrong, the call writes nothing, does not collapse, and its error lists each bad handle and why. A collapse Carto forces has none of these fields.
 - **The head limit.** When the agent calls `collapse`, Carto forecasts the head the
   collapse would build — the Brain after this call's `archive` and `keep` and the
   collapse's own marks, pinned files read fresh — plus system, tools and a state
@@ -1274,7 +1284,7 @@ the handle works once that call has finished.
 | `chat` | Writes one Agent Chat record: something declared person-facing. |
 | `atlas` | Creates or updates one Atlas node, optionally linked to other nodes and attached to a reference. |
 | `ledger` | Writes to the Ledger: a goal, note, question, instruction, or progress. |
-| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item (`X`, `R`, `S`) by handle; the agent cannot remove the person's pin. A `C` or a retired `U` handle is an error: only the person pins a Chat record (§3.2). |
+| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item (`X`, `R`, `S`) by handle; the agent cannot remove the person's pin. An unpinned item stays in the frozen head and goes to the archive at the next collapse (§3.1). A `C` or a retired `U` handle is an error: only the person pins a Chat record (§3.2). |
 | `mark` | Marks one Brain record (`A`, `L`, `C`) for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. An `X`, `R` or `S` is an error that points to `collapse`. A Chat record the person pinned is an error that names the pin; only the person can retire it (§3.2). |
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |

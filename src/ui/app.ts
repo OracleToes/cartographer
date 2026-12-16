@@ -1142,7 +1142,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const toggleEphemeralPin = async (brainState: Awaited<ReturnType<BrainStore["read"]>>, rowId: string) => {
     const held = brainState.ephemera.find((item) => item.id === rowId);
     if (held !== undefined) {
-      // The person may remove either author's pin.
+      // The person may remove either author's pin. The item is released, not
+      // deleted: the next collapse archives it, where the person can restore it (§3.1).
       await brain.apply({ kind: "ephemeral.unpin", id: held.id }, Date.now());
       pushStatus("unpinned an item in the live context");
       await refreshSidebar();
@@ -1296,6 +1297,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (partId === "transcript" || partId === "tool-work" || partId === "ephemera") {
       const id = String(itemId);
       const held = brainState.ephemera.find((pin) => pin.id === id);
+      // An item unpinned since the collapse waits there to be archived (§3.1);
+      // one the person archives or deletes now leaves that list as well.
+      const releasedHere = held === undefined && brainState.releasedEphemera?.some((item) => item.id === id) === true;
       if (partId === "ephemera") {
         const frozen = [...(await frozenItemsOf()).values()].find((item) => item.id === id);
         const item = held ?? frozen;
@@ -1315,7 +1319,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
             pushStatus("the live item could not be removed; its pin is unchanged");
             return;
           }
-          let next = await brain.apply({ kind: "ephemeral.unpin", id }, Date.now());
+          // Archived just now, or deleted by the person: nothing is left for the collapse to archive.
+          let next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, Date.now());
           next = await brain.apply({ kind: "ephemeral.delete-mark", id, marked: false }, Date.now());
           rewriteHeadSnapshot(options.root, session.generation, next, session.state.person, Date.now());
         }
@@ -1338,8 +1343,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           if (applied) {
             await brain.apply({ kind: "ephemeral.delete-mark", id, marked: false }, Date.now());
             if (held !== undefined) {
-              const next = await brain.apply({ kind: "ephemeral.unpin", id }, Date.now());
+              // Archived just now: the collapse must not archive it again.
+              const next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, Date.now());
               rewriteHeadSnapshot(options.root, session.generation, next, session.state.person, Date.now());
+            } else if (releasedHere) {
+              await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, Date.now());
             }
           }
           pushStatus(applied ? "archived the item now" : "copied to the archive; the live item could not be removed");
@@ -1349,8 +1357,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         if (applied) {
           await brain.apply({ kind: "ephemeral.delete-mark", id, marked: false }, Date.now());
           if (held !== undefined) {
-            const next = await brain.apply({ kind: "ephemeral.unpin", id }, Date.now());
+            // The person deleted it: it is not archived.
+            const next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, Date.now());
             rewriteHeadSnapshot(options.root, state.session.generation, next, state.session.state.person, Date.now());
+          } else if (releasedHere) {
+            await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, Date.now());
           }
         }
         pushStatus(applied ? "deleted from the model's view; bytes remain until collapse" : "that item is no longer in the live context");

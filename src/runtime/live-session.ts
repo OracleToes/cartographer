@@ -1586,10 +1586,8 @@ export async function collapseLiveSession(
     // record in its own transaction, so a failed collapse leaves the Brain as it was.
     removedPins = await removedPinsOf(session.root, options.brain, session.state.person);
     const at = options.now?.() ?? Date.now();
-    const active = session.state.activeModel;
     leanCeremony = {
       chat: { id: `chat:system-collapse:${snapshotMeta.fromGeneration}:${at}`, author: "system", text: leanRebuildText(reason, removedPins), createdAt: at, updatedAt: at },
-      model: { api: options.models.getModel(active.provider, active.modelId)?.api ?? "unknown", provider: active.provider, model: active.modelId },
     };
   } else if (trigger === "automatic") {
     // A forced automatic collapse (context overflow, declined compaction, or
@@ -1616,10 +1614,15 @@ export async function collapseLiveSession(
   // prefill is built from is the Brain as it stands after that move (§3.3).
   // The head the next generation freezes names the same person every other
   // string names: one name, carried from the session that built it.
+  // An unpinned item that only the Brain held is archived from its pin, and
+  // its restore payload is stamped with the model in use (§3.1).
+  const active = session.state.activeModel;
+  const stamp = { api: options.models.getModel(active.provider, active.modelId)?.api ?? "unknown", provider: active.provider, model: active.modelId };
   let report: CollapseReport;
   try {
     report = await collapse(session.root, options.brain, {
       person: session.state.person,
+      model: stamp,
       carriedChatIds: carry.flatMap((input) => input.recordId === undefined ? [] : [input.recordId]),
       ...ceremony,
       ...(leanCeremony === undefined ? {} : { lean: leanCeremony }),

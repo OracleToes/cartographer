@@ -281,6 +281,11 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     if (!Array.isArray(parsed.ephemera)) {
       throw new Error(`The Brain at ${databasePath} has malformed pinned ephemera.`);
     }
+    // Released items awaiting the sweep (§3.1): a Brain written before the
+    // list existed has none, and absence reads as empty.
+    if (parsed.releasedEphemera !== undefined && !Array.isArray(parsed.releasedEphemera)) {
+      throw new Error(`The Brain at ${databasePath} has malformed released ephemera.`);
+    }
     return reconcileHandles(parsed);
   };
 
