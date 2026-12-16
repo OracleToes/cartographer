@@ -1436,6 +1436,25 @@ export async function interruptRun(session: LiveSession): Promise<boolean> {
   return result === "marked";
 }
 
+/**
+ * Send what the person queued behind a stopped run. Pi's task abort ends the
+ * run where it is and leaves the inbox as it was: nothing places a queued
+ * message until the next input, which is how a message sent while the agent
+ * was busy stayed stuck after a stop until a restart admitted one. A
+ * `continue` places the queued items first and starts the run that answers
+ * them. Returns how many person items were released: none when nothing is
+ * queued, or when a run is already under way and will place them itself.
+ */
+export async function releaseQueuedInputs(session: LiveSession): Promise<number> {
+  const inbox = await session.harness.snapshot(InboxDoc, session.conversation.id, BACKGROUND_CONTEXT);
+  const queued = (inbox?.items ?? []).filter((item) => item.mode !== "write").length;
+  if (queued === 0) return 0;
+  const live = await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT);
+  if (live?.run !== undefined) return 0;
+  await session.conversation.submit({ type: "continue" }, BACKGROUND_CONTEXT);
+  return queued;
+}
+
 /** The transcript without state-block markers — what a person-facing view may show. */
 /**
  * Put a restored ephemeral item back into the live context (§3.3).

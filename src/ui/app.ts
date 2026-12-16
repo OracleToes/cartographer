@@ -58,6 +58,7 @@ import {
   collapseLiveSession,
   leanRebuildStatus,
   interruptRun,
+  releaseQueuedInputs,
   openLiveSession,
   setProjectModes,
   resumeSession,
@@ -2919,9 +2920,18 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     stopCommand(() => {
       // Admissions also serialize collapse: a stop pressed during replacement
       // targets the newly opened session rather than a closing harness.
-      void admitting(() => interruptRun(state.session))
+      // A message queued behind the stopped run is sent now: the abort leaves
+      // it in the inbox, where nothing would place it before the next message.
+      void admitting(async () => {
+        const interrupted = await interruptRun(state.session);
+        const released = await releaseQueuedInputs(state.session);
+        return { interrupted, released };
+      })
         .then(
-          (interrupted) => pushStatus(interrupted ? "interrupt sent — the run stops" : "no run to stop"),
+          ({ interrupted, released }) => {
+            const sent = released === 0 ? "" : ` · ${released} queued message(s) sent`;
+            pushStatus((interrupted ? "interrupt sent — the run stops" : "no run to stop") + sent);
+          },
           (error: unknown) => pushStatus(`interrupt failed: ${errorText(error)}`),
         )
         .then(() => rebuildTranscript())

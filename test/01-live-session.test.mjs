@@ -27,6 +27,7 @@ import {
   collapseLiveSession,
   closeLiveSession,
   interruptRun,
+  releaseQueuedInputs,
   openLiveSession,
   resumeSession,
   restoreEphemeral,
@@ -1848,6 +1849,42 @@ test("collapse keeps the wire system prefix stable and orders unchanged projecti
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await new Promise((resolveClose) => { server.closeAllConnections(); server.close(resolveClose); });
+    await cleanup();
+  }
+});
+
+test("a message queued behind a stopped run is sent by the stop, not by the next restart", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const stand = await pausedServer(["started "], ["must not continue"]);
+  const ref = { provider: "llama-swap", modelId: "ByteShape" };
+  const models = configuredModels({ version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: stand.endpoint }, ref);
+  const session = await openLiveSession({ root, brain, models, model: ref });
+  let timer;
+  try {
+    const first = await submitInput(session, "start then stop");
+    await waitUntil(() => stand.requests() === 1, "the first request");
+    const queued = await submitInput(session, "the line sent while it was busy", "followUp");
+    assert.equal((await queued.status(BACKGROUND_CONTEXT)).status, "queued");
+    const interrupted = await Promise.race([
+      interruptRun(session),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("interrupt did not settle")), 1500); }),
+    ]);
+    assert.equal(interrupted, true);
+    assert.equal((await first.wait(BACKGROUND_CONTEXT)).status, "unanswered");
+    // Pi's abort left the line in the inbox: still queued, with no run to place it.
+    assert.equal((await queued.status(BACKGROUND_CONTEXT)).status, "queued");
+    assert.equal(await releaseQueuedInputs(session), 1);
+    await waitUntil(() => stand.requests() === 2, "the run that answers the queued line");
+    const body = JSON.stringify(stand.bodies()[1]);
+    assert.match(body, /the line sent while it was busy/);
+    assert.equal((await session.harness.snapshot(InboxDoc, session.conversation.id, BACKGROUND_CONTEXT))?.items.length ?? 0, 0);
+    await waitForRunEnd(session);
+    assert.equal(await releaseQueuedInputs(session), 0, "nothing queued: nothing to release");
+  } finally {
+    clearTimeout(timer);
+    stand.release();
+    await closeLiveSession(session).catch(() => undefined);
+    await stand.close();
     await cleanup();
   }
 });
