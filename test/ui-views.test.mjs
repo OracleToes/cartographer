@@ -585,6 +585,31 @@ test("ctrl+e opens and folds turns and cards together", () => {
   assert.doesNotMatch(shown, /a file/, "the next press folds everything again");
 });
 
+test("while a run is on, the stage at the tail keeps one height across rounds", () => {
+  const transcript = new TranscriptView();
+  transcript.setEntries([{ kind: "person", text: "go", handle: "C1" }]);
+  const idle = transcript.render(80).length;
+  transcript.setRunning(true);
+  const empty = transcript.render(80).length;
+  assert.ok(empty > idle, "the stage is reserved before the first card arrives");
+  assert.match(plain(transcript.render(80).join("\n")), /working…/);
+  const long = Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join("\n");
+  transcript.setLive([{ kind: "reasoning", id: "live-1-0", live: true, text: "short" }]);
+  assert.equal(transcript.render(80).length, empty, "a short card does not change the height");
+  transcript.setLive([
+    { kind: "reasoning", id: "live-1-0", live: true, text: long },
+    { kind: "tool", id: "live-1-1", live: true, name: "read", args: "a file", status: "running" },
+  ]);
+  assert.equal(transcript.render(80).length, empty, "two streaming cards do not change the height");
+  const shown = plain(transcript.render(80).join("\n"));
+  assert.match(shown, /line 40/, "the stage keeps the latest of what is arriving");
+  assert.match(shown, /read/, "and the call after it");
+  transcript.setLive([]);
+  assert.equal(transcript.render(80).length, empty, "between rounds the stage stays");
+  transcript.setRunning(false);
+  assert.equal(transcript.render(80).length, idle, "the stage leaves with the run");
+});
+
 test("a streaming card keeps its tail, and the rule that counts the hidden lines shows them", () => {
   const transcript = new TranscriptView();
   const body = Array.from({ length: 40 }, (_, index) => `line ${index + 1}`);
