@@ -66,3 +66,27 @@ test("deleting an unknown record in any Brain layer throws", () => {
   }
 });
 
+
+test("an unpin releases the item for the next collapse's sweep; a re-pin, a drop or the sweep take it back out", () => {
+  const item = (id, pinned) => ({ id, text: `text of ${id}`, kind: "toolResult", createdAt: at(1), pinned });
+  let brain = applyWrite(emptyBrain(), { kind: "ephemeral.pin", item: item("a", "agent") }, at(1));
+  brain = applyWrite(brain, { kind: "ephemeral.pin", item: item("b", "agent") }, at(1));
+  brain = applyWrite(brain, { kind: "ephemeral.pin", item: item("p", "user") }, at(1));
+  assert.equal(brain.releasedEphemera, undefined, "nothing released: the field is absent, as in an older Brain");
+
+  brain = applyWrite(brain, { kind: "ephemeral.unpin", id: "a", author: "agent" }, at(2));
+  brain = applyWrite(brain, { kind: "ephemeral.unpin", id: "b" }, at(2));
+  assert.deepEqual(brain.ephemera.map((pin) => pin.id), ["p"], "released items are not pinned");
+  assert.deepEqual(brain.releasedEphemera.map((pin) => [pin.id, pin.text]), [["a", "text of a"], ["b", "text of b"]], "each keeps the text a sweep needs");
+  assert.throws(() => applyWrite(brain, { kind: "ephemeral.unpin", id: "p", author: "agent" }, at(2)), BrainError, "the agent still cannot remove the person's pin");
+  assert.equal(applyWrite(brain, { kind: "ephemeral.unpin", id: "a" }, at(2)).releasedEphemera.length, 2, "unpinning what is not pinned changes nothing");
+
+  const repinned = applyWrite(brain, { kind: "ephemeral.pin", item: item("a", "agent") }, at(3));
+  assert.deepEqual(repinned.releasedEphemera.map((pin) => pin.id), ["b"], "pinned again: carried, not swept");
+  const dropped = applyWrite(brain, { kind: "ephemeral.unpin", id: "b", drop: true }, at(3));
+  assert.deepEqual(dropped.releasedEphemera.map((pin) => pin.id), ["a"], "a drop forgets a released item too");
+  const droppedPin = applyWrite(brain, { kind: "ephemeral.unpin", id: "p", drop: true }, at(3));
+  assert.ok(!droppedPin.ephemera.some((pin) => pin.id === "p") && !droppedPin.releasedEphemera.some((pin) => pin.id === "p"), "a dropped pin is not released");
+  const swept = applyWrite(brain, { kind: "ephemeral.released-swept" }, at(4));
+  assert.equal("releasedEphemera" in swept, false, "the sweep empties the list to the older shape");
+});

@@ -1813,6 +1813,82 @@ test("a bad handle in `keep` or `archive` lists every one and changes nothing", 
   }
 });
 
+// An unpinned item is archived at the collapse, whoever unpinned it and whichever generation pinned it (§3.1).
+test("unpinned items go to the archive at the collapse, once each, restorable; a delete mark wins; a failed collapse changes nothing", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    const generation = "gen-20261116T020000Z-release";
+    writeFileSync(join(root, "big.txt"), numbered(3000));
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    // Pinned in an earlier generation: only the Brain holds them.
+    const pin = (id, text, kind, handle, pinned, entity) => ({ id, text, kind, createdAt: at(1), pinned, handle, ...(entity === undefined ? {} : { entity }) });
+    const earlier = pin("gen-old:1:s", "EARLIER_RESULT", "toolResult", "S90", "agent", { callId: "c-old", tool: "bash" });
+    const slice = pin("gen-old:2:r", "OLD_SLICE", "readResult", "R90", "agent", { callId: "c-slice", tool: "read", path: "big.txt", offset: 10, limit: 2 });
+    const doomed = pin("gen-old:3:s", "DOOMED_RESULT", "toolResult", "S91", "agent", { callId: "c-doom", tool: "bash" });
+    const theirs = pin("gen-old:4:s", "THEIRS_RESULT", "toolResult", "S92", "user");
+    const unpinnedByPerson = pin("gen-old:5:t", "PERSON_UNPINNED_THOUGHT", "reasoning", "X90", "user");
+    for (const item of [earlier, slice, doomed, theirs, unpinnedByPerson]) await store.apply({ kind: "ephemeral.pin", item }, at(1));
+    const paths = await realGeneration(root, generation, 1_700_000_100, [{ kind: "pi.user", model: [{ role: "user", content: "CURRENT_LINE" }] }], await store.read());
+    // Pinned in this generation: the store holds it too.
+    const [current] = await readGenerationEphemera(paths.store, generation);
+    await store.apply({ kind: "ephemeral.pin", item: { id: current.id, text: "CURRENT_LINE", kind: "personMessage", createdAt: at(2), pinned: "agent" } }, at(2));
+    const headBefore = readFileSync(paths.markdown, "utf8");
+    assert.match(headBefore, /EARLIER_RESULT/);
+
+    const session = { ...collapseFieldsSession(root, generation), headEphemera: new Map([earlier, slice, doomed, theirs, unpinnedByPerson].map((item) => [item.handle, item])) };
+    const { collapseTool } = toolsFor(root, store, session);
+    const requested = await collapseTool.execute(fields({ keep: [] }), { now: () => at(3), callId: "collapse-release" }, {});
+    assert.equal(requested.control?.terminate, true);
+    await store.apply({ kind: "ephemeral.unpin", id: unpinnedByPerson.id }, at(3));
+    await store.apply({ kind: "ephemeral.delete-mark", id: doomed.id, marked: true }, at(3));
+    const released = await store.read();
+    assert.deepEqual(released.ephemera.map((item) => item.id), [theirs.id], "the agent's pins are gone; the person's other pin is untouched");
+    assert.deepEqual(released.releasedEphemera.map((item) => item.id).sort(), [earlier.id, slice.id, doomed.id, unpinnedByPerson.id, current.id].sort(), "each unpinned item waits for the collapse");
+    assert.equal(readFileSync(paths.markdown, "utf8"), headBefore, "the frozen head is not touched before the collapse");
+
+    // A collapse that fails at its transaction leaves the Brain and the archive as they were.
+    const archiveBefore = await store.readArchive();
+    const failing = new Proxy(store, {
+      get(target, key) {
+        if (key === "applyCollapse") return async () => { throw new Error("disk full"); };
+        const value = target[key];
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await assert.rejects(collapse(root, failing, { person: "OracleToes" }), /disk full/);
+    assert.deepEqual(await store.read(), released, "the Brain is as it was, released items included");
+    assert.deepEqual(await store.readArchive(), archiveBefore, "nothing was archived");
+
+    const stamp = { api: "faux-api", provider: "faux-provider", model: "faux-model" };
+    const report = await collapse(root, store, { person: "OracleToes", model: stamp });
+    const archive = (await store.readArchive()).items;
+    for (const item of [earlier, slice, unpinnedByPerson, current]) assert.equal(archive.filter((candidate) => candidate.id === item.id).length, 1, `${item.id} archived once`);
+    assert.equal(archive.filter((candidate) => candidate.ephemeral?.text === "CURRENT_LINE").length, 1, "this generation's item is archived by the sweep only");
+    assert.ok(!archive.some((candidate) => candidate.id === doomed.id || candidate.ephemeral?.text === "DOOMED_RESULT"), "the person's delete mark wins");
+    assert.ok(!archive.some((candidate) => candidate.id === theirs.id), "a pinned item is not archived");
+    const archivedSlice = archive.find((candidate) => candidate.id === slice.id);
+    assert.deepEqual(archivedSlice.ephemeral.model[0].content[0].arguments, { path: "big.txt", offset: 10, limit: 2 }, "the slice keeps its offset and limit");
+    const archivedEarlier = archive.find((candidate) => candidate.id === earlier.id);
+    assert.equal(archivedEarlier.ephemeral.text, "EARLIER_RESULT");
+    assert.equal(archivedEarlier.ephemeral.model[0].provider, "faux-provider", "the restore payload is stamped with the collapse's model");
+    assert.equal(archive.find((candidate) => candidate.id === unpinnedByPerson.id).ephemeral.model[0].content[0].thinking, "PERSON_UNPINNED_THOUGHT");
+
+    const after = await store.read();
+    assert.equal("releasedEphemera" in after, false, "the collapse empties the list in its own transaction");
+    assert.deepEqual(after.ephemera.map((item) => item.id), [theirs.id]);
+    const head = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
+    assert.match(head, /THEIRS_RESULT/);
+    assert.doesNotMatch(head, /EARLIER_RESULT|OLD_SLICE|DOOMED_RESULT|PERSON_UNPINNED_THOUGHT|CURRENT_LINE/, "an unpinned item is not in the next head");
+
+    const restored = await store.applyArchive({ kind: "restore", id: earlier.id });
+    assert.equal(restored.item?.ephemeral?.kind, "toolResult", "the person can restore it");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // The person's pin on a Chat record (§3.2): it holds the record against the agent.
 test("a Chat record the person pinned: the agent cannot mark, archive or pin it; the pin withdraws the agent's mark, stays out of the head, and survives collapse and reopen", async () => {
   const root = tempRoot();

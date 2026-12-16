@@ -664,6 +664,43 @@ describe("a stalled rebuild drops the agent's pins once, then stops", { concurre
     }
   });
 
+  test("the agent's `pin` unpin of an earlier generation's item keeps it in this head; the next collapse archives it, restorable", async () => {
+    const env = await fixture();
+    await env.brain.apply({ kind: "ephemeral.pin", item: { id: "eph:mid", text: "MID_ITEM ".repeat(20), kind: "toolResult", entity: { callId: "c-mid", tool: "bash" }, createdAt: NOW(), pinned: "agent", handle: "S90" } }, NOW());
+    const { faux, models, captured, factory, ref } = fauxFor();
+    faux.setResponses([
+      factory(() => fauxAssistantMessage([fauxToolCall("pin", { action: "unpin", handle: "S90" }, { id: "unpin-mid" })], { stopReason: "toolUse" })),
+      sleepCall(factory),
+    ]);
+    const opts = options({ ...env, models, ref });
+    const first = await openLiveSession(opts);
+    const sessions = [first];
+    try {
+      const headBefore = readFileSync(first.markdownPath, "utf8");
+      assert.match(headBefore, /MID_ITEM/);
+      await ask(first, "go");
+      assert.match(flat(captured.at(-1)), /S90 is unpinned/);
+      const brain = await env.brain.read();
+      assert.deepEqual(brain.ephemera, [], "the pin is gone");
+      assert.deepEqual(brain.releasedEphemera.map((item) => item.id), ["eph:mid"], "the item waits for the collapse");
+      assert.equal(readFileSync(first.markdownPath, "utf8"), headBefore, "this generation's head is unchanged");
+      assert.match(flat(captured.at(-1)), /MID_ITEM/, "the model still reads it in this generation");
+
+      const outcome = await collapseLiveSession(first, opts, "the person collapsed");
+      sessions.push(outcome.session);
+      assert.doesNotMatch(readFileSync(outcome.session.markdownPath, "utf8"), /MID_ITEM/, "not in the next head");
+      assert.equal("releasedEphemera" in await env.brain.read(), false);
+      const archived = (await env.brain.readArchive()).items.filter((item) => item.id === "eph:mid");
+      assert.equal(archived.length, 1, "archived once");
+      assert.equal(archived[0].ephemeral.model[0].provider, "faux-test", "stamped with the session's model");
+      assert.equal(await restoreEphemeral(outcome.session, archived[0]), true, "the person can restore it");
+      assert.match(flat((await outcome.session.conversation.context(BACKGROUND_CONTEXT)).messages), /MID_ITEM/);
+    } finally {
+      for (const session of sessions.reverse()) await closeLiveSession(session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+
   test("a person's message during the review drops the stalled request: no lean rebuild, no stop", async () => {
     const env = await pinned();
     const { faux, models, factory, ref } = fauxFor();
