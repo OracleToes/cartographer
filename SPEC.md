@@ -754,6 +754,15 @@ still comes, empty between its delimiters, since it carries the snapshot. The fu
   the `jobs` view does not count as reading it. A job is a `bash` command still
   running at the end of its call's wait, or a command the person started in the
   `jobs` view; a command that exits within its wait leaves no job.
+  A job that was started before the agent's last successful `edit` or `create`
+  says so at the end of its line while it runs or holds unread output:
+  `started before your last edit to <path>`, the path as the agent named the
+  file. Its process and that output come from the files as they were before
+  the edit. The line states this fact only: it does not say the job uses the
+  file. A job started after the edit carries no clause, a refused write marks
+  nothing, and an exited job whose output is all read loses the clause. Only
+  the last edit is named. The state delta says it once per job, without the
+  path, so a second edit adds no line. Writes made through `bash` are not seen.
 - **Skills** — when the person has turned skills on for this project (§7), one
   line per skill with its name and description; omitted when none is on.
 - **No tree.** The project tree is not in the state; the `tree` tool returns it (§6.3).

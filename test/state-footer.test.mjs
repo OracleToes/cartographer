@@ -100,6 +100,27 @@ test("jobs appear, change, gone", () => {
   assert.deepEqual(delta({}, { jobs: [{ handle: "J2", label: "build", status: "running", exitCode: null, exitSignal: null, unreadLines: 0, quietMs: 9_000, active: true }] }), []);
 });
 
+// Catches: an edit after a job started going unsaid (the agent reads the old
+// program's output as proof of the fix), and the same fact said again at every
+// later edit.
+test("a job that predates an edit says so once: a second edit to another file adds no line", () => {
+  const running = { handle: "J2", label: "build", status: "running", exitCode: null, exitSignal: null, unreadLines: 0, quietMs: 0, active: false };
+  const first = { jobs: [{ ...running, editedSince: "src/a.ts" }] };
+  const second = { jobs: [{ ...running, editedSince: "src/b.ts" }] };
+  assert.deepEqual(delta({}, first), ['job: J2 "build" · running · idle · started before your last edit']);
+  assert.deepEqual(delta(first, second), []);
+  // The snapshot holds the flag, never the path, and reads back from storage.
+  assert.deepEqual(snap(first).jobs[0].predatesEdit, true);
+  assert.equal(JSON.stringify(snap(first)).includes("src/a.ts"), false);
+  assert.deepEqual(parseSnapshot(JSON.parse(JSON.stringify(snap(first)))), snap(first));
+  assert.equal(parseSnapshot({ ...snap(first), jobs: [{ ...snap(first).jobs[0], predatesEdit: "src/a.ts" }] }), undefined);
+  // Exited with unread output: that output predates the edit. Once read, nothing is left to mistake.
+  const exited = { ...running, status: "exited", exitCode: 0, editedSince: "src/a.ts" };
+  assert.deepEqual(delta(first, { jobs: [{ ...exited, unreadLines: 3 }] }), ['job: J2 "build" · exited(0) · 3 unread lines · started before your last edit']);
+  assert.deepEqual(delta({ jobs: [{ ...exited, unreadLines: 3 }] }, { jobs: [exited] }), ['job: J2 "build" · exited(0)']);
+  assert.equal(snap({ jobs: [exited] }).jobs[0].predatesEdit, undefined);
+});
+
 test("marks appear, change, withdrawn", () => {
   assert.deepEqual(delta({ marks: [] }, {}), ["mark: C3 · delete at the next collapse · marked by you"]);
   assert.deepEqual(delta({}, { marks: [{ handle: "C3", action: "archive", author: "user" }] }), ["mark changed: C3 · archive at the next collapse · marked by OracleToes"]);
