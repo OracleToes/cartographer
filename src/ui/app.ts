@@ -72,7 +72,7 @@ import {
   type LiveSessionOptions,
 } from "../runtime/live-session.js";
 import type { ModelRef } from "../runtime/config.js";
-import { formatModelRef, indexModels, listIndexedModels, resolveIndexedModel } from "../runtime/model-catalog.js";
+import { advertisesCapacity, formatModelRef, indexModels, listIndexedModels, resolveIndexedModel } from "../runtime/model-catalog.js";
 import { applyCapacityRefresh } from "../runtime/headless.js";
 import { createTools } from "../runtime/tools.js";
 import {
@@ -384,6 +384,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const brain = options.brain;
   let activeModel: ModelRef = { ...options.model };
   const refresh = async () => {
+    if (!advertisesCapacity(activeModel.provider)) return;
     await options.models.refresh({ providers: [activeModel.provider] }).catch(() => undefined);
   };
   if (options.refreshCapacity === true) await refresh();

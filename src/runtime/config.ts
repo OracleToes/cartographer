@@ -30,6 +30,11 @@ export interface GlobalConfig {
   llamaSwapEndpoint?: string;
   /** The pinned context window: it always wins (it can raise the server's advertised capacity). Unset: the server's advertised capacity is used. */
   contextWindow?: number;
+  /**
+   * The window pin for `anthropic/` models. It can only lower a model's window.
+   * Unset: `contextWindow` is the pin. 0: no pin, whatever `contextWindow` says.
+   */
+  anthropicContextWindow?: number;
   /** Context fill percentage (1–100) that triggers `[COLLAPSE NEEDED]` in the state. Unset: 75. */
   collapseWarningPercent?: number;
   /** Exact llama-swap model IDs explicitly configured for image input. */
@@ -69,10 +74,15 @@ export function parseModelRef(spec: string): ModelRef {
   return { provider: trimmed.slice(0, slash), modelId: trimmed.slice(slash + 1) };
 }
 
-function parseContextWindow(value: unknown, where: string): number | undefined {
+/** The config key that `--context-window` pins for a run that starts on `model`. */
+function windowPinKey(model: string): "contextWindow" | "anthropicContextWindow" {
+  return model.trim().startsWith("anthropic/") ? "anthropicContextWindow" : "contextWindow";
+}
+
+function parseContextWindow(value: unknown, where: string, key = "contextWindow"): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
-    throw new ConfigError(`${where}: contextWindow must be an integer of at least 0 (0 = no pin — the server's advertised window, or unknown); got ${JSON.stringify(value)}.`);
+    throw new ConfigError(`${where}: ${key} must be an integer of at least 0 (0 = no pin — the server's advertised window, or unknown); got ${JSON.stringify(value)}.`);
   }
   return value;
 }
@@ -151,6 +161,7 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
   parseModelRef(record.model); // validates shape
   const llamaSwapEndpoint = parseEndpoint(record.llamaSwapEndpoint, where);
   const contextWindow = parseContextWindow(record.contextWindow, where);
+  const anthropicContextWindow = parseContextWindow(record.anthropicContextWindow, where, "anthropicContextWindow");
   const collapseWarningPercent = parseCollapseWarningPercent(record.collapseWarningPercent, where);
   const userName = parseUserName(record.userName, where);
   const treePageSize = parseTreePageSize(record.treePageSize, where);
@@ -165,6 +176,7 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
     model: record.model,
     ...(llamaSwapEndpoint === undefined ? {} : { llamaSwapEndpoint }),
     ...(contextWindow === undefined ? {} : { contextWindow }),
+    ...(anthropicContextWindow === undefined ? {} : { anthropicContextWindow }),
     ...(collapseWarningPercent === undefined ? {} : { collapseWarningPercent }),
     ...(userName === undefined ? {} : { userName }),
     ...(treePageSize === undefined ? {} : { treePageSize }),
@@ -191,7 +203,11 @@ export interface LoadOptions {
   modelOverride?: string;
   /** Applies in memory; written to disk only when the file is being created. */
   llamaSwapEndpointOverride?: string;
-  /** Applies in memory; written to disk only when the file is being created. */
+  /**
+   * Applies in memory; written to disk only when the file is being created.
+   * It pins the provider of the model the run starts on: `anthropicContextWindow`
+   * for an `anthropic/` model, `contextWindow` otherwise.
+   */
   contextWindowOverride?: number;
   /** Applies in memory; written to disk only when the file is being created. Overrides `collapseWarningPercent`. */
   collapseWarningPercentOverride?: number;
@@ -227,7 +243,9 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
         version: 1,
         model: options.modelOverride,
         ...(options.llamaSwapEndpointOverride === undefined ? {} : { llamaSwapEndpoint: options.llamaSwapEndpointOverride }),
-        ...(options.contextWindowOverride === undefined ? {} : { contextWindow: options.contextWindowOverride }),
+        ...(options.contextWindowOverride === undefined
+          ? {}
+          : { [windowPinKey(options.modelOverride)]: options.contextWindowOverride }),
         ...(options.collapseWarningPercentOverride === undefined ? {} : { collapseWarningPercent: options.collapseWarningPercentOverride }),
         ...(options.userNameOverride === undefined ? {} : { userName: options.userNameOverride }),
       },
@@ -259,10 +277,13 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
   const userName = options.userNameOverride === undefined ? undefined : parseUserName(options.userNameOverride, "--user");
   const merged: GlobalConfig = { version: 1, model };
   const llamaSwapEndpoint = endpoint ?? config.llamaSwapEndpoint;
-  const effectiveWindow = contextWindow ?? config.contextWindow;
+  const pinKey = windowPinKey(model);
+  const effectiveWindow = pinKey === "contextWindow" ? contextWindow ?? config.contextWindow : config.contextWindow;
+  const effectiveAnthropicWindow = pinKey === "anthropicContextWindow" ? contextWindow ?? config.anthropicContextWindow : config.anthropicContextWindow;
   const effectiveCollapseWarning = collapseWarningPercent ?? config.collapseWarningPercent;
   if (llamaSwapEndpoint !== undefined) merged.llamaSwapEndpoint = llamaSwapEndpoint;
   if (effectiveWindow !== undefined) merged.contextWindow = effectiveWindow;
+  if (effectiveAnthropicWindow !== undefined) merged.anthropicContextWindow = effectiveAnthropicWindow;
   if (effectiveCollapseWarning !== undefined) merged.collapseWarningPercent = effectiveCollapseWarning;
   if (config.treePageSize !== undefined) merged.treePageSize = config.treePageSize;
   if (config.bashTimeoutSeconds !== undefined) merged.bashTimeoutSeconds = config.bashTimeoutSeconds;

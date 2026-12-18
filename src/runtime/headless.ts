@@ -50,7 +50,7 @@ import {
 } from "./live-session.js";
 import { clearScratch } from "./paths.js";
 import type { ModelRef } from "./config.js";
-import { formatModelRef, indexModels, resolveIndexedModel } from "./model-catalog.js";
+import { advertisesCapacity, formatModelRef, indexModels, resolveIndexedModel } from "./model-catalog.js";
 import { createJobTable, formatExit, stopAllJobs, summarizeJobs } from "./jobs.js";
 import { scanSkills, skillRoots, toggledSkills } from "./skills.js";
 
@@ -164,6 +164,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   let jobs = options.jobs ?? createJobTable({ root: options.root, ...(options.now === undefined ? {} : { now: options.now }) });
   const sessionOptions = (): HeadlessOptions => ({ ...options, brain, model: activeModel, jobs });
   const refresh = async () => {
+    if (!advertisesCapacity(activeModel.provider)) return;
     // Silent on failure: an unreachable server leaves the last known window standing.
     await options.models.refresh({ providers: [activeModel.provider] }).catch(() => undefined);
   };
