@@ -232,8 +232,10 @@ export function atlasShownWhole(node: AtlasNode, mode: AtlasMode): boolean {
  * The lines of one Atlas node as an index entry: the header, the first line of
  * the text (cut at `ATLAS_INDEX_LINE_LIMIT` characters), one line that says how
  * much the node holds and how to read it when anything was left out, then the
- * links and attachments. A node whose text is one short line is shown whole,
- * with the same bytes as in a `full` head. The bytes depend only on the node.
+ * links and attachments that still name something: a `(gone)` line tells the
+ * reader of an index nothing it can follow, and a read of the node still shows
+ * it. A node whose text is one short line is shown whole, with the same bytes
+ * as in a `full` head. The bytes depend only on the node.
  */
 export function atlasIndexLines(brain: CartoBrain, node: AtlasNode): string[] {
   const textLines = node.text.split("\n");
@@ -247,7 +249,7 @@ export function atlasIndexLines(brain: CartoBrain, node: AtlasNode): string[] {
     atlasHeader(brain, node),
     `  ${shown}`,
     `  … ${count} ${count === 1 ? "line" : "lines"}, ~${tokens(node.text).toLocaleString("en-US")} tokens in all: read ${handle}`,
-    ...atlasTail(brain, node),
+    ...atlasTail(brain, node).filter((line) => !line.endsWith(": (gone)")),
   ];
 }
 

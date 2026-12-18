@@ -808,7 +808,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (session !== state.session || state.collapsing) return;
     contextView.setData({
       brain: brainState,
-      systemPrompt: cartoInstructions(state.session.state.person, state.session.state.sleep),
+      systemPrompt: cartoInstructions(state.session.state.person, state.session.state.sleep, state.session.state.atlasMode),
       person: state.session.state.person,
       atlasMode: state.session.state.atlasMode,
       // Never replace a missing frozen snapshot with today's mutable Brain.

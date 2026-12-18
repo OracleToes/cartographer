@@ -451,12 +451,20 @@ test("read with an Atlas handle returns the node; an unknown or deleted handle s
       const tools = createTools({ root, brain, session: { ...session, ...(mode === undefined ? {} : { atlasMode: mode }) } });
       const pin = tools.find((tool) => tool.name === "pin");
       const collapse = tools.find((tool) => tool.name === "collapse");
-      return { pin: pin.description, collapse: collapse.description, keep: JSON.stringify(collapse.parameters) };
+      const atlas = tools.find((tool) => tool.name === "atlas");
+      return { pin: pin.description, collapse: collapse.description, keep: JSON.stringify(collapse.parameters), atlas: atlas.description };
     };
     const full = words(undefined);
     const index = words("index");
     assert.deepEqual(words("full"), full);
-    for (const text of Object.values(full)) assert.doesNotMatch(text, /Atlas node|or A for/, "a full head's tool words are as they were");
+    for (const text of [full.pin, full.collapse, full.keep]) assert.doesNotMatch(text, /Atlas node|or A for/, "a full head's tool words are as they were");
+    // `atlas` tells an index head what the index shows of a node and that
+    // `text` replaces it all. Breaks caught: a first line that says nothing
+    // (the index is then a list of titles), and a rewrite from the index
+    // entry alone that drops the text the agent never saw.
+    const ATLAS_WORDS = " The index in your context shows a node's title and the first line of its text: make that line say what the node holds. `text` on an update replaces the whole text, so `read` the node first; `append` keeps what is there.";
+    assert.doesNotMatch(full.atlas, /index/, "a full head's `atlas` words are as they were");
+    assert.equal(index.atlas, full.atlas + ATLAS_WORDS);
     const PIN_WORDS = " An A handle pins an Atlas node: after the next collapse the head holds its whole text, not an index entry. Pin the node that holds your rules and the plan step you are building.";
     const KEEP_WORDS = ", or A for an Atlas node the head must hold whole";
     assert.equal(index.pin, full.pin + PIN_WORDS);

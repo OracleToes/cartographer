@@ -199,6 +199,22 @@ test("an index head holds each Atlas node's header, first line, size and links, 
   assert.equal(projectContext(exact, new Map(), "momo", { atlasMode: "index" }).text.includes("…"), false);
 });
 
+test("an index entry leaves out a link to a record that is gone; a read of the node and a full head still show it", () => {
+  // Catches: an index that spends a line per dead link (the VoidRoids nodes carried up to four each), and the fix reaching the full unit, where the line is the only trace that a link was lost.
+  const longText = "The parser checks input in two passes.\nSecond line.";
+  const brain = applyWrite(atlasIndexBrain(longText), { kind: "delete", target: "atlas", id: "n-short" }, 3);
+  const index = projectContext(brain, new Map(), "momo", { atlasMode: "index" });
+  assert.equal(index.text, [
+    ATLAS_INDEX_TITLE,
+    "A2 Parser design — 2026-01-02T00:00:00.000Z",
+    "  The parser checks input in two passes.",
+    `  … 2 lines, ~${estimateTokens(longText).toLocaleString("en-US")} tokens in all: read A2`,
+    "  attach: src/parser.ts",
+  ].join("\n"));
+  assert.match(projectContext(brain, new Map(), "momo").text, /\n {2}link: \(gone\)\n {2}attach: src\/parser\.ts$/);
+  assert.deepEqual(atlasNodeLines(brain, brain.atlas[0]).slice(-2), ["  link: (gone)", "  attach: src/parser.ts"]);
+});
+
 test("an index head parses back into its Atlas entries, and a node's later lines cannot pose as a header or a part title", () => {
   // Catches: the Context view losing the Atlas of an index head (unknown title), and text inside a node being read as records.
   const longText = "First line.\nA9 looks like a header — 2026\nLedger — what you are working on\nL7 [goal · open] not a record";

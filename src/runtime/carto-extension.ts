@@ -40,6 +40,7 @@ import {
   type StateBlockInput,
 } from "../domain/state-block.js";
 import { estimateTokens } from "../domain/estimate.js";
+import type { AtlasMode } from "../domain/projection.js";
 import { toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
 import { forecastCollapse, pinnedFileTexts, pinnedFileTextsCached, type PinnedTextCache } from "./collapse.js";
 import { headCosts, headLimitPercent, largestCosts, unremovableTokens } from "./head-limit.js";
@@ -61,14 +62,21 @@ import type { EntryId } from "@earendil-works/pi-durable";
  * The system prompt (§7): who Carto is, what it holds, and the six-step loop it
  * works in. The tools describe themselves; this carries only what they cannot.
  * `sleep` is the generation's snapshot of the sleep setting (§10): off, the
- * line that names it is left out and nothing takes its place.
+ * line that names it is left out and nothing takes its place. `atlasMode` is
+ * the session's (config `atlasMode`): only "index" adds a paragraph, so the
+ * prompt of a full-mode session is what it was before the index existed.
  */
-export function cartoInstructions(person: string, sleep = true): string {
+export function cartoInstructions(person: string, sleep = true, atlasMode?: AtlasMode): string {
   return [
     `You are Carto, working on one project for ${person}.`,
     `${person} sees only what you send with \`chat\`. Your plain text is private.`,
     `The Brain holds your attention. Atlas holds what you understand and what you plan. Ledger holds where you are now. Your context is short: \`collapse\` rebuilds it from the Brain and your pinned items, and everything else leaves. Write a thing down when you learn it.`,
     `Every item has a handle (A3, L1, F4, R7). Name things by handle. Lines Carto adds, such as stamps and <carto-state>, are not part of the text.`,
+    ...(atlasMode === "index"
+      ? [
+          "The Atlas in your context is an index: it shows each node's title and first line, not its whole text. `read` a node by its handle, such as `read A3`, before you rely on it or rewrite it. Start each node with one line that says what the node holds.",
+        ]
+      : []),
     `Work in this loop:
 1. Look: read the code that is there before you plan. Find what exists, what it already does, and the conventions it follows. Write what you find in Atlas.
 2. Plan: write the goal in Atlas. Split the work into steps you can build and check one at a time. A step is one part, such as one function or one section, also when every part goes in the same file. Write each step as its own Atlas node. Size each step by what you found. Then call \`collapse\`, so you start building lean.
@@ -941,7 +949,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
   options.systemTokensFor = (on) => {
     const known = systemCost.get(on);
     if (known !== undefined) return known;
-    const cost = estimateSerialized({ role: "system", content: cartoInstructions(options.session.person, on), toolsAdded: declare(withSleep(on)) });
+    const cost = estimateSerialized({ role: "system", content: cartoInstructions(options.session.person, on, options.session.atlasMode), toolsAdded: declare(withSleep(on)) });
     systemCost.set(on, cost);
     return cost;
   };
@@ -1007,7 +1015,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
     const head = await readFile(options.markdownPath, "utf8").catch(() => "");
     const messages = committed.some((message) => message.role === "system")
       ? committed
-      : [{ role: "system", content: cartoInstructions(session.person, sleep), sections: { "carto-context": head }, toolsAdded: declarations }, ...committed];
+      : [{ role: "system", content: cartoInstructions(session.person, sleep, session.atlasMode), sections: { "carto-context": head }, toolsAdded: declarations }, ...committed];
     const live = (await liveItemsOf(options)) ?? (pending.length > 0 ? new Map<string, PendingOutput>() : undefined);
     for (const item of pending) if (item.handle !== undefined) live?.set(item.handle, item);
     const input = await gatherStateInput(options, messages, live);
@@ -1060,7 +1068,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
        * extension section, which would put them last, so they are a section of
        * this extension and sit before the projection.
        */
-      section("carto-instructions", () => cartoInstructions(options.session.person, sleep), { tag: false }),
+      section("carto-instructions", () => cartoInstructions(options.session.person, sleep, options.session.atlasMode), { tag: false }),
       /**
        * The frozen projection for this generation: written once at creation,
        * read verbatim ever since, so the prompt prefix stays byte-stable

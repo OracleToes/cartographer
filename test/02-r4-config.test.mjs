@@ -721,6 +721,10 @@ test("with atlasMode index, the first head, the collapse tool's head limit and t
       assert.ok(sent.includes("What this node holds, in one line."), `${which} shows the node's first line`);
       assert.match(sent, new RegExp(`… ${BIG_NODE_LINES + 1} lines, ~[\\d,]+ tokens in all: read A1`), `${which} says how large the node is and how to read it`);
       assert.ok(!sent.includes("detail line 0 "), `${which} leaves the node's later lines out`);
+      // Break caught: the mode reaching the head but not the words, so the
+      // model is sent cut nodes and never told they are cut.
+      assert.ok(sent.includes("The Atlas in your context is an index:"), `${which} comes with the system prompt's index paragraph`);
+      assert.ok(sent.includes("The index in your context shows a node's title and the first line of its text"), `${which} comes with the \`atlas\` tool's index words`);
     }
   } finally {
     await cleanup();
@@ -762,6 +766,7 @@ test("without atlasMode the head holds every line of every Atlas node", async ()
     assert.equal(await runHeadless({ root, brain, models, model: ref, input: inputFrom(["look", "/quit"]), output: out.stream, now: FIXED_NOW }), 0);
     assert.ok(sent.includes("detail line 0 ") && sent.includes(`detail line ${BIG_NODE_LINES - 1} `), "first and last detail lines are in the head");
     assert.ok(!sent.includes(ATLAS_INDEX_TITLE), "and the Atlas title is the full one");
+    assert.ok(!sent.includes("is an index") && !sent.includes("The index in your context"), "and neither the prompt nor a tool speaks of an index");
   } finally {
     await cleanup();
   }
