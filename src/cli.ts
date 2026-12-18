@@ -51,6 +51,8 @@ function usage(): string {
     "                              a command still running then becomes a job and keeps running.",
     "  config: bashMaxWaitSeconds   Longest wait a bash call may ask for, in seconds (default 600).",
     "  config: jobReminderMinutes   Minutes between reminders that a job still runs (default 5).",
+    "  config: atlasMode            \"full\" (default): every Atlas node whole in the head. \"index\":",
+    "                              title, first line and size; the agent reads a node by its handle.",
     "  config: visionModels         Array of exact llama-swap model IDs that support images.",
     "  config: anthropicContextWindow  The window pin for anthropic models. Unset: contextWindow",
     "                              is the pin. 0: no pin.",
@@ -191,6 +193,7 @@ try {
     ...(config.bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds: config.bashTimeoutSeconds }),
     ...(config.bashMaxWaitSeconds === undefined ? {} : { bashMaxWaitSeconds: config.bashMaxWaitSeconds }),
     ...(config.jobReminderMinutes === undefined ? {} : { jobReminderMinutes: config.jobReminderMinutes }),
+    ...(config.atlasMode === undefined ? {} : { atlasMode: config.atlasMode }),
     ...(refreshCapacity === undefined ? {} : { refreshCapacity }),
   });
   const stdinIsTty = (process.stdin as { isTTY?: boolean }).isTTY === true;

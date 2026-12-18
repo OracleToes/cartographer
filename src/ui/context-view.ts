@@ -62,7 +62,7 @@ import {
 import { estimateSerialized, estimateTokens } from "../domain/estimate.js";
 import { handleOf } from "../domain/handles.js";
 import type { CartoBrain, ChatRecord, Mark, PinnedEphemeral } from "../domain/records.js";
-import { ATLAS_INDEX_TITLE, projectContext } from "../domain/projection.js";
+import { ATLAS_INDEX_TITLE, projectContext, type AtlasMode } from "../domain/projection.js";
 import { carriesPlainTextNudge } from "../domain/state-footer.js";
 import { canvasLine, padLine, surfaceLine, tokens } from "./tokens.js";
 import type { PromptHandles } from "./prompt-handles.js";
@@ -170,6 +170,8 @@ export interface ContextViewData {
    * head of its own (no frozen bytes to show), so the words match the agent's.
    */
   person?: string | undefined;
+  /** How a head this view renders itself shows the Atlas (config `atlasMode`). Absent: "full". */
+  atlasMode?: AtlasMode | undefined;
   /**
    * The handles the tree minted, path to handle (§5.4): a pinned file is named
    * in the head by the handle the tree gave it, and re-deriving the numbering
@@ -557,7 +559,7 @@ export class ContextView implements Component, Focusable {
    * way, so this does too.
    */
   private headText(data: ContextViewData): string {
-    return data.projectionText ?? projectContext(data.brain, new Map(), data.person).text;
+    return data.projectionText ?? projectContext(data.brain, new Map(), data.person, data.atlasMode === undefined ? {} : { atlasMode: data.atlasMode }).text;
   }
 
   private build(data: ContextViewData): PromptSection[] {

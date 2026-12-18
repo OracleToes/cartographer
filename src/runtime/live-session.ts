@@ -36,7 +36,7 @@ import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlit
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 
 import type { ArchivedItem } from "../domain/archive.js";
-import { projectContext } from "../domain/projection.js";
+import { projectContext, type AtlasMode } from "../domain/projection.js";
 import { createCartoExtension, footerSnapshotOf, generationProgressed, newGenerationWork, pinnedFileHandles, type LiveSessionState } from "./carto-extension.js";
 import { headCosts, largestCosts, type HeadCost } from "./head-limit.js";
 import { personName } from "../domain/person.js";
@@ -116,6 +116,8 @@ export interface LiveSessionOptions {
   bashMaxWaitSeconds?: number;
   /** Minutes between the footer's reminders that a job is still running (default 5). */
   jobReminderMinutes?: number;
+  /** How the head shows the Atlas (config `atlasMode`): "full" (default) or "index". */
+  atlasMode?: AtlasMode;
   scratch?: ScratchDecision;
   /** Persistent piped jobs owned by the host; preserved across context collapses. */
   jobs?: JobTable;
@@ -225,9 +227,12 @@ export function leanRebuildStatus(removed: readonly CollapseLogItem[]): string {
  * head limit names it. Empty when it cannot be worked out: the caller then
  * names nothing rather than failing the collapse or the stop.
  */
-async function currentHeadCosts(root: string, brain: BrainStore, person: string): Promise<HeadCost[] | undefined> {
+async function currentHeadCosts(root: string, brain: BrainStore, person: string, atlasMode?: AtlasMode): Promise<HeadCost[] | undefined> {
   try {
-    const forecast = forecastCollapse(root, await brain.read(), person, { archive: await brain.readArchive() });
+    const forecast = forecastCollapse(root, await brain.read(), person, {
+      archive: await brain.readArchive(),
+      ...(atlasMode === undefined ? {} : { atlasMode }),
+    });
     const handles = await pinnedFileHandles(brain, root, forecast.brain.files);
     return await headCosts(forecast, person, async (path) => handles.get(path));
   } catch {
@@ -241,12 +246,12 @@ async function currentHeadCosts(root: string, brain: BrainStore, person: string)
  * or misses a pin, each pin is named from the Brain itself with its size
  * unknown, so the list is never empty while pins are removed.
  */
-async function removedPinsOf(root: string, brain: BrainStore, person: string): Promise<CollapseLogItem[]> {
+async function removedPinsOf(root: string, brain: BrainStore, person: string, atlasMode?: AtlasMode): Promise<CollapseLogItem[]> {
   const current = await brain.read().catch(() => undefined);
   if (current === undefined) return [];
   const files = current.files.filter((file) => file.pinned === "agent");
   const items = current.ephemera.filter((item) => item.pinned === "agent");
-  const costs = await currentHeadCosts(root, brain, person);
+  const costs = await currentHeadCosts(root, brain, person, atlasMode);
   const forecast = costs === undefined ? [] : agentPins(costs).map(logItemOf);
   if (costs !== undefined && forecast.length >= files.length + items.length) return forecast;
   return [
@@ -294,7 +299,9 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     const stamp = new Date(now());
     generation = newGenerationId(stamp);
     const brain = await options.brain.read();
-    const projection = projectContext(brain, pinnedFileTexts(root, brain), options.person ?? personName());
+    const projection = projectContext(brain, pinnedFileTexts(root, brain), options.person ?? personName(), {
+      ...(options.atlasMode === undefined ? {} : { atlasMode: options.atlasMode }),
+    });
     writeSnapshot(root, generation, projection, stamp.getTime(), { sleep: projectSettings.sleep });
   }
   const paths = generationPaths(root, generation);
@@ -333,6 +340,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     modelSupportsImages: () => options.models.getModel(state.activeModel.provider, state.activeModel.modelId)?.input.includes("image"),
     modelStamp: () => ({ api: options.models.getModel(state.activeModel.provider, state.activeModel.modelId)?.api ?? "unknown", provider: state.activeModel.provider, model: state.activeModel.modelId }),
     person: options.person ?? personName(),
+    ...(options.atlasMode === undefined ? {} : { atlasMode: options.atlasMode }),
     contextWindow,
     collapseWarningPercent: options.collapseWarningPercent ?? COLLAPSE_WARNING_PERCENT,
     paused: false,
@@ -507,7 +515,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
             state.collapseLean = true;
             return { kind: "collapse", reason, trigger: resolvedTrigger, lean: true };
           }
-          const costs = await currentHeadCosts(root, options.brain, state.person) ?? [];
+          const costs = await currentHeadCosts(root, options.brain, state.person, state.atlasMode) ?? [];
           if (overtaken()) return { kind: "none" };
           const largest = largestCosts(costs, STALL_LISTED).map(logItemOf);
           const explanation = stalledCollapseExplanation(reason, { afterLean, largest });
@@ -1202,7 +1210,7 @@ export async function applyRecordActionNow(
   }
   const applied = await brain.applyRecordAction({ kind, id, action, generation: session.generation, now: Date.now() });
   if (!applied.found) return false;
-  rewriteHeadSnapshot(root, session.generation, applied.brain, session.state.person, Date.now());
+  rewriteHeadSnapshot(root, session.generation, applied.brain, session.state.person, Date.now(), session.state.atlasMode);
   return true;
 }
 
@@ -1267,7 +1275,7 @@ export async function applyEphemeralActionNow(
     if (live !== undefined && !(await applyOmitNow(session, id))) return "not-removed";
     let next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, at);
     next = await brain.apply({ kind: "ephemeral.delete-mark", id, marked: false }, at);
-    rewriteHeadSnapshot(session.root, session.generation, next, session.state.person, at);
+    rewriteHeadSnapshot(session.root, session.generation, next, session.state.person, at, session.state.atlasMode);
     return action === "archive" ? "archived" : "deleted";
   }
   if (live === undefined) return "gone";
@@ -1276,7 +1284,7 @@ export async function applyEphemeralActionNow(
   await brain.apply({ kind: "ephemeral.delete-mark", id, marked: false }, at);
   if (held !== undefined) {
     const next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, at);
-    rewriteHeadSnapshot(session.root, session.generation, next, session.state.person, at);
+    rewriteHeadSnapshot(session.root, session.generation, next, session.state.person, at, session.state.atlasMode);
   } else if (released !== undefined) {
     await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, at);
   }
@@ -1743,7 +1751,7 @@ export async function collapseLiveSession(
   if (lean) {
     // Nothing is written here: the collapse removes the pins and writes this
     // record in its own transaction, so a failed collapse leaves the Brain as it was.
-    removedPins = await removedPinsOf(session.root, options.brain, session.state.person);
+    removedPins = await removedPinsOf(session.root, options.brain, session.state.person, session.state.atlasMode);
     const at = options.now?.() ?? Date.now();
     leanCeremony = {
       chat: { id: `chat:system-collapse:${snapshotMeta.fromGeneration}:${at}`, author: "system", text: leanRebuildText(reason, removedPins), createdAt: at, updatedAt: at },
@@ -1780,6 +1788,7 @@ export async function collapseLiveSession(
   try {
     report = await collapse(session.root, options.brain, {
       person: session.state.person,
+      ...(session.state.atlasMode === undefined ? {} : { atlasMode: session.state.atlasMode }),
       model: stamp,
       carriedChatIds: carry.flatMap((input) => input.recordId === undefined ? [] : [input.recordId]),
       ...ceremony,

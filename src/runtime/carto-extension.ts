@@ -558,7 +558,10 @@ export async function gatherStateInput(
   // head limit and this line are one sum (§4).
   if (options.session.contextWindow > 0) {
     const fileTexts = options.pinnedCache === undefined ? pinnedFileTexts(options.root, brain) : pinnedFileTextsCached(options.root, brain, options.pinnedCache);
-    const forecast = forecastCollapse(options.root, brain, options.session.person, { fileTexts });
+    const forecast = forecastCollapse(options.root, brain, options.session.person, {
+      fileTexts,
+      ...(options.session.atlasMode === undefined ? {} : { atlasMode: options.session.atlasMode }),
+    });
     // The next generation is built with the current sleep setting, not this
     // generation's snapshot: when they differ, its prompt and tool list are
     // counted in place of this one's (§10).

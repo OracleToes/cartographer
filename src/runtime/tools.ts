@@ -22,7 +22,7 @@ import { getOrThrow } from "@earendil-works/pi-durable/env";
 import type { CartoBrain, Attachment, PinnedEphemeral } from "../domain/records.js";
 import type { PromptItem } from "../ui/prompt-handles.js";
 import { findByHandle, handleOf } from "../domain/handles.js";
-import { NEXT_LEDGER_ID } from "../domain/projection.js";
+import { NEXT_LEDGER_ID, type AtlasMode } from "../domain/projection.js";
 import { assignShownHandles, projectTreeView, renderTreeBlock } from "./project-tree.js";
 import { treeKey, type TreeHandleLookup } from "./tree-handles.js";
 import type { BrainStore } from "./brain-store.js";
@@ -44,6 +44,11 @@ export interface ToolSession {
    * launched Carto. Every string a tool shows the agent names this person.
    */
   person: string;
+  /**
+   * How the head shows the Atlas (config `atlasMode`). Absent: "full". Every
+   * head built or forecast for this session is built in this mode.
+   */
+  atlasMode?: AtlasMode;
   /** Active Pi model image-input capability, looked up at use time. */
   modelSupportsImages?: () => boolean | undefined;
   /** Pending Brain writes since the last rebuild; ephemeral, cleared at collapse. */
@@ -532,7 +537,10 @@ async function headLimitRefusal(root: string, brain: BrainStore, session: ToolSe
   if (window <= 0 || beside === undefined) return undefined;
   const warningPercent = session.collapseWarningPercent ?? COLLAPSE_WARNING_PERCENT;
   const limit = (window * headLimitPercent(warningPercent)) / 100;
-  const forecast = forecastCollapse(root, planned, session.person, { archive: await brain.readArchive() });
+  const forecast = forecastCollapse(root, planned, session.person, {
+    archive: await brain.readArchive(),
+    ...(session.atlasMode === undefined ? {} : { atlasMode: session.atlasMode }),
+  });
   const total = beside + forecast.projection.total;
   if (total <= limit) return undefined;
 

@@ -781,6 +781,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       brain: brainState,
       systemPrompt: cartoInstructions(state.session.state.person, state.session.state.sleep),
       person: state.session.state.person,
+      atlasMode: state.session.state.atlasMode,
       // Never replace a missing frozen snapshot with today's mutable Brain.
       // Keep the last snapshot of this generation if one was read already.
       projectionText: projectionText ?? (lastFrozen?.generation === generation ? lastFrozen.text : ""),
