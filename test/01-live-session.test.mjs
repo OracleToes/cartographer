@@ -343,18 +343,24 @@ test("a command still inside its own call is no job: a sibling's footer does not
   }
 });
 
-test("Atlas tells the agent its required fields and omission behavior, and implements that behavior", async () => {
+// feature/update-inherits: an update keeps what the call leaves out.
+// Break: a small model sends {handle, status} or {handle, text}; when the
+// schema refuses that, it loses a turn and retypes the whole record.
+test("an atlas update keeps the title, text, links and attachments it leaves out; [] clears a set", async () => {
   const { root, brain, cleanup } = await fixture();
   const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
   const atlas = createTools({ root, brain, session }).find((tool) => tool.name === "atlas");
   const api = { callId: "atlas-contract", now: () => 123, conversationId: "c", taskId: "t" };
   try {
     const validate = compile(atlas.parameters);
-    assert.equal(validate.check({ text: "body" }), false);
-    assert.equal(validate.check({ title: "title" }), false);
+    assert.equal(validate.check({ handle: "A1", append: "line" }), true, "the schema lets an update name only what changes");
     assert.equal(validate.check({ title: "title", text: "body" }), true);
-    assert.match(atlas.description, /Every call requires both `title` and `text`/);
-    assert.match(atlas.description, /omitting either clears that set/);
+    assert.match(atlas.description, /A new node needs `title` and `text`/);
+    assert.match(atlas.description, /everything left out stays as it is/);
+    assert.doesNotMatch(atlas.description, /Every call requires|clears that set/);
+    await assert.rejects(atlas.execute({ text: "body" }, api, BACKGROUND_CONTEXT), /A new Atlas node needs `title`/);
+    await assert.rejects(atlas.execute({ title: "title" }, api, BACKGROUND_CONTEXT), /A new Atlas node needs `text`/);
+    assert.equal((await brain.read()).atlas.length, 0, "a refused create writes nothing");
     await brain.apply({ kind: "atlas.upsert", node: { id: "linked", title: "linked", text: "", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
     const linkedHandle = handleOf((await brain.read()).handles, "atlas", "linked");
     await atlas.execute({ title: "original", text: "body", links: [linkedHandle], attachments: [{ kind: "file", path: "src/verify-me.ts" }] }, api, BACKGROUND_CONTEXT);
@@ -363,13 +369,69 @@ test("Atlas tells the agent its required fields and omission behavior, and imple
     const handle = handleOf(current.handles, "atlas", id);
     assert.deepEqual(current.atlas.find((node) => node.id === id).links, ["linked"]);
     assert.equal(current.atlas.find((node) => node.id === id).attachments.length, 1);
-    await atlas.execute({ handle, title: "revised", text: "new body" }, api, BACKGROUND_CONTEXT);
-    current = await brain.read();
-    const updated = current.atlas.find((node) => node.id === id);
-    assert.equal(updated.title, "revised");
+    const node = async () => (await brain.read()).atlas.find((candidate) => candidate.id === id);
+    await atlas.execute({ handle, text: "new body" }, api, BACKGROUND_CONTEXT);
+    let updated = await node();
+    assert.equal(updated.title, "original", "the title is kept");
     assert.equal(updated.text, "new body");
-    assert.deepEqual(updated.links, []);
-    assert.deepEqual(updated.attachments, []);
+    assert.deepEqual(updated.links, ["linked"], "links left out are kept");
+    assert.equal(updated.attachments.length, 1, "attachments left out are kept");
+    await atlas.execute({ handle, title: "revised" }, api, BACKGROUND_CONTEXT);
+    updated = await node();
+    assert.equal(updated.title, "revised");
+    assert.equal(updated.text, "new body", "the text is kept");
+    await atlas.execute({ handle, append: "Step 1 is done." }, api, BACKGROUND_CONTEXT);
+    assert.equal((await node()).text, "new body\nStep 1 is done.", "append adds a line after the text");
+    await assert.rejects(atlas.execute({ handle, text: "a", append: "b" }, api, BACKGROUND_CONTEXT), /`text` .* or `append` .*, not both/);
+    await assert.rejects(atlas.execute({ title: "new", append: "b" }, api, BACKGROUND_CONTEXT), /`append` adds to an existing Atlas node/);
+    assert.equal((await node()).text, "new body\nStep 1 is done.", "a refused call writes nothing");
+    await atlas.execute({ handle, links: [], attachments: [] }, api, BACKGROUND_CONTEXT);
+    updated = await node();
+    assert.deepEqual(updated.links, [], "an empty list clears the links");
+    assert.deepEqual(updated.attachments, [], "an empty list clears the attachments");
+    assert.equal(updated.title, "revised");
+  } finally { await cleanup(); }
+});
+
+test("a ledger update keeps the kind, text, status and answer it leaves out; a new record needs kind and text", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const ledger = createTools({ root, brain, session }).find((tool) => tool.name === "ledger");
+  const api = (callId) => ({ callId, now: () => 123, conversationId: "c", taskId: "t" });
+  try {
+    const validate = compile(ledger.parameters);
+    // The VoidRoids break: this call was refused by the schema, twice.
+    assert.equal(validate.check({ handle: "L1", text: "new text", status: "closed" }), true, "an update without `kind` passes the schema");
+    assert.equal(validate.check({ handle: "L1", status: "closed" }), true);
+    assert.doesNotMatch(ledger.description, /Every call requires/);
+    await assert.rejects(ledger.execute({ text: "no kind" }, api("a"), BACKGROUND_CONTEXT), /A new Ledger record needs `kind`/);
+    await assert.rejects(ledger.execute({ kind: "note" }, api("b"), BACKGROUND_CONTEXT), /A new Ledger record needs `text`/);
+    assert.equal((await brain.read()).ledger.length, 0, "a refused create writes nothing");
+
+    await ledger.execute({ kind: "progress", text: "Building the parser." }, api("work"), BACKGROUND_CONTEXT);
+    const entry = async (id) => (await brain.read()).ledger.find((candidate) => candidate.id === id);
+    const work = handleOf((await brain.read()).handles, "ledger", "ledger:work");
+    assert.equal((await entry("ledger:work")).status, "open", "a new record is open");
+    await ledger.execute({ handle: work, status: "closed" }, api("c"), BACKGROUND_CONTEXT);
+    assert.deepEqual(
+      (({ kind, text, status }) => ({ kind, text, status }))(await entry("ledger:work")),
+      { kind: "progress", text: "Building the parser.", status: "closed" },
+      "only the status changed",
+    );
+    await ledger.execute({ handle: work, append: "Parser merged." }, api("d"), BACKGROUND_CONTEXT);
+    assert.equal((await entry("ledger:work")).text, "Building the parser.\nParser merged.");
+    assert.equal((await entry("ledger:work")).status, "closed", "append keeps the status");
+    assert.equal((await brain.read()).ledger.length, 1, "an update writes no second record");
+
+    await ledger.execute({ kind: "question", text: "Which port?" }, api("ask"), BACKGROUND_CONTEXT);
+    const ask = handleOf((await brain.read()).handles, "ledger", "ledger:ask");
+    await ledger.execute({ handle: ask, answer: "8080" }, api("e"), BACKGROUND_CONTEXT);
+    assert.equal((await entry("ledger:ask")).status, "answered", "an answer with no status marks the question answered");
+    await ledger.execute({ handle: ask, text: "Which port does the server use?" }, api("f"), BACKGROUND_CONTEXT);
+    const asked = await entry("ledger:ask");
+    assert.deepEqual(asked.answer, { text: "8080" }, "a later update keeps the answer");
+    assert.equal(asked.status, "answered");
+    assert.equal(asked.kind, "question");
   } finally { await cleanup(); }
 });
 

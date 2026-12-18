@@ -619,6 +619,24 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
   };
 
   /**
+   * The text an `atlas` or `ledger` call writes. An update keeps the text it
+   * has when the call gives none, and `append` adds a line to it, so a
+   * small change does not mean typing the whole record again.
+   */
+  const writtenText = (what: string, text: string | undefined, append: string | undefined, previous: string | undefined): string => {
+    if (text !== undefined && append !== undefined) {
+      throw new Error("Give `text` (the complete text) or `append` (a line added to the end), not both. Nothing was written.");
+    }
+    if (append !== undefined) {
+      if (previous === undefined) throw new Error(`\`append\` adds to an existing ${what}: pass its \`handle\`. For a new one, give \`text\`.`);
+      return previous.length === 0 ? append : `${previous}\n${append}`;
+    }
+    if (text !== undefined) return text;
+    if (previous === undefined) throw new Error(`A new ${what} needs \`text\`. To update one, pass its \`handle\`.`);
+    return previous;
+  };
+
+  /**
    * The Brain record `mark` would mark for archive, checked without writing.
    * `collapse` plans its `archive` list with this. The record that holds
    * `collapse`'s `next` is refused: the next collapse writes it again.
@@ -653,19 +671,20 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "atlas",
       description:
-        'Create or update an Atlas node: either lasting project understanding or a plan. Every call requires both `title` and `text`, including updates; for example: {"title":"Parser design","text":"The parser checks input."}. Pass `handle` to update an existing node in place; omit `handle` for a new node. Links and attachments replace the existing set on update: omitting either clears that set, so include the links or attachments you want to keep. Nodes need not connect to anything.',
+        'Create or update an Atlas node: either lasting project understanding or a plan. A new node needs `title` and `text`, for example: {"title":"Parser design","text":"The parser checks input."}. Pass `handle` to update a node in place: give only what changes, and everything left out stays as it is, links and attachments too. `append` adds a line to the end of the text, for example: {"handle":"A3","append":"Step 2 is done."}. `links` or `attachments`, when given, is the complete new set; an empty list clears it. Nodes need not connect to anything.',
       parameters: obj({
-        handle: opt(HandleRef),
-        title: str({ description: "Required on every call, including updates: the node's name, describing the understanding or task." }),
-        text: str({ description: "Required on every call, including updates: the complete node text." }),
-        links: opt(arr(HandleRef, { description: "The complete set of Atlas handles; omission clears it on update." })),
+        handle: opt(str({ description: "The node to update, such as A3. Leave out for a new node." })),
+        title: opt(str({ description: "The node's name, describing the understanding or task. Needed for a new node; an update keeps it when left out." })),
+        text: opt(str({ description: "The complete node text. Needed for a new node; an update keeps the text when left out." })),
+        append: opt(str({ description: "Update only: a line added after the existing text. Not together with `text`." })),
+        links: opt(arr(HandleRef, { description: "The complete set of Atlas handles this node links to. An update keeps the links when left out; [] clears them." })),
         attachments: opt(
           arr(
             union([
               obj({ kind: lit("file"), path: str() }),
               obj({ kind: lit("record"), handle: HandleRef }),
             ]),
-            { description: "The complete set of attachments; omission clears it on update." },
+            { description: "The complete set of attachments. An update keeps them when left out; [] clears them." },
           ),
         ),
       }),
@@ -676,15 +695,24 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         const updateTarget = handleArg === undefined ? undefined : resolveKnown(current, handleArg, ["atlas"], "Atlas record");
         const previous = updateTarget === undefined ? undefined : current.atlas.find((node) => node.id === updateTarget.id);
         const id = previous?.id ?? `atlas:${api.callId}`;
-        const links = (args.links ?? []).map((link) => resolveKnown(current, link, ["atlas"], "Atlas record").id);
-        const attachments = (args.attachments ?? []).map((attachment) => resolveAttachment(current, root, attachment));
+        // An update keeps what the call leaves out; a new node has nothing to
+        // keep, so it names what is missing.
+        const title = args.title ?? previous?.title;
+        if (title === undefined) throw new Error("A new Atlas node needs `title`. To update a node, pass its `handle`.");
+        const text = writtenText("Atlas node", args.text, args.append, previous?.text);
+        const links = args.links === undefined
+          ? previous?.links ?? []
+          : args.links.map((link) => resolveKnown(current, link, ["atlas"], "Atlas record").id);
+        const attachments = args.attachments === undefined
+          ? previous?.attachments ?? []
+          : args.attachments.map((attachment) => resolveAttachment(current, root, attachment));
         const next = await brain.apply(
           {
             kind: "atlas.upsert",
             node: {
               id,
-              title: args.title,
-              text: args.text,
+              title,
+              text,
               links,
               attachments,
               createdAt: previous?.createdAt ?? api.now(),
@@ -701,12 +729,13 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "ledger",
       description:
-        `Create or update a lightweight Ledger record (goal, note, question, instruction, or progress) holding where you are now. Every call requires \`kind\`, \`text\`, and \`status\`, including updates; for example: {"kind":"progress","text":"What is being worked on.","status":"open"}. Pass \`handle\` to update an existing record in place; omit \`handle\` for a new record. A question takes \`answer\` and \`status\` so answering one ${them} asked uses the same call. The record set by \`collapse\`'s \`next\` cannot be edited here.`,
+        `Create or update a lightweight Ledger record (goal, note, question, instruction, or progress) holding where you are now. A new record needs \`kind\` and \`text\`, for example: {"kind":"progress","text":"What is being worked on."}. Pass \`handle\` to update a record in place: give only what changes, and everything left out stays as it is, for example: {"handle":"L3","status":"closed"}. \`append\` adds a line to the end of the text. \`answer\` answers a question ${them} asked. The record set by \`collapse\`'s \`next\` cannot be edited here.`,
       parameters: obj({
-        handle: opt(HandleRef),
-        kind: oneOf(["goal", "note", "question", "instruction", "progress"] as const, { description: "Required on every call, including updates: what the record is — a goal, note, question, instruction, or progress." }),
-        text: str({ description: "Required on every call, including updates: the complete record text." }),
-        status: oneOf(["open", "answered", "closed"] as const, { description: "Required on every call: whether the record is open, answered, or closed." }),
+        handle: opt(str({ description: "The record to update, such as L3. Leave out for a new record." })),
+        kind: opt(oneOf(["goal", "note", "question", "instruction", "progress"] as const, { description: "What the record is. Needed for a new record; an update keeps it when left out." })),
+        text: opt(str({ description: "The complete record text. Needed for a new record; an update keeps the text when left out." })),
+        append: opt(str({ description: "Update only: a line added after the existing text. Not together with `text`." })),
+        status: opt(oneOf(["open", "answered", "closed"] as const, { description: "A new record is open. An update keeps the status when left out; giving `answer` makes it answered." })),
         answer: opt(Text),
       }),
       replay: "safe",
@@ -719,15 +748,24 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         }
         const previous = updateTarget === undefined ? undefined : current.ledger.find((entry) => entry.id === updateTarget.id);
         const id = previous?.id ?? `ledger:${api.callId}`;
+        // An update keeps what the call leaves out; a new record has nothing
+        // to keep, so it names what is missing.
+        const kind = args.kind ?? previous?.kind;
+        if (kind === undefined) {
+          throw new Error("A new Ledger record needs `kind`: goal, note, question, instruction, or progress. To update a record, pass its `handle`.");
+        }
+        const text = writtenText("Ledger record", args.text, args.append, previous?.text);
+        const answer = args.answer === undefined ? previous?.answer ?? null : { text: args.answer };
+        const status = args.status ?? (args.answer === undefined ? previous?.status ?? "open" : "answered");
         const next = await brain.apply(
           {
             kind: "ledger.upsert",
             entry: {
               id,
-              kind: args.kind,
-              text: args.text,
-              status: args.status,
-              answer: args.answer === undefined ? null : { text: args.answer },
+              kind,
+              text,
+              status,
+              answer,
               createdAt: previous?.createdAt ?? api.now(),
               updatedAt: api.now(),
             },
@@ -925,8 +963,21 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           catch (error) { problems.push(`keep ${shownHandle(handle)}: ${reason(error)}`); }
         }
         const archived: Array<ReturnType<typeof planArchive>> = [];
+        // The record that holds `next` is left out of the archive, not
+        // refused: this call writes it again, and a refusal would cost the
+        // whole call a second time for a handle that changes nothing.
+        const leftOut: string[] = [];
         for (const handle of args.archive) {
-          try { archived.push(planArchive(existing, handle)); }
+          try {
+            if (!/^[XRS]\d+$/.test(normalizeHandle(handle))) {
+              const target = resolveRecord(existing, handle);
+              if (target.kind === "ledger" && target.id === NEXT_LEDGER_ID) {
+                leftOut.push(normalizeHandle(handle));
+                continue;
+              }
+            }
+            archived.push(planArchive(existing, handle));
+          }
           catch (error) { problems.push(`archive ${shownHandle(handle)}: ${reason(error)}`); }
         }
         if (problems.length > 0) {
@@ -1013,7 +1064,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         session.collapseTrigger = "agent";
         session.collapseKeepJobs = keptJobs;
         return {
-          output: [{ type: "text" as const, text: `Said to ${them}. This run ends here. The context rebuilds from the Brain, and the state block is your next turn.` }],
+          output: [{ type: "text" as const, text: `Said to ${them}. This run ends here. The context rebuilds from the Brain, and the state block is your next turn.${leftOut.length === 0 ? "" : ` ${leftOut.join(", ")} was not archived: it holds \`next\`, which this collapse wrote again.`}` }],
           control: { terminate: true },
         };
       },

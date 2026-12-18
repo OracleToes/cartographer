@@ -1778,6 +1778,40 @@ test("the next-step record cannot be edited or marked by the agent, and the head
   }
 });
 
+// feature/update-inherits. Break: the agent lists the next-step record in
+// `archive` (VoidRoids, 3 times), the whole collapse is refused, and it has to
+// write `message`, `next`, `keep` and `archive` a second time.
+test("collapse `archive` naming the next-step record leaves it out and still collapses", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    fakeGeneration(root, "gen-20261116T020000Z-nextinarchive", 1_700_000_100);
+    store = await openBrain(":memory:");
+    const { handleOf } = await import("../dist/domain/handles.js");
+    const session = collapseFieldsSession(root, "gen-20261116T020000Z-nextinarchive");
+    const { collapseTool, ledgerTool } = toolsFor(root, store, session);
+    await collapseTool.execute(fields({ next: "Write the lexer." }), { now: () => at(2), callId: "collapse-1" }, {});
+    await ledgerTool.execute({ kind: "progress", text: "Lexer done." }, { now: () => at(3), callId: "done" }, {});
+    const before = await store.read();
+    const nextHandle = handleOf(before.handles, "ledger", before.ledger[0].id);
+    const doneHandle = handleOf(before.handles, "ledger", "ledger:done");
+    session.collapseRequested = null;
+
+    const result = await collapseTool.execute(fields({ next: "Write the parser.", archive: [nextHandle, doneHandle] }), { now: () => at(4), callId: "collapse-2" }, {});
+    assert.equal(result.control?.terminate, true, "the collapse goes ahead");
+    assert.equal(session.collapseRequested, "the agent collapsed");
+    assert.ok(result.output[0].text.includes(`${nextHandle} was not archived`), "the result says what was left out");
+    const after = await store.read();
+    const next = after.ledger.find((entry) => entry.id === before.ledger[0].id);
+    assert.equal(next.text, "Next: Write the parser.", "the next step is written");
+    assert.equal(next.mark, undefined, "the next-step record carries no archive mark");
+    assert.equal(after.ledger.find((entry) => entry.id === "ledger:done").mark?.action, "archive", "the other handle is still archived");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a bad handle in `keep` or `archive` lists every one and changes nothing", async () => {
   const root = tempRoot();
   let store;
