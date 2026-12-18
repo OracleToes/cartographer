@@ -393,6 +393,88 @@ test("an atlas update keeps the title, text, links and attachments it leaves out
   } finally { await cleanup(); }
 });
 
+// feature/atlas-index. Break: an index head holds a node's first line only.
+// Qwen's first move to get the rest was `atlas({"handle":"A2"})`; since
+// update-inherits that was a write of nothing answered "is written", so it
+// got no text and went on without the plan.
+test("an atlas call that gives only a handle writes nothing and returns the node's whole text", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const atlas = createTools({ root, brain, session }).find((tool) => tool.name === "atlas");
+  const api = { callId: "handle-only", now: () => 999, conversationId: "c", taskId: "t" };
+  try {
+    await brain.apply({ kind: "atlas.upsert", node: { id: "other", title: "Other", text: "x", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
+    await brain.apply({ kind: "atlas.upsert", node: { id: "plan", title: "The plan", text: "Step one.\nStep two.\nStep three, the last line.", links: ["other"], attachments: [], createdAt: 5, updatedAt: 5 } }, 5);
+    const before = await brain.read();
+    const handle = handleOf(before.handles, "atlas", "plan");
+    const result = await atlas.execute({ handle }, api, BACKGROUND_CONTEXT);
+    const text = result.output.map((part) => part.text).join("\n");
+    assert.match(text, new RegExp(`^Nothing was changed.*use \`read\` with its handle\\. ${handle} in full:\n${handle} The plan — `));
+    assert.match(text, /\n {2}Step one\.\nStep two\.\nStep three, the last line\.\n {2}link: A\d+$/, "every line of the text, then the links");
+    assert.doesNotMatch(text, /is written/);
+    const after = await brain.read();
+    assert.equal(after.atlas.find((node) => node.id === "plan").updatedAt, 5, "the node was not written again");
+    assert.deepEqual(session.pending, [], "no write is reported in the next state block");
+    // One field given is an update, as before.
+    await atlas.execute({ handle, links: [] }, api, BACKGROUND_CONTEXT);
+    assert.equal((await brain.read()).atlas.find((node) => node.id === "plan").updatedAt, 999);
+  } finally { await cleanup(); }
+});
+
+// feature/atlas-index. Break: with an index head the agent has no way to the
+// text of a node, or it reads `A2` and is told no such file exists.
+test("read with an Atlas handle returns the node; an unknown or deleted handle says so; only an index head's description names it", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const read = createTools({ root, brain, session }).find((tool) => tool.name === "read");
+  const api = { callId: "read-node", now: () => 999, conversationId: "c", taskId: "t" };
+  try {
+    await brain.apply({ kind: "atlas.upsert", node: { id: "plan", title: "The plan", text: "Step one.\nStep two.", links: [], attachments: [{ kind: "file", path: "src/verify-me.ts" }], createdAt: 5, updatedAt: 5 } }, 5);
+    const handle = handleOf((await brain.read()).handles, "atlas", "plan");
+    // Offset and limit are the file read's: a node comes whole.
+    for (const path of [handle, ` ${handle.toLowerCase()} `]) {
+      const result = await read.execute({ path, offset: 2, limit: 1 }, api, BACKGROUND_CONTEXT);
+      assert.notEqual(result.isError, true);
+      assert.equal(result.output.map((part) => part.text).join("\n"), `${handle} The plan — ${new Date(5).toISOString()}\n  Step one.\nStep two.\n  attach: src/verify-me.ts`);
+    }
+    await assert.rejects(read.execute({ path: "A77" }, api, BACKGROUND_CONTEXT), /No Atlas node here has the handle A77, and no file is named A77/);
+    await brain.apply({ kind: "delete", target: "atlas", id: "plan" }, 6);
+    await assert.rejects(read.execute({ path: handle }, api, BACKGROUND_CONTEXT), new RegExp(`No Atlas node here has the handle ${handle}`), "a deleted node's handle is unknown");
+    assert.doesNotMatch(read.description, /Atlas/, "a full head's tool words are as they were");
+    const indexed = createTools({ root, brain, session: { ...session, atlasMode: "index" } }).find((tool) => tool.name === "read");
+    assert.match(indexed.description, /An Atlas handle \(such as A3\) returns that node's full text\.$/);
+    // `pin` and `collapse` name the A handle only for an index head too. Breaks
+    // caught: the words leaking into a full head's tools (its bytes must stay as
+    // they were), and an index head whose `keep` never says it takes a node, so
+    // the agent's pin is removed at its first collapse.
+    const words = (mode) => {
+      const tools = createTools({ root, brain, session: { ...session, ...(mode === undefined ? {} : { atlasMode: mode }) } });
+      const pin = tools.find((tool) => tool.name === "pin");
+      const collapse = tools.find((tool) => tool.name === "collapse");
+      const atlas = tools.find((tool) => tool.name === "atlas");
+      return { pin: pin.description, collapse: collapse.description, keep: JSON.stringify(collapse.parameters), atlas: atlas.description };
+    };
+    const full = words(undefined);
+    const index = words("index");
+    assert.deepEqual(words("full"), full);
+    for (const text of [full.pin, full.collapse, full.keep]) assert.doesNotMatch(text, /Atlas node|or A for/, "a full head's tool words are as they were");
+    // `atlas` tells an index head what the index shows of a node and that
+    // `text` replaces it all. Breaks caught: a first line that says nothing
+    // (the index is then a list of titles), and a rewrite from the index
+    // entry alone that drops the text the agent never saw.
+    const ATLAS_WORDS = " The index in your context shows a node's title and the first line of its text: make that line say what the node holds. `text` on an update replaces the whole text, so `read` the node first; `append` keeps what is there.";
+    assert.doesNotMatch(full.atlas, /index/, "a full head's `atlas` words are as they were");
+    assert.equal(index.atlas, full.atlas + ATLAS_WORDS);
+    const PIN_WORDS = " An A handle pins an Atlas node: after the next collapse the head holds its whole text, not an index entry. Pin the node that holds your rules and the plan step you are building.";
+    const KEEP_WORDS = ", or A for an Atlas node the head must hold whole";
+    assert.equal(index.pin, full.pin + PIN_WORDS);
+    assert.equal(index.collapse.replace(KEEP_WORDS, ""), full.collapse);
+    assert.equal(index.keep.replace(KEEP_WORDS, ""), full.keep);
+    assert.notEqual(index.collapse, full.collapse);
+    assert.notEqual(index.keep, full.keep);
+  } finally { await cleanup(); }
+});
+
 test("a ledger update keeps the kind, text, status and answer it leaves out; a new record needs kind and text", async () => {
   const { root, brain, cleanup } = await fixture();
   const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };

@@ -36,6 +36,8 @@ export type BrainWrite =
   | { kind: "delete"; target: "chat" | "ledger" | "atlas"; id: RecordId }
   /** The person pins or unpins one live Chat record (§3.2). Pinning withdraws a pending mark the agent placed on it. */
   | { kind: "chat.pin"; id: RecordId; pinned: boolean }
+  /** Pin or unpin one Atlas node: an index head holds a pinned node whole. `author` is who asks; the agent cannot remove or replace the person's pin. */
+  | { kind: "atlas.pin"; id: RecordId; pinned: Author | null; author: Author }
   /** Pin or unpin a file: the head holds the file, not a quotation of a read of it (§5.1, §5.5). */
   | { kind: "file.pin"; path: string; pinned: Author | null }
   /** The collapse-time staleness of a pinned file, like an Atlas node's (§5.5). */
@@ -177,6 +179,25 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
       return { ...brain, chat };
     }
 
+    case "atlas.pin": {
+      const node = brain.atlas.find((candidate) => candidate.id === write.id);
+      if (node === undefined) throw new BrainError("No Atlas node is named by that handle.");
+      if (write.author === "agent" && node.pinned === "user") throw new BrainError("Only the person can remove or replace their pin");
+      const atlas = brain.atlas.map((candidate) => {
+        if (candidate.id !== write.id) return candidate;
+        const copy: Record<string, unknown> = { ...candidate };
+        if (write.pinned === null) {
+          delete copy.pinned;
+        } else {
+          copy.pinned = write.pinned;
+          // The person's pin wins over the agent's pending mark, as on a Chat record.
+          if (write.pinned === "user" && candidate.mark?.author === "agent") delete copy.mark;
+        }
+        return copy as unknown as AtlasNode;
+      });
+      return { ...brain, atlas };
+    }
+
     case "chat.update": {
       const record = brain.chat.find((candidate) => candidate.id === write.id);
       if (record === undefined) throw new BrainError("No Chat record is named by that handle.");
@@ -202,8 +223,12 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
       // An update re-asserts the entry and clears the stale marker, like an
       // update would re-assert any other promise: the marker is collapse-time
       // truth, and the live check re-detects drift from updatedAt.
-      const exists = brain.atlas.some((node) => node.id === write.node.id);
-      const node: AtlasNode = exists ? clearStale(write.node) : write.node;
+      // A pin is not part of what an update writes, so an update keeps it:
+      // only `atlas.pin` places or removes one.
+      const before = brain.atlas.find((node) => node.id === write.node.id);
+      const exists = before !== undefined;
+      const carried: AtlasNode = before?.pinned !== undefined && write.node.pinned === undefined ? { ...write.node, pinned: before.pinned } : write.node;
+      const node: AtlasNode = exists ? clearStale(carried) : carried;
       const atlas = exists
         ? brain.atlas.map((candidate) => (candidate.id === node.id ? node : candidate))
         : [...brain.atlas, node];
@@ -223,6 +248,9 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
       // The tools refuse first with the handle; this is the rule underneath.
       if (write.author === "agent" && write.target === "chat" && brain.chat.find((record) => record.id === write.id)?.pinned !== undefined) {
         throw new BrainError("The person pinned this Chat record, so only they can archive or delete it.");
+      }
+      if (write.author === "agent" && write.target === "atlas" && brain.atlas.find((node) => node.id === write.id)?.pinned === "user") {
+        throw new BrainError("The person pinned this Atlas node, so only they can archive or delete it.");
       }
       const marked = setMark(brain, write.target, write.id, { action: write.action, author: write.author });
       return marked;

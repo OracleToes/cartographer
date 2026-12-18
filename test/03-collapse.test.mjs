@@ -20,6 +20,8 @@ import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlit
 import { forecastCollapse, readGenerationEphemera } from "../dist/runtime/collapse.js";
 import { promptItemsOf } from "../dist/ui/prompt-handles.js";
 import { NEXT_LEDGER_ID, projectContext } from "../dist/domain/projection.js";
+import { handleOf } from "../dist/domain/handles.js";
+import { archivedRecordOf } from "../dist/domain/archive.js";
 import { ContextView, parseProjection } from "../dist/ui/context-view.js";
 import { frozenTranscript } from "../dist/ui/transcript.js";
 
@@ -1678,6 +1680,112 @@ test("collapse `keep` pins what it lists, drops the agent's other pins, and neve
     assert.ok(head.includes("new.txt body"), "the kept file is in the rebuilt head");
     assert.ok(head.includes("theirs.txt body"), "the person's pin is in the rebuilt head");
     assert.equal(head.includes("old.txt body"), false, "the dropped pin is gone from the rebuilt head");
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// feature/atlas-index: the Atlas pin. A node of three lines is cut in an index head, so its last line shows whether the head holds it whole.
+const atlasPinText = (id) => `${id} first line.\n${id} middle.\n${id} last line.`;
+const seedAtlasPinNodes = async (store, ids) => {
+  for (const id of ids) await store.apply({ kind: "atlas.upsert", node: { id, title: id, text: atlasPinText(id), links: [], attachments: [], createdAt: at(1), updatedAt: at(1) } }, at(1));
+};
+const atlasPins = async (store) => Object.fromEntries((await store.read()).atlas.filter((node) => node.pinned !== undefined).map((node) => [node.id, node.pinned]));
+const atlasHandle = async (store, id) => handleOf((await store.read()).handles, "atlas", id);
+const replyOf = (result) => result.output.map((part) => part.text).join("\n");
+
+// Breaks: (1) a rules or plan node the agent pinned comes back as one line
+// after the collapse; (2) a pin that no collapse removes, so the index head
+// grows back to the whole Atlas; (3) a collapse removes the person's pin.
+test("an index head holds a pinned Atlas node whole; `keep` keeps the agent's pin, a collapse without it removes it, and the person's pin stays", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    const generation = "gen-20261116T020000Z-atlaspin";
+    fakeGeneration(root, generation, 1_700_000_100);
+    store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    await seedAtlasPinNodes(store, ["rules", "plan", "map", "theirs"]);
+    const session = { ...collapseFieldsSession(root, generation), atlasMode: "index" };
+    const { collapseTool, pinTool } = toolsFor(root, store, session);
+    const said = await pinTool.execute({ action: "pin", handle: await atlasHandle(store, "rules") }, { now: () => at(1), callId: "pin-rules" }, {});
+    assert.match(replyOf(said), /^A\d+ is pinned: after the next collapse the head holds its whole text, not an index entry\. List A\d+ in `keep`/);
+    await pinTool.execute({ action: "pin", handle: await atlasHandle(store, "plan") }, { now: () => at(1), callId: "pin-plan" }, {});
+    await store.apply({ kind: "atlas.pin", id: "theirs", pinned: "user", author: "user" }, at(1));
+    assert.deepEqual(await atlasPins(store), { rules: "agent", plan: "agent", theirs: "user" });
+
+    await collapseTool.execute(fields({ keep: [await atlasHandle(store, "rules")] }), { now: () => at(2), callId: "collapse-keep-node" }, {});
+    assert.deepEqual(await atlasPins(store), { rules: "agent", theirs: "user" }, "keep holds rules, drops plan, leaves the person's pin");
+    const report = await collapse(root, store, { person: "OracleToes", atlasMode: "index" });
+    const head = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
+    assert.ok(head.includes("rules last line."), "the kept node is whole in the index head");
+    assert.ok(head.includes("theirs last line."), "the node the person pinned is whole");
+    assert.equal(head.includes("plan last line."), false, "the node whose pin was dropped is an index entry again");
+    assert.equal(head.includes("map last line."), false, "a node never pinned is an index entry");
+    assert.ok(head.includes(`read ${await atlasHandle(store, "map")}`), "and the entry says how to read it");
+
+    // The next collapse does not list it: the agent's pin goes, the person's does not.
+    const later = { ...collapseFieldsSession(root, report.generation), atlasMode: "index" };
+    await toolsFor(root, store, later).collapseTool.execute(fields(), { now: () => at(3), callId: "collapse-keep-none" }, {});
+    assert.deepEqual(await atlasPins(store), { theirs: "user" });
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Breaks: (1) the `atlas` tool rewrites a node from its fields, so an update
+// would drop the pin; (2) the agent unpins or archives a node the person
+// pinned as a standing rule; (3) the agent's own pin blocks its own archive
+// with "pinned by <person>"; (4) a full head, where a pin changes nothing,
+// stores pins that an index head later shows whole; (5) the agent's pin
+// becomes an archive pin and the archived node is never dropped.
+test("an Atlas pin survives an update, yields to the person's pin, comes off with unpin, is not written under a full head, and only the person's moves to the archive", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    const generation = "gen-20261116T020000Z-atlaspinrules";
+    fakeGeneration(root, generation, 1_700_000_100);
+    store = await openBrain(":memory:");
+    await seedAtlasPinNodes(store, ["rules", "theirs"]);
+    const session = { ...collapseFieldsSession(root, generation), atlasMode: "index" };
+    const { pinTool, markTool } = toolsFor(root, store, session);
+    const call = (callId) => ({ now: () => at(2), callId });
+    const rules = await atlasHandle(store, "rules");
+    const theirs = await atlasHandle(store, "theirs");
+    const indexHead = async () => projectContext(await store.read(), new Map(), PERSON, { atlasMode: "index" }).text;
+
+    await pinTool.execute({ action: "pin", handle: rules }, call("pin"), {});
+    // What the `atlas` tool writes on an update: the node from its fields, with no pin among them.
+    await store.apply({ kind: "atlas.upsert", node: { id: "rules", title: "rules", text: `${atlasPinText("rules")}\nrules added line.`, links: [], attachments: [], createdAt: at(1), updatedAt: at(2) } }, at(2));
+    assert.deepEqual(await atlasPins(store), { rules: "agent" }, "an update keeps the pin");
+    assert.ok((await indexHead()).includes("rules added line."));
+    // The agent's own pin does not hold the node against the agent.
+    await markTool.execute({ handle: rules, action: "archive" }, call("mark-own"), {});
+    await markTool.execute({ handle: rules, action: "none" }, call("unmark-own"), {});
+
+    await store.apply({ kind: "atlas.pin", id: "theirs", pinned: "user", author: "user" }, at(2));
+    await assert.rejects(pinTool.execute({ action: "unpin", handle: theirs }, call("unpin-theirs"), {}), /carries OracleToes's pin, and only OracleToes can remove it/);
+    assert.match(replyOf(await pinTool.execute({ action: "pin", handle: theirs }, call("pin-theirs"), {})), /carries OracleToes's pin and stays whole in the head/);
+    await assert.rejects(markTool.execute({ handle: theirs, action: "archive" }, call("mark-theirs"), {}), /is pinned by OracleToes, so it stays/);
+    await assert.rejects(store.apply({ kind: "mark.set", target: "atlas", id: "theirs", action: "delete", author: "agent" }, at(2)), /The person pinned this Atlas node/);
+    await assert.rejects(store.apply({ kind: "atlas.pin", id: "theirs", pinned: null, author: "agent" }, at(2)), /Only the person can remove or replace their pin/);
+    assert.deepEqual(await atlasPins(store), { rules: "agent", theirs: "user" });
+
+    assert.match(replyOf(await pinTool.execute({ action: "unpin", handle: rules }, call("unpin"), {})), /is unpinned: after the next collapse the head shows it as an index entry/);
+    assert.deepEqual(await atlasPins(store), { theirs: "user" });
+    assert.equal((await indexHead()).includes("rules added line."), false, "unpinned, it is an index entry again");
+    await assert.rejects(pinTool.execute({ action: "pin", handle: "A77" }, call("pin-unknown"), {}), /No Atlas node here has the handle A77/);
+
+    // A full head holds every node whole already.
+    const full = toolsFor(root, store, collapseFieldsSession(root, generation)).pinTool;
+    assert.match(replyOf(await full.execute({ action: "pin", handle: rules }, call("pin-full"), {})), /Nothing was pinned: the head already holds every Atlas node whole/);
+    assert.deepEqual(await atlasPins(store), { theirs: "user" });
+
+    // Into the archive: the person's pin moves with the record, the agent's does not.
+    assert.equal(archivedRecordOf({ id: "n", pinned: "agent" }).pinned, undefined);
+    assert.equal(archivedRecordOf({ id: "n", pinned: "user" }).pinned, "user");
+    assert.equal("pinned" in archivedRecordOf({ id: "n", pinned: "agent" }).value, false);
   } finally {
     if (store !== undefined) await store.close();
     rmSync(root, { recursive: true, force: true });

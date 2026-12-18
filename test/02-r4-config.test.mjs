@@ -22,7 +22,8 @@ import { bashWaitLimits, loadGlobalConfig, parseConfig, parseModelRef, ConfigErr
 import { advertisedCapacityOf, advertisedVisionOf, catalogModel, configuredModels, modelsForConfig, UNKNOWN_MAX_TOKENS } from "../dist/runtime/llama-swap-model.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
 import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
-import { openLiveSession, closeLiveSession, submitInput } from "../dist/runtime/live-session.js";
+import { openLiveSession, closeLiveSession, submitInput, applyRecordActionNow } from "../dist/runtime/live-session.js";
+import { ATLAS_INDEX_TITLE } from "../dist/domain/projection.js";
 import { createServer } from "node:http";
 
 const tempDir = () => mkdtempSync(join(tmpdir(), "carto-r4-"));
@@ -80,6 +81,26 @@ test("bash timeout is validated and survives loading and model changes", async (
     assert.equal((await loadGlobalConfig({ home })).config.bashTimeoutSeconds, 12.5);
     await updateConfigModel("llama-swap/y", home);
     assert.equal((await loadGlobalConfig({ home })).config.bashTimeoutSeconds, 12.5);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+// Breaks caught: a misspelt mode read as "full" in silence (the person thinks
+// the index is on and benchmarks the old head against itself); the error not
+// naming the two values; the field parsed but dropped when the file is loaded
+// or the model changed, so the session never sees it.
+test("atlasMode is \"full\" or \"index\", anything else is refused by name, and it survives loading and model changes", async () => {
+  const home = tempDir();
+  try {
+    const base = { version: 1, model: "llama-swap/x" };
+    assert.equal(parseConfig(base).atlasMode, undefined, "unset stays unset: the default is the session's");
+    assert.equal(parseConfig({ ...base, atlasMode: "full" }).atlasMode, "full");
+    for (const value of ["summary", "Index", "", true, 1, null]) {
+      assert.throws(() => parseConfig({ ...base, atlasMode: value }), /atlasMode must be "full" .* or "index" .*; got /);
+    }
+    await saveGlobalConfig({ ...base, atlasMode: "index" }, home);
+    assert.equal((await loadGlobalConfig({ home })).config.atlasMode, "index");
+    await updateConfigModel("llama-swap/y", home);
+    assert.equal((await loadGlobalConfig({ home, modelOverride: "llama-swap/z" })).config.atlasMode, "index");
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -659,6 +680,117 @@ test("a rule holds against the agent's mark and is still pinned Chat after a col
     assert.equal(rule?.pinned, "user", "the rule is live Chat, pinned, after the collapse");
     assert.equal(rule?.mark, undefined);
   } finally {
+    await cleanup();
+  }
+});
+
+// ---------- atlasMode "index": every head the session builds is the index ----------
+
+// One Atlas node far larger than the window allows: ~14,000 tokens of text in
+// a 20,000-token window. Whole, it could not be collapsed onto (the head limit
+// is 65%); as an index entry it is three lines.
+const BIG_NODE_LINES = 700;
+const bigNodeText = () => ["What this node holds, in one line.", ...Array.from({ length: BIG_NODE_LINES }, (_, index) => `detail line ${index} ${"lorem ipsum dolor sit amet ".repeat(3)}`)].join("\n");
+const seedBigNode = async (brain, id = "big", title = "The big map") => {
+  await brain.apply({ kind: "atlas.upsert", node: { id, title, text: bigNodeText(), links: [], attachments: [], createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000 } }, 1_700_000_000_000);
+};
+
+// Breaks caught, each one a place the mode has to reach: the first head built
+// full (the option not read when the session opens); the `collapse` tool's
+// head limit costed full (the agent's collapse refused for a node the index
+// would cut); the collapse itself building a full head (the index gone after
+// the first collapse).
+test("with atlasMode index, the first head, the collapse tool's head limit and the head after a collapse are all the index", async () => {
+  const { root, brain, cleanup } = await headlessFixture();
+  const { faux, models, ref } = fauxFor(20_000);
+  await seedBigNode(brain);
+  const seen = [];
+  faux.setResponses([
+    (context) => { seen.push(JSON.stringify(context)); return fauxAssistantMessage([fauxToolCall("collapse", { message: "Collapsing.", next: "Go on.", keep: [], archive: [] }, { id: "collapse-index" })], { stopReason: "toolUse" }); },
+    (context) => { seen.push(JSON.stringify(context)); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "rest-index" })], { stopReason: "toolUse" }); },
+  ]);
+  const out = captureStream();
+  try {
+    const code = await runHeadless({ root, brain, models, model: ref, atlasMode: "index", input: inputFrom(["look", "/quit"]), output: out.stream, now: FIXED_NOW });
+    assert.equal(code, 0);
+    assert.equal(seen.length, 2, "the agent's collapse went through and the new context ran");
+    assert.match(out.text(), /context collapsed and rebuilt from the Brain/);
+    for (const [index, sent] of seen.entries()) {
+      const which = index === 0 ? "the first head" : "the head after the collapse";
+      assert.ok(sent.includes(ATLAS_INDEX_TITLE), `${which} carries the index title`);
+      assert.ok(sent.includes("What this node holds, in one line."), `${which} shows the node's first line`);
+      assert.match(sent, new RegExp(`… ${BIG_NODE_LINES + 1} lines, ~[\\d,]+ tokens in all: read A1`), `${which} says how large the node is and how to read it`);
+      assert.ok(!sent.includes("detail line 0 "), `${which} leaves the node's later lines out`);
+      // Break caught: the mode reaching the head but not the words, so the
+      // model is sent cut nodes and never told they are cut.
+      assert.ok(sent.includes("The Atlas in your context is an index:"), `${which} comes with the system prompt's index paragraph`);
+      assert.ok(sent.includes("The index in your context shows a node's title and the first line of its text"), `${which} comes with the \`atlas\` tool's index words`);
+    }
+  } finally {
+    await cleanup();
+  }
+});
+
+// Break caught: the state's `after collapse:` line costed with the full Atlas
+// while the head is the index: the agent reads that a collapse would leave the
+// context nearly full (here over 90%) and is told a collapse would not help.
+// The warning is set to 1% so the fill lines show in a small context.
+test("with atlasMode index, the state's after-collapse forecast is the index head's size", async () => {
+  const { root, brain, cleanup } = await headlessFixture();
+  const { faux, models, ref } = fauxFor(20_000);
+  await seedBigNode(brain);
+  let sent = "";
+  faux.setResponses([(context) => { sent = JSON.stringify(context); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "rest-forecast" })], { stopReason: "toolUse" }); }]);
+  const out = captureStream();
+  try {
+    assert.equal(await runHeadless({ root, brain, models, model: ref, atlasMode: "index", collapseWarningPercent: 1, input: inputFrom(["look", "/quit"]), output: out.stream, now: FIXED_NOW }), 0);
+    const after = /after collapse: ~(\d+)%/.exec(sent);
+    assert.ok(after !== null, "the state carries the forecast line");
+    assert.ok(Number(after[1]) < 40, `costed as the index, not the ~14,000-token node: ${after[0]}`);
+  } finally {
+    await cleanup();
+  }
+});
+
+// Break caught: the index test above passing because the head is not in what
+// the model is sent at all, or because the node is always cut. Without the
+// option the head is the full Atlas, byte for byte as before.
+test("without atlasMode the head holds every line of every Atlas node", async () => {
+  const { root, brain, cleanup } = await headlessFixture();
+  const { faux, models, ref } = fauxFor(200_000);
+  await seedBigNode(brain);
+  let sent = "";
+  faux.setResponses([(context) => { sent = JSON.stringify(context); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "rest-full" })], { stopReason: "toolUse" }); }]);
+  const out = captureStream();
+  try {
+    assert.equal(await runHeadless({ root, brain, models, model: ref, input: inputFrom(["look", "/quit"]), output: out.stream, now: FIXED_NOW }), 0);
+    assert.ok(sent.includes("detail line 0 ") && sent.includes(`detail line ${BIG_NODE_LINES - 1} `), "first and last detail lines are in the head");
+    assert.ok(!sent.includes(ATLAS_INDEX_TITLE), "and the Atlas title is the full one");
+    assert.ok(!sent.includes("is an index") && !sent.includes("The index in your context"), "and neither the prompt nor a tool speaks of an index");
+  } finally {
+    await cleanup();
+  }
+});
+
+// Break caught: a head rebuilt in the middle of a context (the person applies
+// a mark now, or removes a pin) built full, so one key press by the person
+// puts the whole Atlas back into the context until the next collapse.
+test("a head rebuilt mid-context keeps the index form", async () => {
+  const { root, brain, cleanup } = await headlessFixture();
+  const { models, ref } = fauxFor(20_000);
+  await seedBigNode(brain);
+  await seedBigNode(brain, "other", "A second map");
+  const session = await openLiveSession({ root, brain, models, model: ref, atlasMode: "index", now: FIXED_NOW });
+  try {
+    const before = readFileSync(session.markdownPath, "utf8");
+    assert.ok(before.includes(ATLAS_INDEX_TITLE) && before.includes("A second map") && !before.includes("detail line 0 "));
+    assert.equal(await applyRecordActionNow(session, brain, root, "atlas", "other", "archive"), true);
+    const after = readFileSync(session.markdownPath, "utf8");
+    assert.ok(!after.includes("A second map"), "the head was rebuilt: the archived node is gone");
+    assert.ok(after.includes(ATLAS_INDEX_TITLE) && after.includes("The big map"), "the rebuilt head is still the index");
+    assert.ok(!after.includes("detail line 0 "), "and the node that stayed is still cut");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
 });

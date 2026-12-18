@@ -62,7 +62,7 @@ import {
 import { estimateSerialized, estimateTokens } from "../domain/estimate.js";
 import { handleOf } from "../domain/handles.js";
 import type { CartoBrain, ChatRecord, Mark, PinnedEphemeral } from "../domain/records.js";
-import { projectContext } from "../domain/projection.js";
+import { ATLAS_INDEX_TITLE, projectContext, type AtlasMode } from "../domain/projection.js";
 import { carriesPlainTextNudge } from "../domain/state-footer.js";
 import { canvasLine, padLine, surfaceLine, tokens } from "./tokens.js";
 import type { PromptHandles } from "./prompt-handles.js";
@@ -170,6 +170,8 @@ export interface ContextViewData {
    * head of its own (no frozen bytes to show), so the words match the agent's.
    */
   person?: string | undefined;
+  /** How a head this view renders itself shows the Atlas (config `atlasMode`). Absent: "full". */
+  atlasMode?: AtlasMode | undefined;
   /**
    * The handles the tree minted, path to handle (§5.4): a pinned file is named
    * in the head by the handle the tree gave it, and re-deriving the numbering
@@ -305,6 +307,8 @@ export function parseProjection(text: string): FrozenEntry[] {
   const legacy = new Set<FrozenEntry>();
   const REGIONS: Array<[RegExp, FrozenEntry["kind"]]> = [
     [/^Atlas — what you understand about the project$/, "atlas"],
+    // The same part in a head built with `atlasMode: "index"`.
+    [new RegExp(`^${ATLAS_INDEX_TITLE}$`), "atlas"],
     [/^Ledger — what you are working on$/, "ledger"],
     [/^Chat — what you and .* have said to each other$/, "chat"],
     [/^Pinned files — read again at this collapse$/, "files"],
@@ -555,7 +559,7 @@ export class ContextView implements Component, Focusable {
    * way, so this does too.
    */
   private headText(data: ContextViewData): string {
-    return data.projectionText ?? projectContext(data.brain, new Map(), data.person).text;
+    return data.projectionText ?? projectContext(data.brain, new Map(), data.person, data.atlasMode === undefined ? {} : { atlasMode: data.atlasMode }).text;
   }
 
   private build(data: ContextViewData): PromptSection[] {
@@ -617,7 +621,11 @@ export class ContextView implements Component, Focusable {
       }
       const id = handles.entries.find((entry) => entry.kind === kind && entry.handle === handle)?.id;
       if (id === undefined) return undefined;
-      if (kind === "atlas") return data.brain.atlas.find((node) => node.id === id) === undefined ? undefined : { id, mark: data.brain.atlas.find((node) => node.id === id)?.mark };
+      if (kind === "atlas") {
+        // An Atlas node's pin keeps it whole in an index head (§3.2); the row wears it as a Chat row does.
+        const node = data.brain.atlas.find((candidate) => candidate.id === id);
+        return node === undefined ? undefined : { id, mark: node.mark, pinned: node.pinned };
+      }
       if (kind === "ledger") return data.brain.ledger.find((entry) => entry.id === id) === undefined ? undefined : { id, mark: data.brain.ledger.find((entry) => entry.id === id)?.mark };
       if (kind === "chat") {
         const record = data.brain.chat.find((candidate) => candidate.id === id);
@@ -646,7 +654,7 @@ export class ContextView implements Component, Focusable {
         ...(at === undefined ? {} : mark(at.mark)),
         ...(unpinned ? { marked: "unpinned since the freeze · leaves the head at the next collapse" } : {}),
         ...(entry.kind === "ephemera" && at !== undefined && deletes.has(at.id) ? { marked: "delete on collapse · you" } : {}),
-        ...((entry.kind === "ephemera" || entry.kind === "chat") && at?.pinned !== undefined ? { pinned: at.pinned } : {}),
+        ...((entry.kind === "ephemera" || entry.kind === "chat" || entry.kind === "atlas") && at?.pinned !== undefined ? { pinned: at.pinned } : {}),
       };
     };
     // A Chat record is in the context once (§2.3). One in the frozen head is

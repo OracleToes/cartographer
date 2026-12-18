@@ -112,12 +112,13 @@ export function withoutMark<T extends { mark?: unknown }>(record: T): Omit<T, "m
  * minus the person's pin, which moves onto the archived item instead (§3.2). A
  * pin is on the layer its entry is in, so the archived item carries it, and a
  * restore brings the record back without one, because restoring does not also
- * pin (§3.3).
+ * pin (§3.3). Only the person's pin moves: the agent's pin on an Atlas node
+ * says how the head shows the node, and ends with the node's time in the Brain.
  */
 export function archivedRecordOf<T extends { mark?: unknown; pinned?: Author }>(record: T): { value: Omit<T, "mark" | "pinned">; pinned?: Author } {
   const copy: Record<string, unknown> = { ...withoutMark(record) };
   delete copy.pinned;
-  return { value: copy as Omit<T, "mark" | "pinned">, ...(record.pinned === undefined ? {} : { pinned: record.pinned }) };
+  return { value: copy as Omit<T, "mark" | "pinned">, ...(record.pinned === "user" ? { pinned: record.pinned } : {}) };
 }
 
 /** An item on its way in, before the sweep stamps it with its collapse. */

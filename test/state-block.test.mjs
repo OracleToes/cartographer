@@ -498,6 +498,39 @@ test("Chat pins reach the agent through the state: the full block lists each one
   }
 });
 
+// feature/atlas-index. Break: the agent pinned a node, or the person did, and
+// nothing in the state says so: the agent does not list its pin in `keep`, or
+// tries to archive the node the person holds.
+test("Atlas pins reach the agent through the state: the agent's pin as a pin of its own, and an Atlas node the person pinned as one it cannot retire", async () => {
+  const root = mkdtempSync(join(tmpdir(), "carto-atlas-pin-state-"));
+  try {
+    const { applyWrite } = await import("../dist/domain/brain.js");
+    const { buildSnapshot, renderFooter } = await import("../dist/domain/state-footer.js");
+    let brain = emptyBrain();
+    for (const id of ["a1", "a2", "a3"]) brain = applyWrite(brain, { kind: "atlas.upsert", node: { id, title: id, text: `text ${id}`, links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
+    brain = applyWrite(brain, { kind: "atlas.pin", id: "a1", pinned: "agent", author: "agent" }, 2);
+    const session = {
+      person: "OracleToes", contextWindow: 40_960, collapseWarningPercent: 75, paused: false, pending: [],
+      tree: { anchor: root, depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-atlas-pin",
+      lastReportedInput: undefined, desiredMaxOutput: 4000, work: newGenerationWork(), rebuiltAutomatically: false,
+      toolWorkAtLastReport: 0, toolWorkAtLastRequest: 0, liveEphemera: new Map(), atlasMode: "index",
+    };
+    const options = () => ({ root, brain: { read: async () => brain }, session, markdownPath: join(root, "snap.md") });
+    const block = await renderLiveStateBlock(options(), []);
+    assert.match(block, /pins:\n {2}P A1 · placed by you$/m);
+    assert.doesNotMatch(block, /P A[23] /);
+
+    const baseline = buildSnapshot(await gatherStateInput(options(), []));
+    brain = applyWrite(brain, { kind: "atlas.pin", id: "a2", pinned: "user", author: "user" }, 3);
+    brain = applyWrite(brain, { kind: "atlas.pin", id: "a1", pinned: null, author: "agent" }, 3);
+    const footer = renderFooter(await gatherStateInput(options(), []), baseline).text;
+    assert.match(footer, /^pin: A2 · placed by OracleToes · you cannot archive or delete it$/m);
+    assert.match(footer, /pin removed: A1/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("at the warning, a collapse that would not get under the head limit names the big pins instead of ordering a collapse; the footer repeats the names only when they change", async () => {
   const root = mkdtempSync(join(tmpdir(), "carto-blocked-"));
   try {

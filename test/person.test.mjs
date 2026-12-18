@@ -99,6 +99,21 @@ test("the instructions put a question outside the loop, and ask for a commit onl
   assert.match(text, /\n5\. Record: [^\n]*If the project is a git repository, commit what the step changed\.\n/, "the commit is part of Record and conditional");
 });
 
+// Breaks caught: an index head with no word that its Atlas entries are cut, so
+// the agent works from a first line as if it were the node; and the index
+// words leaking into a full-mode prompt, which must stay byte for byte what it
+// was (the benchmark compares the two modes).
+test("only an index session's instructions say the Atlas is an index to read from", () => {
+  const full = cartoInstructions("OracleToes");
+  assert.equal(cartoInstructions("OracleToes", true, "full"), full, "full mode named is full mode absent");
+  assert.doesNotMatch(full, /index/, "a full-mode prompt never names an index");
+  const INDEX_WORDS = "The Atlas in your context is an index: it shows each node's title and first line, not its whole text. `read` a node by its handle, such as `read A3`, before you rely on it or rewrite it. Start each node with one line that says what the node holds.\n\n";
+  const index = cartoInstructions("OracleToes", true, "index");
+  assert.equal(index.replace(INDEX_WORDS, ""), full, "the index prompt is the full one plus one paragraph");
+  assert.ok(index.includes(`are not part of the text.\n\n${INDEX_WORDS}Work in this loop:`), "the paragraph sits after the handles and before the loop");
+  assert.equal(cartoInstructions("OracleToes", false, "index").replace(INDEX_WORDS, ""), cartoInstructions("OracleToes", false), "the sleep setting and the mode do not disturb each other");
+});
+
 test("the state block names the person on pending, pins and marks", () => {
   const block = renderStateBlock({
     person: "OracleToes",

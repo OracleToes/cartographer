@@ -77,6 +77,7 @@ import type { ModelRef } from "../runtime/config.js";
 import { advertisesCapacity, formatModelRef, indexModels, listIndexedModels, resolveIndexedModel } from "../runtime/model-catalog.js";
 import { applyCapacityRefresh } from "../runtime/headless.js";
 import { createTools } from "../runtime/tools.js";
+import type { AtlasMode } from "../domain/projection.js";
 import {
   createJobTable,
   onJobsChange,
@@ -377,6 +378,34 @@ export async function toggleChatPin(brain: Pick<BrainStore, "read" | "apply">, i
       : `unpinned ${named}`,
     changed: true,
   };
+}
+
+/**
+ * The status line for the person's pin on an Atlas node, placed or removed.
+ * The head is frozen, so an index head changes at the next collapse; a full
+ * head holds every node whole already, and there the pin only holds the node
+ * against the agent.
+ */
+export function atlasPinStatus(named: string, pinning: boolean, atlasMode: AtlasMode | undefined, markWithdrawn = false): string {
+  const index = atlasMode === "index";
+  if (!pinning) return index ? `unpinned ${named}: the head shows it as an index entry after the next collapse` : `unpinned ${named}`;
+  return `pinned ${named}: ${index ? "the head holds it whole after the next collapse, and " : ""}the agent cannot archive or delete it${markWithdrawn ? "; its mark is withdrawn" : ""}`;
+}
+
+/**
+ * The person's `p` on an Atlas node (§3.2): pin it, or unpin it when the
+ * person's pin is on it. The person's pin replaces one the agent placed and
+ * withdraws a pending mark of the agent's. A node no longer in the Brain
+ * changes nothing.
+ */
+export async function toggleAtlasPin(brain: Pick<BrainStore, "read" | "apply">, id: string, now: number, atlasMode?: AtlasMode): Promise<{ status: string; changed: boolean }> {
+  const brainState = await brain.read();
+  const node = brainState.atlas.find((candidate) => candidate.id === id);
+  if (node === undefined) return { status: "that Atlas node is no longer in the Brain", changed: false };
+  const pinning = node.pinned !== "user";
+  await brain.apply({ kind: "atlas.pin", id: node.id, pinned: pinning ? "user" : null, author: "user" }, now);
+  const named = handleOf(brainState.handles, "atlas", node.id) ?? "the Atlas node";
+  return { status: atlasPinStatus(named, pinning, atlasMode, pinning && node.mark?.author === "agent"), changed: true };
 }
 
 /** How often job activity reaches the screen at most. */
@@ -779,8 +808,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (session !== state.session || state.collapsing) return;
     contextView.setData({
       brain: brainState,
-      systemPrompt: cartoInstructions(state.session.state.person, state.session.state.sleep),
+      systemPrompt: cartoInstructions(state.session.state.person, state.session.state.sleep, state.session.state.atlasMode),
       person: state.session.state.person,
+      atlasMode: state.session.state.atlasMode,
       // Never replace a missing frozen snapshot with today's mutable Brain.
       // Keep the last snapshot of this generation if one was read already.
       projectionText: projectionText ?? (lastFrozen?.generation === generation ? lastFrozen.text : ""),
@@ -1155,11 +1185,13 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       if (frozen !== undefined) { where = "frozen head"; return frozen; }
       return promptItemsOf(await sessionTranscript(state.session) as unknown as ContextEntryLike[], state.session.generation, state.session.state.handleBase)
         .find((candidate) => candidate.item?.id === rowId)?.item;
-    }, Date.now());
+    }, Date.now(), options.root);
     if (result === "image") { pushStatus("image results cannot be pinned yet"); return; }
     if (result === "gone") { pushStatus("that item is no longer in the live context"); return; }
+    // A read of an Atlas node: the pin went on the node, not on the quotation of it.
+    if (typeof result === "object") pushStatus(atlasPinStatus(result.atlas, result.pinned, state.session.state.atlasMode));
     // An unpinned item is released, not deleted: the next collapse archives it (§3.1).
-    pushStatus(result === "unpinned" ? "unpinned an item in the live context" : `pinned an item in the ${where}`);
+    else pushStatus(result === "unpinned" ? "unpinned an item in the live context" : `pinned an item in the ${where}`);
     await refreshSidebar();
     if (state.view === "context") await syncContextView(await brain.read());
     tui.requestRender();
@@ -1184,12 +1216,25 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         tui.requestRender();
         return;
       }
-      // Atlas and Ledger have no pin on the context layer: a pin only stops a
-      // sweep, and the Brain is not swept. Their pins live in the archive (§3.2).
-      if (partId === "atlas" || partId === "ledger" || partId === "transcript") {
+      // An Atlas node carries a pin too: the person's holds the node against
+      // the agent's archive and delete, and an index head holds a pinned node
+      // whole (§3.2). The head is frozen, so the row changes at the next collapse.
+      if (partId === "atlas") {
+        const toggled = await toggleAtlasPin(brain, String(itemId), Date.now(), state.session.state.atlasMode);
+        pushStatus(toggled.status);
+        if (toggled.changed) {
+          await refreshSidebar();
+          if (state.view === "context") await syncContextView(await brain.read());
+        }
+        tui.requestRender();
+        return;
+      }
+      // The Ledger has no pin on the context layer: a pin only stops a sweep,
+      // and the Brain is not swept. Its pins live in the archive (§3.2).
+      if (partId === "ledger" || partId === "transcript") {
         pushStatus(partId === "transcript"
           ? NO_CHAT_RECORD
-          : "an Atlas or Ledger entry is pinned only in the archive layer (ctrl+t)");
+          : "a Ledger entry is pinned only in the archive layer (ctrl+t)");
         tui.requestRender();
         return;
       }

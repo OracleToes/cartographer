@@ -93,6 +93,14 @@ export interface AtlasNode {
   stale?: boolean;
   /** The pending mark the next collapse applies (§4.1); its author rides with it. */
   mark?: Mark;
+  /**
+   * A pin, with who placed it: an index head (`atlasMode: "index"`) holds a
+   * pinned node whole instead of as an index entry. The agent's pin is one of
+   * its pins, so a `collapse` that does not keep it removes it; the person's
+   * stays, and holds the node against the agent's archive and delete.
+   * Absent = not pinned; never `pinned: undefined`.
+   */
+  pinned?: Author;
   createdAt: number;
   updatedAt: number;
 }

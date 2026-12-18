@@ -114,6 +114,21 @@ leaves worked before stems and no forced order beyond that. As leaves finish,
 the agent updates them in place, retires completed task nodes via `mark`, or
 folds lasting understanding into permanent Atlas notes.
 
+**The head may hold the Atlas as an index.** The global config's `atlasMode` is
+`"full"` (the default, and what an absent setting means) or `"index"`. In full
+mode the head holds every node's whole text. In index mode the head holds, for
+each node, its header, the first line of its text and how large the node is
+(§5.1), and the agent reads the rest on demand: `read` with the node's handle
+returns the whole node (§7). A node that is pinned (§3.2) is held whole. The
+mode changes what the head shows and nothing else: the Brain's records, the
+archive and every write are the same in both. It exists because a large Atlas
+held whole fills a small context before any work is done; the first line of a
+node is then what earns it a read, so a node should begin with one line that
+says what it holds. The mode is read when Carto starts and holds for the
+session; every head the session builds, forecasts or rewrites is built in it. A
+session in full mode has the system prompt and the tool descriptions it would
+have had if the index did not exist, byte for byte.
+
 ### 2.2 Ledger
 
 The Ledger is the agent's lightweight active working state: current focus and
@@ -253,11 +268,40 @@ A pin stops a sweep, or the agent's hand. So it exists only here:
 - Any item in the archive, a Brain record that was archived included, where the
   pin stops its grace running out (an archived Chat record has none, §3.3).
 - A Chat record, on the live context layer, pinned by the person (below).
+- An Atlas node, on the live context layer (below).
 
-**An Atlas or Ledger record on the context layer has no pin.** The Brain is not
-swept: a record leaves it only by a mark (§4.1). A pin on one would hold nothing
-back, so there is no way to place one, for the person or the agent, in any view.
-A Brain entry can be pinned once it is in the archive, in the archive layer.
+**A Ledger record on the context layer has no pin.** The Brain is not swept: a
+record leaves it only by a mark (§4.1). A pin on a Ledger record would hold
+nothing back, so there is no way to place one, for the person or the agent, in
+any view. A Brain entry can be pinned once it is in the archive, in the archive
+layer.
+
+**An Atlas node may be pinned on the context layer.** The pin has two effects,
+and which one it has depends on its author.
+
+- Either author's pin makes an index head (§2.1) hold the node whole. The head
+  is frozen (§5.6), so this shows from the next collapse on. In full mode every
+  node is whole already and this effect is nothing.
+- The person's pin also holds the node against the agent, in both modes, as it
+  does for a Chat record: the agent cannot mark the node for archive or delete,
+  by `mark` or by `collapse`'s `archive`; pinning withdraws the agent's pending
+  mark; the agent cannot remove or replace the pin. The agent may still rewrite
+  the node's text. The person's own marks still work, and a node the person
+  archives carries the pin into the archive. The person places and removes it
+  with `p` on the node's row in the Context view, or on a read of the node (§8).
+- The agent's pin is `pin` with the node's `A` handle, or with the handle of a
+  read of the node. It follows the one rule for the agent's pins: a `collapse`
+  call removes it unless `keep` lists the node (§4). So the agent holds whole
+  only what the next step needs, and the index does not grow back into the full
+  Atlas. A collapse the person or the host starts has no `keep` and removes no
+  pin. In full mode the agent's `pin` on a node writes nothing and says the
+  head already holds every node whole. The agent's pin does not stop its own
+  mark, and the person's pin replaces it.
+
+An update of a node keeps its pin. A pinned node's bytes in the head do not
+name the pin: the node is whole, and the state lists the pin with its author
+(§5.3); the line of a pin the person placed ends ` · you cannot archive or
+delete it`, as a Chat pin's does.
 
 **The person may pin a Chat record on the context layer.** The pin holds the
 record against the agent: the agent cannot mark it for archive or delete, by
@@ -280,8 +324,8 @@ The person reads one line naming the record's handle. `/rule` with no message
 sends nothing and says how it is used.
 
 The person may pin or unpin any entry that can carry a pin. The agent may pin a
-file or an ephemeral item and may unpin only its own pins; it may not remove a pin
-the person placed, and it never pins a Chat record. The agent has no handle on
+file, an ephemeral item or an Atlas node and may unpin only its own pins; it may
+not remove a pin the person placed, and it never pins a Chat record. The agent has no handle on
 the archive, so it never pins there.
 
 A pin renders inline on the entry it marks. It is not a record of its own and
@@ -618,6 +662,22 @@ OpenAI-compatible providers, the instructions and tools form the system turn;
 the projection is prefixed to the first user turn, so servers can checkpoint the
 stable system independently. The projection is context, not a person's message.
 The chat template determines the exact order of instructions and tool schemas.
+
+**In index mode (§2.1) an Atlas unit is an index entry.** The Atlas group's
+title is then `Atlas — index of what you understand about the project; read a
+node by its handle for its text`, so the head itself says what it holds. An
+entry is the node's header line as in a full head; the first line of its text,
+cut after 200 characters with ` …` when it is longer; one line `… N lines, ~T
+tokens in all: read A12`, which says how much the node holds and how to read
+it; then the node's link and attach lines. A link or a record attachment whose
+target no longer exists (`(gone)` in a full head) is left out of an entry: the
+reader of an index cannot follow it, and a read of the node still shows it. A
+node whose whole text is one line of at most 200 characters has nothing left
+out, so its unit is the full unit, the same bytes in both modes. A pinned node
+(§3.2) is the full unit too. An entry's bytes depend on the node alone, as any
+unit's do, so the stable-first order above works on an index head unchanged; a
+node that changes from entry to whole, or back, is a changed unit at that
+collapse.
 
 **Pinned files and pinned ephemera stand for their source, not for a copy of a
 read.** A pinned file is the file at the moment of collapse: it is read again and
@@ -1300,6 +1360,13 @@ start as a skeleton and grow by one step per `edit`, and gives the reason: a
 long write comes out with mistakes. It names no number for a step, and it leaves
 the advice on when and why to use a tool out of the tool descriptions.
 
+In index mode (§2.1), and only then, the prompt has one more paragraph, after
+the one on handles: the Atlas in the context is an index that shows each node's
+title and first line; the agent reads a node by its handle before it relies on
+it or rewrites it; and it starts each node with one line that says what the
+node holds. No tool description can say this, because it is about what the head
+shows, not about a call.
+
 **A tool names its target by handle** (§5.4). That is the addressing scheme every
 tool shares, and it is why every item in the context carries one. A file may also
 be named by path: `read` and `edit` prefer the handle and fall back to the path,
@@ -1310,17 +1377,17 @@ the handle works once that call has finished.
 | Tool | Does |
 | --- | --- |
 | `chat` | Writes one Agent Chat record: something declared person-facing. |
-| `atlas` | Creates or updates one Atlas node, optionally linked to other nodes and attached to a reference. A new node needs `title` and `text`. An update (with `handle`) keeps everything the call leaves out: title, text, links, attachments; `links` or `attachments`, when given, is the complete new set, and an empty list clears it. `append` adds a line after the existing text; `text` and `append` together are an error. |
+| `atlas` | Creates or updates one Atlas node, optionally linked to other nodes and attached to a reference. A new node needs `title` and `text`. An update (with `handle`) keeps everything the call leaves out: title, text, links, attachments; `links` or `attachments`, when given, is the complete new set, and an empty list clears it. `append` adds a line after the existing text; `text` and `append` together are an error. A call with `handle` and nothing else writes nothing and returns the node, as `read` with that handle does. In index mode (§2.1) the description also says that the index shows a node's title and first line, so that line should say what the node holds, and that `text` replaces the whole text, so the node is read first. |
 | `ledger` | Writes to the Ledger: a goal, note, question, instruction, or progress. A new record needs `kind` and `text` and is open unless `status` says otherwise. An update (with `handle`) keeps everything the call leaves out: kind, text, status, answer; `answer` with no `status` makes the record answered. `append` works as in `atlas`. |
-| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item (`X`, `R`, `S`) by handle; the agent cannot remove the person's pin. An unpinned item stays where the model reads it until the next collapse (in the frozen head if an earlier generation pinned it, in the body if this one did), and that collapse archives it (§3.1). A `C` or a retired `U` handle is an error: only the person pins a Chat record (§3.2). |
+| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item (`X`, `R`, `S`) by handle, or one Atlas node by its `A` handle or by the handle of a read of it (§3.2; in full mode this writes nothing, and only in index mode does the description name it); the agent cannot remove the person's pin. An unpinned item stays where the model reads it until the next collapse (in the frozen head if an earlier generation pinned it, in the body if this one did), and that collapse archives it (§3.1). A `C` or a retired `U` handle is an error: only the person pins a Chat record (§3.2). |
 | `mark` | Marks one Brain record (`A`, `L`, `C`) for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. An `X`, `R` or `S` is an error that points to `collapse`. A Chat record the person pinned is an error that names the pin; only the person can retire it (§3.2). |
-| `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. |
+| `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. An Atlas handle returns that node: the unit a full head holds, with its whole text, links and attachments, in both modes (§2.1). A file that really has that name is still the file; an `A` handle no node has is an error that says so. `offset` and `limit` do not apply to a node. Only in index mode does the description name Atlas handles. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
 | `create` | Writes a new file, at a path; the reply mentions its new handle. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
 | `bash` | Runs a command inside the project, or types a line into a running job (`J`); with `job` and no `command`, reads the job's new output. `wait` asks for a longer wait, and `until` waits for a text in the output or for the process to end. A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
-| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. The next-step record named in `archive` is left out, not refused: this collapse writes it again. A bad handle in either list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
+| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it, an Atlas node by its `A` handle included (§3.2); the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. The next-step record named in `archive` is left out, not refused: this collapse writes it again. A bad handle in either list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
 | `sleep` | Waits: forever, or for a number of seconds. Offered only in a generation whose snapshot of the sleep setting is on (§10). |
 
 `read` and `edit` are taken from the durable package. Cartographer supplies
@@ -1584,7 +1651,12 @@ record (not written yet, failed, or gone), `p` there says so and pins nothing.
 The row's pin badge names the record's `C` handle. The transcript's agent Chat
 block does the same. A person's line with no Chat record (a restored message) is
 its ephemeral `X` (§5.4): in the Context view and the transcript alike, `p` pins
-that item, and the row shows its pin. Atlas and Ledger
+that item, and the row shows its pin. On an Atlas row of the Context view `p`
+places the person's pin on the node, and a second press removes it (§3.2); it
+replaces the agent's pin, and the row shows the pin and its author. `p` on a
+read of an Atlas node pins the node, not the read: a read kept as an ephemeral
+pin would be a copy that goes stale. The status line says what the pin does in
+the session's mode, and that the head shows it after the next collapse. Ledger
 records have no pin outside the archive, so `p` is not theirs. The person's press
 unpins a pin whoever placed it, and the file's pin is keyed by the same path the
 agent's `pin` writes, so one file is one pin. In the Context view, Atlas, and

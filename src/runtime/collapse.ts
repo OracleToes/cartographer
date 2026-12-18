@@ -25,7 +25,7 @@ import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 
 import { staleAtlasNodeIds } from "../domain/freshness.js";
-import { projectContext, type Projection } from "../domain/projection.js";
+import { projectContext, type AtlasMode, type Projection } from "../domain/projection.js";
 import { personName } from "../domain/person.js";
 import type { CartoBrain, ChatRecord } from "../domain/records.js";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -863,7 +863,7 @@ export function forecastCollapse(
   root: string,
   brain: CartoBrain,
   person: string,
-  options: { archive?: Archive; fileTexts?: Map<string, string | undefined>; now?: number } = {},
+  options: { archive?: Archive; fileTexts?: Map<string, string | undefined>; now?: number; atlasMode?: AtlasMode } = {},
 ): CollapseForecast {
   const now = options.now ?? Date.now();
   const plan = planCollapseWrites(root, brain, now, options.fileTexts);
@@ -875,7 +875,10 @@ export function forecastCollapse(
       if (write !== undefined) next = applyWrite(next, write, now);
     }
   }
-  return { brain: next, fileTexts: plan.fileTexts, projection: projectContext(next, plan.fileTexts, person) };
+  // The forecast is costed in the mode the head will be built in: an index
+  // head is far smaller than a full one, and the head limit must see that.
+  const choices = options.atlasMode === undefined ? {} : { atlasMode: options.atlasMode };
+  return { brain: next, fileTexts: plan.fileTexts, projection: projectContext(next, plan.fileTexts, person, choices) };
 }
 
 export interface CollapseOptions {
@@ -887,6 +890,8 @@ export interface CollapseOptions {
    * the agent reads after the collapse, so it must name somebody either way.
    */
   person?: string;
+  /** How the head this collapse freezes shows the Atlas (config `atlasMode`). Absent: "full". */
+  atlasMode?: AtlasMode;
   /**
    * The text of the person's messages this collapse hands straight to the new
    * generation as its first turn. Their Chat records stay in the Brain but are
@@ -1115,6 +1120,7 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   const projection = orderProjection(projectContext(next, fileTexts, options.person ?? personName(), {
     chat: new Set(next.chat.filter((record) => !handedOn.has(record.id)).map((record) => record.id)),
     fileHandles,
+    ...(options.atlasMode === undefined ? {} : { atlasMode: options.atlasMode }),
   }), snapshotUnitOrder(live.sidecar));
 
   // Reserve the handoff before creating any destination files. Recovery can
@@ -1183,7 +1189,7 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
  * Nothing else moves: the generation stays, the store stays, nothing is swept
  * and no grace is spent, because this is not a collapse.
  */
-export function rewriteHeadSnapshot(root: string, generation: string, brain: CartoBrain, person: string, now: number): void {
+export function rewriteHeadSnapshot(root: string, generation: string, brain: CartoBrain, person: string, now: number, atlasMode?: AtlasMode): void {
   const fileTexts = pinnedFileTexts(root, brain);
   // Chat said since the freeze is in the body, and a rebuilt head keeps to the
   // records the frozen one held: the head gathers in new Chat at a collapse,
@@ -1215,7 +1221,13 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
     const handle = row === undefined ? undefined : row.slice(0, row.indexOf(" "));
     if (handle !== undefined && fileTexts.get(file.path) !== undefined) fileHandles.set(file.path, handle);
   }
-  const projection = projectContext(brain, fileTexts, person, { ...(held === undefined ? {} : { chat: held }), fileHandles, released });
+  const projection = projectContext(brain, fileTexts, person, {
+    ...(held === undefined ? {} : { chat: held }),
+    fileHandles,
+    released,
+    // A head rebuilt mid-generation keeps the mode it was frozen in.
+    ...(atlasMode === undefined ? {} : { atlasMode }),
+  });
   // The re-frozen head is the same generation: it keeps that generation's facts.
   writeSnapshot(root, generation, orderProjection(projection, snapshotUnitOrder(paths.sidecar)), now, readGenerationFacts(paths.sidecar));
 }
@@ -1235,7 +1247,7 @@ interface LeavingRecord {
  */
 function markedForCollapse(brain: CartoBrain): LeavingRecord[] {
   const out: LeavingRecord[] = [];
-  const take = (kind: "chat" | "ledger" | "atlas", record: { id: string; mark?: { action: string }; pinned?: "user" }): void => {
+  const take = (kind: "chat" | "ledger" | "atlas", record: { id: string; mark?: { action: string }; pinned?: "user" | "agent" }): void => {
     const action = record.mark?.action;
     if (action !== "archive" && action !== "delete") return;
     // The record as it stood in the Brain, minus the mark it was carrying; a

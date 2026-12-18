@@ -16,6 +16,7 @@ import { dirname } from "node:path";
 
 import { cartoConfigPath, cartoHome } from "./paths.js";
 import { DEFAULT_TREE_PAGE_SIZE, TREE_ENTRY_BUDGET } from "./project-tree.js";
+import type { AtlasMode } from "../domain/projection.js";
 import { COLLAPSE_WARNING_PERCENT, JOB_REMINDER_MINUTES } from "../domain/state-block.js";
 
 export const DEFAULT_BASH_TIMEOUT_SECONDS = 10;
@@ -49,6 +50,12 @@ export interface GlobalConfig {
   bashMaxWaitSeconds?: number;
   /** Minutes between the footer's reminders that a job is still running (default 5). */
   jobReminderMinutes?: number;
+  /**
+   * How the head shows the Atlas. "full" (the default): every node whole.
+   * "index": each node as its title, first line and size; the agent reads a
+   * node's text by its handle.
+   */
+  atlasMode?: AtlasMode;
   /**
    * What the agent calls the person at the keyboard. Unset: the account that
    * launched Carto, resolved at run time — a name, never a role word.
@@ -142,6 +149,14 @@ export function parseJobReminderMinutes(value: unknown, where: string): number |
   return value;
 }
 
+export function parseAtlasMode(value: unknown, where: string): AtlasMode | undefined {
+  if (value === undefined) return undefined;
+  if (value !== "full" && value !== "index") {
+    throw new ConfigError(`${where}: atlasMode must be "full" (every Atlas node whole in the head; the default) or "index" (title, first line and size; the text is read by handle); got ${JSON.stringify(value)}.`);
+  }
+  return value;
+}
+
 function parseEndpoint(value: unknown, where: string): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string") {
@@ -191,6 +206,7 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
   const bashTimeoutSeconds = parseBashTimeoutSeconds(record.bashTimeoutSeconds, where);
   const bashMaxWaitSeconds = parseBashMaxWaitSeconds(record.bashMaxWaitSeconds, where);
   const jobReminderMinutes = parseJobReminderMinutes(record.jobReminderMinutes, where);
+  const atlasMode = parseAtlasMode(record.atlasMode, where);
   const visionModels = record.visionModels;
   if (visionModels !== undefined && (!Array.isArray(visionModels) || visionModels.some((id) => typeof id !== "string" || id.trim() === "" || id !== id.trim()))) {
     throw new ConfigError(`${where}: visionModels must be an array of exact, non-empty llama-swap model IDs.`);
@@ -207,6 +223,7 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
     ...(bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds }),
     ...(bashMaxWaitSeconds === undefined ? {} : { bashMaxWaitSeconds }),
     ...(jobReminderMinutes === undefined ? {} : { jobReminderMinutes }),
+    ...(atlasMode === undefined ? {} : { atlasMode }),
     ...(visionModels === undefined ? {} : { visionModels: visionModels as string[] }),
   };
 }
@@ -314,6 +331,7 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
   if (config.bashTimeoutSeconds !== undefined) merged.bashTimeoutSeconds = config.bashTimeoutSeconds;
   if (config.bashMaxWaitSeconds !== undefined) merged.bashMaxWaitSeconds = config.bashMaxWaitSeconds;
   if (config.jobReminderMinutes !== undefined) merged.jobReminderMinutes = config.jobReminderMinutes;
+  if (config.atlasMode !== undefined) merged.atlasMode = config.atlasMode;
   if (config.visionModels !== undefined) merged.visionModels = config.visionModels;
   const effectiveName = userName ?? config.userName;
   if (effectiveName !== undefined) merged.userName = effectiveName;

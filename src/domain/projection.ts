@@ -18,7 +18,7 @@
 import { handleOf } from "./handles.js";
 import { personName } from "./person.js";
 import { estimateTokens } from "./estimate.js";
-import type { CartoBrain, PinnedEphemeral } from "./records.js";
+import type { AtlasNode, CartoBrain, PinnedEphemeral } from "./records.js";
 
 /**
  * The one Ledger record `collapse`'s `next` owns. The id never changes, so
@@ -126,8 +126,23 @@ export function assembleProjection(base: Pick<Projection, "titles" | "ephemeralI
   };
 }
 
+/**
+ * How the head holds the Atlas. `full`: every node with its whole text.
+ * `index`: every node with its header, the first line of its text, and how much
+ * was left out; the agent reads a node by its handle when it needs the text.
+ */
+export type AtlasMode = "full" | "index";
+
+/** The title of the Atlas part of a head built in index mode: it says how to get a node's text. */
+export const ATLAS_INDEX_TITLE = "Atlas — index of what you understand about the project; read a node by its handle for its text";
+
+/** The first line of a node's text is cut at this many characters in an index entry. */
+export const ATLAS_INDEX_LINE_LIMIT = 200;
+
 /** What a caller may choose about the head it is building. */
 export interface ProjectionChoices {
+  /** How the Atlas is held. Absent: `full`. */
+  atlasMode?: AtlasMode;
   /** Only these Chat records go in: the rest are in the body, said since the freeze. Absent: all of them. */
   chat?: ReadonlySet<string>;
   /**
@@ -182,6 +197,62 @@ function makePart(id: ProjectionPartId, label: string, lines: string[]): Project
  */
 export type PinnedFileText = ReadonlyMap<string, string | undefined>;
 
+function atlasHeader(brain: CartoBrain, node: AtlasNode): string {
+  const handle = handleOf(brain.handles, "atlas", node.id) ?? "?";
+  return `${handle} ${node.title} — ${iso(node.updatedAt)}${node.stale ? " · [stale: the file changed after this note]" : ""}`;
+}
+
+function atlasTail(brain: CartoBrain, node: AtlasNode): string[] {
+  const lines: string[] = [];
+  for (const link of node.links) lines.push(`  link: ${resolveHandle(brain, link)}`);
+  for (const attachment of node.attachments) {
+    lines.push(
+      attachment.kind === "file"
+        ? `  attach: ${attachment.path}`
+        : `  attach: ${resolveHandle(brain, attachment.id)}`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * The lines of one Atlas node with its whole text: the unit a `full` head
+ * holds, and what a read of the node by its handle returns in either mode.
+ */
+export function atlasNodeLines(brain: CartoBrain, node: AtlasNode): string[] {
+  return [atlasHeader(brain, node), `  ${node.text}`, ...atlasTail(brain, node)];
+}
+
+/** Whether a head in this mode holds the node's whole text: every node in `full`, a pinned one in `index`. */
+export function atlasShownWhole(node: AtlasNode, mode: AtlasMode): boolean {
+  return mode === "full" || node.pinned !== undefined;
+}
+
+/**
+ * The lines of one Atlas node as an index entry: the header, the first line of
+ * the text (cut at `ATLAS_INDEX_LINE_LIMIT` characters), one line that says how
+ * much the node holds and how to read it when anything was left out, then the
+ * links and attachments that still name something: a `(gone)` line tells the
+ * reader of an index nothing it can follow, and a read of the node still shows
+ * it. A node whose text is one short line is shown whole, with the same bytes
+ * as in a `full` head. The bytes depend only on the node.
+ */
+export function atlasIndexLines(brain: CartoBrain, node: AtlasNode): string[] {
+  const textLines = node.text.split("\n");
+  const first = [...(textLines[0] ?? "")];
+  const cut = first.length > ATLAS_INDEX_LINE_LIMIT;
+  if (!cut && textLines.length === 1) return atlasNodeLines(brain, node);
+  const handle = handleOf(brain.handles, "atlas", node.id) ?? "?";
+  const shown = cut ? `${first.slice(0, ATLAS_INDEX_LINE_LIMIT).join("")} …` : first.join("");
+  const count = textLines.length;
+  return [
+    atlasHeader(brain, node),
+    `  ${shown}`,
+    `  … ${count} ${count === 1 ? "line" : "lines"}, ~${tokens(node.text).toLocaleString("en-US")} tokens in all: read ${handle}`,
+    ...atlasTail(brain, node).filter((line) => !line.endsWith(": (gone)")),
+  ];
+}
+
 export function projectContext(
   brain: CartoBrain,
   fileTexts: PinnedFileText = new Map(),
@@ -203,20 +274,9 @@ export function projectContext(
   const units: ProjectionUnit[] = [];
   const unit = (part: ProjectionPartId, key: string, lines: string[]) => units.push({ part, key, text: lines.join("\n") });
 
+  const atlasMode: AtlasMode = choices.atlasMode ?? "full";
   for (const node of brain.atlas) {
-    const lines = [
-      `${partOf("atlas", node.id)} ${node.title} — ${iso(node.updatedAt)}${node.stale ? " · [stale: the file changed after this note]" : ""}`,
-      `  ${node.text}`,
-    ];
-    for (const link of node.links) lines.push(`  link: ${resolveHandle(brain, link)}`);
-    for (const attachment of node.attachments) {
-      lines.push(
-        attachment.kind === "file"
-          ? `  attach: ${attachment.path}`
-          : `  attach: ${resolveHandle(brain, attachment.id)}`,
-      );
-    }
-    unit("atlas", node.id, lines);
+    unit("atlas", node.id, atlasShownWhole(node, atlasMode) ? atlasNodeLines(brain, node) : atlasIndexLines(brain, node));
   }
 
   for (const entry of brain.ledger) {
@@ -268,7 +328,7 @@ export function projectContext(
   for (const { handle, item } of released) unit("ephemera", item.id, [`${handle} [${item.kind}] ${item.text}`]);
 
   const titles: Record<ProjectionPartId, string> = {
-    atlas: "Atlas — what you understand about the project",
+    atlas: atlasMode === "index" ? ATLAS_INDEX_TITLE : "Atlas — what you understand about the project",
     ledger: "Ledger — what you are working on",
     chat: `Chat — what you and ${person} have said to each other`,
     files: "Pinned files — read again at this collapse",
