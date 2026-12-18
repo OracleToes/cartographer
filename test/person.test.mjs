@@ -77,14 +77,26 @@ test("the instructions name the person, and never the old words", () => {
   assert.match(text, /working on one project for OracleToes\./);
   assert.match(text, /OracleToes sees only what you send with `chat`\. Your plain text is private\./);
   assert.match(text, /\bin the Ledger\b/);
-  assert.ok(text.endsWith("\n\nIf OracleToes asks a question, answer it. Change nothing unless asked.\nWhen nothing is left to do, `sleep`.\nIn read-only mode, change no project files except in scratch."), "the prompt ends with the three agreed lines");
+  assert.ok(text.endsWith("\n\nThe loop is for work OracleToes asks for. A question is not work: answer it in `chat`, and change nothing unless asked.\nWhen nothing is left to do, `sleep`.\nIn read-only mode, change no project files except in scratch."), "the prompt ends with the three agreed lines");
   assert.doesNotMatch(text, /\bU is\b|, U\)/, "there is no U handle");
   assert.doesNotMatch(text, OLD_WORDS);
   assert.equal(text.split("Then call `collapse`").length - 1, 2, "plan and tidy each name the collapse call");
   assert.ok(text.includes("\n2. Plan: write the goal in Atlas. Split the work into steps you can build and check one at a time. A step is one part, such as one function or one section, also when every part goes in the same file. Write each step as its own Atlas node. Size each step by what you found. Then call `collapse`, so you start building lean.\n"), "step 2 is exact");
   assert.ok(text.includes("\n3. Build: take the next step of the plan and build only that step. Start a new file as a skeleton, then add one step at a time with `edit`. A long write comes out with mistakes and has to be done again. Read a file before you edit it.\n"), "step 3 is exact");
-  assert.ok(text.includes("\n5. Record: in the Ledger, write what is done and what might break.\n6. Tidy: make Atlas and Ledger match what is true now. Then call `collapse`: name the next step, what to keep, and what to archive.\n\n"), "steps 5 and 6 are exact");
-  assert.ok(text.includes("\n\nRepeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.\nNever skip a step of the loop, and never reason your way around one, even when skipping looks faster or more efficient.\n\nIf OracleToes asks"), "the repeat paragraph is exact and set apart by blank lines");
+  assert.ok(text.includes("\n5. Record: in the Ledger, write what is done and what might break. If the project is a git repository, commit what the step changed.\n6. Tidy: make Atlas and Ledger match what is true now. Then call `collapse`: name the next step, what to keep, and what to archive.\n\n"), "steps 5 and 6 are exact");
+  assert.ok(text.includes("\n\nRepeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.\nNever skip a step of the loop, and never reason your way around one, even when skipping looks faster or more efficient.\n\nThe loop is for work OracleToes asks for."), "the repeat paragraph is exact and set apart by blank lines");
+});
+
+// Breaks caught: the no-skipping line reads as covering a question too, so a
+// question starts a plan; the commit is asked for in a project with no repository.
+test("the instructions put a question outside the loop, and ask for a commit only in a git repository", () => {
+  const text = cartoInstructions("OracleToes");
+  const never = text.indexOf("Never skip a step of the loop");
+  const question = text.indexOf("A question is not work: answer it in `chat`, and change nothing unless asked.");
+  assert.ok(never > 0 && question > never, "the question rule is read after the no-skipping line, so it is the last word on the loop");
+  assert.match(text, /The loop is for work OracleToes asks for\. A question is not work/, "the rule names the loop it sets aside");
+  assert.equal(text.split("commit").length - 1, 1, "git is named once");
+  assert.match(text, /\n5\. Record: [^\n]*If the project is a git repository, commit what the step changed\.\n/, "the commit is part of Record and conditional");
 });
 
 test("the state block names the person on pending, pins and marks", () => {

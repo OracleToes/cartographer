@@ -130,7 +130,7 @@ describe("the sleep setting", () => {
     assert.deepEqual(names(false), names(true).filter((name) => name !== "sleep"), "nothing else changes");
     assert.match(cartoInstructions(PERSON), /When nothing is left to do, `sleep`\./);
     assert.doesNotMatch(cartoInstructions(PERSON, false), /sleep/i);
-    assert.match(cartoInstructions(PERSON, false), /Change nothing unless asked\.\nIn read-only mode/);
+    assert.match(cartoInstructions(PERSON, false), /change nothing unless asked\.\nIn read-only mode/);
   });
 });
 
@@ -157,7 +157,7 @@ describe("a generation and its snapshot of the sleep setting", { concurrency: 4 
         assert.doesNotMatch(JSON.stringify(request), /sleep/i, `request ${index + 1} names sleep`);
       }
       assert.doesNotMatch(requests[0].systemPrompt ?? systemOf(requests[0]), /When nothing is left to do/);
-      assert.match(systemOf(requests[0]), /Change nothing unless asked\.\\nIn read-only mode/, "the line is gone and nothing takes its place");
+      assert.match(systemOf(requests[0]), /change nothing unless asked\.\\nIn read-only mode/, "the line is gone and nothing takes its place");
       const last = requests[1].messages.at(-1);
       assert.match(textOf(last), new RegExp(`\\n\\nyour last answer was plain text; ${PERSON} cannot see it — if you meant to tell them something, call chat now$`));
       assert.ok(carriesPlainTextNudge(textOf(last)));
