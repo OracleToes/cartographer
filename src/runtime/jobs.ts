@@ -49,6 +49,8 @@ export interface JobSummary {
   readonly runningMs: number;
   /** Programs an exited job left running, at the last count (`leftoversOf`); 0 for a running one. */
   readonly leftovers: number;
+  /** The file the agent last edited or created after this job started (`noteFileEdit`); absent when none. */
+  readonly editedSince?: string;
 }
 
 export interface JobSnapshot {
@@ -113,6 +115,11 @@ interface JobRecord {
    * sweep, the jobs view opening, or stopping them. Not counted on a timer.
    */
   leftovers: number;
+  /**
+   * The file the agent last edited or created after this job started: what the
+   * job runs, and what it has printed, may be older than that file (§5.3).
+   */
+  editedSince: string | undefined;
 }
 
 export interface JobTable {
@@ -633,6 +640,7 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
     outputChunks: 0,
     tree: child.pid === undefined ? undefined : createProcessTree(child.pid, tag),
     leftovers: 0,
+    editedSince: undefined,
   };
   table.entries.set(handle, record);
   activeTables.add(table);
@@ -1097,6 +1105,17 @@ export async function stopAllJobs(table: JobTable): Promise<void> {
   await Promise.all(handles.map((handle) => stopJob(table, handle).catch(() => undefined)));
 }
 
+/**
+ * The agent changed `path` with `edit` or `create`: every job in the table
+ * started before that, so each is marked with it (§5.3). A job started later
+ * has no mark. A write made by a command is not seen here.
+ */
+export function noteFileEdit(table: JobTable, path: string): void {
+  if (table.entries.size === 0) return;
+  for (const record of table.entries.values()) record.editedSince = path;
+  notify(table);
+}
+
 /** Compact per-job summary for `<carto-state>` (§5.3): never carries scrollback buffers. */
 export function summarizeJobs(table: JobTable): JobSummary[] {
   const now = table.now();
@@ -1116,6 +1135,7 @@ export function summarizeJobs(table: JobTable): JobSummary[] {
       active: record.status === "running" && unreadLines > 0 && quietMs < 500,
       runningMs: record.status === "running" ? Math.max(0, now - record.startedAt) : 0,
       leftovers: record.status === "exited" ? record.leftovers : 0,
+      ...(record.editedSince === undefined ? {} : { editedSince: record.editedSince }),
     });
   }
   return out;

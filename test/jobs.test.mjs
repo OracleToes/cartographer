@@ -16,6 +16,7 @@ import { openBrain } from "../dist/runtime/brain-store.js";
 import {
   createJobTable,
   endLongWaits,
+  noteFileEdit,
   onJobsChange,
   runCommand,
   sendJob,
@@ -824,6 +825,30 @@ test("the footer reminds once at each mark of a running job's time, by the confi
   }
 });
 
+});
+
+// Break: a job started before a fix keeps running the old code, and nothing says so.
+test("an edit marks the jobs started before it, and no job started after it", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    noteFileEdit(jobs, "src/early.ts");
+    await runCommand(jobs, { command: "sleep 30", waitMs: 0 });
+    assert.equal(summarizeJobs(jobs)[0].editedSince, undefined, "an edit before the job started is not its mark");
+    let changes = 0;
+    const off = onJobsChange(jobs, (kind) => { if (kind === "change") changes += 1; });
+    noteFileEdit(jobs, "src/a.ts");
+    noteFileEdit(jobs, "src/b.ts");
+    off();
+    assert.equal(changes, 2, "the jobs view is told");
+    await runCommand(jobs, { command: "sleep 30", waitMs: 0 });
+    const [before, after] = summarizeJobs(jobs);
+    assert.equal(before.editedSince, "src/b.ts", "the mark names the last edit");
+    assert.equal("editedSince" in after, false, "a job started after the edit runs the new file");
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("persistent jobs survive context collapse and the host can stop them", async () => {
