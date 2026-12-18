@@ -1375,6 +1375,10 @@ because the package's shell kills a command at its timeout.
   not appear within the <n> s wait.`, `It did not exit within the <n> s wait.`,
   or, after an exit without the text, `exited (<code>); "<text>" did not appear
   in the output`. A wait that ended without its text never reads as success.
+  A job read that asked for a wait longer than the default with no `until`,
+  and came back at the first new output in under half that wait, says so
+  (`This returned as soon as there was new output, not after <n> s: …`), so
+  the agent does not take the time as passed.
   A wait longer than the default ends when the person sends a steering
   message: the call returns what it has, the status line adds `The wait ended
   early: a new message arrived.`, and the process stays a job. A call at the
