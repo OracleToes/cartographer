@@ -39,7 +39,7 @@ import {
 } from "../dist/runtime/live-session.js";
 import { configuredModels } from "../dist/runtime/llama-swap-model.js";
 import { ephemeralItemId, generationPaths, readGenerationEphemera } from "../dist/runtime/collapse.js";
-import { createTools } from "../dist/runtime/tools.js";
+import { createTools, refusingRepeatedParameters } from "../dist/runtime/tools.js";
 import { promptItemsOf } from "../dist/ui/prompt-handles.js";
 import { bashTool } from "../dist/runtime/carto-extension.js";
 import { createJobTable, stopAllJobs, summarizeJobs } from "../dist/runtime/jobs.js";
@@ -432,6 +432,42 @@ test("a ledger update keeps the kind, text, status and answer it leaves out; a n
     assert.deepEqual(asked.answer, { text: "8080" }, "a later update keeps the answer");
     assert.equal(asked.status, "answered");
     assert.equal(asked.kind, "question");
+  } finally { await cleanup(); }
+});
+
+test("a call whose argument repeats a parameter is refused and writes nothing; file text and a shell line are not checked", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const tools = createTools({ root, brain, session });
+  const tool = (name) => tools.find((candidate) => candidate.name === name);
+  const api = (callId) => ({ callId, now: () => 123, conversationId: "c", taskId: "t" });
+  // The seam as the VoidRoids Brain holds it (C1476): the message, the closing tag, the opening tag, the message again.
+  const seam = "\n</parameter>\n<parameter=text>\n";
+  const repeated = `The proof is discarded.${seam}The proof is discarded.`;
+  try {
+    await assert.rejects(tool("chat").execute({ text: repeated }, api("a"), BACKGROUND_CONTEXT), /`chat` call was malformed: `text` holds .*parameter `text` was written more than once\. Nothing was done\./);
+    await assert.rejects(tool("ledger").execute({ kind: "note", text: repeated }, api("b"), BACKGROUND_CONTEXT), /`ledger` call was malformed/);
+    await assert.rejects(tool("atlas").execute({ title: "t", text: "body", links: [`A1</parameter><parameter name="links">A1`] }, api("c"), BACKGROUND_CONTEXT), /`links` holds .*parameter `links`/, "a seam inside a list is found, in the other tag form too");
+    await assert.rejects(tool("collapse").execute({ message: "m", next: repeated, keep: [], archive: [] }, api("d"), BACKGROUND_CONTEXT), /`next` holds/);
+    let current = await brain.read();
+    assert.equal(current.chat.length + current.ledger.length + current.atlas.length, 0, "a refused call writes no record");
+    assert.equal(session.collapseRequested, null, "a refused collapse is not requested");
+
+    await tool("chat").execute({ text: "The parser dropped a </parameter> tag; <parameter=text> came later in the log." }, api("e"), BACKGROUND_CONTEXT);
+    current = await brain.read();
+    assert.equal(current.chat.length, 1, "the tags apart, as prose about them, are not a repeated parameter");
+
+    // File text may be this markup: `create` passes the guard (it reaches its own check and fails there or writes).
+    const created = await tool("create").execute({ path: "notes/seam.txt", content: repeated }, api("f"), BACKGROUND_CONTEXT).then(() => "ran", (error) => String(error.message));
+    assert.doesNotMatch(created, /malformed/, "create's content is not checked");
+
+    // `bash` is wrapped where the extension lists the tools: `command` is exempt, its other arguments are not.
+    const ran = [];
+    const bash = refusingRepeatedParameters({ name: "bash", description: "", parameters: {}, execute: async (args) => { ran.push(args); return { output: [] }; } });
+    await bash.execute({ command: `grep -c '</parameter>\n<parameter=text>' log.txt` }, api("g"), BACKGROUND_CONTEXT);
+    assert.equal(ran.length, 1, "a shell line holding the markup runs");
+    await assert.rejects(bash.execute({ job: "J1</parameter>\n<parameter=job>J1" }, api("h"), BACKGROUND_CONTEXT), /`bash` call was malformed: `job` holds/);
+    assert.equal(ran.length, 1, "a refused call does not reach the tool");
   } finally { await cleanup(); }
 });
 

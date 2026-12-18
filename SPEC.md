@@ -1303,6 +1303,14 @@ their descriptions and scopes file access according to the person’s selected
 mode; it does not write a file layer beside them. `bash` is Cartographer's own,
 because the package's shell kills a command at its timeout.
 
+**A call that repeats a parameter is refused.** A model sometimes writes one
+parameter twice in a call, and the server's parser keeps both as one string with
+the markup between them (`</parameter>` then `<parameter=text>`). A call whose
+argument holds that seam is an error that names the argument and asks for the
+call again with each parameter once; nothing is written or run. File text and a
+shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
+`command` are not checked.
+
 - **`read`** takes a file's handle, or its path, and optional `offset` and
   `limit`.
 - **`edit`** takes a file's handle, or its path, and a list of `oldText`/`newText`
