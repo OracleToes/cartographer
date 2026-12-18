@@ -610,6 +610,59 @@ test("/collapse runs the ceremony on the spot and reports it; /quit ends before 
   }
 });
 
+// Breaks caught: `/rule` sent as an ordinary message (the agent archives the
+// rule a few collapses later and the person repeats it); the command word
+// kept in the rule's text; a bare `/rule` sent to the agent as a message; a
+// plain line pinned too; the agent never told the record is pinned.
+test("/rule sends the message as a Chat record the person pinned; a bare /rule sends nothing; a plain line is not pinned", async () => {
+  const { root, brain, cleanup } = await headlessFixture();
+  const { faux, models, ref } = fauxFor();
+  const seen = [];
+  const rest = (context) => { seen.push(JSON.stringify(context.messages)); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: `rest-${seen.length}` })], { stopReason: "toolUse" }); };
+  faux.setResponses([rest, rest]);
+  const out = captureStream();
+  const err = captureStream();
+  try {
+    const code = await runHeadless({ root, brain, models, model: ref, input: inputFrom(["/rule", "/rule Never use tabs.", "a plain line", "/quit"]), output: out.stream, error: err.stream, now: FIXED_NOW });
+    assert.equal(code, 0);
+    const said = (await brain.read()).chat.filter((record) => record.author === "user");
+    assert.deepEqual(said.map((record) => [record.text, record.pinned]), [["Never use tabs.", "user"], ["a plain line", undefined]]);
+    assert.match(err.text(), /\(\/rule <message>\)/, "a bare /rule says how to use it");
+    assert.match(out.text(), /sent as a rule: C1 is pinned — the agent cannot archive or delete it/);
+    assert.equal(seen.length, 2, "the bare /rule started no run");
+    assert.match(seen[0], /P C1 · placed by [^\\]+ · you cannot archive or delete it/, "the agent's first state after the rule lists the pin");
+    assert.doesNotMatch(seen[0], /\/rule/, "the agent reads the rule's words, not the command");
+  } finally {
+    await cleanup();
+  }
+});
+
+// Breaks caught: the rule's pin placed in a second write after the record (or
+// not at all), so the agent's `mark` gets in; a collapse dropping the pin or
+// the record.
+test("a rule holds against the agent's mark and is still pinned Chat after a collapse", async () => {
+  const { root, brain, cleanup } = await headlessFixture();
+  const { faux, models, ref } = fauxFor();
+  let afterMark = "";
+  faux.setResponses([
+    () => fauxAssistantMessage([fauxToolCall("mark", { handle: "C1", action: "archive" }, { id: "mark-rule" })], { stopReason: "toolUse" }),
+    (context) => { afterMark = JSON.stringify(context.messages); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "rest" })], { stopReason: "toolUse" }); },
+  ]);
+  const out = captureStream();
+  try {
+    const code = await runHeadless({ root, brain, models, model: ref, input: inputFrom(["/rule Never use tabs.", "/collapse", "/quit"]), output: out.stream, now: FIXED_NOW });
+    assert.equal(code, 0);
+    assert.match(afterMark, /C1 is pinned by [^\\]+, so it stays: you cannot archive or delete it/);
+    assert.match(out.text(), /context collapsed and rebuilt from the Brain/);
+    const after = await brain.read();
+    const rule = after.chat.find((record) => record.text === "Never use tabs.");
+    assert.equal(rule?.pinned, "user", "the rule is live Chat, pinned, after the collapse");
+    assert.equal(rule?.mark, undefined);
+  } finally {
+    await cleanup();
+  }
+});
+
 test("applyCapacityRefresh follows the provider catalog: lowers the window, prints one line, idempotent", async () => {
   const { root, brain, cleanup } = await headlessFixture();
   const { faux, models, ref } = fauxFor(100_000);

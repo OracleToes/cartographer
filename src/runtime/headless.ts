@@ -40,6 +40,8 @@ import {
   interruptRun,
   setProjectModes,
   resumeSession,
+  ruleMessageOf,
+  ruleSentLine,
   submitInput,
   submitSkillInput,
   switchSessionModel,
@@ -83,6 +85,7 @@ const HELP = [
   "  /mode      show modes; /mode edit, read-only, strict, relaxed, sleep-on or sleep-off changes them",
   "  /skill     list skills; /skill <name> turns one on or off for this project",
   "  /use       /use <skill> <message> sends the message with that skill's page in front of it",
+  "  /rule      /rule <message> sends the message as a standing rule: pinned, so the agent cannot archive or delete it",
   "  /wipe      permanently delete this project’s .brain after confirmation and start fresh",
   "  /scratch clear  clear the agent's scratch folder after confirmation",
   "  /help      see this",
@@ -504,6 +507,18 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         }
         message = rest.trim();
       }
+      // `/rule <message>`: the message goes in as any other, and its Chat record
+      // is written already pinned by the person (§3.2), so it stays in the head
+      // through every collapse until the person unpins or retires it.
+      const ruleText = ruleMessageOf(line);
+      const rule = ruleText !== undefined;
+      if (ruleText !== undefined) {
+        if (ruleText === "") {
+          writeLine(error, "(/rule <message>)");
+          continue;
+        }
+        message = ruleText;
+      }
 
       await exclusive(async () => {
         // A line written while the agent is held in its stream lets go of that
@@ -514,7 +529,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
           writeLine(output, "(the held reply ends here — your line is the next thing)");
         }
         try {
-          const submission = called === undefined ? await submitInput(session, message) : await submitSkillInput(session, called, message);
+          const submission = called === undefined ? await submitInput(session, message, "followUp", { rule }) : await submitSkillInput(session, called, message);
+          if (rule) writeLine(output, `(${await ruleSentLine(session.brain, message)})`);
           const settled = await submission.wait(BACKGROUND_CONTEXT);
           await waitForRunEnd(session);
           // A run that ended because the context ran out is not "nothing left

@@ -63,6 +63,8 @@ import {
   setProjectModes,
   resumeSession,
   sessionTranscript,
+  ruleMessageOf,
+  ruleSentLine,
   submitInput,
   submitSkillInput,
   switchSessionModel,
@@ -2076,7 +2078,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
   };
 
-  const runSubmission = async (message: string, skillName?: string) => {
+  const runSubmission = async (message: string, skillName?: string, rule = false) => {
     // A collapse in progress is no reason to refuse the message: it is admitted
     // as soon as the new session exists.
     const epoch = state.collapseEpoch;
@@ -2089,7 +2091,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const whenBusy = state.sendMode === "after run" ? "followUp" : "steer";
       const submission = await admitting(async () => {
         if (state.sendMode === "now") await interruptRun(state.session);
-        if (skillName === undefined) return submitInput(state.session, message, whenBusy);
+        if (skillName === undefined) {
+          const sent = await submitInput(state.session, message, whenBusy, { rule });
+          if (rule) pushStatus(await ruleSentLine(state.session.brain, message));
+          return sent;
+        }
         const skill = scanSkills().find((candidate) => candidate.name === skillName);
         if (skill === undefined) throw new Error(`there is no skill named ${skillName}; the message was not sent`);
         return submitSkillInput(state.session, skill, message, whenBusy);
@@ -2284,7 +2290,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
   };
 
-  const submitMessage = (message: string, skillName?: string) => {
+  const submitMessage = (message: string, skillName?: string, rule = false) => {
     // A line written while the agent is held in its stream lets go of that
     // stream first (§9): the held reply ends here, and this line is the next
     // thing the agent reads. Sending while merely paused is not this — nothing
@@ -2299,7 +2305,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // Nothing awaits a submission: the run outlives the frame that started it
     // and settles after the person may have left, so a failure here is the
     // status line's business, never the process's.
-    void runSubmission(message, skillName).catch((error: unknown) => {
+    void runSubmission(message, skillName, rule).catch((error: unknown) => {
       if (!shutdownRequested) pushStatus(`the run failed: ${errorText(error)}`);
     });
   };
@@ -2384,6 +2390,13 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       if (name === "" || rest.trim() === "") { pushStatus("/use <skill> <message> — sends the message with that skill's page in front of it"); return; }
       if (!scanSkills().some((skill) => skill.name === name)) { pushStatus(`there is no skill named ${name}`); return; }
       submitMessage(rest.trim(), name);
+      return;
+    }
+    // `/rule <message>` sends the message as a standing rule: its Chat record is pinned as it is written (§3.2).
+    const ruleText = ruleMessageOf(message);
+    if (ruleText !== undefined) {
+      if (ruleText === "") { pushStatus("/rule <message> — sends the message as a standing rule: pinned, so the agent cannot archive or delete it"); return; }
+      submitMessage(ruleText, undefined, true);
       return;
     }
     const carried = armedSkill;
@@ -3587,6 +3600,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     { group: "type it", key: "/resume", label: "start or resume the agent with a fresh state block" },
     { group: "type it", key: "/wipe", label: "confirm permanent deletion of this project's Carto state" },
     { group: "type it", key: "/pause", label: "hold the run where it is (/pause off lets it go on)" },
+    { group: "type it", key: "/rule", label: "send a message as a standing rule: pinned, the agent cannot archive or delete it (/rule <message>)" },
   ];
 
   const showHelp = () => {
