@@ -613,7 +613,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
           // collapses is dropped at the next one unless pinned or restored.
           const counter = await tx.get<{ collapses: number }>("SELECT collapses FROM archive_counter WHERE id = 1");
           // A person's pin on the record moves onto the archived item (§3.2).
-          const archived = archivedRecordOf(record as { mark?: unknown; pinned?: "user" });
+          const archived = archivedRecordOf(record as { mark?: unknown; pinned?: "user" | "agent" });
           const item: ArchivedItem = {
             id: `record:${change.kind}:${change.id}`,
             layer: "record",

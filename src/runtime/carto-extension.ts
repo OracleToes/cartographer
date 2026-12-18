@@ -449,7 +449,14 @@ export async function gatherStateInput(
   for (const record of brain.chat) {
     if (record.pinned === undefined) continue;
     const handle = handleOf(brain.handles, "chat", record.id);
-    if (handle !== undefined) pinned.push({ handle, author: record.pinned, chat: true });
+    if (handle !== undefined) pinned.push({ handle, author: record.pinned, held: true });
+  }
+  // A pinned Atlas node is whole in an index head. The agent's pin is listed
+  // like its other pins; the person's also holds the node against the agent.
+  for (const node of brain.atlas) {
+    if (node.pinned === undefined) continue;
+    const handle = handleOf(brain.handles, "atlas", node.id);
+    if (handle !== undefined) pinned.push({ handle, author: node.pinned, ...(node.pinned === "user" ? { held: true as const } : {}) });
   }
   // A pinned file is a pin like any other and the block lists every pin with
   // its author (§3.2). It is named by its project-stable handle when it has

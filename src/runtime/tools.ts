@@ -138,7 +138,7 @@ function resolveKnown(brain: CartoBrain, handle: string, kinds: readonly string[
 function resolveRecord(
   brain: CartoBrain,
   handle: string,
-): { kind: "ledger" | "chat" | "atlas"; id: string; mark?: { action: string; author: "user" | "agent" }; pinned?: "user" } {
+): { kind: "ledger" | "chat" | "atlas"; id: string; mark?: { action: string; author: "user" | "agent" }; pinned?: "user" | "agent" } {
   const target = resolveKnown(brain, handle, ["ledger", "chat", "atlas"], "Brain record");
   const kind = target.kind as "ledger" | "chat" | "atlas";
   const record =
@@ -162,8 +162,8 @@ function resolveRecord(
 const personPinned = (handle: string, them: string): string =>
   `${normalizeHandle(handle)} is pinned by ${them}, so it stays: you cannot archive or delete it. Only ${them} can unpin it or retire it.`;
 
-/** What a pin names: an ephemeral item by its id, or a file by its canonical path. */
-type PinTarget = { kind: "ephemeral"; id: string } | { kind: "file"; path: string };
+/** What a pin names: an ephemeral item by its id, a file by its canonical path, or an Atlas node by its id. */
+type PinTarget = { kind: "ephemeral"; id: string } | { kind: "file"; path: string } | { kind: "atlas"; id: string };
 /** One planned `pin` action: the write to apply (none when nothing changes), the reply, and what it names. */
 interface PinPlan { write?: BrainWrite; reply: string; target: PinTarget }
 
@@ -614,6 +614,42 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
   const them = session.person;
 
   /**
+   * A pin on an Atlas node: an index head holds a pinned node whole. It is one
+   * of the agent's pins, so `collapse` removes it unless `keep` lists it.
+   * `quoted` is the `read` result the call named, when it named one.
+   */
+  const planAtlasPin = (current: CartoBrain, id: string, named: string, action: "pin" | "unpin", keep: boolean, quoted?: string): PinPlan => {
+    const node = current.atlas.find((candidate) => candidate.id === id);
+    if (node === undefined) throw new Error(`${named} is not in the Brain any more, so it cannot be pinned.`);
+    const target: PinTarget = { kind: "atlas", id };
+    const lead = quoted === undefined ? "" : `${quoted} is a read of the Atlas node ${named}, so the pin goes on the node. `;
+    if (node.pinned === "user") {
+      if (keep || action === "pin") return { reply: `${lead}${named} carries ${them}'s pin and stays whole in the head.`, target };
+      throw new Error(`${named} carries ${them}'s pin, and only ${them} can remove it.`);
+    }
+    if (action === "unpin") {
+      return {
+        ...(node.pinned === undefined ? {} : { write: { kind: "atlas.pin", id, pinned: null, author: "agent" } as BrainWrite }),
+        reply: session.atlasMode === "index"
+          ? `${named} is unpinned: after the next collapse the head shows it as an index entry. Read it with \`read ${named}\` when you need its text.`
+          : `${named} is unpinned.`,
+        target,
+      };
+    }
+    // A full head holds every node whole, so a pin would change nothing there.
+    if (session.atlasMode !== "index") {
+      return { reply: `${lead}Nothing was pinned: the head already holds every Atlas node whole, and ${named} stays until it is archived.`, target };
+    }
+    return {
+      ...(node.pinned === "agent" ? {} : { write: { kind: "atlas.pin", id, pinned: "agent", author: "agent" } as BrainWrite }),
+      reply: keep
+        ? `${lead}${named} is pinned: the next head holds its whole text.`
+        : `${lead}${named} is pinned: after the next collapse the head holds its whole text, not an index entry. List ${named} in \`keep\` when you call \`collapse\`, or that collapse removes the pin.`,
+      target,
+    };
+  };
+
+  /**
    * What `pin` does with one handle, checked against the Brain as it stands.
    * Nothing is written here: the caller applies `write`. `collapse` plans its
    * `keep` list with this before it writes anything, so a bad handle stops the
@@ -629,6 +665,9 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     if (findByHandle(current.handles, named)?.kind === "chat") {
       throw new Error(`${named} is a Chat record. Only ${them} can pin or unpin a Chat record; you can use \`mark\` to retire one that is not pinned.`);
     }
+    // An Atlas node by its handle. A real file of that name is still the file, as it is for `read`.
+    const atlasNamed = looksLikeAtlasHandle(named) && !isRealFile(root, handle) ? findByHandle(current.handles, named) : undefined;
+    if (atlasNamed?.kind === "atlas") return planAtlasPin(current, atlasNamed.id, named, action, keep);
     const item = session.headEphemera?.get(named) ?? session.liveEphemera?.get(named);
     if (item !== undefined) {
       // A request's handle names the exact item shown in that request, not
@@ -654,15 +693,11 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       // A read named by an F handle is pinned by its path: collapse must
       // reread the file, and the pin identity is the path.
       const path = item.kind === "readResult" ? item.entity?.path : undefined;
-      // A read of an Atlas node quotes a Brain record, which every collapse
-      // keeps: a pin on the quotation would be re-read as a file named "A3",
-      // found missing, and called stale. Nothing is pinned.
-      if (path !== undefined && looksLikeAtlasHandle(path) && !isRealFile(root, path) && findByHandle(current.handles, normalizeHandle(path))?.kind === "atlas") {
-        return {
-          reply: `${named} is a read of the Atlas node ${normalizeHandle(path)}. The node is a Brain record and stays through every collapse, so nothing was pinned. Read it again with \`read ${normalizeHandle(path)}\` when you need its text.`,
-          target,
-        };
-      }
+      // A read of an Atlas node quotes a Brain record: a pin on the quotation
+      // would be re-read as a file named "A3", found missing, and called
+      // stale. The pin goes on the node, which the head then holds whole.
+      const quotedNode = path !== undefined && looksLikeAtlasHandle(path) && !isRealFile(root, path) ? findByHandle(current.handles, normalizeHandle(path)) : undefined;
+      if (path !== undefined && quotedNode?.kind === "atlas") return planAtlasPin(current, quotedNode.id, normalizeHandle(path), "pin", keep, named);
       let resolved = path;
       if (path !== undefined && looksLikeTreeHandle(path)) {
         const found = await lookupTreeHandle(root, brain, path);
@@ -730,7 +765,9 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     throw new Error(
       looksLikeTreeHandle(named)
         ? refusedTreeHandle({ state: "unknown", handle: canonicalTreeHandle(named) }, handle).message
-        : `${named} is not a file path or a visible ephemeral item. Brain records stay until marked for archive or deletion.`,
+        : looksLikeAtlasHandle(named)
+          ? `No Atlas node here has the handle ${named}, and no file is named ${named}. Take a handle from the Atlas in your context.`
+          : `${named} is not a file path or a visible ephemeral item. Brain records stay until marked for archive or deletion.`,
     );
   };
 
@@ -765,7 +802,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     if (target.kind === "ledger" && target.id === NEXT_LEDGER_ID) {
       throw new Error(`${normalizeHandle(handle)} holds \`next\`, and every collapse writes it again. Leave it out of \`archive\`.`);
     }
-    if (target.pinned !== undefined) throw new Error(personPinned(handle, them));
+    if (target.pinned === "user") throw new Error(personPinned(handle, them));
     return target;
   };
 
@@ -948,7 +985,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           pendingWrite(session, { kind: target.kind, action: "unmark", id: target.id });
           return textOutput(`The mark on ${normalizeHandle(args.handle)} is withdrawn.`);
         }
-        if (target.pinned !== undefined) throw new Error(personPinned(args.handle, them));
+        if (target.pinned === "user") throw new Error(personPinned(args.handle, them));
         await brain.apply({ kind: "mark.set", target: target.kind, id: target.id, action: args.action, author: "agent" }, api.now());
         pendingWrite(session, { kind: target.kind, action: `mark ${args.action}`, id: target.id });
         return textOutput(
@@ -1147,6 +1184,12 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         }
         for (const file of pinned.files) {
           if (file.pinned === "agent" && !keptFiles.has(canonicalUnderRoot(root, file.path))) plan({ kind: "file.pin", path: file.path, pinned: null });
+        }
+        // An Atlas pin of the agent's is a pin like the others: kept when
+        // listed, removed when not, so the index head does not grow back.
+        const keptNodes = new Set(kept.flatMap((pin) => (pin.target.kind === "atlas" ? [pin.target.id] : [])));
+        for (const node of pinned.atlas) {
+          if (node.pinned === "agent" && !keptNodes.has(node.id)) plan({ kind: "atlas.pin", id: node.id, pinned: null, author: "agent" });
         }
 
         // The next step: one Ledger record, updated in place, so it keeps its L handle.

@@ -1928,7 +1928,7 @@ test("ephemeral delete and archive confirmation are visible and cancellable", ()
 
 test("every marked Brain record is indicated in Context and in its book", () => {
   let brain = emptyBrain();
-  brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: "a", title: "a very long atlas title that should not hide the mark", text: "body", links: [], attachments: [], pinned: "user", createdAt: 1, updatedAt: 1 } }, 1);
+  brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: "a", title: "a very long atlas title that should not hide the mark", text: "body", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
   brain = applyWrite(brain, { kind: "ledger.upsert", entry: { id: "l", kind: "note", text: "a very long ledger entry that should not hide the mark", status: "open", answer: null, pinned: "agent", createdAt: 2, updatedAt: 2 } }, 2);
   brain = applyWrite(brain, { kind: "chat.record", record: { id: "c", author: "agent", text: "chat", createdAt: 3, updatedAt: 3 } }, 3);
   const view = new ContextView();

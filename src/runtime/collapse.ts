@@ -1247,7 +1247,7 @@ interface LeavingRecord {
  */
 function markedForCollapse(brain: CartoBrain): LeavingRecord[] {
   const out: LeavingRecord[] = [];
-  const take = (kind: "chat" | "ledger" | "atlas", record: { id: string; mark?: { action: string }; pinned?: "user" }): void => {
+  const take = (kind: "chat" | "ledger" | "atlas", record: { id: string; mark?: { action: string }; pinned?: "user" | "agent" }): void => {
     const action = record.mark?.action;
     if (action !== "archive" && action !== "delete") return;
     // The record as it stood in the Brain, minus the mark it was carrying; a

@@ -178,8 +178,8 @@ export interface StateBlockInput {
   resolveHandle: (kind: PendingWrite["kind"], id: string) => string | undefined;
   /** Whether live Brain contains any file pins. */
   hasFilePins?: boolean;
-  /** Every record carrying a pin marker, as handle + who placed it, in template order. `chat` marks the person's pin on a Chat record (§3.2). */
-  pinned: Array<{ handle: string; author: "user" | "agent"; key?: string; chat?: true }>;
+  /** Every record carrying a pin marker, as handle + who placed it, in template order. `held` marks the person's pin on a Brain record (a Chat record, §3.2, or an Atlas node): the agent cannot archive or delete it. */
+  pinned: Array<{ handle: string; author: "user" | "agent"; key?: string; held?: true }>;
   /** Live body items addressable by the pin tool, in prompt order. */
   working?: Array<{ handle: string; kind: string; tool?: string | undefined; result?: string | undefined }>;
   /** Every entry carrying a mark, with its action and its author (§4.1). */
@@ -375,7 +375,7 @@ export function renderStateBlock(input: StateBlockInput): string {
   const pinned: string =
     input.pinned.length === 0
       ? "pins: none"
-      : ["pins:", ...input.pinned.map((item) => `  P ${item.handle} · placed by ${authorName(item.author, input.person)}${item.chat === true ? CHAT_PIN_CLAUSE : ""}`)].join("\n");
+      : ["pins:", ...input.pinned.map((item) => `  P ${item.handle} · placed by ${authorName(item.author, input.person)}${item.held === true ? CHAT_PIN_CLAUSE : ""}`)].join("\n");
   const working = input.working === undefined || input.working.length === 0 ? [] : [
     "live items:",
     ...input.working.map((item) => `  ${item.handle} · ${item.kind}`),

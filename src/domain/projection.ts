@@ -223,9 +223,9 @@ export function atlasNodeLines(brain: CartoBrain, node: AtlasNode): string[] {
   return [atlasHeader(brain, node), `  ${node.text}`, ...atlasTail(brain, node)];
 }
 
-/** Whether a head in this mode holds the node's whole text. */
-export function atlasShownWhole(_node: AtlasNode, mode: AtlasMode): boolean {
-  return mode === "full";
+/** Whether a head in this mode holds the node's whole text: every node in `full`, a pinned one in `index`. */
+export function atlasShownWhole(node: AtlasNode, mode: AtlasMode): boolean {
+  return mode === "full" || node.pinned !== undefined;
 }
 
 /**

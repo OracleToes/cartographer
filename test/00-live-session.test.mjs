@@ -573,7 +573,7 @@ test("the agent pins live ephemera by visible handles and carries them across co
 // is told no such file exists; (2) it pins that read, and the collapse re-reads
 // a file named "A1", finds none and calls the pin stale; (3) a project file
 // that really is named A1 can no longer be read.
-test("read of an Atlas handle reaches the model, a pin of that read pins nothing, and a real file named A1 is still the file", async () => {
+test("read of an Atlas handle reaches the model, a pin of that read pins the node whole into the next head, and a real file named A1 is still the file", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   await brain.apply({ kind: "atlas.upsert", node: { id: "plan", title: "The plan", text: "Step one.\nStep two, the last line.", links: [], attachments: [], createdAt: 5, updatedAt: 5 } }, 5);
   const handle = handleOf((await brain.read()).handles, "atlas", "plan");
@@ -594,11 +594,14 @@ test("read of an Atlas handle reaches the model, a pin of that read pins nothing
     assert.match(unstamped(textOf(node)), /^A1 The plan — .*\n {2}Step one\.\nStep two, the last line\.(\n<carto-state-delta>|$)/, "the whole node, with no file handle after it");
     const pinned = resultOf(captured[2], "pin-node-read");
     assert.notEqual(pinned.isError, true, "the pin is answered, not refused: a refusal inside `collapse` keep would stop the collapse");
-    assert.match(textOf(pinned), /R1 is a read of the Atlas node A1\..*nothing was pinned\. Read it again with `read A1`/);
+    assert.match(textOf(pinned), /R1 is a read of the Atlas node A1, so the pin goes on the node\. A1 is pinned: after the next collapse the head holds its whole text/);
     assert.deepEqual((await brain.read()).ephemera, [], "no pin that a collapse would re-read as a file");
-    // A collapse after it has no read to make true again.
+    assert.equal((await brain.read()).atlas[0].pinned, "agent");
+    assert.equal(JSON.stringify(captured[0]).includes("Step two, the last line."), false, "the first head held the node as an index entry");
+    // A collapse after it has no read to make true again, and the new head holds the node whole.
     session = (await collapseLiveSession(session, options, "person collapse")).session;
     assert.deepEqual((await brain.read()).ephemera, []);
+    assert.equal((await brain.read()).atlas[0].pinned, "agent", "a collapse the person asked for has no `keep`, so the pin stays");
     // A real file of that name is the file, as with F handles.
     writeFileSync(join(root, "A1"), "a real file\n");
     faux.setResponses([
@@ -608,6 +611,7 @@ test("read of an Atlas handle reaches the model, a pin of that read pins nothing
     const before = captured.length;
     assert.equal((await (await submitInput(session, "read the file")).wait(BACKGROUND_CONTEXT)).status, "done");
     await waitForRunEnd(session);
+    assert.ok(JSON.stringify(captured[before]).includes("Step two, the last line."), "the head after the collapse holds the pinned node whole");
     assert.match(unstamped(textOf(resultOf(captured[before + 1], "read-file"))), /^a real file\n/);
   } finally {
     await closeLiveSession(session);

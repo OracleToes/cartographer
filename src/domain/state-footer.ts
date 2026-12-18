@@ -67,8 +67,8 @@ export interface StateSnapshot {
   jobMarks?: Array<{ handle: string; label: string; minutes: number }>;
   /** `author` is already the person's name or "you". */
   marks: Array<{ handle: string; action: string; author: string }>;
-  /** `chat` marks the person's pin on a Chat record, which the line says the agent cannot retire (§3.2). */
-  pins: Array<{ handle: string; author: string; chat?: true }>;
+  /** `held` marks the person's pin on a Chat record or an Atlas node, which the line says the agent cannot retire (§3.2). */
+  pins: Array<{ handle: string; author: string; held?: true }>;
   /** Resolved handle + the word the block shows. */
   writes: Array<{ handle: string; word: string }>;
   mode: "edit" | "read only";
@@ -138,7 +138,7 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
     })),
     jobMarks: jobMarksOf(input),
     marks: input.marks.map((mark) => ({ handle: mark.handle, action: mark.action, author: authorName(mark.author, input.person) })),
-    pins: input.pinned.map((pin) => ({ handle: pin.key ?? pin.handle, author: authorName(pin.author, input.person), ...(pin.chat === true ? { chat: true as const } : {}) })),
+    pins: input.pinned.map((pin) => ({ handle: pin.key ?? pin.handle, author: authorName(pin.author, input.person), ...(pin.held === true ? { held: true as const } : {}) })),
     writes: input.pending.map((write) => ({
       handle: input.resolveHandle(write.kind, write.id) ?? `${write.kind} (handle unavailable)`,
       word: pendingWord(write, input.person),
@@ -308,7 +308,7 @@ export function diffSnapshots(stored: StateSnapshot | undefined, next: StateSnap
     changed: "mark changed: ",
     removed: (m) => `mark withdrawn: ${m.handle}`,
   }));
-  out.push(...diffByHandle(prev.pins, next.pins, (p) => `${p.handle} · placed by ${p.author}${p.chat === true ? CHAT_PIN_CLAUSE : ""}`, {
+  out.push(...diffByHandle(prev.pins, next.pins, (p) => `${p.handle} · placed by ${p.author}${p.held === true ? CHAT_PIN_CLAUSE : ""}`, {
     added: "pin: ",
     changed: "pin changed: ",
     removed: (p) => `pin removed: ${p.handle}`,
