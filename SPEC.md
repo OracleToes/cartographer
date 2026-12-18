@@ -1276,7 +1276,12 @@ and it works in a six-step loop (look, plan, build, use it, record, tidy), with 
 collapse after planning and after each tidy, where `collapse` names the next step,
 what to keep, and what to archive. It repeats steps 3
 to 6 for each step of the plan, and after a collapse resumes from the Ledger, not
-from step 1. It never skips a step of the loop, not even to be more efficient. The prompt asks
+from step 1. It never skips a step of the loop, not even to be more efficient.
+The loop is for work the person asks for: the prompt says a question is not
+work, so the agent answers it in `chat` and changes nothing unless asked, and
+that line comes after the no-skipping line so it is the last word on the loop.
+The record step also asks the agent to commit what the step changed when the
+project is a git repository. The prompt asks
 the agent to split the work into steps it can build and check one at a time, and
 to build only the next step. It says a step is one part, such as one function or
 one section, also when every part goes in the same file. It asks a new file to

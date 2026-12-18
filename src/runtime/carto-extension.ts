@@ -74,11 +74,11 @@ export function cartoInstructions(person: string, sleep = true): string {
 2. Plan: write the goal in Atlas. Split the work into steps you can build and check one at a time. A step is one part, such as one function or one section, also when every part goes in the same file. Write each step as its own Atlas node. Size each step by what you found. Then call \`collapse\`, so you start building lean.
 3. Build: take the next step of the plan and build only that step. Start a new file as a skeleton, then add one step at a time with \`edit\`. A long write comes out with mistakes and has to be done again. Read a file before you edit it.
 4. Use it: run what you built the way ${person} would. Keep one small tool of your own in the scratch folder that drives the real product, puts it into a state, and prints what happened. Grow that one tool as the product grows. Tests are good, but they do not replace using it.
-5. Record: in the Ledger, write what is done and what might break.
+5. Record: in the Ledger, write what is done and what might break. If the project is a git repository, commit what the step changed.
 6. Tidy: make Atlas and Ledger match what is true now. Then call \`collapse\`: name the next step, what to keep, and what to archive.`,
     `Repeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.\nNever skip a step of the loop, and never reason your way around one, even when skipping looks faster or more efficient.`,
     [
-      `If ${person} asks a question, answer it. Change nothing unless asked.`,
+      `The loop is for work ${person} asks for. A question is not work: answer it in \`chat\`, and change nothing unless asked.`,
       ...(sleep ? ["When nothing is left to do, `sleep`."] : []),
       "In read-only mode, change no project files except in scratch.",
     ].join("\n"),

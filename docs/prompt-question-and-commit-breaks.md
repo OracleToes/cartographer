@@ -1,0 +1,29 @@
+# Prompt: question and commit — ways it could break (unfixed list)
+
+Feature branch: `feature/prompt-question-and-commit` (started 2026-12-18). Why: (1) the prompt said "Never skip a step of the loop" and, one paragraph later, "If Momo asks a question, answer it. Change nothing unless asked", without saying which wins; an agent asked a question has to decide by itself whether the loop (look, plan, collapse) applies. (2) In the VoidRoids run (Qwen4 35B, five days) the agent made no git commit in the first three days: the prompt never named git.
+
+What is true now: the last paragraph begins "The loop is for work Momo asks for. A question is not work: answer it in `chat`, and change nothing unless asked." Step 5 reads "Record: in the Ledger, write what is done and what might break. If the project is a git repository, commit what the step changed."
+
+## What each test catches
+
+| Test | Break it catches |
+|---|---|
+| `person.test.mjs` "the instructions name the person, and never the old words" | the agreed text of step 5, of the repeat paragraph and of the last three lines changes by accident |
+| `person.test.mjs` "the instructions put a question outside the loop, and ask for a commit only in a git repository" | the question rule is moved in front of the no-skipping line (so no-skipping is read last and wins); the rule stops naming the loop; the commit is asked for without the git condition, or in more than one place |
+| `sleep-toggle.test.mjs` "the tool list and prompt the Context view shows follow the snapshot it is given" and "off: nothing the model is sent names sleep, and a no-tool answer still continues the run" | with sleep off, the question line and the read-only line are no longer adjacent |
+
+## Unfixed
+
+Items are listed for the breaking phase, which runs only when Momo asks. Likelihoods are the reporter's estimates.
+
+| # | Way it could break | Likelihood | Source |
+|---|---|---|---|
+| 1 | Carto writes no `.gitignore`: an agent that commits with `git add -A` (or `git commit -a` after an earlier add) puts `.brain/` and `.scratch/` into the repository. "Commit what the step changed" points at the step's files but does not forbid it | medium | builder |
+| 2 | A message that is half question, half request ("why does X fail? fix it") — the agent answers and changes nothing, or plans without answering. "Unless asked" is the only guide | medium | builder |
+| 3 | An answer that needs a long investigation gets no Atlas note, because "change nothing" is read as covering the Brain too; the understanding is lost at the next collapse | medium | builder |
+| 4 | "A question is not work" is read as "spend no effort": the agent answers from memory without reading the code | low–medium | builder |
+| 5 | The commit is made in step 5, before step 6 tidies: nothing is lost (the Brain is not in git), but a step that fails "use it" and is recorded as broken is committed anyway | low | builder |
+| 6 | The agent commits in read-only mode: the read-only line names project files, not the repository; with nothing changed there is normally nothing to commit | low | builder |
+| 7 | The agent cannot tell whether the project is a git repository without a command, and runs `git status` every step | low, cheap | builder |
+| 8 | A repository with a dirty tree from the person's own work: the agent's commit sweeps the person's changes in with its own | low–medium | builder |
+| 9 | The commit message convention of the project is not looked up; the prompt gives none | low | builder |
