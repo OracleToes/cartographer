@@ -18,7 +18,7 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 
 | # | Way it could break | Likelihood | Source |
 |---|---|---|---|
-| 1 | Carto writes no `.gitignore`: an agent that commits with `git add -A` (or `git commit -a` after an earlier add) puts `.brain/` and `.scratch/` into the repository. "Commit what the step changed" points at the step's files but does not forbid it | medium | builder |
+| 1 | WITHDRAWN (2026-12-18): this row said Carto writes no `.gitignore`, so `git add -A` would commit `.brain/` and `.scratch/`. That was false and had not been checked. Carto writes `.brain/.gitignore` and `.scratch/carto/.gitignore`, each ignoring everything inside (SPEC §2; `ensureBrainDirectory`, `prepareScratch` in `src/runtime/paths.ts`); in a used project `git add -A -n` adds neither folder. What stays true is what the SPEC already says: files already tracked stay tracked, and a forced add bypasses the rule | none | builder |
 | 2 | A message that is half question, half request ("why does X fail? fix it") — the agent answers and changes nothing, or plans without answering. "Unless asked" is the only guide | medium | builder |
 | 3 | An answer that needs a long investigation gets no Atlas note, because "change nothing" is read as covering the Brain too; the understanding is lost at the next collapse | medium | builder |
 | 4 | "A question is not work" is read as "spend no effort": the agent answers from memory without reading the code | low–medium | builder |
