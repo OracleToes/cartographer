@@ -350,6 +350,25 @@ test("bash: `wait` may ask for more than the default wait, up to the longest wai
   }
 });
 
+test("bash: a job read with a long `wait` that comes back at the first output says the time did not pass", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(0.05, jobs, undefined, undefined, 3);
+    // Beats further apart than the quiet a read waits for, like a server's heartbeat.
+    assert.match((await bash(tool, { command: "while true; do echo beat; sleep 0.5; done" })).text, RUNNING("J1"));
+    // Qwen sent `{job, wait: 30}` to a talking server, got its lines at once, and reported them as what came "after 30 seconds".
+    const early = await within(bash(tool, { job: "J1", wait: 2 }), 1000, "a read of a talking job");
+    assert.match(early.text, /still running as J1 \(not an error: it keeps running\)\. This returned as soon as there was new output, not after 2 s: to wait longer, give `until` a text to wait for, or "exit"\. Send more/);
+    // A plain read, or one within the default wait, asked for no long wait: nothing to correct.
+    assert.doesNotMatch((await bash(tool, { job: "J1" })).text, /as soon as/);
+    assert.doesNotMatch((await bash(tool, { job: "J1", wait: 0.05 })).text, /as soon as/);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("bash: `until` on a job waits past quiet output for its text, says when it did not come, and never kills", async () => {
   const root = tempDir();
   const jobs = createJobTable({ root });

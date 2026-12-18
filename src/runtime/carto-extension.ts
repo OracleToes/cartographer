@@ -699,6 +699,7 @@ export function bashTool(
       const signals = [context.abortSignal, personSpoke].filter((signal): signal is AbortSignal => signal !== undefined);
       const abort = signals.length === 0 ? {} : { abortSignal: signals.length === 1 ? signals[0] as AbortSignal : AbortSignal.any(signals) };
       const more = { waitMs, onLine, ...abort, ...(until === undefined ? {} : { until }) };
+      const startedAt = Date.now();
       const result = fresh
         ? await runCommand(jobs, { command, ...more, ...(scratchDir === undefined ? {} : { scratchDir }) })
         : await typeIntoJob(jobs, { handle: job, command, ...more });
@@ -713,7 +714,10 @@ export function bashTool(
       const quoted = until === undefined ? "" : JSON.stringify(until);
       const untilExit = until !== undefined && until.toLowerCase() === "exit";
       const cutShort = personSpoke?.aborted === true && result.status === "running" && result.until !== "seen";
+      // A job read that asked for a long wait and came back at the first output: say so, or the caller believes the time passed.
+      const cameBackEarly = !fresh && until === undefined && waitSeconds > limit && result.status === "running" && Date.now() - startedAt < waitMs / 2;
       const untilNote = cutShort ? " The wait ended early: a new message arrived."
+        : cameBackEarly ? ` This returned as soon as there was new output, not after ${formatSeconds(waitSeconds)}: to wait longer, give \`until\` a text to wait for, or "exit".`
         : until === undefined || result.until === undefined ? ""
         : result.until === "seen" ? ` The output contains ${quoted}.`
         : result.until === "exited" ? (untilExit ? "" : `; ${quoted} did not appear in the output`)

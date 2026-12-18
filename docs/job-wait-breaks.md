@@ -13,6 +13,7 @@ Owner note: `exited-jobs-collapse` recorded "bash keeps its 10 s limit (a synchr
 What each test catches:
 - `jobs.test.mjs` "a job is read with `job` alone…": `command` required again (the read is refused), or a call with neither starting a process.
 - `jobs.test.mjs` "`wait` may ask for more than the default…": `wait` capped at the default again; no cap at the longest wait; the description not naming both figures.
+- `jobs.test.mjs` "a job read with a long `wait` that comes back at the first output…": the status line silent when `{job, wait: 30}` returns at once on a talking job, so the agent reports the lines as what came "after 30 seconds" (seen with Qwen); the note shown on a plain read.
 - `jobs.test.mjs` "`until` on a job waits past quiet output…": `until` returning at the first quiet output; a missing text reading as success; a passed wait killing the process; `until: "exit"` not returning at the exit.
 - `jobs.test.mjs` "a new command with `until`…": `until` with no `wait` using the default wait; a server killed or not kept as a job; an exit without the text reading as success; a prompt without a newline not seen.
 - `jobs.test.mjs` "the person's steering message ends a long wait…": a long wait deaf to the person; a default wait cut short.
@@ -36,4 +37,7 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 10 | A steering message that arrives when two long waits are open (parallel tool calls) ends both | low (intended) | builder |
 | 11 | `AbortSignal.any` holds listeners on the run's abort signal for each long call; a run with thousands of long calls keeps them until the run's signal is collected | low | builder |
 | 12 | A config with `bashMaxWaitSeconds` below `bashTimeoutSeconds` is accepted and silently raised to the default | low | builder |
+| 14 | There is still no call that means "wait N seconds, then read": `{job, wait: N}` returns at the first new output (the status line now says so) and `until: "exit"` on a server waits the whole time but reads as a wait for the end. With the sleep tool off the agent has only that | medium | builder, Qwen run |
+| 15 | The early-return note is decided by time (returned in under half the wait), so a read that returns at 60% of the wait gets no note | low | builder |
+| 16 | A job that prints more often than the quiet a read waits for (150 ms) never settles, so `{job, wait: N}` on it waits all N seconds and returns everything; on a job that prints every few seconds the same call returns at once. Two behaviours for one call shape | medium | builder (found by a test) |
 | 13 | The state's job line still says "`bash` job J3 with an empty command reads it"; both shapes work, but the wording is the one that led Qwen to omit `command` | low | builder |
