@@ -62,7 +62,7 @@ import {
 import { estimateSerialized, estimateTokens } from "../domain/estimate.js";
 import { handleOf } from "../domain/handles.js";
 import type { CartoBrain, ChatRecord, Mark, PinnedEphemeral } from "../domain/records.js";
-import { projectContext } from "../domain/projection.js";
+import { ATLAS_INDEX_TITLE, projectContext } from "../domain/projection.js";
 import { carriesPlainTextNudge } from "../domain/state-footer.js";
 import { canvasLine, padLine, surfaceLine, tokens } from "./tokens.js";
 import type { PromptHandles } from "./prompt-handles.js";
@@ -305,6 +305,8 @@ export function parseProjection(text: string): FrozenEntry[] {
   const legacy = new Set<FrozenEntry>();
   const REGIONS: Array<[RegExp, FrozenEntry["kind"]]> = [
     [/^Atlas — what you understand about the project$/, "atlas"],
+    // The same part in a head built with `atlasMode: "index"`.
+    [new RegExp(`^${ATLAS_INDEX_TITLE}$`), "atlas"],
     [/^Ledger — what you are working on$/, "ledger"],
     [/^Chat — what you and .* have said to each other$/, "chat"],
     [/^Pinned files — read again at this collapse$/, "files"],

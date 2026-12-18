@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { applyWrite } from "../dist/domain/brain.js";
-import { lengthLine, projectContext } from "../dist/domain/projection.js";
+import { ATLAS_INDEX_LINE_LIMIT, ATLAS_INDEX_TITLE, atlasNodeLines, lengthLine, projectContext } from "../dist/domain/projection.js";
+import { estimateTokens } from "../dist/domain/estimate.js";
 import { headEphemeraHandles, parseProjection } from "../dist/ui/context-view.js";
 import { emptyBrain } from "../dist/domain/records.js";
 
@@ -136,4 +137,75 @@ test("the head's working-item handles come from its Pinned part only, never from
   brain = applyWrite(brain, { kind: "ephemeral.pin", item: { id: "gen:1:t0", text: "kept", kind: "reasoning", createdAt: 3, pinned: "user" } }, 3);
   const head = projectContext(brain, new Map([["notes.md", "X8 [toolResult] y\nX9 [toolCall] bash"]]), "OracleToes").text;
   assert.deepEqual([...headEphemeraHandles(head)], ["X1"], "only the Pinned part's own item counts");
+});
+
+// A Brain for the Atlas index: one long node (30 lines, linked and attached), one node of one short line.
+function atlasIndexBrain(longText) {
+  const node = (id, title, text, links, attachments, ms) => ({ kind: "atlas.upsert", node: { id, title, text, links, attachments, createdAt: ms, updatedAt: ms } });
+  let brain = emptyBrain();
+  brain = applyWrite(brain, node("n-short", "Build command", "Run `make` in the root.", [], [], at("2026-01-01T00:00:00Z")), 1);
+  brain = applyWrite(brain, node("n-long", "Parser design", longText, ["n-short"], [{ kind: "file", path: "src/parser.ts" }], at("2026-01-02T00:00:00Z")), 2);
+  return brain;
+}
+
+test("a head built without an Atlas mode, or in full mode, has the bytes it always had", () => {
+  // Catches: the index work changing a full head, which would invalidate every cached head and change what the benchmark's baseline measures.
+  const brain = atlasIndexBrain("The parser checks input.\nIt has two passes.\n  An indented line.");
+  const expected = [
+    "Atlas — what you understand about the project",
+    "A1 Build command — 2026-01-01T00:00:00.000Z",
+    "  Run `make` in the root.",
+    "A2 Parser design — 2026-01-02T00:00:00.000Z",
+    "  The parser checks input.",
+    "It has two passes.",
+    "  An indented line.",
+    "  link: A1",
+    "  attach: src/parser.ts",
+  ].join("\n");
+  assert.equal(projectContext(brain).text, expected);
+  assert.equal(projectContext(brain, new Map(), "momo", { atlasMode: "full" }).text, expected);
+  assert.equal(atlasNodeLines(brain, brain.atlas[1]).join("\n"), expected.split("\n").slice(3).join("\n"), "a read of the node returns the unit a full head holds");
+});
+
+test("an index head holds each Atlas node's header, first line, size and links, and a short node whole", () => {
+  // Catches: an index entry that carries the node's later lines (no saving), or drops the way to read it, or changes a node that needs no cut.
+  const later = Array.from({ length: 29 }, (_, i) => `detail line ${i + 2} of the parser design, long enough to cost tokens`);
+  const longText = ["The parser checks input in two passes.", ...later].join("\n");
+  const brain = atlasIndexBrain(longText);
+  const full = projectContext(brain, new Map(), "momo");
+  const index = projectContext(brain, new Map(), "momo", { atlasMode: "index" });
+  const tokens = estimateTokens(longText).toLocaleString("en-US");
+  assert.equal(index.text, [
+    ATLAS_INDEX_TITLE,
+    "A1 Build command — 2026-01-01T00:00:00.000Z",
+    "  Run `make` in the root.",
+    "A2 Parser design — 2026-01-02T00:00:00.000Z",
+    "  The parser checks input in two passes.",
+    `  … 30 lines, ~${tokens} tokens in all: read A2`,
+    "  link: A1",
+    "  attach: src/parser.ts",
+  ].join("\n"));
+  assert.doesNotMatch(index.text, /detail line/);
+  assert.equal(index.units[0].text, full.units[0].text, "a node of one short line has the same bytes in both modes");
+  assert.ok(index.sizes.atlas * 5 < full.sizes.atlas, `the index Atlas (${index.sizes.atlas}) is far smaller than the full one (${full.sizes.atlas})`);
+
+  // One line longer than the limit is cut, and the entry still says how to read it.
+  const wide = atlasIndexBrain("w".repeat(ATLAS_INDEX_LINE_LIMIT + 50));
+  const cut = projectContext(wide, new Map(), "momo", { atlasMode: "index" }).units[1].text.split("\n");
+  assert.equal(cut[1], `  ${"w".repeat(ATLAS_INDEX_LINE_LIMIT)} …`);
+  assert.match(cut[2], /^ {2}… 1 line, ~[\d,]+ tokens in all: read A2$/);
+  // A line of exactly the limit is not cut.
+  const exact = atlasIndexBrain("w".repeat(ATLAS_INDEX_LINE_LIMIT));
+  assert.equal(projectContext(exact, new Map(), "momo", { atlasMode: "index" }).text.includes("…"), false);
+});
+
+test("an index head parses back into its Atlas entries, and a node's later lines cannot pose as a header or a part title", () => {
+  // Catches: the Context view losing the Atlas of an index head (unknown title), and text inside a node being read as records.
+  const longText = "First line.\nA9 looks like a header — 2026\nLedger — what you are working on\nL7 [goal · open] not a record";
+  let brain = atlasIndexBrain(longText);
+  brain = applyWrite(brain, { kind: "ledger.upsert", entry: { id: "l1", kind: "goal", text: "the real goal", status: "open", answer: null, createdAt: 3, updatedAt: 3 } }, 3);
+  const index = projectContext(brain, new Map(), "momo", { atlasMode: "index" });
+  const entries = parseProjection(index.text);
+  assert.deepEqual(entries.map((entry) => [entry.kind, entry.key]), [["atlas", "A1"], ["atlas", "A2"], ["ledger", "L1"]]);
+  assert.deepEqual(entries[1].body, ["  First line.", "  … 4 lines, ~" + estimateTokens(longText).toLocaleString("en-US") + " tokens in all: read A2", "  link: A1", "  attach: src/parser.ts"]);
 });
