@@ -513,7 +513,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   jobsView.onFocus = () => tui.setFocus(jobsView);
   jobsView.onChange = () => tui.requestRender();
 
+  const contextListScroll = new PaneScrollView(contextView.listPane, { primary: false, overscroll: "contain", backgroundHex: rawPalette.panel });
+  const contextDetailScroll = new PaneScrollView(contextView.detailPane, { primary: false, overscroll: "contain", backgroundHex: rawPalette.surface });
   const contextScroll = new PaneScrollView(contextView, { primary: false, overscroll: "contain" });
+  contextView.attachScrolls(contextListScroll, contextDetailScroll);
+  contextView.onFocus = () => tui.setFocus(contextView);
   const treeScroll = new PaneScrollView(treeView, { primary: false, overscroll: "contain" });
   // A ScrollView does not follow a child's cursor, and the tree is taller than
   // the pane in any real project: keep the selected row in view, with a row of
@@ -930,7 +934,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const top = contextScroll.scrollTop;
     const height = contextScroll.viewportHeight;
     if (start < top) contextScroll.scrollTo(start);
-    else if (end > top + height) contextScroll.scrollTo(Math.max(0, end - height));
+    else if (end > top + height) contextScroll.scrollTo(Math.max(0, Math.min(start, end - height)));
   };
 
   /**
@@ -1391,6 +1395,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     listBasis: number,
     listFloorHex: string = rawPalette.panel,
     detailFloorHex: string = rawPalette.surface,
+    splitFrom: number = 72,
   ) =>
     new Column([
       {
@@ -1426,7 +1431,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         basis: 0,
         grow: 1,
         minSize: 3,
-        visible: (viewport: Viewport) => viewport.width >= 72,
+        visible: (viewport: Viewport) => viewport.width >= splitFrom,
       },
       {
         component: new Column([
@@ -1436,7 +1441,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         basis: 0,
         grow: 1,
         minSize: 3,
-        visible: (viewport: Viewport) => viewport.width < 72,
+        visible: (viewport: Viewport) => viewport.width < splitFrom,
       },
     ]);
   const atlasSplit = bookSplit(atlasView.headerPane, atlasListScroll, atlasDetailScroll, atlasNarrowScroll, 36);
@@ -1450,7 +1455,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     rawPalette.background,
     rawPalette.background,
   );
-  const inSplitBook = () => state.layer === "context" && (state.view === "atlas" || state.view === "ledger" || state.view === "jobs");
+  const contextSplit = bookSplit(contextView.headerPane, contextListScroll, contextDetailScroll, contextScroll, 52, rawPalette.panel, rawPalette.surface, 120);
+  const inSplitBook = () => state.layer === "context" && (state.view === "atlas" || state.view === "ledger" || state.view === "jobs" || state.view === "context");
   const workArea = new Column([
     scrolled(transcriptScroll, () => state.view === "chat" && state.layer === "context"),
     { component: jobsSplit, basis: 0, grow: 1, minSize: 3, visible: () => state.view === "jobs" && state.layer === "context" },
@@ -1458,7 +1464,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     { component: ledgerSplit, basis: 0, grow: 1, minSize: 3, visible: () => state.view === "ledger" && state.layer === "context" },
     scrolled(treeScroll, () => state.view === "tree" && state.layer === "context"),
     scrolled(skillsScroll, () => state.view === "skills" && state.layer === "context"),
-    scrolled(contextScroll, () => state.view === "context" && state.layer === "context"),
+    { component: contextSplit, basis: 0, grow: 1, minSize: 3, visible: () => state.view === "context" && state.layer === "context" },
     scrolled(archiveScroll, () => state.layer === "archive"),
     { ...pane(0), grow: 1, visible: () => !inSplitBook() },
   ]);
@@ -2464,6 +2470,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const bookOf = () => (state.view === "atlas" ? atlasView : state.view === "ledger" ? ledgerView : undefined);
   /** A book is open and not taking a `/` filter, so its command keys are commands. */
   const bookIsOpen = () => state.layer === "context" && bookOf() !== undefined && bookOf()?.isFiltering() === false;
+  const contextIsOpen = () => state.layer === "context" && state.view === "context" && !contextView.isFiltering();
 
   /** The active view owns selection; text entry and filters must keep their keys. */
   const selectedText = (): string | undefined => {
@@ -2999,13 +3006,13 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       id: "prompt-fold",
       group: "the context",
       label: "fold every entry",
-      hint: "enter folds one entry or a whole section",
+      hint: "in the split it folds every section to its heading; enter on a heading folds that one",
       key: "shift+e",
       run: () => {
         contextView.toggleAll();
         tui.requestRender();
       },
-      available: () => state.view === "context" && state.layer === "context",
+      available: () => contextIsOpen(),
     },
     {
       id: "fold-all",
@@ -3156,7 +3163,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       // The Context view matches the key itself, because it knows where the
       // cursor is; the palette comes here, so it does the same act.
       run: () => contextView.pinSelected(),
-      available: () => state.view === "context" && state.layer === "context",
+      available: () => contextIsOpen(),
     },
     // The same acts on the other views of the Brain (§4.1, §3.2). The views match
     // these keys too, because they know where the cursor is; the palette comes
@@ -3219,6 +3226,79 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       run: () => void runCollapse("context surgery"),
       available: () => bookIsOpen() || (inView("tree") && !treeView.isFiltering()),
     },
+    {
+      id: "context-filter",
+      group: "the context",
+      label: "filter",
+      hint: "show the entries that hold every word typed: a handle, a tool, a kind, text; esc clears it",
+      key: "/",
+      run: () => {
+        contextView.startFilter();
+        tui.requestRender();
+      },
+      available: () => contextIsOpen(),
+    },
+    {
+      id: "context-size-order",
+      group: "the context",
+      label: "largest first",
+      hint: "order the entries by token cost, or put them back in the prompt's order",
+      key: "s",
+      run: () => {
+        contextView.toggleSizeOrder();
+        tui.requestRender();
+      },
+      available: () => contextIsOpen(),
+    },
+    {
+      id: "context-next-section",
+      group: "the context",
+      label: "next section",
+      hint: "head, body: on a heading, enter folds the section; ctrl+d and ctrl+u move half a pane",
+      key: "]",
+      quiet: true,
+      run: () => {
+        contextView.jumpSection(1);
+        tui.requestRender();
+      },
+      available: () => contextIsOpen(),
+    },
+    {
+      id: "context-previous-section",
+      group: "the context",
+      label: "previous section, or this one's heading",
+      key: "[",
+      quiet: true,
+      run: () => {
+        contextView.jumpSection(-1);
+        tui.requestRender();
+      },
+      available: () => contextIsOpen(),
+    },
+    {
+      id: "context-next-message",
+      group: "the context",
+      label: "your next message",
+      key: "}",
+      quiet: true,
+      run: () => {
+        contextView.jumpPerson(1);
+        tui.requestRender();
+      },
+      available: () => contextIsOpen(),
+    },
+    {
+      id: "context-previous-message",
+      group: "the context",
+      label: "your previous message",
+      key: "{",
+      quiet: true,
+      run: () => {
+        contextView.jumpPerson(-1);
+        tui.requestRender();
+      },
+      available: () => contextIsOpen(),
+    },
     // The two marks the agent's `mark` tool can place, and the act that applies
     // either of them at once (§4.1). They are declared here for the same reason
     // the archive's are: the footer, `f1` and the palette all read one list, so
@@ -3230,7 +3310,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       hint: "the next collapse moves it to the archive; `!` first applies it now",
       key: "a",
       run: () => contextView.markSelected("archive"),
-      available: () => state.view === "context" && state.layer === "context",
+      available: () => contextIsOpen(),
     },
     {
       id: "context-mark-delete",
@@ -3239,7 +3319,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       hint: "the next collapse removes it for good; `!` first applies it now",
       key: "d",
       run: () => contextView.markSelected("delete"),
-      available: () => state.view === "context" && state.layer === "context",
+      available: () => contextIsOpen(),
     },
     {
       id: "context-apply-now",
@@ -3251,7 +3331,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         contextView.toggleApplyNow();
         tui.requestRender();
       },
-      available: () => state.view === "context" && state.layer === "context",
+      available: () => contextIsOpen(),
     },
     {
       id: "context-withdraw",
@@ -3262,7 +3342,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       // it, and the footer spends its width on the marks themselves.
       quiet: true,
       run: () => contextView.withdrawSelected(),
-      available: () => state.view === "context" && state.layer === "context",
+      available: () => contextIsOpen(),
     },
     {
       id: "archive",
@@ -3486,7 +3566,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       label: "back to the transcript",
       key: "escape",
       run: () => void switchToView("chat"),
-      available: () => state.layer === "context" && state.view !== "chat" && !(state.view === "jobs" && jobsView.isTyping()),
+      available: () => state.layer === "context" && state.view !== "chat" && !(state.view === "jobs" && jobsView.isTyping()) && !(state.view === "context" && contextView.holdsEscape()),
     },
   ] satisfies Command[]);
 

@@ -59,7 +59,7 @@ Type a request and press **Enter**. For example: “Explain how this project is 
 | **Ctrl+L** | Choose a model. |
 | **Ctrl+C** | Clear the prompt; press twice with an empty prompt to exit. |
 
-The **Tree** shows project files; **Jobs** shows running processes; **Context** shows what the model reads. In the relevant views, `p` pins an eligible item, `a` marks a record for archive, `d` marks it for deletion, and `u` withdraws a mark. The footer and F1 explain the keys available at your current selection.
+The **Tree** shows project files; **Jobs** shows running processes; **Context** shows what the model reads: `/` filters it, `s` puts the largest entries first, `[` and `]` jump between its sections, and on a wide screen `enter` opens the selected entry in a pane of its own. In the relevant views, `p` pins an eligible item, `a` marks a record for archive, `d` marks it for deletion, and `u` withdraws a mark. The footer and F1 explain the keys available at your current selection.
 
 For a line-based interface, run `carto --headless` (also selected automatically when stdin is not a terminal). Use `/help` there for commands such as `/model`, `/mode`, `/collapse`, and `/quit`.
 

@@ -16,13 +16,26 @@
  * numbers come from the Brain's table for records and from prompt order for
  * everything ephemeral.
  *
+ * **The view has two forms, as the books have.** On a wide screen it is a list
+ * and a detail (`headerPane`, `listPane`, `detailPane`, each mounted by the
+ * host in its own scroll view): the list is one line an entry, and the detail
+ * is the entry under the cursor in full, so reading a long entry never moves
+ * the list. `enter` or `l` gives the detail the keys, and `h` or `esc` gives
+ * them back. On a narrow screen, in a stand-alone frame and in a test it is one
+ * pane (`render`), and an entry's body opens under its own row.
+ *
  * **Every entry carries a fold, and none starts open.** The prompt is long,
  * and its shape is the first thing to read: a row is one line — its handle, its
  * name, and a one-line summary — until `enter` or a click opens it. A tool
  * call's arguments, a result, the person's own message: all of them fold the
  * same way, so there is one class of row here and not two. A section heading
- * closes or opens everything beneath it, and `toggleAll` does the same for the
- * whole prompt.
+ * closes its section to one line, and `toggleAll` folds the whole prompt.
+ *
+ * **Moving.** `j`/`k` walk the entries; `ctrl+d`/`ctrl+u` go half a pane; `[`
+ * and `]` go to a section heading; `{` and `}` go to the person's messages;
+ * `/` filters; `s` puts the largest entry first. A filter and the size order
+ * are ways to look at the prompt and never change it (§5.2): the header names
+ * the one that is on.
  *
  * `tab` swaps between the **human** view and the **real** view for
  * schema-shaped content: the same entry, as a person reads it and as the model
@@ -34,12 +47,16 @@
  * collapse, and `c` collapses.
  */
 import {
+  Input,
   matchesKey,
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
   type Component,
   type Focusable,
+  type ScrollView,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 
 import { estimateSerialized, estimateTokens } from "../domain/estimate.js";
@@ -407,6 +424,44 @@ export class ContextView implements Component, Focusable {
    * host fills this in with the pane's own `scrollTo`.
    */
   onReveal?: (start: number, end: number) => void;
+  /** Called when a click lands inside a split pane, so the host keeps keyboard focus on this view. */
+  onFocus?: () => void;
+
+  /** The two rows above the split panes. */
+  readonly headerPane: Component = {
+    invalidate: () => {},
+    render: (width) => this.renderHeader(width),
+  };
+
+  /** The split's list, mounted in its own scroll view. */
+  readonly listPane: Component = {
+    invalidate: () => {},
+    render: (width) => this.renderListRows(width),
+    handleMouse: (event) => this.handleListMouse(event),
+  };
+
+  /** The split's detail, mounted in its own scroll view. */
+  readonly detailPane: Component = {
+    invalidate: () => {},
+    render: (width) => this.renderSelectedDetail(width),
+    handleMouse: (event) => this.handleDetailMouse(event),
+  };
+
+  /** Which pane has the keys in the split. */
+  private focusedPane: "list" | "detail" = "list";
+  /** Whether the split is what was drawn last: the list pane sets it, the single pane clears it. */
+  private split = false;
+  private listScroll: ScrollView | undefined;
+  private detailScroll: ScrollView | undefined;
+  private readonly filterInput = new Input({ prompt: "/" });
+  private filtering = false;
+  /** Largest first, in place of the prompt's order. */
+  private bySize = false;
+  /** Sections closed to their heading, by title. */
+  private closedSections = new Set<string>();
+  private haystacks = new WeakMap<PromptNode, string>();
+  private shapes = new WeakMap<PromptNode, { name: string; badge: string; summary: string; history: boolean }>();
+  private detailKept: { node: PromptNode; width: number; real: boolean; lines: string[] } | undefined;
 
   private data: ContextViewData | undefined;
   private sections: PromptSection[] = [];
@@ -420,10 +475,30 @@ export class ContextView implements Component, Focusable {
   private folded = new Map<string, boolean>();
   private hits: Array<{ start: number; end: number; index: number }> = [];
 
+  /** Bind the host's per-pane scroll views, so the keys drive real viewport scrolling. */
+  attachScrolls(listScroll: ScrollView, detailScroll: ScrollView): void {
+    this.listScroll = listScroll;
+    this.detailScroll = detailScroll;
+  }
+
+  /** True while `/` is taking text: a command key is a letter of the filter then. */
+  isFiltering(): boolean {
+    return this.filtering;
+  }
+
+  /**
+   * True while `esc` has something of this view's to undo before it leaves:
+   * the filter being typed, a filter that was kept, or the detail's focus.
+   */
+  holdsEscape(): boolean {
+    return this.filtering || this.filterInput.getValue() !== "" || (this.split && this.focusedPane === "detail");
+  }
+
   setData(data: ContextViewData): void {
     const oldRows = this.rows;
     const oldCursor = this.cursor;
     const previous = oldRows[oldCursor];
+    const previousTitle = previous === undefined ? undefined : this.sections[previous.section]?.title;
     this.data = data;
     this.sections = this.build(data);
     this.rows = [];
@@ -445,7 +520,13 @@ export class ContextView implements Component, Focusable {
       for (let at = oldCursor - 1; at >= 0 && held < 0; at -= 1) held = findOld(oldRows[at]);
       for (let at = oldCursor + 1; at < oldRows.length && held < 0; at += 1) held = findOld(oldRows[at]);
     }
+    // A cursor on a heading stays on that heading.
+    if (previous !== undefined && !("node" in previous)) {
+      held = this.rows.findIndex((candidate) => !("node" in candidate) && this.sections[candidate.section]?.title === previousTitle);
+    }
     this.cursor = held >= 0 ? held : this.firstEntry();
+    // A held entry can be one the filter or a closed section no longer shows.
+    this.settle();
   }
 
   /** The ordered prompt used by both the full view and the sidebar map. */
@@ -843,6 +924,15 @@ export class ContextView implements Component, Focusable {
    * rather than a page of prose.
    */
   toggleAll(): void {
+    // The split has no fold on an entry, so there the same act closes every
+    // section to its heading, or opens them all.
+    if (this.split) {
+      const anyShown = this.sections.some((section) => !this.closedSections.has(section.title));
+      this.closedSections = new Set(anyShown ? this.sections.map((section) => section.title) : []);
+      this.settle();
+      this.revealCursor();
+      return;
+    }
     const nodes = this.sections.flatMap((section) => section.nodes);
     if (nodes.length === 0) return;
     const anyOpen = nodes.some((node) => this.isOpen(node));
@@ -851,13 +941,15 @@ export class ContextView implements Component, Focusable {
 
   /** Full selected entry in the current human/model display mode, even when folded. */
   selectedText(): string | undefined {
+    if (this.filtering) return undefined;
     const node = this.selectedNode();
     return node === undefined ? undefined : this.showReal && node.real !== undefined ? node.real : node.body;
   }
 
   /** Stable identity of the selected row, including the source it acts on. */
   selectedEntry(): PromptNode | undefined {
-    return this.selectedNode();
+    // While `/` takes text the keys are letters, so nothing is selected to act on.
+    return this.filtering ? undefined : this.selectedNode();
   }
 
   /** Pin or unpin the row under the cursor, the same act `p` performs. The palette calls this. */
@@ -914,81 +1006,238 @@ export class ContextView implements Component, Focusable {
       .find((node) => node.target?.part === part && String(node.target.id) === String(id));
   }
 
+  // ── what is on screen ──────────────────────────────────────────────────────
+
+  private nodeAt(index: number): PromptNode | undefined {
+    const row = this.rows[index];
+    return row !== undefined && "node" in row ? row.node : undefined;
+  }
+
+  /** The filter's words, lower case. An entry is shown when it holds every one of them. */
+  private terms(): string[] {
+    return this.filterInput.getValue().toLowerCase().split(/\s+/).filter((term) => term.length > 0);
+  }
+
+  /**
+   * Does the entry hold every word of the filter? The match is on plain
+   * substrings, not the fuzzy match the books use: an entry can be a whole
+   * file, and letters in any order are found in every long text.
+   */
+  private matches(node: PromptNode, terms: readonly string[]): boolean {
+    if (terms.length === 0) return true;
+    let text = this.haystacks.get(node);
+    if (text === undefined) {
+      text = `${node.handle} ${node.kind} ${node.label} ${node.pinned === undefined ? "" : "pinned"} ${node.marked ?? ""} ${node.body}`.toLowerCase();
+      this.haystacks.set(node, text);
+    }
+    const haystack = text;
+    return terms.every((term) => haystack.includes(term));
+  }
+
+  /**
+   * The rows on screen, in the order they are drawn, as indexes into `rows`.
+   * A closed section keeps its heading and hides its entries; the filter hides
+   * the entries that do not match; the size order drops the headings and puts
+   * the largest entry first. None of these changes the prompt (§5.2): they are
+   * ways to look at it, and the header says when one is on.
+   */
+  private shown(): number[] {
+    const terms = this.terms();
+    const out: number[] = [];
+    this.rows.forEach((row, index) => {
+      if (!("node" in row)) {
+        if (!this.bySize) out.push(index);
+        return;
+      }
+      if (!this.bySize && this.closedSections.has(this.sections[row.section]?.title ?? "")) return;
+      if (this.matches(row.node, terms)) out.push(index);
+    });
+    if (this.bySize) out.sort((left, right) => (this.nodeAt(right)?.tokens ?? 0) - (this.nodeAt(left)?.tokens ?? 0) || left - right);
+    return out;
+  }
+
+  /** The split list, one line each: a row's index, or `undefined` for the gap above a heading. */
+  private listLayout(): Array<number | undefined> {
+    const out: Array<number | undefined> = [];
+    for (const index of this.shown()) {
+      if (this.nodeAt(index) === undefined && out.length > 0) out.push(undefined);
+      out.push(index);
+    }
+    return out;
+  }
+
   /** The next entry in a direction, skipping headings and wrapping at the edge. */
   private step(direction: 1 | -1): number {
-    for (let at = this.cursor + direction; at >= 0 && at < this.rows.length; at += direction) {
-      const row = this.rows[at];
-      if (row !== undefined && "node" in row) return at;
+    const shown = this.shown();
+    for (let at = shown.indexOf(this.cursor) + direction; at >= 0 && at < shown.length; at += direction) {
+      const index = shown[at];
+      if (index !== undefined && this.nodeAt(index) !== undefined) return index;
     }
     return direction === 1 ? this.firstEntry() : this.lastEntry();
   }
 
+  /** Half a pane of entries in a direction, stopping at the edge. */
+  private page(direction: 1 | -1): number {
+    const entries = this.shown().filter((index) => this.nodeAt(index) !== undefined);
+    if (entries.length === 0) return this.cursor;
+    const viewport = this.split ? this.listScroll?.viewportHeight ?? 0 : 0;
+    const stride = viewport > 2 ? Math.floor(viewport / 2) : 10;
+    let at = entries.indexOf(this.cursor);
+    // From a heading, start at the entry under it.
+    if (at === -1) at = Math.max(0, entries.findIndex((index) => index > this.cursor));
+    return entries[Math.max(0, Math.min(entries.length - 1, at + direction * stride))] ?? this.cursor;
+  }
+
+  /** The nearest shown row in a direction that `want` accepts; the cursor's own row when there is none. */
+  private seek(direction: 1 | -1, want: (index: number) => boolean): number {
+    const shown = this.shown();
+    const from = shown.indexOf(this.cursor);
+    if (from === -1) return this.cursor;
+    for (let at = from + direction; at >= 0 && at < shown.length; at += direction) {
+      const index = shown[at];
+      if (index !== undefined && want(index)) return index;
+    }
+    return this.cursor;
+  }
+
+  /** Put the cursor on a row and bring it into view. */
+  private moveTo(index: number): void {
+    this.cursor = index;
+    this.revealCursor();
+  }
+
+  /** Move to the next or the previous section heading: `]` and `[`. From an entry, `[` is its own heading. */
+  jumpSection(direction: 1 | -1): void {
+    this.focusedPane = "list";
+    this.moveTo(this.seek(direction, (index) => this.nodeAt(index) === undefined));
+  }
+
+  /** Move to the next or the previous message of the person: `}` and `{`. */
+  jumpPerson(direction: 1 | -1): void {
+    this.focusedPane = "list";
+    this.moveTo(this.seek(direction, (index) => this.nodeAt(index)?.kind === "person"));
+  }
+
+  /** Start taking a `/` filter. Every key is a letter of it until `enter` or `esc`. */
+  startFilter(): void {
+    this.focusedPane = "list";
+    this.filtering = true;
+    this.filterInput.setValue("");
+    this.settle();
+  }
+
+  /** Swap between the prompt's order and largest first. Returns whether the size order is on. */
+  toggleSizeOrder(): boolean {
+    this.bySize = !this.bySize;
+    this.focusedPane = "list";
+    // The size order has no headings, so a cursor on one moves to an entry.
+    if (this.bySize && this.nodeAt(this.cursor) === undefined) this.cursor = this.firstEntry();
+    this.settle();
+    this.revealCursor();
+    return this.bySize;
+  }
+
   /**
-   * Scroll the cursor's row into view after a move. The line offsets come from
-   * the last render, which is the only place they exist; a view that has not
-   * rendered yet has nothing to reveal, and the next one will.
+   * Keep the cursor on a row that is drawn. When its section closed it moves to
+   * that heading; when the filter hid it, to the first entry that is left.
+   */
+  private settle(): void {
+    const shown = this.shown();
+    if (shown.includes(this.cursor)) return;
+    const row = this.rows[this.cursor];
+    const heading = row === undefined ? -1 : this.rows.findIndex((candidate) => !("node" in candidate) && candidate.section === row.section);
+    const closed = row !== undefined && this.closedSections.has(this.sections[row.section]?.title ?? "");
+    this.cursor = closed && shown.includes(heading) ? heading : this.firstEntry();
+  }
+
+  /**
+   * Scroll the cursor's row into view after a move. In the split the list is
+   * one line a row, so the line is known without a render, and the detail goes
+   * back to its top for the new entry. In the single pane the line offsets come
+   * from the last render, which is the only place they exist; a view that has
+   * not rendered yet has nothing to reveal, and the next one will.
    */
   private revealCursor(): void {
+    if (this.split) {
+      this.detailScroll?.scrollToStart();
+      const scroll = this.listScroll;
+      const line = this.listLayout().indexOf(this.cursor);
+      if (scroll === undefined || line < 0) return;
+      const viewport = scroll.viewportHeight;
+      if (viewport <= 0) return;
+      const top = scroll.scrollTop;
+      // One row of the list stays in sight either side of the cursor.
+      if (line < top + 1) scroll.scrollTo(Math.max(0, line - 1));
+      else if (line >= top + viewport - 1) scroll.scrollTo(Math.max(0, line - (viewport - 2)));
+      return;
+    }
     const range = this.hits.find((hit) => hit.index === this.cursor);
     if (range === undefined) return;
     this.onReveal?.(range.start, range.end);
   }
 
   private firstEntry(): number {
-    const at = this.rows.findIndex((row) => "node" in row);
-    return at === -1 ? 0 : at;
+    const shown = this.shown();
+    return shown.find((index) => this.nodeAt(index) !== undefined) ?? shown[0] ?? 0;
   }
 
   private lastEntry(): number {
-    for (let at = this.rows.length - 1; at >= 0; at -= 1) {
-      const row = this.rows[at];
-      if (row !== undefined && "node" in row) return at;
-    }
-    return 0;
+    const shown = this.shown();
+    return shown.findLast((index) => this.nodeAt(index) !== undefined) ?? shown[0] ?? 0;
   }
 
   private selectedNode(): PromptNode | undefined {
-    const row = this.rows[this.cursor];
-    return row !== undefined && "node" in row ? row.node : undefined;
+    return this.nodeAt(this.cursor);
+  }
+
+  private detailPageStep(): number {
+    const viewport = this.detailScroll?.viewportHeight ?? 0;
+    return viewport > 2 ? Math.max(1, Math.floor(viewport / 2)) : 10;
   }
 
   handleInput(data: string): void {
+    if (this.filtering) {
+      this.filterInput.focused = this.focused;
+      if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
+        this.filtering = false;
+        this.filterInput.setValue("");
+        this.settle();
+        this.revealCursor();
+        return;
+      }
+      if (matchesKey(data, "enter")) {
+        this.filtering = false;
+        return;
+      }
+      if (matchesKey(data, "tab")) return;
+      this.filterInput.handleInput(data);
+      this.settle();
+      this.revealCursor();
+      return;
+    }
+
     if (matchesKey(data, "tab") || matchesKey(data, "r")) {
       this.showReal = !this.showReal;
       return;
     }
+    const inDetail = this.split && this.focusedPane === "detail";
+    // `esc` undoes one thing at a time: the detail's focus, then a kept filter, then the view.
     if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
+      if (inDetail) {
+        this.focusedPane = "list";
+        return;
+      }
+      if (this.filterInput.getValue() !== "") {
+        this.filterInput.setValue("");
+        this.settle();
+        this.revealCursor();
+        return;
+      }
       this.onBack?.();
       return;
     }
-    // The cursor only ever lands on an entry. A section heading is a label for
-    // what follows, is drawn without a cursor, and has nothing a mark or a fold
-    // can act on — so walking onto one made the cursor vanish mid-scroll.
-    if (matchesKey(data, "j") || matchesKey(data, "down")) {
-      this.cursor = this.step(1);
-      this.revealCursor();
-      return;
-    }
-    if (matchesKey(data, "k") || matchesKey(data, "up")) {
-      this.cursor = this.step(-1);
-      this.revealCursor();
-      return;
-    }
-    if (matchesKey(data, "g")) {
-      this.cursor = this.firstEntry();
-      this.revealCursor();
-      return;
-    }
-    if (data === "G") {
-      this.cursor = this.lastEntry();
-      this.revealCursor();
-      return;
-    }
-    if (matchesKey(data, "enter") || matchesKey(data, "space")) {
-      this.toggleAt(this.cursor);
-      return;
-    }
 
+    // The marks are the same in both panes, as they are in the books.
     if (matchesKey(data, "!")) {
       this.toggleApplyNow();
       return;
@@ -1013,9 +1262,108 @@ export class ContextView implements Component, Focusable {
       this.withdrawSelected();
       return;
     }
+
+    if (inDetail) {
+      // The detail is the entry in full: these keys read it, and `h` goes back to the list.
+      if (matchesKey(data, "h") || matchesKey(data, "left")) this.focusedPane = "list";
+      else if (matchesKey(data, "j") || matchesKey(data, "down")) this.detailScroll?.scrollBy(1);
+      else if (matchesKey(data, "k") || matchesKey(data, "up")) this.detailScroll?.scrollBy(-1);
+      else if (matchesKey(data, "ctrl+d") || matchesKey(data, "pageDown")) this.detailScroll?.scrollBy(this.detailPageStep());
+      else if (matchesKey(data, "ctrl+u") || matchesKey(data, "pageUp")) this.detailScroll?.scrollBy(-this.detailPageStep());
+      else if (matchesKey(data, "g")) this.detailScroll?.scrollToStart();
+      else if (data === "G") this.detailScroll?.scrollToEnd();
+      return;
+    }
+
+    if (data === "/") {
+      this.startFilter();
+      return;
+    }
+    if (matchesKey(data, "s")) {
+      this.toggleSizeOrder();
+      return;
+    }
+    // `j` and `k` walk the entries and pass over a heading: a heading is reached
+    // with `[`, `]`, `h` or a click, so a walk down the prompt never stops on a
+    // row with nothing to mark.
+    if (matchesKey(data, "j") || matchesKey(data, "down")) {
+      this.moveTo(this.step(1));
+      return;
+    }
+    if (matchesKey(data, "k") || matchesKey(data, "up")) {
+      this.moveTo(this.step(-1));
+      return;
+    }
+    if (matchesKey(data, "ctrl+d") || matchesKey(data, "pageDown")) {
+      this.moveTo(this.page(1));
+      return;
+    }
+    if (matchesKey(data, "ctrl+u") || matchesKey(data, "pageUp")) {
+      this.moveTo(this.page(-1));
+      return;
+    }
+    if (matchesKey(data, "g")) {
+      this.moveTo(this.firstEntry());
+      return;
+    }
+    if (data === "G") {
+      this.moveTo(this.lastEntry());
+      return;
+    }
+    if (data === "]") {
+      this.jumpSection(1);
+      return;
+    }
+    if (data === "[") {
+      this.jumpSection(-1);
+      return;
+    }
+    if (data === "}") {
+      this.jumpPerson(1);
+      return;
+    }
+    if (data === "{") {
+      this.jumpPerson(-1);
+      return;
+    }
+
+    const row = this.rows[this.cursor];
+    if (row === undefined) return;
+    const onHeading = !("node" in row);
+    const closed = this.closedSections.has(this.sections[row.section]?.title ?? "");
+    if (matchesKey(data, "h") || matchesKey(data, "left")) {
+      // As in the tree: `h` closes what is open under the cursor, else goes up to the heading.
+      if (onHeading) {
+        if (!closed) this.toggleSection(row.section);
+      } else if (!this.bySize) {
+        this.moveTo(this.rows.findIndex((candidate) => !("node" in candidate) && candidate.section === row.section));
+      }
+      return;
+    }
+    if (matchesKey(data, "l") || matchesKey(data, "right")) {
+      if (onHeading) {
+        if (closed) this.toggleSection(row.section);
+      } else if (this.split) {
+        this.focusDetail();
+      } else {
+        this.folded.set(row.node.id, true);
+      }
+      return;
+    }
+    if (matchesKey(data, "enter") || matchesKey(data, "space")) {
+      if (!onHeading && this.split) this.focusDetail();
+      else this.toggleAt(this.cursor);
+      return;
+    }
   }
 
-  handleMouse(event: import("@earendil-works/pi-tui").TuiMouseEvent): import("@earendil-works/pi-tui").TuiMouseEventResult | undefined {
+  private focusDetail(): void {
+    this.focusedPane = "detail";
+    this.detailScroll?.scrollToStart();
+  }
+
+  /** The single pane's mouse: a click lands on a row, and folds it. */
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "wheel") return undefined; // the scroll view owns the wheel
     if (event.type === "press") return { handled: true, focus: true };
     if (event.type !== "click") return undefined;
@@ -1027,17 +1375,58 @@ export class ContextView implements Component, Focusable {
     return { handled: true, render: true, focus: true };
   }
 
+  /** The split list's mouse: a click selects an entry; on a heading it also folds the section. */
+  private handleListMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (event.type === "press") {
+      this.onFocus?.();
+      return { handled: true };
+    }
+    if (event.type !== "click") return undefined;
+    const index = this.listLayout()[event.y];
+    if (index === undefined) return undefined;
+    this.focusedPane = "list";
+    this.cursor = index;
+    if (this.nodeAt(index) === undefined) this.toggleAt(index);
+    this.detailScroll?.scrollToStart();
+    this.onFocus?.();
+    return { handled: true, render: true };
+  }
+
+  private handleDetailMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (event.type === "press") {
+      this.onFocus?.();
+      return { handled: true };
+    }
+    if (event.type !== "click") return undefined;
+    this.focusedPane = "detail";
+    this.onFocus?.();
+    return { handled: true, render: true };
+  }
+
   invalidate(): void {
     // Stateless.
   }
 
-  render(width: number): string[] {
-    const lines: string[] = [];
-    this.hits = [];
+  /** The two rows above the panes: what this is, how large, and which way of looking at it is on. */
+  private renderHeader(width: number): string[] {
     const inner = Math.max(16, width - 2);
-    const ink = (text: string): string => ` ${text}`;
-
-    const left = `${tokens.bold(tokens.accent("CONTEXT"))} ${tokens.faint("· what the model reads")} ${tokens.faint(`· ~${this.totalTokens().toLocaleString("en-US")} tokens`)}`;
+    const query = this.filterInput.getValue();
+    let filter = "";
+    if (this.filtering) {
+      this.filterInput.focused = this.focused;
+      const filterWidth = Math.min(24, Math.max(6, visibleWidth(query) + 2));
+      filter = ` ${tokens.accent((this.filterInput.render(filterWidth)[0] ?? `/${query}`).trimEnd())}`;
+    } else if (query.length > 0) {
+      filter = ` ${tokens.accent(`/${query}`)}`;
+    }
+    let count = "";
+    if (this.terms().length > 0) {
+      const all = this.rows.filter((row) => "node" in row).length;
+      const left = this.rows.filter((row) => "node" in row && this.matches(row.node, this.terms())).length;
+      count = ` ${tokens.faint(`· ${left} of ${all}`)}`;
+    }
+    const order = this.bySize ? ` ${tokens.warn("· largest first")}` : "";
+    const left = `${tokens.bold(tokens.accent("CONTEXT"))} ${tokens.faint("· what the model reads")} ${tokens.faint(`· ~${this.totalTokens().toLocaleString("en-US")} tokens`)}${filter}${count}${order}`;
     const mode = this.showReal ? tokens.warn("as the model receives it") : tokens.muted("as a person reads it");
     // "Now" is a rebuild in place, not a collapse (§4.1), and the line says so:
     // a key that turns out to be the most expensive operation there is would be
@@ -1045,36 +1434,82 @@ export class ContextView implements Component, Focusable {
     const armed = this.nowArmed ? ` ${tokens.danger("· next mark applies now, rebuilding in place")}` : "";
     const right = `${mode}${armed}`;
     const gap = Math.max(1, inner - visibleWidth(left) - visibleWidth(right));
-    lines.push(tokens.panel(padLine(` ${left}${" ".repeat(gap)}${right}`, width)));
-    lines.push(canvasLine("", width));
+    return [tokens.panel(padLine(` ${left}${" ".repeat(gap)}${right}`, width)), canvasLine("", width)];
+  }
+
+  /** The single pane (a narrow terminal, a stand-alone frame, a test): the list, and each open entry's body under its row. */
+  render(width: number): string[] {
+    this.split = false;
+    const lines = this.renderHeader(width);
+    this.hits = [];
 
     if (this.data === undefined) {
-      lines.push(ink(tokens.muted("The context has not been read yet.")));
+      lines.push(` ${tokens.muted("The context has not been read yet.")}`);
       return lines;
     }
 
-    let rowIndex = 0;
-    this.sections.forEach((section, sectionIndex) => {
-      lines.push(canvasLine("", width));
-      const heading = `${tokens.faint(section.title.toUpperCase())} ${tokens.faint(`· ${section.subtitle}`)}`;
-      lines.push(canvasLine(ink(heading), width));
-      rowIndex += 1; // the section heading row
-      for (const node of section.nodes) {
-        const index = rowIndex;
-        rowIndex += 1;
-        const start = lines.length;
-        lines.push(...this.renderNode(node, width, index === this.cursor));
-        this.hits.push({ start, end: lines.length, index });
-      }
-    });
-
+    for (const index of this.shown()) {
+      const row = this.rows[index];
+      if (row === undefined) continue;
+      if (!("node" in row)) lines.push(canvasLine("", width));
+      const start = lines.length;
+      if ("node" in row) lines.push(...this.renderNode(row.node, width, index === this.cursor, false));
+      else lines.push(canvasLine(this.headingText(row.section, width, index === this.cursor), width));
+      this.hits.push({ start, end: lines.length, index });
+    }
     return lines;
   }
 
+  /** The split's list: one line a row, and never a body. */
+  private renderListRows(width: number): string[] {
+    this.split = true;
+    if (this.data === undefined) return [tokens.sidebarBg(padLine(`  ${tokens.muted("The context has not been read yet.")}`, width))];
+    return this.listLayout().map((index) => {
+      if (index === undefined) return tokens.sidebarBg(padLine("", width));
+      const row = this.rows[index];
+      if (row === undefined) return tokens.sidebarBg(padLine("", width));
+      if ("node" in row) return this.renderNode(row.node, width, index === this.cursor, true)[0] ?? "";
+      return this.paintListRow(this.headingText(row.section, width, index === this.cursor), width, index === this.cursor);
+    });
+  }
+
+  /** A list row's colour: the panel, and the selection's own tint, quieter while the detail has the keys. */
+  private paintListRow(text: string, width: number, selected: boolean): string {
+    const line = padLine(text, width);
+    if (!selected) return tokens.sidebarBg(line);
+    return this.focusedPane === "list" ? tokens.selectedBg(line) : tokens.activeRowBg(line);
+  }
+
   /**
-   * Are this entry's contents on screen? Nothing starts open, so this is the
-   * fold and only the fold. This is what a click and `enter` act on, for one
-   * entry or for everything under a section heading.
+   * A section's heading: its fold, its name, and on the right how many entries
+   * it holds and what they cost. What it says about itself is dropped first
+   * when the pane is narrow, then the figures.
+   */
+  private headingText(sectionIndex: number, width: number, selected: boolean): string {
+    const section = this.sections[sectionIndex];
+    if (section === undefined) return "";
+    const terms = this.terms();
+    const all = section.nodes.length;
+    const cost = section.nodes.reduce((sum, node) => sum + node.tokens, 0);
+    const count = terms.length === 0
+      ? `${all} ${all === 1 ? "entry" : "entries"}`
+      : `${section.nodes.filter((node) => this.matches(node, terms)).length} of ${all}`;
+    const figures = tokens.faint(`${count} · ${formatTokenCost(cost)}`);
+    const cursor = selected ? tokens.accent("▌") : " ";
+    const glyph = tokens.muted(this.closedSections.has(section.title) ? "▸" : "▾");
+    const title = selected ? tokens.bold(tokens.text(section.title.toUpperCase())) : tokens.faint(section.title.toUpperCase());
+    const name = `${cursor}${glyph} ${title}`;
+    for (const left of [`${name} ${tokens.faint(`· ${section.subtitle}`)}`, name]) {
+      const gap = width - visibleWidth(left) - visibleWidth(figures) - 1;
+      if (gap >= 2) return `${left}${" ".repeat(gap)}${figures}`;
+    }
+    return name;
+  }
+
+  /**
+   * Are this entry's contents on screen in the single pane? Nothing starts
+   * open, so this is the fold and only the fold: what a click and `enter` act
+   * on there. The split has no fold on an entry, because the detail is the body.
    */
   private isOpen(node: PromptNode): boolean {
     return this.folded.get(node.id) === true;
@@ -1082,53 +1517,72 @@ export class ContextView implements Component, Focusable {
 
   /**
    * `enter` or a click, on whatever the cursor or the pointer landed on: an
-   * entry folds or unfolds; a section heading opens or closes every entry under
-   * it, which is how a long head becomes one line again.
+   * entry folds or unfolds; a section heading closes the section to its one
+   * line, or opens it, which is how a long head becomes one line again.
    */
   private toggleAt(cursor: number): void {
     const row = this.rows[cursor];
     if (row === undefined) return;
-    if ("node" in row) {
-      this.folded.set(row.node.id, !this.isOpen(row.node));
-      return;
-    }
-    const section = this.sections[row.section];
-    if (section === undefined || section.nodes.length === 0) return;
-    // The map holds "open", so closing everything is `false`: a heading with
-    // anything open under it closes the lot; a heading fully closed opens it.
-    const anyOpen = section.nodes.some((node) => this.isOpen(node));
-    for (const node of section.nodes) this.folded.set(node.id, !anyOpen);
+    if ("node" in row) this.folded.set(row.node.id, !this.isOpen(row.node));
+    else this.toggleSection(row.section);
   }
 
-  /** One entry: handle, name; then its body when it is open. */
-  private renderNode(node: PromptNode, width: number, selected: boolean): string[] {
+  private toggleSection(sectionIndex: number): void {
+    const title = this.sections[sectionIndex]?.title;
+    if (title === undefined) return;
+    if (this.closedSections.has(title)) this.closedSections.delete(title);
+    else this.closedSections.add(title);
+    this.settle();
+  }
+
+  /**
+   * One entry's row: handle, name, summary, cost; then its body when it is open
+   * in the single pane. In the split's list a row is always its one line, with
+   * its mark and pin cut to a word: the detail beside it says them in full.
+   */
+  private renderNode(node: PromptNode, width: number, selected: boolean, inList: boolean): string[] {
     // The pin badge names who placed it; a view with no person of its own says
     // "you", which is what a stand-alone frame means.
     const who = this.data?.person ?? "you";
-    const open = this.isOpen(node);
+    const open = !inList && this.isOpen(node);
     const confirmed = node.target !== undefined && this.archiveConfirmation === `${node.target.part}:${String(node.target.id)}`;
-    const ink = confirmed ? tokens.danger : contextKindInk[node.kind];
+    const shape = this.shapeOf(node);
+    const ink = confirmed ? tokens.danger : shape.history ? tokens.faint : contextKindInk[node.kind];
+    const paint = inList
+      ? (text: string): string => this.paintListRow(text, width, selected)
+      : (text: string): string => surfaceLine(text, width);
     const cursor = selected ? (confirmed ? tokens.danger("▌") : tokens.accent("▌")) : " ";
-    const glyph = open ? "▾" : "▸";
-    const handle = ink(node.handle.padEnd(3));
+    const glyph = inList ? "" : `${tokens.muted(open ? "▾" : "▸")} `;
+    // Four cells: a three-character handle (`X12`, `F40`) still has its space.
+    const handle = ink(node.handle.padEnd(4));
+    const markText = node.marked === undefined ? "" : inList ? (node.marked.split(" ")[0] ?? "") : node.marked;
+    const mark = markText === "" ? "" : `${tokens.warn(`◆ ${markText}`)} `;
     // One name column. The handle's prefix already says what kind of thing the
-    // entry is, so the column holds its name: `read`, `bash`, a record's title.
-    const name = selected ? tokens.bold(ink(node.label)) : ink(node.label);
-    const mark = node.marked === undefined ? "" : ` ${tokens.warn(`◆ ${node.marked}`)}`;
+    // entry is, so the column holds its name: `read`, `bash`, `thinking`. An
+    // Atlas or Ledger record has no name but its own title, so it has no column
+    // and the title starts where a name would.
+    let name = "";
+    if (shape.name !== "") {
+      const clipped = truncateToWidth(selected ? tokens.bold(ink(shape.name)) : ink(shape.name), NAME_COLUMN, "…");
+      name = `${clipped}${" ".repeat(Math.max(1, NAME_COLUMN - visibleWidth(clipped)))}`;
+    }
+    const badge = shape.badge === "" ? "" : `${tokens.warn(shape.badge)} `;
     // A pin is an entry of its own and names itself by what it marks (§5.4),
     // so the row carries `P <handle>` and who placed it.
     const pinned =
       node.pinned === undefined
         ? ""
-        : ` ${tokens.pin(`P ${(node.pinHandle ?? node.handle).trim()} ${node.pinned === "user" ? who : "agent"}`)} `;
-    const clippedName = truncateToWidth(name, NAME_COLUMN, "…");
-    const paddedName = `${clippedName}${" ".repeat(Math.max(1, NAME_COLUMN - visibleWidth(clippedName)))}`;
+        : inList
+          ? `${tokens.pin("P")} `
+          : `${tokens.pin(`P ${(node.pinHandle ?? node.handle).trim()} ${node.pinned === "user" ? who : "agent"}`)} `;
     // Put the pending action before the name and preview so it survives narrow panes.
-    const head = `${cursor} ${tokens.muted(glyph)} ${handle}${mark}${mark === "" ? "" : " "}${paddedName}${pinned}`;
+    const head = `${cursor} ${glyph}${handle}${mark}${name}${badge}${pinned}`;
     const costText = formatTokenCost(node.tokens);
     const cost = confirmed ? tokens.danger(costText) : tokens.muted(costText);
     const costWidth = visibleWidth(costText);
     const headWidth = visibleWidth(head);
+    const summary = shape.summary.length > 0 ? shape.summary : "(empty)";
+    const inkSummary = (text: string): string => (confirmed ? tokens.danger(text) : shape.name === "" && !shape.history ? ink(text) : tokens.faint(text));
     const lines: string[] = [];
 
     if (!open) {
@@ -1136,27 +1590,63 @@ export class ContextView implements Component, Focusable {
       // leaving room for the preview (and keeping pending marks intact on narrow panes).
       const roomWithCost = width - headWidth - costWidth - 3;
       if (roomWithCost >= 8) {
-        const preview = truncateToWidth(node.summary.length > 0 ? node.summary : "(empty)", roomWithCost, "…");
-        const styledPreview = confirmed ? tokens.danger(preview) : tokens.faint(preview);
+        const preview = truncateToWidth(summary, roomWithCost, "…");
         const gap = Math.max(2, width - headWidth - visibleWidth(preview) - costWidth - 1);
-        lines.push(surfaceLine(`${head}${styledPreview}${" ".repeat(gap)}${cost}`, width));
+        lines.push(paint(`${head}${inkSummary(preview)}${" ".repeat(gap)}${cost}`));
         return lines;
       }
       if (headWidth + costWidth + 2 <= width) {
         const gap = width - headWidth - costWidth - 1;
-        lines.push(surfaceLine(`${head}${" ".repeat(gap)}${cost}`, width));
+        lines.push(paint(`${head}${" ".repeat(gap)}${cost}`));
         return lines;
       }
       const room = Math.max(8, width - headWidth - 2);
-      const preview = truncateToWidth(node.summary.length > 0 ? node.summary : "(empty)", room, "…");
-      lines.push(surfaceLine(`${head}${confirmed ? tokens.danger(preview) : tokens.faint(preview)}`, width));
+      lines.push(paint(`${head}${inkSummary(truncateToWidth(summary, room, "…"))}`));
       return lines;
     }
 
     const openGap = width - headWidth - costWidth - 1;
-    lines.push(surfaceLine(openGap >= 1 ? `${head}${" ".repeat(openGap)}${cost}` : head, width));
+    lines.push(paint(openGap >= 1 ? `${head}${" ".repeat(openGap)}${cost}` : head));
     lines.push(...this.renderBody(node, width, ink));
     return lines;
+  }
+
+  /**
+   * What a row says in its one line. The data keeps the label and the summary
+   * as they are; this is only how the row spends its cells:
+   *
+   * - an Atlas or Ledger record shows its title where the name would be, and
+   *   not the time it was written, which the detail has;
+   * - a state row's name is its form, `current` is a badge, and a row that is
+   *   history is drawn faint, so the one report that is current stands out;
+   * - a result says how many lines it is before its first line.
+   */
+  private shapeOf(node: PromptNode): { name: string; badge: string; summary: string; history: boolean } {
+    const known = this.shapes.get(node);
+    if (known !== undefined) return known;
+    let shape = { name: node.label, badge: "", summary: node.summary, history: false };
+    if (node.kind === "atlas" || node.kind === "ledger") {
+      shape = {
+        name: node.label.endsWith(" — continued") ? "continued" : "",
+        badge: "",
+        summary: node.summary.replace(/ — \d{4}-\d\d-\d\dT[\d:.]+Z$/, ""),
+        history: false,
+      };
+    } else if (node.kind === "state") {
+      const [form = node.label, age] = node.label.split(" · ");
+      const nudge = form.endsWith(" + plain-text nudge");
+      shape = {
+        name: nudge ? form.slice(0, -" + plain-text nudge".length) : form,
+        badge: [nudge ? "+nudge" : "", age === "current" ? "current" : ""].filter((word) => word !== "").join(" "),
+        summary: node.summary,
+        history: age === "history",
+      };
+    } else if (node.kind === "result") {
+      const count = node.body.split("\n").length;
+      if (count > 1) shape.summary = `${count.toLocaleString("en-US")} lines · ${node.summary}`;
+    }
+    this.shapes.set(node, shape);
+    return shape;
   }
 
   /**
@@ -1179,6 +1669,92 @@ export class ContextView implements Component, Focusable {
         lines.push(canvasLine(`${BODY_GUTTER}${ink(line)}`, width));
       }
     }
+    return lines;
+  }
+
+  /** The split's detail: the entry under the cursor in full, or its section's figures on a heading. */
+  private renderSelectedDetail(width: number): string[] {
+    if (this.data === undefined) return [surfaceLine(`  ${tokens.muted("The context has not been read yet.")}`, width)];
+    const row = this.rows[this.cursor];
+    if (row === undefined) return [surfaceLine("", width)];
+    const focused = this.focusedPane === "detail" ? ` ${tokens.bold(tokens.accent("[FOCUSED]"))}` : "";
+    if (!("node" in row)) return this.renderSectionDetail(row.section, width, focused);
+
+    const node = row.node;
+    const who = this.data.person ?? "you";
+    const ink = contextKindInk[node.kind];
+    const lines: string[] = [];
+    const title = ` ${tokens.bold(ink(`[${node.handle === "" ? "—" : node.handle}]`))} ${tokens.bold(node.label)} ${tokens.muted(formatTokenCost(node.tokens))}${focused}`;
+    lines.push(tokens.cardHeaderBg(padLine(title, width)));
+    if (node.marked !== undefined) lines.push(surfaceLine(` ${tokens.warn(`◆ ${node.marked}`)}`, width));
+    if (node.target !== undefined && this.archiveConfirmation === `${node.target.part}:${String(node.target.id)}`) {
+      lines.push(surfaceLine(` ${tokens.danger("press a again to archive it now · u cancels")}`, width));
+    }
+    if (node.pinned !== undefined) {
+      lines.push(surfaceLine(` ${tokens.pin(`P ${(node.pinHandle ?? node.handle).trim()} · placed by ${node.pinned === "user" ? who : "agent"}`)}`, width));
+    }
+    if (node.real !== undefined && node.real !== node.body) {
+      lines.push(surfaceLine(` ${tokens.faint(`${this.showReal ? "as the model receives it" : "as a person reads it"} · tab swaps`)}`, width));
+    }
+    lines.push(surfaceLine("", width));
+    lines.push(...this.detailBody(node, width));
+    lines.push(surfaceLine("", width));
+    return lines;
+  }
+
+  /** The entry's text, wrapped to the detail. Kept between frames: an entry can be a whole file. */
+  private detailBody(node: PromptNode, width: number): string[] {
+    const real = this.showReal && node.real !== undefined;
+    const kept = this.detailKept;
+    if (kept !== undefined && kept.node === node && kept.width === width && kept.real === real) return kept.lines;
+    const body = real ? node.real ?? "" : node.body;
+    const lines: string[] = [];
+    if (body.trim().length === 0) {
+      lines.push(surfaceLine(`  ${tokens.muted("(empty)")}`, width));
+    } else {
+      const bodyWidth = Math.max(8, width - 3);
+      for (const logical of body.split("\n")) {
+        if (logical.trim().length === 0) {
+          lines.push(surfaceLine("", width));
+          continue;
+        }
+        for (const line of wrapTextWithAnsi(logical, bodyWidth)) lines.push(surfaceLine(`  ${tokens.text(line)}`, width));
+      }
+    }
+    this.detailKept = { node, width, real, lines };
+    return lines;
+  }
+
+  /** A heading's detail: what the section costs, which kinds of entry spend it, and the largest entries. */
+  private renderSectionDetail(sectionIndex: number, width: number, focused: string): string[] {
+    const section = this.sections[sectionIndex];
+    if (section === undefined) return [surfaceLine("", width)];
+    const cost = section.nodes.reduce((sum, node) => sum + node.tokens, 0);
+    const whole = this.sections.reduce((sum, each) => sum + each.nodes.reduce((inner, node) => inner + node.tokens, 0), 0);
+    const share = whole === 0 ? 0 : Math.round((cost / whole) * 100);
+    const lines: string[] = [];
+    lines.push(tokens.cardHeaderBg(padLine(` ${tokens.bold(tokens.accent(`[${section.title.toUpperCase()}]`))} ${tokens.muted(section.subtitle)}${focused}`, width)));
+    lines.push(surfaceLine("", width));
+    lines.push(surfaceLine(` ${tokens.text(`${section.nodes.length} ${section.nodes.length === 1 ? "entry" : "entries"} · ${formatTokenCost(cost)} · ${share}% of the entries' cost`)}`, width));
+    lines.push(surfaceLine("", width));
+
+    const kinds = new Map<NodeKind, { count: number; tokens: number }>();
+    for (const node of section.nodes) {
+      const sum = kinds.get(node.kind) ?? { count: 0, tokens: 0 };
+      kinds.set(node.kind, { count: sum.count + 1, tokens: sum.tokens + node.tokens });
+    }
+    lines.push(surfaceLine(` ${tokens.bold(tokens.muted("By kind:"))}`, width));
+    for (const [kind, sum] of [...kinds].sort((left, right) => right[1].tokens - left[1].tokens)) {
+      lines.push(surfaceLine(`   ${contextKindInk[kind](kind.padEnd(10))} ${tokens.muted(String(sum.count).padStart(4))}  ${tokens.muted(formatTokenCost(sum.tokens))}`, width));
+    }
+    lines.push(surfaceLine("", width));
+    lines.push(surfaceLine(` ${tokens.bold(tokens.muted("Largest:"))}`, width));
+    for (const node of [...section.nodes].sort((left, right) => right.tokens - left.tokens).slice(0, 5)) {
+      const shape = this.shapeOf(node);
+      const text = `${node.handle.padEnd(4)}${shape.name === "" ? shape.summary : shape.name}`;
+      lines.push(surfaceLine(`   ${contextKindInk[node.kind](truncateToWidth(text, Math.max(8, width - 20), "…"))}  ${tokens.muted(formatTokenCost(node.tokens))}`, width));
+    }
+    lines.push(surfaceLine("", width));
     return lines;
   }
 }

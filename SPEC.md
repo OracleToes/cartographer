@@ -1465,6 +1465,22 @@ collapsible entry in its own sub-tree. Schema-shaped content has a
 human-readable view and a real view. A row that trails off is readable in full
 somewhere.
 
+**The Context view is a list and a detail on a wide screen**, as the books are:
+the list is one line an entry, and the detail is the entry under the cursor in
+full, with its own scrolling. `enter` or `l` gives the detail the keys; `h` or
+`esc` gives them back. On a narrow screen it is one pane, and an entry opens
+under its own row. In both, `j`/`k` walk the entries, `ctrl+d`/`ctrl+u` move half
+a pane, `[` and `]` move to a section heading, and `{` and `}` move to the
+person's messages. A heading shows how many entries its section holds and what
+they cost, and `enter` on it closes the section to that one line. `/` filters:
+an entry is shown when it holds every word typed, in its handle, kind, name or
+text, and while `/` takes text every key is a letter of it. `s` puts the largest
+entry first. A filter, a closed section and the size order are ways to look at
+the prompt; none of them changes it (§5.2), and the header names the one that is
+on. A row spends its cells on what tells entries apart: an Atlas or Ledger row is
+its title, a result says how many lines it is, and of the state rows only the
+current one is marked, the older ones drawn faint.
+
 **The Context view shows what the model receives, as it is now, and nothing in
 its place.** There is no placeholder and no sentence describing a row instead of
 being it. A head row is the frozen head's own lines: a record, a pinned item, and
