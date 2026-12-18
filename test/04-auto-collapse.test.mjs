@@ -24,6 +24,7 @@ import { createTools } from "../dist/runtime/tools.js";
 import { isStateBlockText, userText } from "../dist/domain/chat-identity.js";
 import { runHeadless } from "../dist/runtime/headless.js";
 import { formatCollapseHistory, readCollapseLog } from "../dist/runtime/collapse-log.js";
+import { contextFillPercent } from "../dist/domain/state-block.js";
 import { stopAllJobs } from "../dist/runtime/jobs.js";
 import { generationPaths, readGenerationEphemera } from "../dist/runtime/collapse.js";
 import {
@@ -249,6 +250,55 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       await closeLiveSession(next ?? session).catch(() => undefined);
       await env.cleanup();
     }
+  });
+
+  // Break caught: the log added the baseline `toolWorkAtLastReport` (tool work
+  // the provider's reported input already holds) to that input, so a context
+  // the agent saw at 80% was logged at 133%.
+  test("the collapse log's fill is the state block's figure: tool work the report already holds is not added again", async () => {
+    const env = await fixture();
+    const { faux, models, factory, ref } = fauxFor({ contextWindow: 20_000 });
+    faux.setResponses([
+      factory(() => fauxAssistantMessage([fauxToolCall("chat", { text: "tool work the next report holds. ".repeat(250) }, { id: "chat-big" })], { stopReason: "toolUse" })),
+      collapseCall(factory),
+      sleepCall(factory),
+    ]);
+    const opts = options({ ...env, models, ref });
+    const session = await openLiveSession(opts);
+    let next;
+    try {
+      await ask(session, "say a lot, then collapse");
+      const { lastReportedInput, lastReportedOutput, toolWorkAtLastReport, contextWindow } = session.state;
+      assert.ok(lastReportedInput > 0, "precondition: the provider reported the request that held the long call");
+      assert.ok(toolWorkAtLastReport / contextWindow > 0.05, `precondition: the baseline (${toolWorkAtLastReport}) is large enough to move the percentage if it were added`);
+      next = (await carryOut(session, opts)).session;
+      const [entry] = readCollapseLog(env.root);
+      assert.equal(entry.lastReportedInput, lastReportedInput);
+      assert.equal(entry.lastReportedOutput, lastReportedOutput);
+      assert.ok(entry.toolWorkSince < toolWorkAtLastReport, `only work after the report counts as since (${entry.toolWorkSince}), not the baseline (${toolWorkAtLastReport})`);
+      const shown = contextFillPercent({ contextWindow, lastReportedInput, lastReportedOutput, toolWorkSince: entry.toolWorkSince });
+      assert.equal(entry.fillPercent, Math.round(shown), "the log records the figure the state block computes from the same report");
+      assert.notEqual(entry.fillPercent, Math.round(((lastReportedInput + toolWorkAtLastReport) / contextWindow) * 100), "not the report plus its own tool work");
+      assert.match(formatCollapseHistory([entry]), new RegExp(`fill: ${entry.fillPercent}% \\(${lastReportedInput.toLocaleString("en-US")} input \\+`), "the session dump prints the same figure and names its parts");
+    } finally {
+      await closeLiveSession(next ?? session).catch(() => undefined);
+      await env.cleanup();
+    }
+  });
+
+  // Break caught: a log written before the fix keeps its wrong stored figure;
+  // the dump must not repeat it (VoidRoids: 104,782 input in a 131,072 window, stored as 133%).
+  test("the session dump recomputes the fill of an entry logged before the fix, from the reported input", () => {
+    const old = {
+      at: "2026-12-18T20:32:07.509Z", fromGeneration: "gen-a", toGeneration: "gen-b", trigger: "agent", reason: "the agent collapsed",
+      model: "llama-swap/Qwen4", contextWindow: 131_072, lastReportedInput: 104_782, toolWorkAtLastReport: 69_177, fillPercent: 133,
+      work: { requests: 24, steps: 23, startFill: 24 }, pendingWrites: 0,
+      brainBefore: { atlas: 0, ledger: 0, chat: 0, files: 0, ephemera: 0 }, brainAfter: { atlas: 0, ledger: 0, chat: 0, files: 0, ephemera: 0 },
+      swept: null, archivedCount: 0, droppedCount: 0, carried: 0, resumed: true, lastStateBlock: null, bodyEntries: [],
+    };
+    const formatted = formatCollapseHistory([old]);
+    assert.match(formatted, /fill: 80% \(104,782 input \+0 output \+0 tool work since \/ 131,072\)/);
+    assert.doesNotMatch(formatted, /133%|69,177/);
   });
 
   test("a person's own collapse starts nothing: only an automatic one resumes", async () => {

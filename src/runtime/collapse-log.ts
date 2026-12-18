@@ -54,7 +54,13 @@ export interface CollapseLogEntry {
   model: string;
   contextWindow: number;
   lastReportedInput: number | null;
+  /** The output of that report; absent in entries written before it was logged. */
+  lastReportedOutput?: number;
+  /** Tool work that arrived after the report; absent in entries written before it was logged. */
+  toolWorkSince?: number;
+  /** The baseline: tool work the reported input already holds. Never added to it. */
   toolWorkAtLastReport: number;
+  /** input + output + toolWorkSince over the window: the figure the state block showed. */
   fillPercent: number | null;
   work: {
     requests: number;
@@ -89,6 +95,8 @@ export interface CollapseStopLogEntry {
   model: string;
   contextWindow: number;
   lastReportedInput: number | null;
+  lastReportedOutput?: number;
+  toolWorkSince?: number;
   toolWorkAtLastReport: number;
   fillPercent: number | null;
   work: {
@@ -212,12 +220,22 @@ const fmtDelta = (before: number, after: number): string => (before === after ? 
 const fmtItem = (item: CollapseLogItem): string =>
   `- ${item.name} · ${item.kind} · ${item.tokens === undefined ? "size unknown" : `~${item.tokens.toLocaleString("en-US")} tokens`}${item.pinnedByPerson === true ? " (pinned by the person)" : ""}`;
 
-const fmtFill = (entry: Pick<CollapseLogEntry, "fillPercent" | "lastReportedInput" | "toolWorkAtLastReport" | "contextWindow">): string =>
-  entry.fillPercent !== null
-    ? `${entry.fillPercent}% (${(entry.lastReportedInput ?? 0).toLocaleString("en-US")} +${entry.toolWorkAtLastReport.toLocaleString("en-US")} / ${entry.contextWindow.toLocaleString("en-US")})`
-    : entry.lastReportedInput !== null
-      ? `${entry.lastReportedInput.toLocaleString("en-US")} +${entry.toolWorkAtLastReport.toLocaleString("en-US")} (window unknown)`
-      : "no provider report";
+/**
+ * The fill of one entry, computed from its parts and not from the stored
+ * `fillPercent`: entries written before the output and the later tool work
+ * were logged stored a figure that added the baseline `toolWorkAtLastReport`
+ * to an input already holding it (133% of a window that was 80% full). Those
+ * entries print the reported input alone, which is the part of them that is true.
+ */
+const fmtFill = (entry: Pick<CollapseLogEntry, "lastReportedInput" | "lastReportedOutput" | "toolWorkSince" | "contextWindow">): string => {
+  if (entry.lastReportedInput === null) return "no provider report";
+  const output = entry.lastReportedOutput ?? 0;
+  const since = entry.toolWorkSince ?? 0;
+  const parts = `${entry.lastReportedInput.toLocaleString("en-US")} input +${output.toLocaleString("en-US")} output +${since.toLocaleString("en-US")} tool work since`;
+  return entry.contextWindow > 0
+    ? `${Math.round(((entry.lastReportedInput + output + since) / entry.contextWindow) * 100)}% (${parts} / ${entry.contextWindow.toLocaleString("en-US")})`
+    : `${parts} (window unknown)`;
+};
 
 /** Render prior collapses, lean rebuilds and stops into a readable section for `/copy-session`. */
 export function formatCollapseHistory(entries: readonly CollapseLogRecord[]): string {

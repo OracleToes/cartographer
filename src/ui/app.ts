@@ -2191,7 +2191,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       `project: ${options.root}`,
       `generation: ${state.session.generation} · ${collapseCounts}`,
       `model: ${modelLabel()} · ${state.session.state.contextWindow > 0 ? `window ${state.session.state.contextWindow.toLocaleString("en-US")}` : "window unknown"}`,
-      `last provider report: ${state.session.state.lastReportedInput?.toLocaleString("en-US") ?? "none"} + tool work since +${state.session.state.toolWorkAtLastReport.toLocaleString("en-US")}`,
+      `last provider report: ${state.session.state.lastReportedInput?.toLocaleString("en-US") ?? "none"} input, ${(state.session.state.lastReportedOutput ?? 0).toLocaleString("en-US")} output · of the input, tool work ${state.session.state.toolWorkAtLastReport.toLocaleString("en-US")}`,
       `atlas ${brainState.atlas.length} · ledger ${brainState.ledger.length} · chat ${brainState.chat.length} · pinned files ${brainState.files.length} · archive ${archiveState.items.length}`,
     ];
     if (collapses.length > 0) {

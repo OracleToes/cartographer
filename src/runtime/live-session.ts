@@ -511,7 +511,8 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
           if (overtaken()) return { kind: "none" };
           const largest = largestCosts(costs, STALL_LISTED).map(logItemOf);
           const explanation = stalledCollapseExplanation(reason, { afterLean, largest });
-          const fillPercent = reportedFillPercent(state.lastReportedInput, state.toolWorkAtLastReport, state.contextWindow);
+          const toolWorkSince = await toolWorkSinceReport(state);
+          const fillPercent = reportedFillPercent(state.lastReportedInput, state.lastReportedOutput ?? 0, toolWorkSince, state.contextWindow);
           appendCollapseLog(root, {
             kind: "stop",
             at: new Date(now()).toISOString(),
@@ -522,6 +523,8 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
             model: `${state.activeModel.provider}/${state.activeModel.modelId}`,
             contextWindow: state.contextWindow,
             lastReportedInput: state.lastReportedInput ?? null,
+            lastReportedOutput: state.lastReportedOutput ?? 0,
+            toolWorkSince,
             toolWorkAtLastReport: state.toolWorkAtLastReport,
             fillPercent,
             work: { requests: state.work.requests, steps: state.work.steps, startFill: state.work.startFill ?? null },
@@ -1715,6 +1718,9 @@ export async function collapseLiveSession(
     model: `${options.model.provider}/${options.model.modelId}`,
     contextWindow: session.state.contextWindow,
     lastReportedInput: session.state.lastReportedInput ?? null,
+    lastReportedOutput: session.state.lastReportedOutput ?? 0,
+    // Read before the sweep: the context that holds the later tool work goes with it.
+    toolWorkSince: await toolWorkSinceReport(session.state),
     toolWorkAtLastReport: session.state.toolWorkAtLastReport,
     work: {
       requests: session.state.work.requests,
@@ -1816,7 +1822,7 @@ export async function collapseLiveSession(
     for (const [index, input] of carry.entries()) await admitInput(next, input.content, input.whenBusy, input.recordId, { block: index === 0 });
     resumed = carry.length > 0 || !paused;
   }
-  const fillPercent = reportedFillPercent(snapshotMeta.lastReportedInput ?? undefined, snapshotMeta.toolWorkAtLastReport, snapshotMeta.contextWindow);
+  const fillPercent = reportedFillPercent(snapshotMeta.lastReportedInput ?? undefined, snapshotMeta.lastReportedOutput, snapshotMeta.toolWorkSince, snapshotMeta.contextWindow);
   appendCollapseLog(session.root, {
     ...(lean ? { kind: "lean" as const, removedPins } : {}),
     at: new Date(options.now?.() ?? Date.now()).toISOString(),
@@ -1827,6 +1833,8 @@ export async function collapseLiveSession(
     model: snapshotMeta.model,
     contextWindow: snapshotMeta.contextWindow,
     lastReportedInput: snapshotMeta.lastReportedInput,
+    lastReportedOutput: snapshotMeta.lastReportedOutput,
+    toolWorkSince: snapshotMeta.toolWorkSince,
     toolWorkAtLastReport: snapshotMeta.toolWorkAtLastReport,
     fillPercent,
     work: snapshotMeta.work,
@@ -1846,10 +1854,30 @@ export async function collapseLiveSession(
   return { session: next, report, reason, carried: automatic ? carry.length : 0, resumed, lean, removedPins };
 }
 
-/** The fill the last provider report gave, in percent of the window; null when unknown. */
-function reportedFillPercent(input: number | undefined, toolWork: number, window: number): number | null {
+/**
+ * The tool work that arrived after the last provider report. `toolWorkAtLastReport`
+ * is the baseline: the tool work the reported input already holds. Only the
+ * difference is new, as in the state block (`toolWorkSince`).
+ */
+async function toolWorkSinceReport(state: Pick<LiveSessionState, "readContextMessages" | "toolWorkAtLastReport">): Promise<number> {
+  const read = state.readContextMessages;
+  if (read === undefined) return 0;
+  try {
+    return Math.max(0, splitContextMessages(await read()).toolWorkTokens - state.toolWorkAtLastReport);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * The fill at a collapse, in percent of the window; null when unknown. It is
+ * the state block's own figure (`estimatedContextTokens`): the provider's last
+ * report, input and output, plus the tool work since. The baseline is never
+ * added: the reported input already contains it.
+ */
+export function reportedFillPercent(input: number | undefined, output: number, toolWorkSince: number, window: number): number | null {
   if (input === undefined || window <= 0) return null;
-  return Math.round(((input + toolWork) / window) * 100);
+  return Math.round(((input + output + toolWorkSince) / window) * 100);
 }
 
 export interface SwitchModelResult {
