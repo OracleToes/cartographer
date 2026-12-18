@@ -571,8 +571,14 @@ export async function waitForRunEnd(session: LiveSession): Promise<void> {
   await session.conversation.waitForIdle(BACKGROUND_CONTEXT);
 }
 
-/** Submit a person message; the submission settles when its run answers. */
-export async function submitInput(session: LiveSession, text: UserInput, whenBusy: "steer" | "followUp" = "followUp") {
+/**
+ * Submit a person message; the submission settles when its run answers.
+ *
+ * `rule` sends it as a standing rule (§3.2): its Chat record is written already
+ * pinned by the person, in the same write, so there is no moment at which the
+ * agent could mark it for archive or delete.
+ */
+export async function submitInput(session: LiveSession, text: UserInput, whenBusy: "steer" | "followUp" = "followUp", options: { rule?: boolean } = {}) {
   await recoverContextEdit(session);
   // The person has spoken: whatever the agent was caught in, this is a new
   // direction, so a collapse after it is not judged against the stall before it,
@@ -597,11 +603,29 @@ export async function submitInput(session: LiveSession, text: UserInput, whenBus
     recordId = `chat:person:${randomUUID()}`;
     const at = session.now();
     await session.brain.apply(
-      { kind: "chat.record", record: { id: recordId, author: "user", text: said, createdAt: at, updatedAt: at } },
+      { kind: "chat.record", record: { id: recordId, author: "user", text: said, ...(options.rule === true ? { pinned: "user" as const } : {}), createdAt: at, updatedAt: at } },
       at,
     );
   }
   return admitInput(session, text, whenBusy, recordId, { block: true });
+}
+
+/**
+ * The message of a `/rule <message>` line, as the headless loop and the
+ * workspace's input both read it: `undefined` when the line is not a `/rule`
+ * line, and the empty string when it is one with nothing to send.
+ */
+export function ruleMessageOf(line: string): string | undefined {
+  if (line !== "/rule" && !/^\/rule\s/.test(line)) return undefined;
+  return line.slice("/rule".length).trim();
+}
+
+/** What the person reads once a rule is sent: the handle the agent sees it under, and what the pin does. */
+export async function ruleSentLine(brain: Pick<BrainStore, "read">, message: string): Promise<string> {
+  const state = await brain.read();
+  const record = state.chat.findLast((candidate) => candidate.author === "user" && candidate.pinned !== undefined && candidate.text === message);
+  const handle = record === undefined ? undefined : handleOf(state.handles, "chat", record.id);
+  return `sent as a rule: ${handle ?? "its Chat record"} is pinned — the agent cannot archive or delete it`;
 }
 
 /**

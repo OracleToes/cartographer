@@ -268,6 +268,17 @@ pinning withdraws that mark. The person's own marks still work on a pinned
 record, with no unpin first; a pinned record the person archives carries its pin
 into the archive.
 
+**The person may send a message already pinned: a rule.** `/rule <message>`, in
+the workspace's input or in headless, sends `<message>` as any other message,
+and its Chat record is written with the person's pin in the same write, so the
+agent has no moment in which to mark it. The record holds the message without
+the command word. It is for an instruction that must outlast the task at hand:
+the record stays in the head's Chat through every collapse until the person
+unpins or retires it. Nothing else differs from a Chat record pinned later: the
+head does not show the pin, and the state the message arrives with lists it.
+The person reads one line naming the record's handle. `/rule` with no message
+sends nothing and says how it is used.
+
 The person may pin or unpin any entry that can carry a pin. The agent may pin a
 file or an ephemeral item and may unpin only its own pins; it may not remove a pin
 the person placed, and it never pins a Chat record. The agent has no handle on
