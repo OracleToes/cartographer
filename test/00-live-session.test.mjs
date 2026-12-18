@@ -569,6 +569,52 @@ test("the agent pins live ephemera by visible handles and carries them across co
   }
 });
 
+// feature/atlas-index. Breaks: (1) the agent reads `A1` from an index head and
+// is told no such file exists; (2) it pins that read, and the collapse re-reads
+// a file named "A1", finds none and calls the pin stale; (3) a project file
+// that really is named A1 can no longer be read.
+test("read of an Atlas handle reaches the model, a pin of that read pins nothing, and a real file named A1 is still the file", async () => {
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  await brain.apply({ kind: "atlas.upsert", node: { id: "plan", title: "The plan", text: "Step one.\nStep two, the last line.", links: [], attachments: [], createdAt: 5, updatedAt: 5 } }, 5);
+  const handle = handleOf((await brain.read()).handles, "atlas", "plan");
+  assert.equal(handle, "A1");
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxToolCall("read", { path: "A1" }, { id: "read-node" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("pin", { handle: "R1", action: "pin" }, { id: "pin-node-read" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "sleep-1" })], { stopReason: "toolUse" })),
+  ]);
+  const options = { root, brain, models, model: ref, person: "OracleToes", atlasMode: "index" };
+  let session = await openLiveSession(options);
+  try {
+    assert.equal((await (await submitInput(session, "read the plan")).wait(BACKGROUND_CONTEXT)).status, "done");
+    await waitForRunEnd(session);
+    const node = resultOf(captured[1], "read-node");
+    assert.notEqual(node.isError, true);
+    assert.match(unstamped(textOf(node)), /^A1 The plan — .*\n {2}Step one\.\nStep two, the last line\.(\n<carto-state-delta>|$)/, "the whole node, with no file handle after it");
+    const pinned = resultOf(captured[2], "pin-node-read");
+    assert.notEqual(pinned.isError, true, "the pin is answered, not refused: a refusal inside `collapse` keep would stop the collapse");
+    assert.match(textOf(pinned), /R1 is a read of the Atlas node A1\..*nothing was pinned\. Read it again with `read A1`/);
+    assert.deepEqual((await brain.read()).ephemera, [], "no pin that a collapse would re-read as a file");
+    // A collapse after it has no read to make true again.
+    session = (await collapseLiveSession(session, options, "person collapse")).session;
+    assert.deepEqual((await brain.read()).ephemera, []);
+    // A real file of that name is the file, as with F handles.
+    writeFileSync(join(root, "A1"), "a real file\n");
+    faux.setResponses([
+      factory(() => fauxAssistantMessage([fauxToolCall("read", { path: "A1" }, { id: "read-file" })], { stopReason: "toolUse" })),
+      factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "sleep-2" })], { stopReason: "toolUse" })),
+    ]);
+    const before = captured.length;
+    assert.equal((await (await submitInput(session, "read the file")).wait(BACKGROUND_CONTEXT)).status, "done");
+    await waitForRunEnd(session);
+    assert.match(unstamped(textOf(resultOf(captured[before + 1], "read-file"))), /^a real file\n/);
+  } finally {
+    await closeLiveSession(session);
+    await cleanup();
+  }
+});
+
 test("a tree call returns its page in the result, does not end the run, and a second call keeps them", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, captured, factory, ref } = fauxSetup();

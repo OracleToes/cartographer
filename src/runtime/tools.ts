@@ -19,10 +19,10 @@ import { defineTool, InboxDoc } from "@earendil-works/pi-durable";
 import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { getOrThrow } from "@earendil-works/pi-durable/env";
 
-import type { CartoBrain, Attachment, PinnedEphemeral } from "../domain/records.js";
+import type { AtlasNode, CartoBrain, Attachment, PinnedEphemeral } from "../domain/records.js";
 import type { PromptItem } from "../ui/prompt-handles.js";
 import { findByHandle, handleOf } from "../domain/handles.js";
-import { NEXT_LEDGER_ID, type AtlasMode } from "../domain/projection.js";
+import { NEXT_LEDGER_ID, atlasNodeLines, type AtlasMode } from "../domain/projection.js";
 import { assignShownHandles, projectTreeView, renderTreeBlock } from "./project-tree.js";
 import { treeKey, type TreeHandleLookup } from "./tree-handles.js";
 import type { BrainStore } from "./brain-store.js";
@@ -261,6 +261,35 @@ function canonicalTreeHandle(handle: string): string {
 
 const looksLikeTreeHandle = (text: string): boolean => /^\s*[DF]\d+\s*$/i.test(text);
 
+const looksLikeAtlasHandle = (text: string): boolean => /^\s*A\d+\s*$/i.test(text);
+
+/** Whether the project root holds a regular file with literally this name. */
+function isRealFile(root: string, name: string): boolean {
+  try { return statSync(resolve(root, name.trim())).isFile(); } catch { return false; }
+}
+
+/**
+ * The Atlas node a `read` path names, when it is an Atlas handle. A real file
+ * of that name is still the file, so this returns undefined for it, as for any
+ * other path. A name shaped like an Atlas handle that names no node is an
+ * error which says so: the package's "no such file" would send the agent
+ * looking for a file.
+ */
+function atlasNodeRead(root: string, current: CartoBrain, path: string): AtlasNode | undefined {
+  if (!looksLikeAtlasHandle(path) || isRealFile(root, path)) return undefined;
+  const named = normalizeHandle(path);
+  const found = findByHandle(current.handles, named);
+  const node = found?.kind === "atlas" ? current.atlas.find((candidate) => candidate.id === found.id) : undefined;
+  // An archived or deleted node has no handle any more, so it is unknown too.
+  if (node === undefined) {
+    throw new Error(`No Atlas node here has the handle ${named}, and no file is named ${named}. Take a handle from the Atlas in your context.`);
+  }
+  return node;
+}
+
+/** A node's whole unit, as a `full` head holds it: header, text, links, attachments. */
+const atlasNodeText = (current: CartoBrain, node: AtlasNode): string => atlasNodeLines(current, node).join("\n");
+
 /** What the project's table says a handle names. A vanished path comes back retired. */
 async function lookupTreeHandle(root: string, brain: BrainStore, handle: string): Promise<TreeHandleLookup> {
   return (await brain.treeHandles(root)).resolve(canonicalTreeHandle(handle));
@@ -377,8 +406,15 @@ function scopedRead(root: string, session: ToolSession, brain: BrainStore): Tool
     ...base,
     // The package's sentence states the tool's own bounds (§1) and stays; what
     // Carto adds is how the file is named and how to keep reads slim.
-    description: `${base.description ?? ""} Name the file by its tree handle (F/D, stable for the project) or a path; strict scope stays in the project, relaxed scope permits outside paths. The reply notes the file's handle. Use \`offset\` and \`limit\` to read only the slice you need.`,
+    // The Atlas sentence is said only where the head holds an index: in a
+    // `full` head every node is whole already, and the words stay as they were.
+    description: `${base.description ?? ""} Name the file by its tree handle (F/D, stable for the project) or a path; strict scope stays in the project, relaxed scope permits outside paths. The reply notes the file's handle. Use \`offset\` and \`limit\` to read only the slice you need.${session.atlasMode === "index" ? " An Atlas handle (such as A3) returns that node's full text." : ""}`,
     async execute(args, api, context) {
+      // An Atlas handle reads the node from the Brain, in either mode: the
+      // whole unit, with no slice and no file handle.
+      const current = await brain.read();
+      const node = atlasNodeRead(root, current, pathOf(args));
+      if (node !== undefined) return { output: [{ type: "text", text: atlasNodeText(current, node) }] };
       const path = await fileToolPath(root, pathOf(args), brain);
       const scoped = fileToolApi(api, root, session.pathScope ?? "strict");
       const result = await base.execute({ ...args, path }, scoped, context);
@@ -618,6 +654,15 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       // A read named by an F handle is pinned by its path: collapse must
       // reread the file, and the pin identity is the path.
       const path = item.kind === "readResult" ? item.entity?.path : undefined;
+      // A read of an Atlas node quotes a Brain record, which every collapse
+      // keeps: a pin on the quotation would be re-read as a file named "A3",
+      // found missing, and called stale. Nothing is pinned.
+      if (path !== undefined && looksLikeAtlasHandle(path) && !isRealFile(root, path) && findByHandle(current.handles, normalizeHandle(path))?.kind === "atlas") {
+        return {
+          reply: `${named} is a read of the Atlas node ${normalizeHandle(path)}. The node is a Brain record and stays through every collapse, so nothing was pinned. Read it again with \`read ${normalizeHandle(path)}\` when you need its text.`,
+          target,
+        };
+      }
       let resolved = path;
       if (path !== undefined && looksLikeTreeHandle(path)) {
         const found = await lookupTreeHandle(root, brain, path);
@@ -766,6 +811,12 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         const updateTarget = handleArg === undefined ? undefined : resolveKnown(current, handleArg, ["atlas"], "Atlas record");
         const previous = updateTarget === undefined ? undefined : current.atlas.find((node) => node.id === updateTarget.id);
         const id = previous?.id ?? `atlas:${api.callId}`;
+        // A handle and nothing else changes nothing. It is how a model asks
+        // for a node's text, so it gets the text and not "is written".
+        if (previous !== undefined && args.title === undefined && args.text === undefined && args.append === undefined && args.links === undefined && args.attachments === undefined) {
+          const handle = handleOf(current.handles, "atlas", previous.id) ?? normalizeHandle(handleArg ?? "");
+          return textOutput(`Nothing was changed: the call gave only the handle. To read a node, use \`read\` with its handle. ${handle} in full:\n${atlasNodeText(current, previous)}`);
+        }
         // An update keeps what the call leaves out; a new node has nothing to
         // keep, so it names what is missing.
         const title = args.title ?? previous?.title;
