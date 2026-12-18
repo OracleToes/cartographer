@@ -993,6 +993,199 @@ test("the context view is the prefill: head, body, tail, every entry folds and s
   assert.equal(collapses.length, 1, "`c` collapses");
 });
 
+// A prompt long enough to need moving in: two tools' worth of head, then two
+// messages of the person's with nineteen calls and their results between them.
+// The fifth result is 120 lines, the one entry that does not fit a pane.
+const longContext = () => {
+  const toolWorkItems = [];
+  for (let entry = 2; entry < 40; entry += 2) {
+    toolWorkItems.push({ id: `${entry}-0`, entry, order: 0, kind: "toolCall", name: entry % 4 === 0 ? "bash" : "read", args: `path: file-${entry}.ts` });
+    toolWorkItems.push({
+      id: `${entry + 1}-0`, entry: entry + 1, order: 0, kind: "toolResult", callId: `${entry}-0`,
+      output: entry === 10 ? Array.from({ length: 120 }, (_, line) => `line ${line} of the big file`).join("\n") : `ok ${entry}`,
+    });
+  }
+  return {
+    brain: emptyBrain(), systemPrompt: "You are Carto.", projectionText: "",
+    tools: [{ name: "read", description: "Read a file.", parameters: { type: "object" } }],
+    transcriptMessages: [{ id: 1, entry: 1, role: "user", text: "first ask" }, { id: 40, entry: 40, role: "user", text: "second ask" }],
+    toolWorkItems,
+    stateMessages: [
+      { id: "s1", entry: 1, order: -2, text: "<carto-state>\n[EDIT MODE]\n</carto-state>" },
+      { id: "s2", entry: 40, order: -2, text: "<carto-state-delta>\n</carto-state-delta>" },
+    ],
+  };
+};
+// What the view asks of a pane's scroll view, recorded.
+const paneScroll = (viewportHeight) => ({
+  scrollTop: 0, viewportHeight, calls: [],
+  scrollTo(line) { this.scrollTop = line; this.calls.push(["to", line]); },
+  scrollBy(lines) { this.calls.push(["by", lines]); return lines; },
+  scrollToStart() { this.scrollTop = 0; this.calls.push(["start"]); },
+  scrollToEnd() { this.calls.push(["end"]); },
+});
+
+test("the Context view is two panes on a wide screen: the list stays one line a row, and the detail reads a long entry without moving the list", () => {
+  // The break this names: reading a long entry by keyboard. In one pane an open
+  // entry pushes the list away and `j` leaves it; in the split the detail has
+  // its own keys, as the books' detail has.
+  const view = new ContextView();
+  const list = paneScroll(10);
+  const detail = paneScroll(20);
+  view.attachScrolls(list, detail);
+  view.setData(longContext());
+  let rows = view.listPane.render(52);
+  assert.equal(rows.length, 47, "two headings, the gap between the sections, and one line for each of the 44 entries");
+  for (const row of rows) assert.equal(visibleWidth(row), 52, "every list line is the pane's width");
+  assert.ok(!plain(rows.join("\n")).includes("line 100 of the big file"), "the list never holds a body");
+
+  for (let step = 0; step < 60 && view.selectedEntry()?.handle !== "R5"; step += 1) view.handleInput("j");
+  assert.equal(view.selectedEntry()?.handle, "R5");
+  rows = view.listPane.render(52);
+  const line = rows.findIndex((row) => /\bR5\b/.test(plain(row)));
+  assert.ok(list.scrollTop > 0 && line >= list.scrollTop && line < list.scrollTop + 10, "the list scrolls to keep the cursor's row in the pane");
+  assert.match(plain(rows[line]), /120 lines/, "a result's row says how long it is");
+
+  const shown = () => plain(view.detailPane.render(60).join("\n"));
+  for (const row of view.detailPane.render(60)) assert.equal(visibleWidth(row), 60, "every detail line is the pane's width");
+  assert.ok(shown().includes("line 0 of the big file") && shown().includes("line 119 of the big file"), "the detail is the entry in full");
+
+  view.handleInput("\r");
+  assert.ok(shown().includes("[FOCUSED]"), "enter gives the detail the keys, and it says so");
+  detail.calls.length = 0;
+  view.handleInput("j");
+  view.handleInput("\x04");
+  assert.deepEqual(detail.calls, [["by", 1], ["by", 10]], "j and ctrl+d scroll the detail");
+  assert.equal(view.selectedEntry()?.handle, "R5", "and the list's cursor does not move");
+  const pins = [];
+  view.onTogglePin = (part, id) => pins.push([part, id]);
+  view.handleInput("p");
+  assert.deepEqual(pins, [["tool-work", "11-0"]], "a mark made from the detail lands on the entry it shows");
+
+  // `esc` gives the keys back to the list before it leaves the view.
+  let backs = 0;
+  view.onBack = () => { backs += 1; };
+  assert.equal(view.holdsEscape(), true);
+  view.handleInput("\x1b");
+  assert.equal(backs, 0);
+  assert.ok(!shown().includes("[FOCUSED]"));
+  assert.equal(view.holdsEscape(), false);
+  view.handleInput("\x1b");
+  assert.equal(backs, 1, "the second esc leaves");
+});
+
+test("the Context view moves by the page, by the section and by the person's messages, and a heading folds its section", () => {
+  // The break this names: a long body walked one row at a time, and a section
+  // fold no key could reach.
+  const view = new ContextView();
+  view.setData(longContext());
+  view.render(100);
+  view.handleInput("\x04");
+  assert.equal(view.selectedEntry()?.handle, "X4", "ctrl+d goes ten entries down");
+  for (let press = 0; press < 10; press += 1) view.handleInput("\x04");
+  assert.equal(view.selectedEntry()?.body, "second ask", "and stops on the last entry instead of wrapping");
+  view.handleInput("\x15");
+  assert.equal(view.selectedEntry()?.handle, "R15", "ctrl+u goes ten entries up");
+  view.handleInput("{");
+  assert.equal(view.selectedEntry()?.body, "first ask", "{ goes to the person's previous message");
+  view.handleInput("}");
+  assert.equal(view.selectedEntry()?.body, "second ask", "} goes to the next");
+
+  const shown = () => plain(view.render(100).join("\n"));
+  view.handleInput("[");
+  assert.equal(view.selectedEntry(), undefined, "[ lands on the section's heading, which is not an entry");
+  assert.match(shown(), /BODY.*42 entries/, "the heading counts what it holds");
+  view.handleInput("\r");
+  assert.ok(!shown().includes("first ask") && shown().includes("BODY"), "enter on a heading closes the section to its one line");
+  // The view is refreshed on a timer during a run: the cursor stays on the heading.
+  view.setData(longContext());
+  view.handleInput("\r");
+  assert.ok(shown().includes("first ask"), "the heading still has the cursor after a refresh, and enter opens it again");
+  view.handleInput("j");
+  assert.equal(view.selectedEntry()?.kind, "state", "j goes on from a heading to the entry under it");
+  view.handleInput("h");
+  view.handleInput("h");
+  assert.ok(!shown().includes("first ask"), "h goes up to the heading, then closes it");
+  view.handleInput("l");
+  assert.ok(shown().includes("first ask"), "l opens it");
+});
+
+test("the Context view filters by every word typed, keeps the prompt's order, and takes its command keys as letters meanwhile", () => {
+  // The break this names: `a`, `d` and `p` marking an entry while the person
+  // types a filter that holds those letters.
+  const view = new ContextView();
+  view.setData(longContext());
+  const acts = [];
+  view.onArchive = () => acts.push("archive");
+  view.onDelete = () => acts.push("delete");
+  view.onTogglePin = () => acts.push("pin");
+  view.handleInput("/");
+  for (const letter of "bash") view.handleInput(letter);
+  assert.equal(view.isFiltering(), true);
+  assert.equal(view.selectedEntry(), undefined, "nothing is selected for a command while the filter takes text");
+  assert.equal(view.selectedText(), undefined);
+  view.handleInput("\r");
+  assert.deepEqual(acts, [], "the letters of the filter marked nothing");
+  assert.equal(view.selectedEntry()?.label, "bash", "the cursor is on the first entry that is left");
+
+  let lines = view.render(100).map(plain);
+  assert.match(lines[0], /\/bash · 9 of 44/, "the header names the filter and what it leaves");
+  const handles = lines.map((row) => /\b(X\d+) +bash\b/.exec(row)?.[1]).filter((handle) => handle !== undefined);
+  assert.deepEqual(handles, ["X2", "X4", "X6", "X8", "X10", "X12", "X14", "X16", "X18"], "the entries left are in the prompt's order");
+  assert.ok(!lines.some((row) => /\bX\d+ +read\b/.test(row)), "an entry without the word is not drawn");
+  assert.equal(view.promptSections()[1].nodes.length, 42, "the prompt itself is unchanged");
+
+  // `esc` clears a kept filter before it leaves the view.
+  let backs = 0;
+  view.onBack = () => { backs += 1; };
+  assert.equal(view.holdsEscape(), true);
+  view.handleInput("\x1b");
+  assert.equal(backs, 0);
+  lines = view.render(100).map(plain);
+  assert.ok(lines.some((row) => /\bX\d+ +read\b/.test(row)), "every entry is back");
+  assert.equal(view.selectedEntry()?.label, "bash", "and the cursor is where it was");
+
+  view.handleInput("/");
+  for (const letter of "read file-14") view.handleInput(letter);
+  view.handleInput("\r");
+  assert.match(plain(view.render(100)[0]), /1 of 44/, "an entry must hold every word");
+});
+
+test("the Context view puts the largest entry first on `s`, and a row spends its cells on what tells entries apart", () => {
+  const view = new ContextView();
+  view.setData(longContext());
+  let lines = view.render(100).map(plain);
+  assert.ok(lines.some((row) => /\bX12 bash\b/.test(row)), "a three-character handle keeps its space before the name");
+  assert.ok(!lines.find((row) => row.includes("state block"))?.includes("current"), "a state row that is history carries no badge");
+  assert.ok(lines.find((row) => row.includes("state delta"))?.includes("current"), "the newest state row says it is current");
+
+  view.handleInput("s");
+  lines = view.render(100).map(plain);
+  assert.match(lines[0], /largest first/, "the header says the order is not the prompt's");
+  assert.match(lines[2], /\bR5\b/, "the 120-line result is the first row");
+  assert.ok(!lines.some((row) => row.includes("HEAD")), "the size order has no sections");
+  assert.equal(view.selectedEntry()?.handle, "H", "the cursor stays on its entry");
+  assert.equal(view.promptSections()[1].nodes[0].kind, "state", "the prompt's own order is untouched");
+  view.handleInput("s");
+  assert.ok(view.render(100).map(plain).some((row) => row.includes("HEAD")), "s again restores the prompt's order");
+
+  // A record's row is its title: the kind is in the handle, and the time is in the detail.
+  const records = new ContextView();
+  const brain = emptyBrain();
+  brain.handles = { counters: { A: 1, L: 0, C: 0 }, entries: [{ kind: "atlas", id: "a1", handle: "A1", timestamp: 0 }] };
+  brain.atlas.push({ id: "a1", title: "The Brain is the persistent record", text: "The text.", links: [], attachments: [], createdAt: 0, updatedAt: 0 });
+  records.setData({
+    brain, systemPrompt: "", tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "",
+    projectionText: "Atlas — what you understand about the project\nA1 The Brain is the persistent record — 1970-01-01T00:00:00.000Z\n  The text.",
+  });
+  const row = records.render(100).map(plain).find((candidate) => /\bA1\b/.test(candidate));
+  assert.match(row, /A1 +The Brain is the persistent record/);
+  assert.ok(!row.includes("1970") && !/A1 +atlas/.test(row), "no kind word and no timestamp in the row");
+  records.handleInput("j");
+  assert.equal(records.selectedEntry()?.handle, "A1");
+  assert.ok(plain(records.detailPane.render(80).join("\n")).includes("1970-01-01T00:00:00.000Z"), "the detail has the time the row left out");
+});
+
 test("the two books are two panes: the list names the entry, l focuses its detail, h returns", () => {
   // Atlas and Ledger share the two-pane shape (§2.1): a list on the left, the
   // selected entry's detail on the right, and one keystroke between them. The

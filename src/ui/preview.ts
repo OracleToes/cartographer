@@ -23,7 +23,7 @@ import { TreeView } from "./tree-view.js";
 import { projectTreeView } from "../runtime/project-tree.js";
 import { HelpPanel, type HelpExtra } from "./help-panel.js";
 import { Palette } from "./palette.js";
-import { bandLine, canvasLine, chromeLine, padLine, tokens, visibleWidth } from "./tokens.js";
+import { bandLine, canvasLine, chromeLine, padLine, surfaceLine, tokens, visibleWidth } from "./tokens.js";
 import { sidebarWidth } from "./sidebar.js";
 import { emptyBrain } from "../domain/records.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -312,19 +312,34 @@ export function previewContext(width = 110): string {
   sidebar.setActiveBook("context");
   const footer = new FooterView(() => [
     { key: "↑↓", label: "move" },
-    { key: "⏎", label: "fold" },
+    { key: "⏎", label: "read" },
+    { key: "/", label: "filter" },
+    { key: "s", label: "largest first" },
     { key: "⇥", label: "raw" },
     { key: "a", label: "mark archive" },
     { key: "d", label: "mark delete" },
-    { key: "!", label: "apply now" },
     { key: "c", label: "collapse" },
     { key: "esc", label: "chat" },
   ]);
+  // The app mounts the list and the detail side by side when the screen is wide
+  // enough, and the single pane when it is not; the frame does the same.
+  const main = (mainWidth: number): string[] => {
+    if (width < 120) return view.render(mainWidth);
+    const listWidth = 52;
+    const detailWidth = mainWidth - listWidth - 2;
+    const list = view.listPane.render(listWidth);
+    const detail = view.detailPane.render(detailWidth);
+    const out = view.headerPane.render(mainWidth);
+    for (let row = 0; row < Math.max(list.length, detail.length); row += 1) {
+      out.push(`${list[row] ?? bandLine("", listWidth)}${canvasLine("", 2)}${detail[row] ?? surfaceLine("", detailWidth)}`);
+    }
+    return out;
+  };
   const barState: ContextBarState = {
     session: { state: { contextWindow: 32_768, lastReportedInput: 13_100, toolWorkAtLastReport: 0 } },
     parts: { system: 7_200, transcript: 3_400, toolWork: 2_600 },
   };
-  const rows = workspace(header, sidebar.render(sidebarWidth), (mainWidth) => view.render(mainWidth), width);
+  const rows = workspace(header, sidebar.render(sidebarWidth), main, width);
   return [...rows, frame(footer.render(width), width), frame(new TokenBarView(barState).render(width), width)].join("\n");
 }
 
