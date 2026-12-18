@@ -19,6 +19,8 @@ import { DEFAULT_TREE_PAGE_SIZE, TREE_ENTRY_BUDGET } from "./project-tree.js";
 import { COLLAPSE_WARNING_PERCENT, JOB_REMINDER_MINUTES } from "../domain/state-block.js";
 
 export const DEFAULT_BASH_TIMEOUT_SECONDS = 10;
+/** The most a single `bash` call may ask to wait with `wait`, unless the config says otherwise. */
+export const DEFAULT_BASH_MAX_WAIT_SECONDS = 600;
 // Pi's Node environment uses a timer whose maximum is 2^31 - 1 milliseconds.
 export const MAX_BASH_TIMEOUT_SECONDS = 2_147_483_647 / 1000;
 
@@ -41,8 +43,10 @@ export interface GlobalConfig {
   visionModels?: string[];
   /** Maximum scanned tree entries shown per state-block page (default 100). */
   treePageSize?: number;
-  /** Longest each bash call waits, in seconds (default 10); a command still running then becomes a job. */
+  /** How long a bash call waits when it names no `wait`, in seconds (default 10); a command still running then becomes a job. */
   bashTimeoutSeconds?: number;
+  /** The longest `wait` a bash call may ask for, in seconds (default 600; never less than `bashTimeoutSeconds`). */
+  bashMaxWaitSeconds?: number;
   /** Minutes between the footer's reminders that a job is still running (default 5). */
   jobReminderMinutes?: number;
   /**
@@ -111,6 +115,25 @@ export function parseBashTimeoutSeconds(value: unknown, where: string): number |
   return value;
 }
 
+export function parseBashMaxWaitSeconds(value: unknown, where: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0.001 || value > MAX_BASH_TIMEOUT_SECONDS) {
+    throw new ConfigError(`${where}: bashMaxWaitSeconds must be a number from 0.001 to ${MAX_BASH_TIMEOUT_SECONDS} seconds (default ${DEFAULT_BASH_MAX_WAIT_SECONDS}); got ${JSON.stringify(value)}.`);
+  }
+  return value;
+}
+
+/**
+ * The two waits of a `bash` call: `wait` when the call names none, and the
+ * most a call may ask for. The most is never below the default, so a config
+ * that raises only `bashTimeoutSeconds` still works as it did.
+ */
+export function bashWaitLimits(timeout: number | undefined, maxWait: number | undefined): { defaultSeconds: number; maxSeconds: number } {
+  const defaultSeconds = parseBashTimeoutSeconds(timeout, "bash") ?? DEFAULT_BASH_TIMEOUT_SECONDS;
+  const maxSeconds = Math.max(defaultSeconds, parseBashMaxWaitSeconds(maxWait, "bash") ?? DEFAULT_BASH_MAX_WAIT_SECONDS);
+  return { defaultSeconds, maxSeconds };
+}
+
 export function parseJobReminderMinutes(value: unknown, where: string): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
@@ -166,6 +189,7 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
   const userName = parseUserName(record.userName, where);
   const treePageSize = parseTreePageSize(record.treePageSize, where);
   const bashTimeoutSeconds = parseBashTimeoutSeconds(record.bashTimeoutSeconds, where);
+  const bashMaxWaitSeconds = parseBashMaxWaitSeconds(record.bashMaxWaitSeconds, where);
   const jobReminderMinutes = parseJobReminderMinutes(record.jobReminderMinutes, where);
   const visionModels = record.visionModels;
   if (visionModels !== undefined && (!Array.isArray(visionModels) || visionModels.some((id) => typeof id !== "string" || id.trim() === "" || id !== id.trim()))) {
@@ -181,6 +205,7 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
     ...(userName === undefined ? {} : { userName }),
     ...(treePageSize === undefined ? {} : { treePageSize }),
     ...(bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds }),
+    ...(bashMaxWaitSeconds === undefined ? {} : { bashMaxWaitSeconds }),
     ...(jobReminderMinutes === undefined ? {} : { jobReminderMinutes }),
     ...(visionModels === undefined ? {} : { visionModels: visionModels as string[] }),
   };
@@ -287,6 +312,7 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
   if (effectiveCollapseWarning !== undefined) merged.collapseWarningPercent = effectiveCollapseWarning;
   if (config.treePageSize !== undefined) merged.treePageSize = config.treePageSize;
   if (config.bashTimeoutSeconds !== undefined) merged.bashTimeoutSeconds = config.bashTimeoutSeconds;
+  if (config.bashMaxWaitSeconds !== undefined) merged.bashMaxWaitSeconds = config.bashMaxWaitSeconds;
   if (config.jobReminderMinutes !== undefined) merged.jobReminderMinutes = config.jobReminderMinutes;
   if (config.visionModels !== undefined) merged.visionModels = config.visionModels;
   const effectiveName = userName ?? config.userName;

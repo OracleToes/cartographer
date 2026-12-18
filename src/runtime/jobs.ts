@@ -122,6 +122,8 @@ export interface JobTable {
   nextNumber: number;
   readonly entries: Map<string, JobRecord>;
   readonly listeners: Set<(kind: JobsChange) => void>;
+  /** Aborted when the person sends a message: a long agent wait ends then (`endLongWaits`). Replaced each time. */
+  longWaits: AbortController;
 }
 
 /**
@@ -561,7 +563,19 @@ export function createJobTable(options: JobTableOptions): JobTable {
     nextNumber: 1,
     entries: new Map(),
     listeners: new Set(),
+    longWaits: new AbortController(),
   };
+}
+
+/**
+ * The person sent a message: every agent `bash` call that asked for a long
+ * wait returns now, so the message is not held back for minutes. No process
+ * is touched; each stays a job.
+ */
+export function endLongWaits(table: JobTable): void {
+  const ending = table.longWaits;
+  table.longWaits = new AbortController();
+  ending.abort();
 }
 
 export function onJobsChange(table: JobTable, listener: (kind: JobsChange) => void): () => void {
@@ -697,8 +711,60 @@ function waitForExit(record: JobRecord, waitMs: number, signal?: AbortSignal): P
   });
 }
 
+/** What ended a wait that named `until`: the text was seen, the process exited first, or the wait passed. */
+export type UntilEnd = "seen" | "exited" | "waited";
+
+/** `until: "exit"` asks for the end of the process, not for a text. */
+const untilIsExit = (until: string): boolean => until.trim().toLowerCase() === "exit";
+
+/**
+ * Wait for `until`: a text on one line of the output from now on (a line not
+ * yet ended counts too), or, for the word `exit`, the end of the process.
+ * Bounded by `waitMs` and `signal`; never kills the process. After the text
+ * is seen, the wait goes on for one quiet moment, so the rest of a burst is
+ * in the same result.
+ */
+async function waitUntil(record: JobRecord, waitMs: number, until: string, seenAlready: boolean, signal?: AbortSignal): Promise<UntilEnd> {
+  if (untilIsExit(until)) {
+    await waitForExit(record, waitMs, signal);
+    return record.status === "exited" ? "exited" : "waited";
+  }
+  const seenInPartial = (): boolean => pendingPartialOf(record).includes(until);
+  let seen = seenAlready || seenInPartial();
+  if (!seen && record.status !== "exited" && waitMs > 0 && signal?.aborted !== true) {
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer);
+        record.taps.delete(onLine);
+        record.waiters.delete(onActivity);
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      const onLine = (line: string): void => {
+        if (line.includes(until)) seen = true;
+      };
+      // Lines reach the tap before the waiters wake, so one check covers both.
+      const onActivity = (): void => {
+        if (!seen && seenInPartial()) seen = true;
+        if (seen || record.status === "exited") finish();
+      };
+      const timer = setTimeout(finish, waitMs);
+      record.taps.add(onLine);
+      record.waiters.add(onActivity);
+      signal?.addEventListener("abort", finish, { once: true });
+    });
+  }
+  if (!seen) return record.status === "exited" ? "exited" : "waited";
+  if (record.status !== "exited" && signal?.aborted !== true) {
+    await waitForSettle(record, QUIET_SETTLE_MS, record.nextSeq, pendingPartialOf(record), signal);
+  }
+  return "seen";
+}
+
 /** What one agent `bash` call returns: the new output, and whether the process is (still) a job. */
 export interface BashCallResult extends JobActionResult {
+  /** How the wait ended, when the call named `until`. */
+  readonly until?: UntilEnd;
   /** The process stays in the table as `handle`. False when it exited within the wait. */
   readonly kept: boolean;
   /**
@@ -721,19 +787,22 @@ export interface BashCallResult extends JobActionResult {
  * ends the command is pending: no summary or job list shows it. One that
  * exited is removed from the table at once, so it leaves no job; one still
  * running becomes its `J` and is never killed. `onLine` sees every line the
- * call returns.
+ * call returns. With `until`, the call also ends when the output holds that
+ * text: the process is then still running, and is a job.
  */
 export async function runCommand(
   table: JobTable,
-  options: { command: string; waitMs: number; scratchDir?: string; abortSignal?: AbortSignal; onLine?: (line: string) => void },
+  options: { command: string; waitMs: number; until?: string; scratchDir?: string; abortSignal?: AbortSignal; onLine?: (line: string) => void },
 ): Promise<BashCallResult> {
   if (options.command.trim().length === 0) {
     throw new Error("Command must not be empty.");
   }
   const record = spawnRecord(table, options.command, { pending: true, ...(options.scratchDir === undefined ? {} : { scratchDir: options.scratchDir }) });
   if (options.onLine !== undefined) record.taps.add(options.onLine);
+  let until: UntilEnd | undefined;
   try {
-    await waitForExit(record, options.waitMs, options.abortSignal);
+    if (options.until === undefined) await waitForExit(record, options.waitMs, options.abortSignal);
+    else until = await waitUntil(record, options.waitMs, options.until, false, options.abortSignal);
   } finally {
     if (options.onLine !== undefined) record.taps.delete(options.onLine);
   }
@@ -750,7 +819,7 @@ export async function runCommand(
     if (removed && !table.entries.has(record.handle)) table.entries.set(record.handle, record);
     notify(table);
   };
-  return { ...resultOf(record, !kept, read.output, read.omittedLines), kept, unread, silent: kept && record.outputChunks === 0 ? "since start" : false };
+  return { ...resultOf(record, !kept, read.output, read.omittedLines), kept, unread, silent: kept && record.outputChunks === 0 ? "since start" : false, ...(until === undefined ? {} : { until }) };
 }
 
 /** The signals an agent's `^C`s send, one after another: SIGINT, then SIGTERM, then SIGKILL. */
@@ -763,14 +832,16 @@ const INTERRUPT_STEPS = ["SIGINT", "SIGTERM", "SIGKILL"] as const;
  * agent's last `^C` (no line or `^D` between) escalates, SIGINT, then SIGTERM,
  * then SIGKILL. Exactly `^D` closes stdin. Returns once new output settles
  * (quiet for `QUIET_SETTLE_MS`), the process exits, or `waitMs` passes; never
- * kills on its own.
+ * kills on its own. With `until`, quiet output does not end the call: it ends
+ * when the output it returns holds that text (for `exit`, when the process
+ * ends), or at `waitMs`.
  *
  * An exited job takes no input: an empty command returns its unread output
  * and its exit; any other command is `refused`, with the same output.
  */
 export async function typeIntoJob(
   table: JobTable,
-  options: { handle: string; command: string; waitMs: number; abortSignal?: AbortSignal; onLine?: (line: string) => void },
+  options: { handle: string; command: string; waitMs: number; until?: string; abortSignal?: AbortSignal; onLine?: (line: string) => void },
 ): Promise<BashCallResult & { refused?: string }> {
   const record = getRecord(table, options.handle);
   // What is unread now belongs to this call's output too.
@@ -824,13 +895,22 @@ export async function typeIntoJob(
   if (typed && !priorUnread) record.agentReadSeq = record.nextSeq - 1;
   notify(table, "output");
 
+  // An empty command returns what is unread, so `until` may already be in it; typed input waits for what follows it.
+  const unreadHasUntil = options.until !== undefined && !typed && !untilIsExit(options.until)
+    && retained(record).some((line) => line.seq >= readFrom && line.kind !== "stdin" && formatLine(line).includes(options.until as string));
   if (options.onLine !== undefined) record.taps.add(options.onLine);
   let settled: boolean;
+  let until: UntilEnd | undefined;
   try {
-    // Typed input waits for its answer; an empty command waits for anything unread.
-    settled = typed
-      ? await waitForSettle(record, options.waitMs, record.nextSeq, pendingPartialOf(record), options.abortSignal)
-      : await waitForSettle(record, options.waitMs, readFrom, readPartial, options.abortSignal);
+    if (options.until !== undefined) {
+      until = await waitUntil(record, options.waitMs, options.until, unreadHasUntil, options.abortSignal);
+      settled = until !== "waited";
+    } else {
+      // Typed input waits for its answer; an empty command waits for anything unread.
+      settled = typed
+        ? await waitForSettle(record, options.waitMs, record.nextSeq, pendingPartialOf(record), options.abortSignal)
+        : await waitForSettle(record, options.waitMs, readFrom, readPartial, options.abortSignal);
+    }
   } finally {
     if (options.onLine !== undefined) record.taps.delete(options.onLine);
   }
@@ -843,7 +923,7 @@ export async function typeIntoJob(
   const silent = !line || record.status !== "running" || record.outputChunks !== chunksBefore ? false
     // A job that never printed anything is silent since it started, not only since this line.
     : chunksBefore === 0 ? "since start" : "since input";
-  return { ...resultOf(record, settled, read.output, read.omittedLines), kept: true, unread, silent };
+  return { ...resultOf(record, settled, read.output, read.omittedLines), kept: true, unread, silent, ...(until === undefined ? {} : { until }) };
 }
 
 export async function sendJob(

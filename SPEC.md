@@ -1292,7 +1292,7 @@ the handle works once that call has finished.
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
 | `create` | Writes a new file, at a path; the reply mentions its new handle. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
-| `bash` | Runs a command inside the project, or types a line into a running job (`J`). A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
+| `bash` | Runs a command inside the project, or types a line into a running job (`J`); with `job` and no `command`, reads the job's new output. `wait` asks for a longer wait, and `until` waits for a text in the output or for the process to end. A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it; the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. A bad handle in either list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
@@ -1349,13 +1349,36 @@ because the package's shell kills a command at its timeout.
   tree comes from `/proc` on Linux and Android, from `ps` elsewhere, where
   there is no tag scan and only parent links are followed; where neither
   works (Windows), only the group is signalled.
-  `wait` is how long the call waits, in seconds: at most the limit, 10 seconds
-  by default, configurable with `bashTimeoutSeconds` in the global config; the
-  limit is also the default. A `wait` below 0.5 seconds counts as 0.5 (or the
-  limit, if that is shorter), so even `wait: 0` gives a command a moment to
-  finish. A new command returns when it exits or at the
-  wait; a call into a job returns when new output settles (quiet for 150 ms),
-  when the job exits, or at the wait. The result is the output the agent has
+  `wait` is how long the call waits, in seconds. A call that names none waits
+  the default wait: 10 seconds, `bashTimeoutSeconds` in the global config. A
+  call may ask for more, up to the longest wait: 600 seconds,
+  `bashMaxWaitSeconds` in the global config, never below the default wait. The
+  default stays short because a call that waits stalls the agent; the longest
+  wait exists because an agent that cannot wait for a build or a server polls
+  the job again and again, or starts `sleep` commands to pass the time. A
+  `wait` below 0.5 seconds counts as 0.5 (or the default wait, if that is
+  shorter), so even `wait: 0` gives a command a moment to finish. A new
+  command returns when it exits or at the wait; a call into a job returns when
+  new output settles (quiet for 150 ms), when the job exits, or at the wait.
+  `command` is optional with `job`: a call with `job` alone types nothing and
+  returns the job's new output, as an empty `command` does. A call with neither
+  a `command` nor a `job` is an error that names both.
+  `until` makes the call wait for one thing: a text, or the end of the process
+  (`until: "exit"`). The text is matched exactly, as a part of one line of the
+  output the call returns (a line not yet ended counts; for a job read, the
+  unread output counts). With `until`, quiet output does not end the call, and
+  a call that names no `wait` waits the longest wait. The call returns when
+  the text is seen (and the output then goes quiet for 150 ms, so the rest of a
+  burst comes with it), when the process exits, or at the wait. A new command
+  that returns at its text is still running, so it is a job. The status line
+  says what `until` came to: `The output contains "<text>".`, `"<text>" did
+  not appear within the <n> s wait.`, `It did not exit within the <n> s wait.`,
+  or, after an exit without the text, `exited (<code>); "<text>" did not appear
+  in the output`. A wait that ended without its text never reads as success.
+  A wait longer than the default ends when the person sends a steering
+  message: the call returns what it has, the status line adds `The wait ended
+  early: a new message arrived.`, and the process stays a job. A call at the
+  default wait is not cut short. The result is the output the agent has
   not yet seen, then one status line: `exited (<code>)`, or `still running as
   J<n>` with how to continue. When the process is still running and silent (a
   new command printed nothing since it started, or a job printed nothing since

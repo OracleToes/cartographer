@@ -23,7 +23,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { isContextOverflow, isRecoverableLength } from "@earendil-works/pi-ai/utils/overflow";
 
-import { DEFAULT_BASH_TIMEOUT_SECONDS, parseBashTimeoutSeconds } from "./config.js";
+import { bashWaitLimits } from "./config.js";
 import { handleOf } from "../domain/handles.js";
 import { latestToolFailures, type StaleKind } from "../domain/state-engine.js";
 import type { CartoBrain } from "../domain/records.js";
@@ -227,8 +227,10 @@ export interface CartoExtensionOptions {
   markdownPath: string;
   /** Where skills are looked for; absent means the person's and Carto's own. */
   skillRoots?: readonly string[];
-  /** Maximum time for a bash call, in seconds. */
+  /** How long a bash call waits when it names no `wait`, in seconds. */
   bashTimeoutSeconds?: number;
+  /** The longest `wait` a bash call may ask for, in seconds. */
+  bashMaxWaitSeconds?: number;
   /** Minutes between the footer's reminders that a job is still running (default 5). */
   jobReminderMinutes?: number;
   now?: () => number;
@@ -643,6 +645,9 @@ function spillSink(env: ExecutionEnv | undefined, context: Context): { add: (lin
 /** The shortest wait a `bash` call takes (or the limit, if that is shorter): a command always has a moment to finish. */
 const MIN_WAIT_SECONDS = 0.5;
 
+/** A wait as the status line says it: whole seconds when it is whole. */
+const formatSeconds = (seconds: number): string => `${Number.isInteger(seconds) ? seconds : Number(seconds.toFixed(2))} s`;
+
 /** Room the status line and the notes keep at the end of a `bash` result. */
 const BASH_STATUS_ROOM_BYTES = 2048;
 const BASH_STATUS_ROOM_LINES = 20;
@@ -659,31 +664,44 @@ export function bashTool(
   scratch?: ScratchDecision,
   /** Per call id, how to make the call's output unread again; the result hook calls it when the result is cut off. */
   undoReads?: Map<string, () => void>,
+  /** The longest `wait` a call may ask for (config `bashMaxWaitSeconds`); never below the default wait. */
+  configuredMaxWait?: number,
 ): ToolRegistration {
-  const limit = parseBashTimeoutSeconds(configuredTimeout, "bash") ?? DEFAULT_BASH_TIMEOUT_SECONDS;
+  const { defaultSeconds: limit, maxSeconds: maxWait } = bashWaitLimits(configuredTimeout, configuredMaxWait);
   const minWait = Math.min(MIN_WAIT_SECONDS, limit);
   const scratchDir = scratch?.on === true ? scratch.scratchDir : undefined;
   return defineTool({
     name: "bash",
-    description: `Runs a shell command in the project root, or types into a running job. Without \`job\`, \`command\` starts a new process and the call returns when it exits, or after ${limit} seconds (\`wait\` may be shorter). With \`job\` (such as "J3"), \`command\` is typed into that job's stdin as one line, and the call returns when new output settles, or at the wait; an empty \`command\` types nothing and returns new output. Exactly \`^C\` interrupts the job (a \`^C\` right after your last \`^C\` sends SIGTERM, then SIGKILL); exactly \`^D\` closes its stdin. A command's input stays open, so one that reads input when given no file (such as \`rg pattern\` with no path) waits. The result is the output you have not seen, then one status line: \`exited (<code>)\`, or \`still running as J<n>\`. Still running is not a failure: the process is never killed, it stays job J<n>, across turns and collapses, and you continue it with \`job\`. An exited job leaves at the next collapse (at the one after if its output is unread) unless its J is in \`collapse\` \`keep\`. Long output is cut to its end and the full output is spilled to a file whose path is reported. Do not use bash to read, create, or edit project files (use read, edit, or create). Not sandboxed in read only mode, where what stops a command that writes is you. When this project has a scratch folder, \`TMPDIR\` is set to it (see \`scratch:\` in the state). Its contents survive restarts; only a wipe or the person's clear removes them, and the file tools may write there even in read-only mode.`,
+    description: `Runs a shell command in the project root, or works with a running job. Without \`job\`, \`command\` starts a new process and the call returns when it exits, or after ${limit} seconds. A process still running then is not killed: it becomes job J<n> and keeps running, across turns and collapses. With \`job\` (such as "J3"), \`command\` is typed into that job's stdin as one line and the call returns when new output settles; with no \`command\`, the call only returns the job's new output. To wait longer, give \`wait\` (up to ${maxWait} seconds), or \`until\`: the call then returns when the output contains that text, or, with \`until: "exit"\`, when the process ends. Wait this way: do not start a command only to pass the time, and do not read a job again and again. Exactly \`^C\` as \`command\` interrupts the job (a \`^C\` right after your last \`^C\` sends SIGTERM, then SIGKILL); exactly \`^D\` closes its stdin. A command's input stays open, so one that reads input when given no file (such as \`rg pattern\` with no path) waits. The result is the output you have not seen, then one status line: \`exited (<code>)\`, or \`still running as J<n>\`, which is not a failure. An exited job leaves at the next collapse (at the one after if its output is unread) unless its J is in \`collapse\` \`keep\`. Long output is cut to its end and the full output is spilled to a file whose path is reported. Do not use bash to read, create, or edit project files (use read, edit, or create). Not sandboxed in read only mode, where what stops a command that writes is you. When this project has a scratch folder, \`TMPDIR\` is set to it (see \`scratch:\` in the state). Its contents survive restarts; only a wipe or the person's clear removes them, and the file tools may write there even in read-only mode.`,
     parameters: obj({
-      command: str({ description: "Shell command to run; with `job`, the line to type (empty: only read new output; `^C` interrupts; `^D` closes stdin)." }),
-      job: opt(str({ description: 'A running job\'s handle, such as "J3", to type `command` into.' })),
-      wait: opt(num({ description: `Seconds to wait before returning, from ${minWait} to ${limit} (the default); a value outside is moved inside.` })),
+      command: opt(str({ description: "Shell command to run. With `job`: the line to type into the job (`^C` interrupts; `^D` closes stdin); leave it out to only read the job's new output." })),
+      job: opt(str({ description: 'A job\'s handle, such as "J3": type `command` into it, or read its new output.' })),
+      wait: opt(num({ description: `Most seconds to wait before returning, from ${minWait} to ${maxWait}; a value outside is moved inside. Default ${limit}; with \`until\`, ${maxWait}.` })),
+      until: opt(str({ description: 'Keep waiting until the output contains this exact text on one line (such as "listening on"), or give "exit" to wait until the process ends. The call also returns when the process exits or the wait passes.' })),
     }),
     outputLimits: { retain: "tail" },
     async execute(args, api, context) {
-      // A floor, so `wait: 0` cannot turn even `echo` into a job.
-      const waitMs = Math.min(args.wait === undefined || !Number.isFinite(args.wait) ? limit : Math.max(minWait, args.wait), limit) * 1000;
+      const job = args.job?.trim();
+      const fresh = job === undefined || job === "";
+      const command = args.command ?? "";
+      if (fresh && command.trim() === "") throw new Error("Give `command` to run a new command, or `job` (such as \"J1\") to read a running job's output.");
+      const until = args.until === undefined || args.until.trim() === "" ? undefined : args.until.trim();
+      // A floor, so `wait: 0` cannot turn even `echo` into a job. A call that names `until` and no `wait` may wait the longest.
+      const asked = args.wait === undefined || !Number.isFinite(args.wait) ? (until === undefined ? limit : maxWait) : Math.max(minWait, args.wait);
+      const waitSeconds = Math.min(asked, maxWait);
+      const waitMs = waitSeconds * 1000;
       const sink = spillSink(api.env, context);
       // Each line goes to the spill and, live, to the call's own output (the transcript card).
       const live = typeof api.output === "function" ? (line: string): void => api.output(`${line}\n`) : undefined;
       const onLine = live === undefined ? sink.add : (line: string): void => { sink.add(line); live(line); };
-      const abort = context.abortSignal === undefined ? {} : { abortSignal: context.abortSignal };
-      const job = args.job?.trim();
-      const result = job === undefined || job === ""
-        ? await runCommand(jobs, { command: args.command, waitMs, onLine, ...abort, ...(scratchDir === undefined ? {} : { scratchDir }) })
-        : await typeIntoJob(jobs, { handle: job, command: args.command, waitMs, onLine, ...abort });
+      // A wait longer than the default ends when the person sends a message: it must not hold their words back for minutes.
+      const personSpoke = waitSeconds > limit ? jobs.longWaits.signal : undefined;
+      const signals = [context.abortSignal, personSpoke].filter((signal): signal is AbortSignal => signal !== undefined);
+      const abort = signals.length === 0 ? {} : { abortSignal: signals.length === 1 ? signals[0] as AbortSignal : AbortSignal.any(signals) };
+      const more = { waitMs, onLine, ...abort, ...(until === undefined ? {} : { until }) };
+      const result = fresh
+        ? await runCommand(jobs, { command, ...more, ...(scratchDir === undefined ? {} : { scratchDir }) })
+        : await typeIntoJob(jobs, { handle: job, command, ...more });
       // An interrupted run never receives this result: the output stays unread
       // and the process stays a job, so the next state names it.
       if (context.abortSignal?.aborted === true) result.unread();
@@ -691,11 +709,21 @@ export function bashTool(
       const spilled = await sink.finish();
       if (spilled !== undefined) api.diagnostic({ severity: "info", code: "full_output", message: `Full output: ${spilled}` });
       const refused = "refused" in result ? result.refused : undefined;
+      // What `until` came to, said in the status line: a wait that ended without the text must not read as success.
+      const quoted = until === undefined ? "" : JSON.stringify(until);
+      const untilExit = until !== undefined && until.toLowerCase() === "exit";
+      const cutShort = personSpoke?.aborted === true && result.status === "running" && result.until !== "seen";
+      const untilNote = cutShort ? " The wait ended early: a new message arrived."
+        : until === undefined || result.until === undefined ? ""
+        : result.until === "seen" ? ` The output contains ${quoted}.`
+        : result.until === "exited" ? (untilExit ? "" : `; ${quoted} did not appear in the output`)
+        : untilExit ? ` It did not exit within the ${formatSeconds(waitSeconds)} wait.`
+        : ` ${quoted} did not appear within the ${formatSeconds(waitSeconds)} wait.`;
       const status = refused !== undefined
         ? refused
         : result.status === "exited"
-          ? `exited (${formatExit(result.exitCode, result.exitSignal)})`
-          : `still running as ${result.handle} (not an error: it keeps running${result.silent === false ? "" : `; no output ${result.silent === "since start" ? "yet" : "since your input"}: it may be waiting for input — type into it, or ^D closes its input`}). Send more with job ${result.handle}; an empty command reads new output; ^C interrupts.`;
+          ? `exited (${formatExit(result.exitCode, result.exitSignal)})${untilNote}`
+          : `still running as ${result.handle} (not an error: it keeps running${result.silent === false ? "" : `; no output ${result.silent === "since start" ? "yet" : "since your input"}: it may be waiting for input — type into it, or ^D closes its input`}).${untilNote} Send more with job ${result.handle}; an empty command reads new output; ^C interrupts.`;
       const bounded = boundOutput(result.output, {
         maxBytes: RESULT_MAX_BYTES - BASH_STATUS_ROOM_BYTES,
         maxLines: RESULT_MAX_LINES - BASH_STATUS_ROOM_LINES,
@@ -710,7 +738,6 @@ export function bashTool(
       const body = bounded.text.replace(/\n$/, "");
       const text = [...notes, ...(body === "" ? [] : [body]), status].join("\n");
       // A new command that failed is an error, as the package's shell made it; a job never is.
-      const fresh = job === undefined || job === "";
       const failed = refused !== undefined || (fresh && result.status === "exited" && (result.exitCode !== 0 || result.exitSignal !== null));
       return { output: [{ type: "text" as const, text }], ...(failed ? { isError: true } : {}) };
     },
@@ -886,7 +913,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
     // `bash` runs every command through the job table (§7): a command still
     // running at its wait stays a job, and an abort never kills it. Its
     // spill file comes from the env wired in live-session (§1).
-    bashTool(options.bashTimeoutSeconds, jobs, options.session.scratch, undoReads),
+    bashTool(options.bashTimeoutSeconds, jobs, options.session.scratch, undoReads, options.bashMaxWaitSeconds),
   ];
   const withSleep = (on: boolean) => (on ? allTools : allTools.filter((tool) => tool.name !== "sleep"));
   const tools = withSleep(sleep);

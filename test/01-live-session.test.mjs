@@ -197,7 +197,9 @@ test("a bash call still running at the limit returns its output and becomes a jo
     factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf partial-output; sleep 30 & child=$!; printf ' childpid=%s' \"$child\"; wait \"$child\"", wait: 300 }, { id: "timed-bash" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "timed-bash-end" })], { stopReason: "toolUse" })),
   ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, bashTimeoutSeconds: 0.2 });
+  // Both waits come from the session's options: a `wait` of 300 is capped at the longest wait, 0.4 s
+  // (long enough for the shell to print the child's pid when the suite loads the machine).
+  const session = await openLiveSession({ root, brain, models, model: ref, bashTimeoutSeconds: 0.2, bashMaxWaitSeconds: 0.4 });
   try {
     assert.equal((await (await submitInput(session, "run a hanging command")).wait(BACKGROUND_CONTEXT)).status, "done");
     assert.equal(captured.length, 2, "the next model request happens after the wait");
@@ -214,6 +216,43 @@ test("a bash call still running at the limit returns its output and becomes a jo
       assert.doesNotMatch(stat, /\) Z /, "the child is still running");
     }
   } finally {
+    await stopAllJobs(session.jobs);
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+test("a steering message ends a bash call's long wait, so the agent reads it at once; the command stays a job", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf started > .bash-started; exec sleep 30", until: "exit" }, { id: "call-long-wait" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-after-steer" })], { stopReason: "toolUse" })),
+  ]);
+  // The default longest wait (600 s): without the steer this test would never end.
+  const session = await openLiveSession({ root, brain, models, model: ref });
+  let notifyStarted;
+  const started = new Promise((resolve) => { notifyStarted = resolve; });
+  const watcher = watch(root, (_event, name) => {
+    if (name === ".bash-started" || (name === null && existsSync(join(root, ".bash-started")))) notifyStarted();
+  });
+  let timer;
+  try {
+    const submission = await submitInput(session, "build it and wait");
+    await Promise.race([
+      started,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("bash did not start")), 3000); }),
+    ]);
+    void submitInput(session, "stop, look at this first", "steer");
+    assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
+    const result = captured[1].find((message) => message.role === "toolResult" && message.toolCallId === "call-long-wait");
+    assert.notEqual(result?.isError, true);
+    assert.match(JSON.stringify(result), /still running as J1 .*The wait ended early: a new message arrived\./);
+    assert.match(JSON.stringify(captured[1]), /stop, look at this first/, "the request after the wait carries the person's message");
+    assert.equal(summarizeJobs(session.jobs)[0]?.status, "running");
+  } finally {
+    clearTimeout(timer);
+    watcher.close();
     await stopAllJobs(session.jobs);
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();

@@ -18,7 +18,7 @@ import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
-import { loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
+import { bashWaitLimits, loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
 import { advertisedCapacityOf, advertisedVisionOf, catalogModel, configuredModels, modelsForConfig, UNKNOWN_MAX_TOKENS } from "../dist/runtime/llama-swap-model.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
 import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
@@ -80,6 +80,25 @@ test("bash timeout is validated and survives loading and model changes", async (
     assert.equal((await loadGlobalConfig({ home })).config.bashTimeoutSeconds, 12.5);
     await updateConfigModel("llama-swap/y", home);
     assert.equal((await loadGlobalConfig({ home })).config.bashTimeoutSeconds, 12.5);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("the longest bash wait is validated, survives loading and model changes, and is never below the default wait", async () => {
+  const home = tempDir();
+  try {
+    const base = { version: 1, model: "llama-swap/x" };
+    assert.equal(parseConfig(base).bashMaxWaitSeconds, undefined);
+    for (const value of [0, -1, 2147484, "600", null]) {
+      assert.throws(() => parseConfig({ ...base, bashMaxWaitSeconds: value }), /bashMaxWaitSeconds must be/);
+    }
+    await saveGlobalConfig({ ...base, bashMaxWaitSeconds: 900 }, home);
+    await updateConfigModel("llama-swap/y", home);
+    assert.equal((await loadGlobalConfig({ home })).config.bashMaxWaitSeconds, 900);
+    assert.deepEqual(bashWaitLimits(undefined, undefined), { defaultSeconds: 10, maxSeconds: 600 });
+    assert.deepEqual(bashWaitLimits(5, 900), { defaultSeconds: 5, maxSeconds: 900 });
+    // A config that raised only the default above the longest wait still gets its default.
+    assert.deepEqual(bashWaitLimits(1200, undefined), { defaultSeconds: 1200, maxSeconds: 1200 });
+    assert.deepEqual(bashWaitLimits(30, 5), { defaultSeconds: 30, maxSeconds: 30 });
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

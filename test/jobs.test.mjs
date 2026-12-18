@@ -15,6 +15,7 @@ import { formatJobSummary, renderStateBlock } from "../dist/domain/state-block.j
 import { openBrain } from "../dist/runtime/brain-store.js";
 import {
   createJobTable,
+  endLongWaits,
   onJobsChange,
   runCommand,
   sendJob,
@@ -262,9 +263,9 @@ test("bash: a command still running at its wait becomes a job, is not killed, an
   const root = tempDir();
   const jobs = createJobTable({ root });
   try {
-    // The limit is 0.25 s: a wait of 999 is capped at it.
-    const tool = bashTool(0.25, jobs);
-    const started = await within(bash(tool, { command: REPL_CMD, wait: 999 }), 2000, "a wait of 999 under a 0.25 s limit");
+    // The longest wait is 0.25 s: a wait of 999 is capped at it.
+    const tool = bashTool(0.25, jobs, undefined, undefined, 0.25);
+    const started = await within(bash(tool, { command: REPL_CMD, wait: 999 }), 2000, "a wait of 999 under a 0.25 s longest wait");
     assert.match(started.text, RUNNING("J1"));
     assert.equal(started.isError, false, "still running is not an error");
     const [job] = summarizeJobs(jobs);
@@ -304,6 +305,112 @@ test("bash: a command still running at its wait becomes a job, is not killed, an
     assert.equal(late.text, "J1 has exited (0) and takes no more input. Jobs: J1 (exited 0).");
     // A job that does not exist is an error that lists the jobs.
     await assert.rejects(bash(tool, { command: "x", job: "J9" }), /No job has the handle J9\. Jobs: J1 \(exited 0\)\./);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: a job is read with `job` alone, and a call with neither `command` nor `job` says what to give", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    assert.match((await bash(bashTool(0.05, jobs), { command: "sleep 0.2; echo late-line; sleep 30" })).text, RUNNING("J1"));
+    // The shape a small model sends to read a job: no `command` at all. It was refused by the schema.
+    const read = await within(bash(bashTool(2, jobs), { job: "J1" }), 1500, "a read with no command");
+    assert.match(read.text, /^late-line\n/);
+    assert.match(read.text, RUNNING("J1"));
+    assert.equal(read.isError, false);
+    for (const args of [{}, { wait: 1 }, { command: "  " }, { command: "", job: " " }]) {
+      await assert.rejects(bash(bashTool(2, jobs), args), /Give `command` to run a new command, or `job` \(such as "J1"\) to read a running job's output\./, JSON.stringify(args));
+    }
+    assert.equal(summarizeJobs(jobs).length, 1, "a refused call starts nothing");
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: `wait` may ask for more than the default wait, up to the longest wait", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    // Default 0.05 s, longest 0.6 s.
+    const tool = bashTool(0.05, jobs, undefined, undefined, 0.6);
+    // Under the default this command would have become a job; the agent would then poll it.
+    assert.deepEqual(await bash(tool, { command: "sleep 0.3; echo done", wait: 5 }), { text: "done\nexited (0)", isError: false, diagnostics: [] });
+    assert.match((await bash(tool, { command: "sleep 0.3; echo done" })).text, RUNNING("J2"), "with no `wait`, the default still applies");
+    const capped = await within(bash(tool, { command: "sleep 30", wait: 999 }), 1500, "a wait of 999 under a 0.6 s longest wait");
+    assert.match(capped.text, RUNNING("J3"));
+    assert.match(tool.description, /after 0\.05 seconds/);
+    assert.match(tool.description, /`wait` \(up to 0\.6 seconds\)/);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: `until` on a job waits past quiet output for its text, says when it did not come, and never kills", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(0.05, jobs, undefined, undefined, 3);
+    assert.match((await bash(tool, { command: "echo one; sleep 0.4; echo two; sleep 0.4; echo server ready; sleep 30" })).text, /^one\n/);
+    // Without `until` this read returns at `two`: the first output that goes quiet.
+    const ready = await within(bash(tool, { job: "J1", until: "ready" }), 2500, "until ready");
+    assert.match(ready.text, /^two\nserver ready\nstill running as J1 \(not an error: it keeps running\)\. The output contains "ready"\. Send more/);
+    // A text that never comes: the wait passes, and the status line says so. It must not read as success.
+    const never = await bash(tool, { job: "J1", until: "never-printed", wait: 0.2 });
+    assert.match(never.text, /^still running as J1 \(not an error: it keeps running\)\. "never-printed" did not appear within the 0\.2 s wait\. Send more/);
+    const noExit = await bash(tool, { job: "J1", until: "exit", wait: 0.2 });
+    assert.match(noExit.text, /It did not exit within the 0\.2 s wait\./);
+    assert.equal(summarizeJobs(jobs)[0].status, "running", "a wait that passes kills nothing");
+    // `until: "exit"` on a job returns when it ends, with its last output.
+    assert.match((await bash(tool, { command: "echo a; sleep 0.3; echo b" })).text, RUNNING("J2"));
+    const ended = await within(bash(tool, { job: "J2", until: "exit" }), 2500, "until exit");
+    assert.equal(ended.text, "b\nexited (0)");
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: a new command with `until` returns at its text and stays a job; with `exit` it waits for the end", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    // Default 0.05 s: `until` with no `wait` waits the longest wait (3 s), so the text is reached.
+    const tool = bashTool(0.05, jobs, undefined, undefined, 3);
+    const up = await within(bash(tool, { command: "sleep 0.2; echo listening on 8080; sleep 30", until: "listening on" }), 2000, "a server start");
+    assert.match(up.text, /^listening on 8080\nstill running as J1 \(not an error: it keeps running\)\. The output contains "listening on"\./);
+    assert.equal(summarizeJobs(jobs)[0].status, "running", "the server is a job, not killed");
+    assert.deepEqual(await bash(tool, { command: "sleep 0.3; echo built", until: "exit" }), { text: "built\nexited (0)", isError: false, diagnostics: [] });
+    // The process ended and the text never came: the exit line says so.
+    const died = await bash(tool, { command: "echo x; exit 2", until: "ready" });
+    assert.deepEqual([died.text, died.isError], ['x\nexited (2); "ready" did not appear in the output', true]);
+    // The text in a line that has not ended yet (a prompt) is seen too.
+    const prompt = await within(bash(tool, { command: 'printf "password: "; sleep 30', until: "password:" }), 2000, "a prompt without a newline");
+    assert.match(prompt.text, /^password: \nstill running as J\d+ .*The output contains "password:"\./);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: the person's steering message ends a long wait, and leaves a default wait alone", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(0.3, jobs, undefined, undefined, 5);
+    const steerSoon = () => setTimeout(() => endLongWaits(jobs), 40);
+    // A 5 s wait would hold the person's message back; it ends when they speak, and says why.
+    steerSoon();
+    const long = await within(bash(tool, { command: "sleep 30", until: "exit" }), 1500, "a long wait the person cut short");
+    assert.match(long.text, /^still running as J1 .*\. The wait ended early: a new message arrived\. Send more/);
+    assert.equal(summarizeJobs(jobs)[0].status, "running", "the process is not touched");
+    // A call at the default wait finishes as it always did.
+    steerSoon();
+    assert.equal((await bash(tool, { command: "sleep 0.15; echo kept" })).text, "kept\nexited (0)");
   } finally {
     await stopAllJobs(jobs);
     rmSync(root, { recursive: true, force: true });
@@ -641,12 +748,13 @@ test("bash is the only command tool: proc is gone", () => {
     });
     assert.equal(tools.some((tool) => tool.name === "proc"), false);
     const tool = bashTool(10, createJobTable({ root }));
-    assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ["command", "job", "wait"]);
+    assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ["command", "job", "until", "wait"]);
+    assert.deepEqual(tool.parameters.required ?? [], [], "`command` is not required: `job` alone reads a job");
     assert.doesNotMatch(`${tool.description} ${JSON.stringify(tool.parameters)}`, /\bproc\b/);
     assert.match(tool.description, /`\^C`/);
     assert.match(tool.description, /`\^D`/);
     assert.match(tool.description, /after 10 seconds/);
-    assert.match(tool.parameters.properties.wait.description, /from 0\.5 to 10 /);
+    assert.match(tool.parameters.properties.wait.description, /from 0\.5 to 600; .*Default 10; with `until`, 600\./);
     assert.equal(tool.parameters.properties.wait.minimum, undefined, "a wait below the floor is moved up, not refused");
   } finally {
     rmSync(root, { recursive: true, force: true });
