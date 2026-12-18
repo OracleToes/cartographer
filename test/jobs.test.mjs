@@ -851,6 +851,23 @@ test("an edit marks the jobs started before it, and no job started after it", as
   }
 });
 
+// Break: the mark is kept but the state line never shows it, or shows it on a
+// job whose output was read before the edit (noise that hides the real ones).
+test("a job's state line names the edit it predates while it runs or holds unread output", () => {
+  const job = { handle: "J3", label: "cargo run", status: "running", exitCode: null, exitSignal: null, unreadLines: 0, quietMs: 4_000, active: false, editedSince: "src/app.rs" };
+  const clause = " · started before your last edit to src/app.rs";
+  assert.equal(formatJobSummary(job, true), `  J3 "cargo run" · running · idle${clause}`);
+  assert.equal(
+    formatJobSummary({ ...job, unreadLines: 2 }, true),
+    `  J3 "cargo run" · running · 2 unread lines (quiet 4s)${clause} · \`bash\` job J3 with an empty command reads it`,
+  );
+  const exited = { ...job, status: "exited", exitCode: 0 };
+  assert.equal(formatJobSummary({ ...exited, unreadLines: 1 }, false), `  J3 "cargo run" · exited(0) · 1 unread line${clause}`);
+  assert.equal(formatJobSummary(exited, true), '  J3 "cargo run" · exited(0)', "read before the edit: nothing left to mistake");
+  const { editedSince: _none, ...fresh } = job;
+  assert.equal(formatJobSummary(fresh, true), '  J3 "cargo run" · running · idle', "no edit since it started");
+});
+
 test("persistent jobs survive context collapse and the host can stop them", async () => {
   const root = tempDir();
   mkdirSync(join(root, ".brain"), { recursive: true });

@@ -25,7 +25,9 @@ import {
   authorName,
   contextFillLines,
   formatJobSummary,
+  JOB_PREDATES_EDIT,
   JOB_REMINDER_MINUTES,
+  jobPredatesEdit,
   pendingWord,
   type StateBlockInput,
 } from "./state-block.js";
@@ -49,6 +51,12 @@ export interface StateSnapshot {
     unreadLines: number;
     /** Programs an exited job left running; absent when none. */
     leftovers?: number;
+    /**
+     * The job's line says it started before an edit. A flag, not the file's
+     * path: a second edit to another file is no new fact about the job, so it
+     * must print no second line.
+     */
+    predatesEdit?: true;
   }>;
   /**
    * Each running job's last reminder mark: whole minutes run, rounded down to
@@ -93,7 +101,8 @@ export function parseSnapshot(value: unknown): StateSnapshot | undefined {
   const ok =
     listOf(v.stale, (i) => isStr(i.handle) && isStr(i.why)) &&
     listOf(v.jobs, (i) => isStr(i.handle) && isStr(i.label) && (i.status === "running" || i.status === "exited") &&
-      (i.exitCode === null || Number.isFinite(i.exitCode)) && (i.exitSignal === null || isStr(i.exitSignal)) && Number.isFinite(i.unreadLines)) &&
+      (i.exitCode === null || Number.isFinite(i.exitCode)) && (i.exitSignal === null || isStr(i.exitSignal)) && Number.isFinite(i.unreadLines) &&
+      (i.predatesEdit === undefined || i.predatesEdit === true)) &&
     (v.jobMarks === undefined || listOf(v.jobMarks, (i) => isStr(i.handle) && isStr(i.label) && Number.isFinite(i.minutes))) &&
     listOf(v.marks, (i) => isStr(i.handle) && isStr(i.action) && isStr(i.author)) &&
     listOf(v.pins, (i) => isStr(i.handle) && isStr(i.author)) &&
@@ -125,6 +134,7 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
       exitSignal: job.exitSignal,
       unreadLines: job.unreadLines,
       ...((job.leftovers ?? 0) > 0 ? { leftovers: job.leftovers } : {}),
+      ...(jobPredatesEdit(job) ? { predatesEdit: true as const } : {}),
     })),
     jobMarks: jobMarksOf(input),
     marks: input.marks.map((mark) => ({ handle: mark.handle, action: mark.action, author: authorName(mark.author, input.person) })),
@@ -180,13 +190,14 @@ function diffJobMarks(prev: StateSnapshot["jobMarks"], next: StateSnapshot["jobM
 const plural = (n: number): string => `${n} unread line${n === 1 ? "" : "s"}`;
 
 function jobText(job: StateSnapshot["jobs"][number]): string {
+  const stale = job.predatesEdit === true ? ` · ${JOB_PREDATES_EDIT}` : "";
   if (job.status === "exited") {
-    return formatJobSummary(
+    return `${formatJobSummary(
       { ...job, quietMs: 0, active: false },
       false,
-    ).trim();
+    ).trim()}${stale}`;
   }
-  return `${job.handle} "${job.label}" · running · ${job.unreadLines > 0 ? plural(job.unreadLines) : "idle"}`;
+  return `${job.handle} "${job.label}" · running · ${job.unreadLines > 0 ? plural(job.unreadLines) : "idle"}${stale}`;
 }
 
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);

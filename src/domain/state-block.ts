@@ -86,7 +86,21 @@ export interface JobSummaryLine {
   readonly runningMs?: number;
   /** Programs an exited job left running, at the last count; shown when above 0. */
   readonly leftovers?: number;
+  /** The file last edited after the job started; absent when no edit followed its start. */
+  readonly editedSince?: string;
 }
+
+/**
+ * Whether what a job shows may predate an edit: it started before one and is
+ * still running, or it has exited with output not yet read. An exited job
+ * already read has nothing left to mistake for a result of the edit.
+ */
+export function jobPredatesEdit(job: Pick<JobSummaryLine, "status" | "unreadLines" | "editedSince">): boolean {
+  return job.editedSince !== undefined && (job.status === "running" || job.unreadLines > 0);
+}
+
+/** The clause a job's state line carries while `jobPredatesEdit`; the delta line uses it without the path. */
+export const JOB_PREDATES_EDIT = "started before your last edit";
 
 /** Why a collapse now would not get the next context under the warning (§5.3). */
 export interface CollapseBlocked {
@@ -187,16 +201,17 @@ export function formatJobSummary(job: JobSummaryLine, canRead: boolean): string 
       ? `${job.unreadLines} unread line${job.unreadLines === 1 ? "" : "s"}`
       : null;
   const guidance = unread !== null && canRead ? ` · \`bash\` job ${job.handle} with an empty command reads it` : "";
+  const stale = jobPredatesEdit(job) ? ` · ${JOB_PREDATES_EDIT} to ${job.editedSince}` : "";
   if (job.status === "exited") {
     const code = job.exitSignal !== null ? job.exitSignal : job.exitCode === null ? "?" : String(job.exitCode);
     const left = (job.leftovers ?? 0) > 0 ? ` · ${job.leftovers} program${job.leftovers === 1 ? "" : "s"} left` : "";
-    return `  ${job.handle} "${job.label}" · exited(${code})${left}${unread === null ? "" : ` · ${unread}`}${guidance}`;
+    return `  ${job.handle} "${job.label}" · exited(${code})${left}${unread === null ? "" : ` · ${unread}`}${stale}${guidance}`;
   }
   if (unread !== null) {
     const activity = job.active ? "active" : `quiet ${Math.max(1, Math.round(job.quietMs / 1000))}s`;
-    return `  ${job.handle} "${job.label}" · running · ${unread} (${activity})${guidance}`;
+    return `  ${job.handle} "${job.label}" · running · ${unread} (${activity})${stale}${guidance}`;
   }
-  return `  ${job.handle} "${job.label}" · running · idle`;
+  return `  ${job.handle} "${job.label}" · running · idle${stale}`;
 }
 
 export const thousands = (value: number): string => Math.round(value).toLocaleString("en-US");
