@@ -27,6 +27,14 @@ export interface IndexedModelsResult {
   readonly errors: ProviderIndexError[];
 }
 
+/**
+ * True for a provider whose server advertises a model's window at run time.
+ * Only llama-swap does; Anthropic's catalog is fixed, so a refresh has nothing to learn.
+ */
+export function advertisesCapacity(provider: string): boolean {
+  return provider === "llama-swap";
+}
+
 export function formatModelRef(model: ModelRef): string {
   return `${model.provider}/${model.modelId}`;
 }

@@ -36,7 +36,7 @@ import { createModels, createProvider, type Models, type Provider } from "@earen
 import type { Model } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 
-import { ANTHROPIC_PROVIDER_ID, anthropicProviderForConfig } from "./anthropic-model.js";
+import { ANTHROPIC_PROVIDER_ID, anthropicCredentialInEnvironment, anthropicProviderForConfig } from "./anthropic-model.js";
 import { ConfigError, type GlobalConfig, type ModelRef } from "./config.js";
 
 export const LLAMA_SWAP_PROVIDER_ID = "llama-swap";
@@ -77,8 +77,14 @@ export const LLAMA_SWAP_COMPAT = {
 type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status?: number; json(): Promise<unknown> }>;
 export interface LlamaSwapDeps {
   fetchImpl?: FetchLike;
-  /** Returns the currently active model id (for bare llama-server mirroring and `/props` fallback after mid-session switches). */
-  activeModelId?: () => string;
+  /**
+   * Returns the currently active llama-swap model id (for bare llama-server
+   * mirroring and `/props` fallback after mid-session switches), or undefined
+   * when the active model belongs to another provider.
+   */
+  activeModelId?: () => string | undefined;
+  /** Where an Anthropic credential is looked for; the process environment by default. */
+  environment?: NodeJS.ProcessEnv;
 }
 
 /** Capacity advertised by one listing entry; field order per llama-swap and legacy llama.cpp. */
@@ -191,14 +197,22 @@ export function modelsForConfig(config: GlobalConfig, model: ModelRef, deps: Lla
         "Add it, or recreate the file with --endpoint (see --help).",
     );
   }
+  return llamaSwapProvider(config, config.llamaSwapEndpoint, model.modelId, deps);
+}
 
+/**
+ * The llama-swap provider for one endpoint. `baselineId` is the model the run
+ * starts on; it is in the catalog before the server has listed anything. A run
+ * that starts on another provider has no baseline: the catalog is then the
+ * server's own listing.
+ */
+function llamaSwapProvider(config: GlobalConfig, endpoint: string, baselineId: string | undefined, deps: LlamaSwapDeps): Provider {
   const configured = config.contextWindow;
   const baselineWindow = resolveContextWindow(configured, undefined);
-  const endpoint = config.llamaSwapEndpoint;
   const fetchImpl: FetchLike = deps.fetchImpl ?? (fetch as unknown as FetchLike);
-  const baseline = {
-    id: model.modelId,
-    name: model.modelId,
+  const baseline = baselineId === undefined ? undefined : {
+    id: baselineId,
+    name: baselineId,
     api: "openai-completions" as const,
     provider: LLAMA_SWAP_PROVIDER_ID,
     baseUrl: endpoint,
@@ -207,7 +221,7 @@ export function modelsForConfig(config: GlobalConfig, model: ModelRef, deps: Lla
     // the window is unknown, pi sends this as-is — the sentinel). No
     // artificial cap of Carto's.
     maxTokens: maxTokensFor(baselineWindow),
-    input: config.visionModels?.includes(model.modelId) ? ["text" as const, "image" as const] : ["text" as const],
+    input: config.visionModels?.includes(baselineId) ? ["text" as const, "image" as const] : ["text" as const],
     reasoning: false,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     compat: { ...LLAMA_SWAP_COMPAT },
@@ -228,7 +242,7 @@ export function modelsForConfig(config: GlobalConfig, model: ModelRef, deps: Lla
     // sufficient here regardless — the keyless apiKey resolve always yields a
     // credential, so the network phase runs. OAuth is absent, so no token can
     // ever be refreshed. Revisit if pi exposes the declaration on the input.
-    models: [baseline],
+    models: baseline === undefined ? [] : [baseline],
     fetchModels: async (context) => {
       if (!context.allowNetwork) return [];
       const base = (context.baseUrl ?? endpoint).replace(/\/+$/, "");
@@ -249,7 +263,10 @@ export function modelsForConfig(config: GlobalConfig, model: ModelRef, deps: Lla
       // A bare llama-server reports its GGUF filename in /v1/models while
       // answering requests for the configured route name; mirror its advertised
       // capacity onto the active model id when no exact id match exists.
-      const activeId = deps.activeModelId?.() ?? model.modelId;
+      // No active llama-swap model (the run is on another provider): the
+      // listing stands as the server gave it.
+      const activeId = deps.activeModelId === undefined ? baselineId : deps.activeModelId();
+      if (activeId === undefined) return models;
       let target = models.find((candidate) => candidate.id === activeId);
       if (target === undefined && data.length === 1) {
         const lone = data[0];
@@ -282,11 +299,24 @@ export function modelsForConfig(config: GlobalConfig, model: ModelRef, deps: Lla
   });
 }
 
-/** A pi-ai registry with the configured provider set. */
+/**
+ * A pi-ai registry with every provider this configuration can use, so a run
+ * can switch between them. The provider of the starting model is always set.
+ * llama-swap is also set when the config has an endpoint; Anthropic is also
+ * set when the environment holds a credential for it.
+ */
 export function configuredModels(config: GlobalConfig, model: ModelRef, deps: LlamaSwapDeps = {}): Models {
   const models = createModels();
-  models.setProvider(
-    model.provider === ANTHROPIC_PROVIDER_ID ? anthropicProviderForConfig(config) : modelsForConfig(config, model, deps),
-  );
+  if (model.provider === ANTHROPIC_PROVIDER_ID) {
+    models.setProvider(anthropicProviderForConfig(config));
+    if (config.llamaSwapEndpoint !== undefined) {
+      models.setProvider(llamaSwapProvider(config, config.llamaSwapEndpoint, undefined, deps));
+    }
+    return models;
+  }
+  models.setProvider(modelsForConfig(config, model, deps));
+  if (anthropicCredentialInEnvironment(deps.environment)) {
+    models.setProvider(anthropicProviderForConfig(config));
+  }
   return models;
 }

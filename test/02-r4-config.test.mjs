@@ -348,6 +348,104 @@ test("an anthropic window pin lowers the window and output cap, and never raises
   assert.equal(raised.contextWindow, 1_000_000);
 });
 
+// ---------- both providers in one run ----------
+
+const noCredential = {};
+const withKey = { ANTHROPIC_API_KEY: "sk-ant-test" };
+const providerIds = (models) => models.getProviders().map((provider) => provider.id).sort();
+
+test("a llama-swap run also lists Anthropic models when the environment holds a credential, and only then", () => {
+  const ref = { provider: "llama-swap", modelId: "ByteShape" };
+  assert.deepEqual(providerIds(configuredModels(swapConfig, ref, { environment: noCredential })), ["llama-swap"]);
+  assert.deepEqual(providerIds(configuredModels(swapConfig, ref, { environment: { ANTHROPIC_API_KEY: "" } })), ["llama-swap"], "an empty value is no credential");
+  const both = configuredModels(swapConfig, ref, { environment: withKey });
+  assert.deepEqual(providerIds(both), ["anthropic", "llama-swap"]);
+  assert.equal(both.getModel("llama-swap", "ByteShape").contextWindow, 75_000, "the starting model keeps its baseline");
+  assert.equal(both.getModel("anthropic", "claude-sonnet-5-5").api, "anthropic-messages");
+  for (const environment of [
+    { ANTHROPIC_AUTH_TOKEN: "t" },
+    { ANTHROPIC_OAUTH_TOKEN: "t" },
+    { ANTHROPIC_FEDERATION_RULE_ID: "r", ANTHROPIC_ORGANIZATION_ID: "o", ANTHROPIC_IDENTITY_TOKEN_FILE: "/f" },
+  ]) {
+    assert.deepEqual(providerIds(configuredModels(swapConfig, ref, { environment })), ["anthropic", "llama-swap"], JSON.stringify(Object.keys(environment)));
+  }
+  assert.deepEqual(
+    providerIds(configuredModels(swapConfig, ref, { environment: { ANTHROPIC_FEDERATION_RULE_ID: "r", ANTHROPIC_ORGANIZATION_ID: "o" } })),
+    ["llama-swap"],
+    "workload identity needs all three values",
+  );
+});
+
+test("an Anthropic run also lists the llama-swap server's models when the config has an endpoint", async () => {
+  const ref = { provider: "anthropic", modelId: "claude-sonnet-5-5" };
+  const config = { version: 1, model: "anthropic/claude-sonnet-5-5", llamaSwapEndpoint: "http://localhost:8888/v1" };
+  const listing = { data: [{ id: "ByteShape", context_length: 65_536 }, { id: "Bonsai" }] };
+  const models = configuredModels(config, ref, { environment: noCredential, fetchImpl: fakeFetch(listing), activeModelId: () => undefined });
+  assert.deepEqual(providerIds(models), ["anthropic", "llama-swap"]);
+  assert.deepEqual(models.getModels("llama-swap"), [], "no baseline: nothing is listed before the server answers");
+  const result = await models.refresh({ providers: ["llama-swap", "anthropic"] });
+  assert.equal(result.errors.size, 0);
+  assert.deepEqual(models.getModels("llama-swap").map((model) => model.id).sort(), ["Bonsai", "ByteShape"]);
+  assert.equal(models.getModel("llama-swap", "ByteShape").contextWindow, 65_536);
+  assert.equal(models.getModel("anthropic", "claude-sonnet-5-5").contextWindow, 1_000_000, "the refresh leaves the Anthropic catalog alone");
+});
+
+test("a bare llama-server is mirrored onto the active llama-swap model only, never onto an Anthropic model id", async () => {
+  const ref = { provider: "anthropic", modelId: "claude-sonnet-5-5" };
+  const config = { version: 1, model: "anthropic/claude-sonnet-5-5", llamaSwapEndpoint: "http://localhost:8888/v1" };
+  const bare = { data: [{ id: "Qwen.gguf", owned_by: "llamacpp", meta: { n_ctx: 32_768 } }] };
+  let active;
+  const urls = [];
+  const fetchImpl = async (url) => { urls.push(url); return { ok: true, json: async () => bare }; };
+  const models = configuredModels(config, ref, { environment: noCredential, fetchImpl, activeModelId: () => active });
+  await models.refresh({ providers: ["llama-swap"] });
+  assert.deepEqual(models.getModels("llama-swap").map((model) => model.id), ["Qwen.gguf"], "on an Anthropic model the listing stands as given");
+  assert.deepEqual(urls, ["http://localhost:8888/v1/models"], "and no /props request is made for a model that is not llama-swap's");
+  active = "Route";
+  await models.refresh({ providers: ["llama-swap"] });
+  assert.equal(models.getModel("llama-swap", "Route").contextWindow, 32_768, "after a switch to llama-swap the active id is mirrored");
+});
+
+test("the Anthropic pin is its own setting; contextWindow is the pin only when it is unset", () => {
+  const ref = { provider: "anthropic", modelId: "claude-sonnet-5-5" };
+  const window = (config) => configuredModels({ version: 1, model: "anthropic/claude-sonnet-5-5", ...config }, ref).getModel("anthropic", "claude-sonnet-5-5").contextWindow;
+  assert.equal(window({ anthropicContextWindow: 200_000 }), 200_000);
+  assert.equal(window({ anthropicContextWindow: 200_000, contextWindow: 35_000 }), 200_000, "the Anthropic pin wins over contextWindow");
+  assert.equal(window({ contextWindow: 35_000 }), 35_000, "unset: contextWindow is the pin, as before");
+  assert.equal(window({ anthropicContextWindow: 0, contextWindow: 35_000 }), 1_000_000, "0 means no pin, whatever contextWindow says");
+  assert.equal(window({ anthropicContextWindow: 5_000_000 }), 1_000_000, "it never raises the window");
+
+  const swapRef = { provider: "llama-swap", modelId: "ByteShape" };
+  const both = configuredModels({ ...swapConfig, anthropicContextWindow: 200_000 }, swapRef, { environment: withKey });
+  assert.equal(both.getModel("llama-swap", "ByteShape").contextWindow, 75_000, "the Anthropic pin never touches a llama-swap window");
+  assert.equal(both.getModel("anthropic", "claude-sonnet-5-5").contextWindow, 200_000);
+});
+
+test("--context-window pins the provider of the model the run starts on", async () => {
+  assert.throws(() => parseConfig({ version: 1, model: "llama-swap/x", anthropicContextWindow: -1 }), /anthropicContextWindow must be an integer of at least 0/);
+  assert.equal(parseConfig({ version: 1, model: "llama-swap/x", anthropicContextWindow: 200_000 }).anthropicContextWindow, 200_000);
+  const home = tempDir();
+  try {
+    await saveGlobalConfig({ version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: "http://localhost:8888/v1", contextWindow: 75_000, anthropicContextWindow: 300_000 }, home);
+    const plain = (await loadGlobalConfig({ home })).config;
+    assert.deepEqual([plain.contextWindow, plain.anthropicContextWindow], [75_000, 300_000]);
+    const onClaude = (await loadGlobalConfig({ home, modelOverride: "anthropic/claude-sonnet-5-5", contextWindowOverride: 200_000 })).config;
+    assert.deepEqual([onClaude.contextWindow, onClaude.anthropicContextWindow], [75_000, 200_000], "an Anthropic start: the flag is the Anthropic pin and the llama-swap pin stands");
+    const onSwap = (await loadGlobalConfig({ home, contextWindowOverride: 40_960 })).config;
+    assert.deepEqual([onSwap.contextWindow, onSwap.anthropicContextWindow], [40_960, 300_000], "a llama-swap start: the flag is the llama-swap pin and the Anthropic pin stands");
+    assert.equal(JSON.parse(readFileSync(join(home, "config.json"), "utf8")).anthropicContextWindow, 300_000, "the file is untouched");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+  const fresh = tempDir();
+  try {
+    await loadGlobalConfig({ home: fresh, modelOverride: "anthropic/claude-sonnet-5-5", contextWindowOverride: 200_000 });
+    assert.deepEqual(JSON.parse(readFileSync(join(fresh, "config.json"), "utf8")), { version: 1, model: "anthropic/claude-sonnet-5-5", anthropicContextWindow: 200_000 }, "a new file for an Anthropic model saves the Anthropic pin");
+  } finally {
+    rmSync(fresh, { recursive: true, force: true });
+  }
+});
+
 const swapConfigNoPin = { version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: "http://localhost:8888/v1" };
 
 test("the registry serves the pin when set, else the advertised window, else unknown — via pi's refresh", async () => {

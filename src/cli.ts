@@ -39,6 +39,7 @@ function usage(): string {
     "                              can raise the server's number. Without it, the advertised",
     "                              capacity is used and is unknown until the model loads.",
     "                              For anthropic it can only lower the model's window.",
+    "                              It pins the provider of the model the run starts on.",
     "  --collapse-warning <n>      Context fill percentage (1–100, default 75) that triggers",
     "                              [COLLAPSE NEEDED] in the state (config: \"collapseWarningPercent\").",
     "                              The agent's collapse is refused when its new head would",
@@ -50,6 +51,8 @@ function usage(): string {
     "                              still running then becomes a job and keeps running.",
     "  config: jobReminderMinutes   Minutes between reminders that a job still runs (default 5).",
     "  config: visionModels         Array of exact llama-swap model IDs that support images.",
+    "  config: anthropicContextWindow  The window pin for anthropic models. Unset: contextWindow",
+    "                              is the pin. 0: no pin.",
     "  --root <dir>                Project root holding .brain/. Default: the current directory.",
     "  --headless                  Run the line driver instead of the workspace.",
     "  -h, --help                  Show this help.",
@@ -143,9 +146,11 @@ try {
 
   const { configuredModels } = await import("./runtime/llama-swap-model.js");
   let activeModel: ModelRef = model;
-  const models = configuredModels(config, model, { activeModelId: () => activeModel.modelId });
-  // Only llama-swap advertises capacity at run time; Anthropic's catalog is fixed.
-  const refreshCapacity = model.provider !== "llama-swap" || config.llamaSwapEndpoint === undefined ? undefined : true;
+  const models = configuredModels(config, model, {
+    activeModelId: () => (activeModel.provider === "llama-swap" ? activeModel.modelId : undefined),
+  });
+  // Only llama-swap advertises capacity at run time; a run can switch to it later, so the endpoint decides.
+  const refreshCapacity = config.llamaSwapEndpoint === undefined ? undefined : true;
   const onModelChange = async (next: ModelRef): Promise<void> => {
     activeModel = { ...next };
     await updateConfigModel(`${next.provider}/${next.modelId}`, dirname(configPath));

@@ -42,6 +42,10 @@ carto --model anthropic/claude-sonnet-5-5 --context-window 200000
 
 Carto never writes the key to `config.json`; it is read from `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`) on every run. Model IDs, windows and limits come from the `@earendil-works/pi-ai` catalog, and **Ctrl+L** lists them. For Anthropic models `--context-window` can only lower the model's window, never raise it. Many Claude models accept 1M tokens, so a pin is the way to have Carto collapse before a context gets that large, and that expensive.
 
+A run lists the models of both providers, in the model picker (**Ctrl+L**) and in `/model`, and you can switch between them. llama-swap models are listed when the config has `llamaSwapEndpoint`. Anthropic models are listed when the environment holds a key, or when the run starts on an `anthropic/` model.
+
+Each provider has its own window pin in `~/.carto/config.json`: `contextWindow` for llama-swap models and `anthropicContextWindow` for Anthropic models. When `anthropicContextWindow` is not set, `contextWindow` is also the Anthropic pin; set `"anthropicContextWindow": 0` for no Anthropic pin. `--context-window` pins the provider of the model the run starts on, and leaves the other provider's pin as the config has it.
+
 Once the config exists, command-line overrides apply only to that run. Edit `~/.carto/config.json` to change the saved endpoint or other settings; the model picker saves model changes. Set `CARTO_HOME` to use a different configuration and installation directory. Run `carto --help` for all options. Carto normally uses the context size reported by the server; `--context-window N` overrides it, so only set it to a size your server actually supports.
 
 ## Use the workspace
