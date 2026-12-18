@@ -1,12 +1,13 @@
 import "./agent-reminder.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { createModels } from "@earendil-works/pi-ai";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
@@ -866,6 +867,45 @@ test("a job's state line names the edit it predates while it runs or holds unrea
   assert.equal(formatJobSummary(exited, true), '  J3 "cargo run" · exited(0)', "read before the edit: nothing left to mistake");
   const { editedSince: _none, ...fresh } = job;
   assert.equal(formatJobSummary(fresh, true), '  J3 "cargo run" · running · idle', "no edit since it started");
+});
+
+// Break: the `edit` and `create` tools write the file and the job table never
+// hears of it (the line is never shown), or a refused edit marks a job that
+// still runs the file as it is.
+test("edit and create mark the running job with the file they wrote; a refused edit marks nothing", async () => {
+  const root = tempDir();
+  mkdirSync(join(root, ".brain"), { recursive: true });
+  const brain = await openBrain(join(root, ".brain/brain.db"));
+  const jobs = createJobTable({ root });
+  const session = { person: "OracleToes", pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", readOnly: false };
+  const tools = createTools({ root, brain, session, jobs });
+  const tool = (name) => tools.find((candidate) => candidate.name === name);
+  const api = (callId) => ({ callId, now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) });
+  const mark = () => summarizeJobs(jobs)[0].editedSince;
+  try {
+    writeFileSync(join(root, "app.py"), "print('one')\n");
+    await runCommand(jobs, { command: "sleep 30", waitMs: 0 });
+
+    const refused = await tool("edit").execute({ path: "app.py", edits: [{ oldText: "print('absent')", newText: "x" }] }, api("a"), BACKGROUND_CONTEXT).then((result) => result.isError === true, () => true);
+    assert.equal(refused, true, "an edit whose old text is not in the file fails");
+    assert.equal(mark(), undefined, "a refused edit wrote nothing, so the job still runs the file as it is");
+
+    await tool("edit").execute({ path: "app.py", edits: [{ oldText: "one", newText: "two" }] }, api("b"), BACKGROUND_CONTEXT);
+    assert.equal(readFileSync(join(root, "app.py"), "utf8"), "print('two')\n");
+    assert.equal(mark(), "app.py", "the job is marked with the path as the agent named it");
+
+    const taken = await tool("create").execute({ path: "app.py", content: "x" }, api("c"), BACKGROUND_CONTEXT).then(() => false, () => true);
+    assert.equal(taken, true, "create never overwrites");
+    assert.equal(mark(), "app.py", "a refused create leaves the mark as it was");
+
+    await tool("create").execute({ path: "lib/util.py", content: "X = 1\n" }, api("d"), BACKGROUND_CONTEXT);
+    assert.equal(mark(), "lib/util.py", "a created file is an edit too");
+    assert.match(formatJobSummary(summarizeJobs(jobs)[0], true), / · started before your last edit to lib\/util\.py/);
+  } finally {
+    await stopAllJobs(jobs);
+    brain.close?.();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("persistent jobs survive context collapse and the host can stop them", async () => {

@@ -34,7 +34,7 @@ import { COLLAPSE_WARNING_PERCENT, thousands, treeLabel } from "../domain/state-
 import { forecastCollapse } from "./collapse.js";
 import { headCosts, headLimitPercent, headLimitSentence, largestCosts, unremovableTokens } from "./head-limit.js";
 import { enabledSkills } from "./skills.js";
-import { createJobTable, hasJob, missingJobMessage, type JobTable } from "./jobs.js";
+import { createJobTable, hasJob, missingJobMessage, noteFileEdit, type JobTable } from "./jobs.js";
 
 const TREE_DEFAULT_DEPTH = 2;
 
@@ -394,8 +394,14 @@ function scopedRead(root: string, session: ToolSession, brain: BrainStore): Tool
  * file, all or nothing, and a path that must be an existing file. Creating is
  * `create`'s job, so the package tool's behaviour is the spec's (§7).
  */
-function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readOnly: () => boolean): ToolRegistration {
+function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readOnly: () => boolean, jobs: JobTable): ToolRegistration {
   const base = createEditTool();
+  // A job started before this edit runs the file as it was: the job table is
+  // told, after the write only, so a refused edit marks nothing (§5.3).
+  const written = <T extends { isError?: boolean }>(result: T, named: string): T => {
+    if (result.isError !== true) noteFileEdit(jobs, named);
+    return result;
+  };
   return defineTool({
     ...base,
     // The package's sentence states the tool's own bounds (§1) and stays; what
@@ -404,13 +410,13 @@ function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readO
     async execute(args, api, context) {
       const scoped = fileToolApi(api, root, session.pathScope ?? "strict");
       const path = await fileToolPath(root, pathOf(args), brain);
-      if (!readOnly()) return withHandleNote(await base.execute({ ...args, path }, scoped, context), await handleOfPathArg(root, brain, scoped, path, context));
+      if (!readOnly()) return withHandleNote(written(await base.execute({ ...args, path }, scoped, context), path), await handleOfPathArg(root, brain, scoped, path, context));
       const env = scoped.env;
       if (env === undefined) throw new Error("edit needs the project environment");
       const normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
       const absolute = getOrThrow(await env.absolutePath(normalized, context));
       if (!scratchWriteAllowed(root, absolute)) refuseWhenReadOnly(true);
-      return withHandleNote(await base.execute({ ...args, path: absolute }, scoped, context), await handleOfTouched(root, brain, absolute));
+      return withHandleNote(written(await base.execute({ ...args, path: absolute }, scoped, context), path), await handleOfTouched(root, brain, absolute));
     },
   });
 }
@@ -419,7 +425,7 @@ function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readO
  * `create`: a file that must not exist. The package's `write` creates or
  * overwrites; refusing the overwrite is the one check Carto adds (§7).
  */
-function createFile(envRoot: string, session: ToolSession, brain: BrainStore, readOnly: () => boolean): ToolRegistration {
+function createFile(envRoot: string, session: ToolSession, brain: BrainStore, readOnly: () => boolean, jobs: JobTable): ToolRegistration {
   const write = createWriteTool();
   return defineTool({
     ...write,
@@ -438,7 +444,10 @@ function createFile(envRoot: string, session: ToolSession, brain: BrainStore, re
       if (getOrThrow(await env.exists(absolute, context))) {
         throw new Error(`${path} already exists, and creating a file never overwrites one. Change it with \`edit\`, or choose a path that is free.`);
       }
-      return withHandleNote(await write.execute({ ...args, path: absolute }, scoped, context), await handleOfTouched(envRoot, brain, absolute));
+      const result = await write.execute({ ...args, path: absolute }, scoped, context);
+      // A new file changes what a running job would load, as an edit does (§5.3).
+      if ((result as { isError?: boolean }).isError !== true) noteFileEdit(jobs, path);
+      return withHandleNote(result, await handleOfTouched(envRoot, brain, absolute));
     },
   });
 }
@@ -891,9 +900,9 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
 
     scopedRead(root, session, brain),
 
-    scopedEdit(root, session, brain, () => session.readOnly),
+    scopedEdit(root, session, brain, () => session.readOnly, jobs),
 
-    createFile(root, session, brain, () => session.readOnly),
+    createFile(root, session, brain, () => session.readOnly, jobs),
 
     defineTool({
       name: "tree",
