@@ -26,4 +26,6 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 6 | The agent commits in read-only mode: the read-only line names project files, not the repository; with nothing changed there is normally nothing to commit | low | builder |
 | 7 | The agent cannot tell whether the project is a git repository without a command, and runs `git status` every step | low, cheap | builder |
 | 8 | A repository with a dirty tree from the person's own work: the agent's commit sweeps the person's changes in with its own | low–medium | builder |
-| 9 | The commit message convention of the project is not looked up; the prompt gives none | low | builder |
+| 9 | The project root is a folder inside a larger repository: the agent finds the outer repository (Qwen ran `cd "$(git rev-parse --show-toplevel)"` before each git command in the headless check) and commits there | low–medium | headless check |
+| 10 | Even with "answer it in `chat`", Qwen first answered a question in plain text and called `chat` only after the plain-text nudge (one sample) | medium, cheap | headless check |
+| 11 | The commit message convention of the project is not looked up; the prompt gives none | low | builder |
