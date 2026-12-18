@@ -649,7 +649,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     });
     // The tools the model is offered, as the extension registers them: `bash`
     // is Carto's own, over the same job table.
-    const allTools: ContextToolItem[] = [...productTools, cartoBashTool(options.bashTimeoutSeconds, jobs, options.scratch)].map((t) => ({
+    const allTools: ContextToolItem[] = [...productTools, cartoBashTool(options.bashTimeoutSeconds, jobs, options.scratch, undefined, options.bashMaxWaitSeconds)].map((t) => ({
       name: t.name,
       description: t.description,
       parameters: t.parameters,

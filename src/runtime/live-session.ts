@@ -74,7 +74,7 @@ import { STATE_BLOCK_ENTRY_KIND, appendFooter, blockEntryData, blockSnapshotOf, 
 import { createModelTelemetry } from "./model-telemetry.js";
 import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, isStateBlockText, splitContextMessages, thousands } from "../domain/state-block.js";
 import { estimateContextTokens } from "../domain/estimate.js";
-import { createJobTable, sweepExitedJobs, type JobTable } from "./jobs.js";
+import { createJobTable, endLongWaits, sweepExitedJobs, type JobTable } from "./jobs.js";
 import { headEphemeraHandles } from "../ui/context-view.js";
 import { handleOf } from "../domain/handles.js";
 import { HandleNumbering, STAMP_DETAILS_KEY, baseOf, resultStamp, stripStampParts } from "../domain/item-handles.js";
@@ -110,8 +110,10 @@ export interface LiveSessionOptions {
   collapseWarningPercent?: number;
   /** Maximum entries in each state-block tree page. */
   treePageSize?: number;
-  /** Maximum runtime of a bash call, in seconds. */
+  /** How long a bash call waits when it names no `wait`, in seconds. */
   bashTimeoutSeconds?: number;
+  /** The longest `wait` a bash call may ask for, in seconds. */
+  bashMaxWaitSeconds?: number;
   /** Minutes between the footer's reminders that a job is still running (default 5). */
   jobReminderMinutes?: number;
   scratch?: ScratchDecision;
@@ -384,6 +386,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         jobs,
         markdownPath: paths.markdown,
         ...(options.bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds: options.bashTimeoutSeconds }),
+        ...(options.bashMaxWaitSeconds === undefined ? {} : { bashMaxWaitSeconds: options.bashMaxWaitSeconds }),
         ...(options.jobReminderMinutes === undefined ? {} : { jobReminderMinutes: options.jobReminderMinutes }),
         now,
       }),
@@ -581,6 +584,8 @@ export async function submitInput(session: LiveSession, text: UserInput, whenBus
   session.state.plainTextPending = false;
   session.state.chatCalledThisRun = false;
   session.state.textNudgeGiven = false;
+  // A `bash` call waiting minutes for a job returns now, so a steering message is read at the next boundary, not after the wait (§7).
+  if (whenBusy === "steer") endLongWaits(session.jobs);
   // Person Chat is the person's own message, recorded as it is sent (§2.3): it
   // is a Brain record, so it stays until someone deletes it and a collapse
   // carries it into the head instead of ending the conversation. The message
@@ -611,6 +616,7 @@ export async function submitInput(session: LiveSession, text: UserInput, whenBus
  */
 export async function submitSkillInput(session: LiveSession, skill: Skill, text: UserInput, whenBusy: "steer" | "followUp" = "followUp") {
   await recoverContextEdit(session);
+  if (whenBusy === "steer") endLongWaits(session.jobs);
   const submission = await session.conversation.submit(
     {
       type: "write",
