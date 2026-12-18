@@ -49,7 +49,7 @@ import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadRefe
 import { RoundTerminateTask } from "./round-terminate-task.js";
 import { createSleepTask } from "./sleep-task.js";
 import { TreeReadTask } from "./tree-read-task.js";
-import { createTools, type ToolSession } from "./tools.js";
+import { createTools, refusingRepeatedParameters, type ToolSession } from "./tools.js";
 import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
 import { createJobTable, formatExit, runCommand, summarizeJobs, typeIntoJob, type JobTable } from "./jobs.js";
@@ -916,8 +916,9 @@ export function createCartoExtension(given: CartoExtensionOptions) {
     }),
     // `bash` runs every command through the job table (§7): a command still
     // running at its wait stays a job, and an abort never kills it. Its
-    // spill file comes from the env wired in live-session (§1).
-    bashTool(options.bashTimeoutSeconds, jobs, options.session.scratch, undoReads, options.bashMaxWaitSeconds),
+    // spill file comes from the env wired in live-session (§1). Its `command`
+    // may hold any text; its other arguments are checked as every tool's are.
+    refusingRepeatedParameters(bashTool(options.bashTimeoutSeconds, jobs, options.session.scratch, undoReads, options.bashMaxWaitSeconds)),
   ];
   const withSleep = (on: boolean) => (on ? allTools : allTools.filter((tool) => tool.name !== "sleep"));
   const tools = withSleep(sleep);

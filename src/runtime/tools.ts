@@ -194,6 +194,60 @@ function resolveAttachment(
 const textOutput = (text: string): ToolExecutionResult => ({ output: [{ type: "text", text }] });
 const errorOutput = (text: string): ToolExecutionResult => ({ output: [{ type: "text", text }], isError: true });
 
+/**
+ * The seam a model leaves when it writes one parameter twice in a call: the
+ * first value's closing tag, then the opening tag of the next. The server's
+ * parser keeps both, markup included, as one string (§7).
+ */
+const REPEATED_PARAMETER = /<\/parameter>\s*<parameter(?:=|\s+name=)["']?([\w.-]*)/;
+
+/**
+ * Arguments that carry file text or a shell line, where this markup can be
+ * what the agent means to write. `true` exempts the whole tool.
+ */
+const MARKUP_ALLOWED: Record<string, true | readonly string[]> = { read: true, edit: true, create: true, bash: ["command"] };
+
+/** The top-level argument whose value holds the seam, and the parameter it repeats. */
+export function repeatedParameterIn(toolName: string, args: unknown): { argument: string; repeated: string } | undefined {
+  const allowed = MARKUP_ALLOWED[toolName];
+  if (allowed === true || args === null || typeof args !== "object") return undefined;
+  const seam = (value: unknown): string | undefined => {
+    if (typeof value === "string") return REPEATED_PARAMETER.exec(value)?.[1];
+    if (value === null || typeof value !== "object") return undefined;
+    for (const inner of Object.values(value)) {
+      const found = seam(inner);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  for (const [argument, value] of Object.entries(args)) {
+    if (allowed?.includes(argument)) continue;
+    const repeated = seam(value);
+    if (repeated !== undefined) return { argument, repeated: repeated.length === 0 ? argument : repeated };
+  }
+  return undefined;
+}
+
+/**
+ * The tool, refusing a call whose argument holds a repeated parameter before
+ * anything runs: such a call would store or act on the markup and every copy
+ * of the value (§7).
+ */
+export function refusingRepeatedParameters(tool: ToolRegistration): ToolRegistration {
+  return {
+    ...tool,
+    execute: async (args, api, context) => {
+      const found = repeatedParameterIn(tool.name, args);
+      if (found !== undefined) {
+        throw new Error(
+          `This \`${tool.name}\` call was malformed: \`${found.argument}\` holds the markup \`</parameter><parameter=${found.repeated}>\`, so the parameter \`${found.repeated}\` was written more than once. Nothing was done. Send the call again with each parameter written once.`,
+        );
+      }
+      return tool.execute(args, api, context);
+    },
+  };
+}
+
 /** `f3`, `F03` and ` F3 ` all name F3; anything that is not a D/F handle comes back trimmed and upper-cased. */
 function canonicalTreeHandle(handle: string): string {
   const match = /^([DF])0*(\d+)$/i.exec(handle.trim());
@@ -1111,5 +1165,5 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     }),
   ];
   // Off: the tool is not offered at all, so nothing the model is sent names it.
-  return deps.sleep === false ? tools.filter((tool) => tool.name !== "sleep") : tools;
+  return (deps.sleep === false ? tools.filter((tool) => tool.name !== "sleep") : tools).map(refusingRepeatedParameters);
 }
