@@ -275,6 +275,19 @@ function isRealFile(root: string, name: string): boolean {
  * error which says so: the package's "no such file" would send the agent
  * looking for a file.
  */
+/**
+ * The live Atlas node a `read` result quotes, by the path the read was given,
+ * or undefined when the read was of a file. Never throws: a pin asks this of a
+ * result that already exists.
+ */
+export function atlasNodeQuoted(root: string, current: Pick<CartoBrain, "handles" | "atlas">, path: string | undefined): { id: string; handle: string } | undefined {
+  if (path === undefined || !looksLikeAtlasHandle(path) || isRealFile(root, path)) return undefined;
+  const handle = normalizeHandle(path);
+  const found = findByHandle(current.handles, handle);
+  if (found?.kind !== "atlas" || !current.atlas.some((candidate) => candidate.id === found.id)) return undefined;
+  return { id: found.id, handle };
+}
+
 function atlasNodeRead(root: string, current: CartoBrain, path: string): AtlasNode | undefined {
   if (!looksLikeAtlasHandle(path) || isRealFile(root, path)) return undefined;
   const named = normalizeHandle(path);
@@ -618,6 +631,13 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
    * of the agent's pins, so `collapse` removes it unless `keep` lists it.
    * `quoted` is the `read` result the call named, when it named one.
    */
+  // Said only where the head holds an index: a full head holds every node
+  // whole, a pin there does nothing, and the tool words stay as they were.
+  const atlasPinWords = session.atlasMode === "index"
+    ? " An A handle pins an Atlas node: after the next collapse the head holds its whole text, not an index entry. Pin the node that holds your rules and the plan step you are building."
+    : "";
+  const atlasKeepWords = session.atlasMode === "index" ? ", or A for an Atlas node the head must hold whole" : "";
+
   const planAtlasPin = (current: CartoBrain, id: string, named: string, action: "pin" | "unpin", keep: boolean, quoted?: string): PinPlan => {
     const node = current.atlas.find((candidate) => candidate.id === id);
     if (node === undefined) throw new Error(`${named} is not in the Brain any more, so it cannot be pinned.`);
@@ -696,8 +716,8 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       // A read of an Atlas node quotes a Brain record: a pin on the quotation
       // would be re-read as a file named "A3", found missing, and called
       // stale. The pin goes on the node, which the head then holds whole.
-      const quotedNode = path !== undefined && looksLikeAtlasHandle(path) && !isRealFile(root, path) ? findByHandle(current.handles, normalizeHandle(path)) : undefined;
-      if (path !== undefined && quotedNode?.kind === "atlas") return planAtlasPin(current, quotedNode.id, normalizeHandle(path), "pin", keep, named);
+      const quotedNode = atlasNodeQuoted(root, current, path);
+      if (quotedNode !== undefined) return planAtlasPin(current, quotedNode.id, quotedNode.handle, "pin", keep, named);
       let resolved = path;
       if (path !== undefined && looksLikeTreeHandle(path)) {
         const found = await lookupTreeHandle(root, brain, path);
@@ -939,7 +959,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "pin",
       description:
-        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files (or a project path; the reply notes its handle, and \`unpin\` also accepts a retired handle), X for working and R or S for results. A D handle cannot be pinned, and neither can a C: only ${them} pins Chat records. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse (a read of a slice re-reads the same offset and limit); other pinned items retain their text. Only ${them} can remove a pin ${them} placed.`,
+        `Pin or unpin a file or an ephemeral item by its handle (at least 1 character). Use F for files (or a project path; the reply notes its handle, and \`unpin\` also accepts a retired handle), X for working and R or S for results. A D handle cannot be pinned, and neither can a C: only ${them} pins Chat records. Image files and image results cannot be pinned yet. Pinned files and read results are re-read at collapse (a read of a slice re-reads the same offset and limit); other pinned items retain their text. Only ${them} can remove a pin ${them} placed.${atlasPinWords}`,
       parameters: obj({
         action: oneOf(["pin", "unpin"] as const),
         handle: ExistingHandle,
@@ -1074,7 +1094,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "collapse",
       description:
-        `End this context and rebuild cleanly from the Brain and pinned files; everything unpinned outside the Brain is swept. \`message\` (at least 1 character) is a brief Chat update to ${them}: why you collapse and what comes next. \`next\` (at least 1 character) is the next step of the plan, or that the work is done; Carto keeps it in one Ledger record. \`keep\` lists the handles the next step needs (F or a project path, X, R, S): they are pinned, and every pin of yours not listed is removed; an exited job leaves at this collapse unless its J is listed (one with unread output, at the next). \`archive\` lists finished or stale Brain records (A, L, C) to archive at this collapse; either list may be empty. If a handle is wrong, nothing happens and the error lists each one.`,
+        `End this context and rebuild cleanly from the Brain and pinned files; everything unpinned outside the Brain is swept. \`message\` (at least 1 character) is a brief Chat update to ${them}: why you collapse and what comes next. \`next\` (at least 1 character) is the next step of the plan, or that the work is done; Carto keeps it in one Ledger record. \`keep\` lists the handles the next step needs (F or a project path, X, R, S${atlasKeepWords}): they are pinned, and every pin of yours not listed is removed; an exited job leaves at this collapse unless its J is listed (one with unread output, at the next). \`archive\` lists finished or stale Brain records (A, L, C) to archive at this collapse; either list may be empty. If a handle is wrong, nothing happens and the error lists each one.`,
       parameters: obj({
         message: str({
           minLength: 1,
@@ -1085,7 +1105,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           description: "The next step of the plan, or that the work is done (at least 1 character). It is written to the Ledger, so the rebuilt context has it.",
         }),
         keep: arr(str(), {
-          description: "Handles the next step needs held through the collapse: F (or a project path), X, R, S. Exactly these stay pinned by you; your other pins are removed. A J keeps an exited job through this collapse. May be empty.",
+          description: `Handles the next step needs held through the collapse: F (or a project path), X, R, S${atlasKeepWords}. Exactly these stay pinned by you; your other pins are removed. A J keeps an exited job through this collapse. May be empty.`,
         }),
         archive: arr(str(), {
           description: "Handles of finished or stale Brain records (A, L, C) to archive at this collapse; not a Chat record the person pinned. May be empty.",

@@ -3406,6 +3406,65 @@ test("the person's `p` on a Chat record: pins it and withdraws the agent's mark,
   assert.equal(brain, before, "nothing was written");
 });
 
+test("the person's `p` on an Atlas node: pins it over the agent's pin and mark, shows on the Context row, and `p` on a read of the node pins the node, not the read", async () => {
+  // Breaks caught: `p` on an Atlas row still answering "only in the archive
+  // layer"; the person's pin not replacing the agent's; the Context row not
+  // wearing the pin; `p` on a `read A1` result storing a read pin that the
+  // collapse re-reads as a file named A1 and calls stale.
+  const { toggleAtlasPin } = await import("../dist/ui/app.js");
+  const { togglePersonEphemeralPin } = await import("../dist/runtime/live-session.js");
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  let brain = emptyBrain();
+  brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: "a", title: "rules", text: "first line\nsecond line", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
+  brain = applyWrite(brain, { kind: "atlas.pin", id: "a", pinned: "agent", author: "agent" }, 2);
+  brain = applyWrite(brain, { kind: "mark.set", target: "atlas", id: "a", action: "archive", author: "agent" }, 2);
+  const store = { read: async () => brain, apply: async (write, now) => { brain = applyWrite(brain, write, now); return brain; } };
+
+  assert.deepEqual(await toggleAtlasPin(store, "a", 3, "index"), {
+    status: "pinned A1: the head holds it whole after the next collapse, and the agent cannot archive or delete it; its mark is withdrawn",
+    changed: true,
+  });
+  assert.equal(brain.atlas[0].pinned, "user", "the person's pin replaces the agent's");
+  assert.equal(brain.atlas[0].mark, undefined, "the agent's mark is withdrawn");
+
+  // The Context view: the head's Atlas row wears `P A1` and `p` on it reaches the toggle.
+  const view = new ContextView();
+  view.setData({ brain, person: "OracleToes", systemPrompt: "", projectionText: projectContext(brain, new Map(), "OracleToes").text, tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "" });
+  assert.match(plain(view.render(100).join("\n")), /P A1 OracleToes/);
+  const pressed = [];
+  view.onTogglePin = (part, id) => pressed.push([part, id]);
+  for (let step = 0; step < 20; step += 1) { view.handleInput("p"); view.handleInput("j"); }
+  assert.ok(pressed.some(([part, id]) => part === "atlas" && id === "a"), "p on the Atlas row reaches the pin toggle");
+
+  assert.deepEqual(await toggleAtlasPin(store, "a", 4, "index"), { status: "unpinned A1: the head shows it as an index entry after the next collapse", changed: true });
+  assert.equal(brain.atlas[0].pinned, undefined);
+  // A full head holds every node whole: there the pin only holds the node against the agent.
+  assert.deepEqual(await toggleAtlasPin(store, "a", 5), { status: "pinned A1: the agent cannot archive or delete it", changed: true });
+  assert.deepEqual(await toggleAtlasPin(store, "a", 6), { status: "unpinned A1", changed: true });
+  const before = brain;
+  assert.deepEqual(await toggleAtlasPin(store, "a-gone", 7), { status: "that Atlas node is no longer in the Brain", changed: false });
+  assert.equal(brain, before, "nothing was written");
+
+  // `p` on the result of `read A1`: the pin goes on the node, and a second press takes it off.
+  const root = mkdtempSync(join(tmpdir(), "carto-atlas-read-pin-"));
+  try {
+    const readOf = (path) => ({ id: `r-${path}`, text: "quoted", kind: "readResult", entity: { callId: "call-1", tool: "read", path }, createdAt: 8, pinned: "user" });
+    assert.deepEqual(await togglePersonEphemeralPin(store, "r-a1", async () => readOf("a1"), 8, root), { atlas: "A1", pinned: true });
+    assert.equal(brain.atlas[0].pinned, "user");
+    assert.deepEqual(brain.ephemera, [], "no read pin is stored for the collapse to call stale");
+    assert.deepEqual(await togglePersonEphemeralPin(store, "r-a1", async () => readOf("a1"), 9, root), { atlas: "A1", pinned: false });
+    assert.equal(brain.atlas[0].pinned, undefined);
+    // A real file named A1 is still the file, and a handle that names no node is a path.
+    assert.equal(await togglePersonEphemeralPin(store, "r-A9", async () => readOf("A9"), 10, root), "pinned");
+    writeFileSync(join(root, "A1"), "a file\n");
+    assert.equal(await togglePersonEphemeralPin(store, "r-A1", async () => readOf("A1"), 11, root), "pinned");
+    assert.equal(brain.atlas[0].pinned, undefined);
+    assert.deepEqual(brain.ephemera.map((item) => item.id), ["r-A9", "r-A1"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("the transcript's agent Chat block: bound, `p` pins the record; with no record yet, `p` refuses and pins nothing, and marks still reach the call", () => {
   const transcript = new TranscriptView();
   const pins = [];

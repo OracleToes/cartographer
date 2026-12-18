@@ -443,6 +443,27 @@ test("read with an Atlas handle returns the node; an unknown or deleted handle s
     assert.doesNotMatch(read.description, /Atlas/, "a full head's tool words are as they were");
     const indexed = createTools({ root, brain, session: { ...session, atlasMode: "index" } }).find((tool) => tool.name === "read");
     assert.match(indexed.description, /An Atlas handle \(such as A3\) returns that node's full text\.$/);
+    // `pin` and `collapse` name the A handle only for an index head too. Breaks
+    // caught: the words leaking into a full head's tools (its bytes must stay as
+    // they were), and an index head whose `keep` never says it takes a node, so
+    // the agent's pin is removed at its first collapse.
+    const words = (mode) => {
+      const tools = createTools({ root, brain, session: { ...session, ...(mode === undefined ? {} : { atlasMode: mode }) } });
+      const pin = tools.find((tool) => tool.name === "pin");
+      const collapse = tools.find((tool) => tool.name === "collapse");
+      return { pin: pin.description, collapse: collapse.description, keep: JSON.stringify(collapse.parameters) };
+    };
+    const full = words(undefined);
+    const index = words("index");
+    assert.deepEqual(words("full"), full);
+    for (const text of Object.values(full)) assert.doesNotMatch(text, /Atlas node|or A for/, "a full head's tool words are as they were");
+    const PIN_WORDS = " An A handle pins an Atlas node: after the next collapse the head holds its whole text, not an index entry. Pin the node that holds your rules and the plan step you are building.";
+    const KEEP_WORDS = ", or A for an Atlas node the head must hold whole";
+    assert.equal(index.pin, full.pin + PIN_WORDS);
+    assert.equal(index.collapse.replace(KEEP_WORDS, ""), full.collapse);
+    assert.equal(index.keep.replace(KEEP_WORDS, ""), full.keep);
+    assert.notEqual(index.collapse, full.collapse);
+    assert.notEqual(index.keep, full.keep);
   } finally { await cleanup(); }
 });
 

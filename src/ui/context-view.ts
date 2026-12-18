@@ -621,7 +621,11 @@ export class ContextView implements Component, Focusable {
       }
       const id = handles.entries.find((entry) => entry.kind === kind && entry.handle === handle)?.id;
       if (id === undefined) return undefined;
-      if (kind === "atlas") return data.brain.atlas.find((node) => node.id === id) === undefined ? undefined : { id, mark: data.brain.atlas.find((node) => node.id === id)?.mark };
+      if (kind === "atlas") {
+        // An Atlas node's pin keeps it whole in an index head (§3.2); the row wears it as a Chat row does.
+        const node = data.brain.atlas.find((candidate) => candidate.id === id);
+        return node === undefined ? undefined : { id, mark: node.mark, pinned: node.pinned };
+      }
       if (kind === "ledger") return data.brain.ledger.find((entry) => entry.id === id) === undefined ? undefined : { id, mark: data.brain.ledger.find((entry) => entry.id === id)?.mark };
       if (kind === "chat") {
         const record = data.brain.chat.find((candidate) => candidate.id === id);
@@ -650,7 +654,7 @@ export class ContextView implements Component, Focusable {
         ...(at === undefined ? {} : mark(at.mark)),
         ...(unpinned ? { marked: "unpinned since the freeze · leaves the head at the next collapse" } : {}),
         ...(entry.kind === "ephemera" && at !== undefined && deletes.has(at.id) ? { marked: "delete on collapse · you" } : {}),
-        ...((entry.kind === "ephemera" || entry.kind === "chat") && at?.pinned !== undefined ? { pinned: at.pinned } : {}),
+        ...((entry.kind === "ephemera" || entry.kind === "chat" || entry.kind === "atlas") && at?.pinned !== undefined ? { pinned: at.pinned } : {}),
       };
     };
     // A Chat record is in the context once (§2.3). One in the frozen head is

@@ -77,6 +77,7 @@ import { estimateContextTokens } from "../domain/estimate.js";
 import { createJobTable, endLongWaits, sweepExitedJobs, type JobTable } from "./jobs.js";
 import { headEphemeraHandles } from "../ui/context-view.js";
 import { handleOf } from "../domain/handles.js";
+import { atlasNodeQuoted } from "./tools.js";
 import { HandleNumbering, STAMP_DETAILS_KEY, baseOf, resultStamp, stripStampParts } from "../domain/item-handles.js";
 import { promptItemsOf } from "../ui/prompt-handles.js";
 import { readProjectSettings, writeProjectSettings, type ProjectSettings } from "./workspace.js";
@@ -1296,14 +1297,22 @@ export async function applyEphemeralActionNow(
  * whoever pinned it: the next collapse archives it (§3.1). Pinning keeps the
  * item as `candidate` gives it, the way the head or the live context shows it,
  * and takes it back out of the released list.
+ *
+ * A `read` of an Atlas node quotes a Brain record, not a file: a pin on the
+ * quotation would be read again at the collapse as a file named `A3`, found
+ * missing, and called stale. With `root` given, the person's pin goes on the
+ * node instead, as the agent's does (`pin` in tools.ts), and a second press
+ * takes it off; the result names the node.
  */
 export async function togglePersonEphemeralPin(
   brain: Pick<BrainStore, "read" | "apply">,
   id: string,
   candidate: () => Promise<PinnedEphemeral | undefined>,
   now: number,
-): Promise<"unpinned" | "pinned" | "image" | "gone"> {
-  const held = (await brain.read()).ephemera.find((item) => item.id === id);
+  root?: string,
+): Promise<"unpinned" | "pinned" | "image" | "gone" | { atlas: string; pinned: boolean }> {
+  const current = await brain.read();
+  const held = current.ephemera.find((item) => item.id === id);
   if (held !== undefined) {
     await brain.apply({ kind: "ephemeral.unpin", id }, now);
     return "unpinned";
@@ -1311,6 +1320,12 @@ export async function togglePersonEphemeralPin(
   const item = await candidate();
   if (item === undefined) return "gone";
   if (item.containsImage) return "image";
+  const quoted = root !== undefined && item.kind === "readResult" ? atlasNodeQuoted(root, current, item.entity?.path) : undefined;
+  if (quoted !== undefined) {
+    const pinning = current.atlas.find((node) => node.id === quoted.id)?.pinned !== "user";
+    await brain.apply({ kind: "atlas.pin", id: quoted.id, pinned: pinning ? "user" : null, author: "user" }, now);
+    return { atlas: quoted.handle, pinned: pinning };
+  }
   await brain.apply({ kind: "ephemeral.pin", item: { ...item, pinned: "user" } }, now);
   return "pinned";
 }
