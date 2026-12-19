@@ -7,7 +7,7 @@
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -18,7 +18,7 @@ import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
-import { bashWaitLimits, loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
+import { atlasModeOf, bashWaitLimits, DEFAULT_ATLAS_MODE, loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
 import { advertisedCapacityOf, advertisedVisionOf, catalogModel, configuredModels, modelsForConfig, UNKNOWN_MAX_TOKENS } from "../dist/runtime/llama-swap-model.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
 import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
@@ -92,7 +92,7 @@ test("atlasMode is \"full\" or \"index\", anything else is refused by name, and 
   const home = tempDir();
   try {
     const base = { version: 1, model: "llama-swap/x" };
-    assert.equal(parseConfig(base).atlasMode, undefined, "unset stays unset: the default is the session's");
+    assert.equal(parseConfig(base).atlasMode, undefined, "unset stays unset in the file: the default is applied by atlasModeOf, not written");
     assert.equal(parseConfig({ ...base, atlasMode: "full" }).atlasMode, "full");
     for (const value of ["summary", "Index", "", true, 1, null]) {
       assert.throws(() => parseConfig({ ...base, atlasMode: value }), /atlasMode must be "full" .* or "index" .*; got /);
@@ -102,6 +102,17 @@ test("atlasMode is \"full\" or \"index\", anything else is refused by name, and 
     await updateConfigModel("llama-swap/y", home);
     assert.equal((await loadGlobalConfig({ home, modelOverride: "llama-swap/z" })).config.atlasMode, "index");
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+// Breaks caught: the default moved back to "full" (every project with no
+// setting gets the whole Atlas in its head again); the default overriding a
+// mode the person wrote, so "full" is no longer the way back.
+test("a config with no atlasMode means the index, and a mode the person wrote is kept", () => {
+  const base = { version: 1, model: "llama-swap/x" };
+  assert.equal(DEFAULT_ATLAS_MODE, "index");
+  assert.equal(atlasModeOf(parseConfig(base)), "index");
+  assert.equal(atlasModeOf(parseConfig({ ...base, atlasMode: "full" })), "full");
+  assert.equal(atlasModeOf(parseConfig({ ...base, atlasMode: "index" })), "index");
 });
 
 test("the longest bash wait is validated, survives loading and model changes, and is never below the default wait", async () => {
@@ -1214,6 +1225,45 @@ finally:
         assert.equal((await fresh.readArchive()).items.length, 0);
       } finally { await fresh.close(); }
     } finally { rmSync(home, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }
+  });
+
+  // The break this catches: the cli not handing the default to the session
+  // (the session's own meaning of an absent mode is "full", so a config with
+  // no atlasMode would start with the whole Atlas in the head and nothing
+  // would say so); and the default applied over a written "full".
+  test("started with a config that has no atlasMode, the first head is the Atlas index; with \"full\" it is every line", async () => {
+    const home = tempDir(), indexRoot = projectRoot(), fullRoot = projectRoot();
+    const args = (root) => ["--model", "llama-swap/ByteShape", "--endpoint", "http://127.0.0.1:9/v1", "--root", root, "--headless"];
+    const seed = async (root) => {
+      mkdirSync(join(root, ".brain"));
+      const brain = await openBrain(join(root, ".brain", "brain.sqlite"));
+      await brain.apply({ kind: "atlas.upsert", node: { id: "map", title: "The map", text: "What the map holds, in one line.\nA detail below the first line.\nAnother detail.", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
+      await brain.close();
+    };
+    const headOf = (root) => {
+      const directory = join(root, ".brain", "context");
+      const names = readdirSync(directory).filter((name) => name.endsWith(".projection.md"));
+      assert.equal(names.length, 1, "the start built one generation");
+      return readFileSync(join(directory, names[0]), "utf8");
+    };
+    try {
+      await seed(indexRoot);
+      await seed(fullRoot);
+      // The first start writes the config; it has no atlasMode.
+      await runCli(args(indexRoot), { home, input: "/quit\n" });
+      const config = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
+      assert.equal("atlasMode" in config, false, "the default is not written into the file");
+      const index = headOf(indexRoot);
+      assert.ok(index.includes(ATLAS_INDEX_TITLE), "no setting: the head has the index title");
+      assert.ok(index.includes("What the map holds, in one line."), "the index shows the node's first line");
+      assert.equal(index.includes("A detail below the first line."), false, "the index holds nothing below the first line");
+      // The way back: the person writes "full".
+      writeFileSync(join(home, "config.json"), JSON.stringify({ ...config, atlasMode: "full" }));
+      await runCli(args(fullRoot), { home, input: "/quit\n" });
+      const full = headOf(fullRoot);
+      assert.equal(full.includes(ATLAS_INDEX_TITLE), false, "\"full\": no index title");
+      assert.ok(full.includes("A detail below the first line."), "\"full\": every line of the node is in the head");
+    } finally { for (const directory of [home, indexRoot, fullRoot]) rmSync(directory, { recursive: true, force: true }); }
   });
 
   test("the scratch hook runs once at start: nothing sweeps at restart, a wipe recreates", async () => {
