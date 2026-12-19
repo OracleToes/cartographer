@@ -378,7 +378,8 @@ test("bash: `until` on a job waits past quiet output for its text, says when it 
   const root = tempDir();
   const jobs = createJobTable({ root });
   try {
-    const tool = bashTool(0.05, jobs, undefined, undefined, 3);
+    // 0.2 s for the first output: a shell started while the whole suite runs can take over 50 ms to print.
+    const tool = bashTool(0.2, jobs, undefined, undefined, 3);
     assert.match((await bash(tool, { command: "echo one; sleep 0.4; echo two; sleep 0.4; echo server ready; sleep 30" })).text, /^one\n/);
     // Without `until` this read returns at `two`: the first output that goes quiet.
     const ready = await within(bash(tool, { job: "J1", until: "ready" }), 2500, "until ready");

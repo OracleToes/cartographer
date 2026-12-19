@@ -19,7 +19,7 @@ import { defineTool, InboxDoc } from "@earendil-works/pi-durable";
 import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { getOrThrow } from "@earendil-works/pi-durable/env";
 
-import type { AtlasNode, CartoBrain, Attachment, PinnedEphemeral } from "../domain/records.js";
+import type { AtlasNode, CartoBrain, Attachment, ChatRecord, PinnedEphemeral } from "../domain/records.js";
 import type { PromptItem } from "../ui/prompt-handles.js";
 import { findByHandle, handleOf } from "../domain/handles.js";
 import { NEXT_LEDGER_ID, atlasNodeLines, type AtlasMode } from "../domain/projection.js";
@@ -92,7 +92,41 @@ export interface ToolSession {
   liveEphemera?: Map<string, PinnedEphemeral>;
   loadPromptItems?: () => Promise<PromptItem[]>;
   refreshHeadEphemera?: () => Promise<void>;
+  /**
+   * The length of the longest plain-text part the agent wrote since the
+   * person's last message, trimmed, over every run since then (a timed rest
+   * and its wake do not clear it). The person never sees plain text, so a rest
+   * until they write checks it (§10). 0 or absent: none.
+   */
+  unsentText?: number;
+  /** A rest was already refused for unsent text since the person's last message; the next `sleep` rests, so it cannot loop. */
+  restRefused?: boolean;
 }
+
+/**
+ * The shortest plain text that counts as something the person may be waiting
+ * for. It only skips an empty closing word ("Done."); a one-sentence answer is
+ * longer. Length does not tell an answer from a closing remark: what does is
+ * that the person's last message has no chat reply (docs/rest-unsent-answer-breaks.md).
+ */
+export const REST_UNSENT_TEXT_MIN = 50;
+
+/** What `sleep` answers when it does not rest because the person's last message got plain text and no `chat`. */
+export const restUnsentRefusal = (them: string): string =>
+  `Not resting: ${them}'s last message has no reply in chat, and ${them} cannot see the plain text you wrote. Send what is for them with \`chat\`, then sleep. If none of it is for them, call sleep again.`;
+
+/**
+ * Whether the person's last message is still without a chat reply: the newest
+ * Chat record written by the person or the agent is the person's. A system
+ * notice is neither a message nor a reply.
+ */
+export const personAwaitsReply = (chat: readonly ChatRecord[]): boolean => {
+  for (let index = chat.length - 1; index >= 0; index -= 1) {
+    const author = chat[index]!.author;
+    if (author !== "system") return author === "user";
+  }
+  return false;
+};
 
 export interface ToolDeps {
   root: string;
@@ -1284,6 +1318,15 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           // No time: stop, and stay stopped until the person says something. A
           // turn from the person is the only thing that starts the next run, so
           // nothing is stored and nothing is pending (§10).
+          //
+          // One thing stops it, once per message of the person: their last message has no
+          // chat reply and the agent wrote plain text, which they cannot see.
+          // The words are a stored tool result, so no later request changes.
+          if (!session.restRefused && (session.unsentText ?? 0) >= REST_UNSENT_TEXT_MIN && personAwaitsReply((await brain.read()).chat)) {
+            session.restRefused = true;
+            session.unsentText = 0;
+            return { output: [{ type: "text" as const, text: restUnsentRefusal(them) }] };
+          }
           return { output: [{ type: "text" as const, text: `Resting until ${them} messages you.` }], control: { terminate: true } };
         }
         // The receipt and the conversation-owned task are committed together.

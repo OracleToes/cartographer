@@ -1246,6 +1246,15 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           session.plainTextPending = message.content.some((part) => part.type === "text" && part.text.trim().length > 0)
             && !message.content.some((part) => part.type === "toolCall");
           if (message.content.some((part) => part.type === "toolCall" && part.name === "chat")) session.chatCalledThisRun = true;
+          // Plain text the person cannot see, for the rest until they write
+          // (§10): the longest part since the person's last message, not a
+          // sum, so lines of narration never add up. A `chat` call does not clear it: a call
+          // that worked is a reply in Chat, which the rest checks, and one that
+          // failed sent nothing. This runs before the round's tools, so a
+          // `sleep` in the same message sees its own message's text.
+          for (const part of message.content) {
+            if (part.type === "text") session.unsentText = Math.max(session.unsentText ?? 0, part.text.trim().length);
+          }
           const worked = (message.stopReason === "stop" || message.stopReason === "toolUse")
             && !message.content.some((part) => part.type === "toolCall" && part.name === "collapse");
           if (worked) session.work.steps += 1;
@@ -1329,6 +1338,10 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           options.session.plainTextPending = false;
           options.session.chatCalledThisRun = false;
           options.session.textNudgeGiven = false;
+          // The unsent-text count and its one refusal (§10) are NOT reset here:
+          // they belong to the person's message, not to the run. An answer
+          // written beside a timed `sleep` ends its run, and the bare `sleep`
+          // that loses it comes in the run the wake starts.
         },
       }),
     ],
