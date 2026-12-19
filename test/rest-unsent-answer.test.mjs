@@ -29,7 +29,7 @@ const ANSWER = "The Reddit key has the form https://reddit.com/comments/<id>, an
 /** What the agent often writes beside its last `sleep`, after it has answered. */
 const CLOSING = "Task complete: both functions are added, the tests pass and the person is informed. I will rest until they write.";
 
-const open = async () => {
+const open = async (extra = {}) => {
   const root = mkdtempSync(join(tmpdir(), "carto-ru-"));
   mkdirSync(join(root, ".brain"), { recursive: true });
   const brain = await openBrain(":memory:");
@@ -38,7 +38,7 @@ const open = async () => {
   models.setProvider(faux.provider);
   // Every request's messages, as the model receives them.
   const requests = [];
-  const options = { root, brain, models, model: { provider: "faux-test", modelId: "faux-model" }, person: PERSON, now: NOW };
+  const options = { root, brain, models, model: { provider: "faux-test", modelId: "faux-model" }, person: PERSON, now: NOW, ...extra };
   const session = await openLiveSession(options);
   /** One assistant message: plain text (or none) and its tool calls, `[name, args, id]` each. */
   const says = (text, ...calls) => (context) => {
@@ -119,6 +119,44 @@ describe("a rest until the person writes is refused once when their message has 
       assert.equal(resultOf(env.requests, "r4-chat")?.isError, true, "the chat call failed, so nothing reached the person");
       assert.equal(env.requests.length, 3);
       assert.ok(textOf(resultOf(env.requests, "r4-sleep")).includes(REFUSAL));
+    } finally { await env.close(); }
+  });
+
+  test("an answer written beside a timed `sleep` is still unsent in the run the wake starts: the rest until the person writes is refused there", async () => {
+    // Seen with Qwen (benchmark vr-q2-full-12): the answer beside `sleep({seconds: 1})`, then a bare `sleep` after the wake.
+    let clock = NOW();
+    let armed;
+    const restArmed = new Promise((resolve) => { armed = resolve; });
+    let woken;
+    const wokenRun = new Promise((resolve) => { woken = resolve; });
+    // A wait that fails after 3 s: a break here must fail this test, not hang the suite.
+    const within = (promise, what) => {
+      let timer;
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} did not happen within 3 s`)), 3000); });
+      return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+    };
+    const env = await open({
+      now: () => clock,
+      setTimer: (callback, delayMs) => { if (delayMs === 1000) armed(callback); return () => undefined; },
+    });
+    const afterWake = env.says("", ["sleep", {}, "r7-sleep"]);
+    env.faux.setResponses([
+      env.says(ANSWER, ["sleep", { seconds: 1 }, "r7-timed"]),
+      (context) => { woken(); return afterWake(context); },
+      env.says("", ["chat", { text: ANSWER }, "r7-chat"]),
+      env.says("", ["sleep", {}, "r7-rest"]),
+    ]);
+    try {
+      assert.equal((await run(env.session, "what is the Reddit key?")).status, "done");
+      assert.equal(env.requests.length, 1, "the timed rest ended the run");
+      const wake = await within(restArmed, "the timed rest");
+      clock += 1000;
+      wake();
+      await within(wokenRun, "the run after the wake");
+      await within(waitForRunEnd(env.session), "the end of the run after the wake");
+      assert.equal(env.requests.length, 4, "the bare sleep of the woken run did not rest; the one after the chat did");
+      assert.ok(textOf(resultOf(env.requests, "r7-sleep")).includes(REFUSAL), "the text of the run before the timed rest still counts");
+      assert.deepEqual(await agentChat(env.brain), [ANSWER]);
     } finally { await env.close(); }
   });
 

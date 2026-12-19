@@ -93,12 +93,13 @@ export interface ToolSession {
   loadPromptItems?: () => Promise<PromptItem[]>;
   refreshHeadEphemera?: () => Promise<void>;
   /**
-   * The length of the longest plain-text part the agent wrote in this run
-   * (since the person's last message), trimmed. The person never sees plain
-   * text, so a rest until they write checks it (§10). 0 or absent: none.
+   * The length of the longest plain-text part the agent wrote since the
+   * person's last message, trimmed, over every run since then (a timed rest
+   * and its wake do not clear it). The person never sees plain text, so a rest
+   * until they write checks it (§10). 0 or absent: none.
    */
   unsentText?: number;
-  /** A rest was already refused in this run for unsent text; the next `sleep` rests, so it cannot loop. */
+  /** A rest was already refused for unsent text since the person's last message; the next `sleep` rests, so it cannot loop. */
   restRefused?: boolean;
 }
 
@@ -1318,7 +1319,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           // turn from the person is the only thing that starts the next run, so
           // nothing is stored and nothing is pending (§10).
           //
-          // One thing stops it, once per run: the person's last message has no
+          // One thing stops it, once per message of the person: their last message has no
           // chat reply and the agent wrote plain text, which they cannot see.
           // The words are a stored tool result, so no later request changes.
           if (!session.restRefused && (session.unsentText ?? 0) >= REST_UNSENT_TEXT_MIN && personAwaitsReply((await brain.read()).chat)) {

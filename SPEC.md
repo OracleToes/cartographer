@@ -1932,21 +1932,23 @@ argument looks before it rests.
 
 - *When it is refused.* Both of these hold. The newest Chat record written by
   the person or the agent is the person's: their last message has no chat
-  reply (a system notice is neither a message nor a reply). And in this run,
-  since that message, the agent wrote a plain-text part of 50 characters or
-  more. The length is that of the longest single part, without the spaces
-  around it; parts are not added up, so lines of narration before tool calls
-  never amount to an answer. The text of the message that carries the `sleep`
-  counts.
+  reply (a system notice is neither a message nor a reply). And since that
+  message the agent wrote a plain-text part of 50 characters or more. The
+  length is that of the longest single part, without the spaces around it;
+  parts are not added up, so lines of narration before tool calls never amount
+  to an answer. The text of the message that carries the `sleep` counts. So
+  does text of an earlier run since that message: an answer written beside a
+  timed `sleep` is still unsent when the agent wakes and then rests for good.
 - *What it answers.* `Not resting: momo's last message has no reply in chat,
   and momo cannot see the plain text you wrote. Send what is for them with
   `chat`, then sleep. If none of it is for them, call sleep again.` (with the
   person's name). It is a plain result, not an error; nothing is stored as a
   rest, and the turn goes on. The words are a stored tool result, so no later
   request changes (the rule the nudge follows, §5.7).
-- *Once per run.* The next `sleep` of the run rests, whatever was written, so
-  it cannot loop. A message from the person starts the count and the one
-  refusal again: text written before a message is not an answer to it.
+- *Once per message of the person.* The next `sleep` rests, whatever was
+  written, so it cannot loop. Only a message from the person starts the count
+  and the one refusal again: text written before a message is not an answer
+  to it. The end of a run does not.
 - *What it leaves alone.* `sleep` with `seconds`, with or without a job, is
   never refused for this. A `chat` call does not clear the text: a call that
   worked is a reply in Chat, which ends the first condition, and a call that
