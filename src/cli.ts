@@ -12,7 +12,7 @@ import { parseArgs } from "node:util";
 
 import { brainDatabasePath, prepareScratch, resolveProjectRoot, wipeProjectBrain, WIPE_REQUESTED } from "./runtime/paths.js";
 import { walk } from "./runtime/scratch.js";
-import { ConfigError, loadGlobalConfig, parseModelRef, updateConfigModel, type ModelRef } from "./runtime/config.js";
+import { atlasModeOf, ConfigError, loadGlobalConfig, parseModelRef, updateConfigModel, type ModelRef } from "./runtime/config.js";
 import { personName } from "./domain/person.js";
 import { COLLAPSE_WARNING_PERCENT } from "./domain/state-block.js";
 
@@ -51,8 +51,9 @@ function usage(): string {
     "                              a command still running then becomes a job and keeps running.",
     "  config: bashMaxWaitSeconds   Longest wait a bash call may ask for, in seconds (default 600).",
     "  config: jobReminderMinutes   Minutes between reminders that a job still runs (default 5).",
-    "  config: atlasMode            \"full\" (default): every Atlas node whole in the head. \"index\":",
-    "                              title, first line and size; the agent reads a node by its handle.",
+    "  config: atlasMode            \"index\" (default): each Atlas node as title, first line and size;",
+    "                              the agent reads a node by its handle. \"full\": every node whole",
+    "                              in the head.",
     "  config: visionModels         Array of exact llama-swap model IDs that support images.",
     "  config: anthropicContextWindow  The window pin for anthropic models. Unset: contextWindow",
     "                              is the pin. 0: no pin.",
@@ -193,7 +194,7 @@ try {
     ...(config.bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds: config.bashTimeoutSeconds }),
     ...(config.bashMaxWaitSeconds === undefined ? {} : { bashMaxWaitSeconds: config.bashMaxWaitSeconds }),
     ...(config.jobReminderMinutes === undefined ? {} : { jobReminderMinutes: config.jobReminderMinutes }),
-    ...(config.atlasMode === undefined ? {} : { atlasMode: config.atlasMode }),
+    atlasMode: atlasModeOf(config),
     ...(refreshCapacity === undefined ? {} : { refreshCapacity }),
   });
   const stdinIsTty = (process.stdin as { isTTY?: boolean }).isTTY === true;

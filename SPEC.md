@@ -114,8 +114,9 @@ leaves worked before stems and no forced order beyond that. As leaves finish,
 the agent updates them in place, retires completed task nodes via `mark`, or
 folds lasting understanding into permanent Atlas notes.
 
-**The head may hold the Atlas as an index.** The global config's `atlasMode` is
-`"full"` (the default, and what an absent setting means) or `"index"`. In full
+**The head holds the Atlas as an index, or whole.** The global config's
+`atlasMode` is `"index"` (the default, and what an absent setting means) or
+`"full"`. Carto does not write the default into the config file. In full
 mode the head holds every node's whole text. In index mode the head holds, for
 each node, its header, the first line of its text and how large the node is
 (§5.1), and the agent reads the rest on demand: `read` with the node's handle

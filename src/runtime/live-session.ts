@@ -117,7 +117,10 @@ export interface LiveSessionOptions {
   bashMaxWaitSeconds?: number;
   /** Minutes between the footer's reminders that a job is still running (default 5). */
   jobReminderMinutes?: number;
-  /** How the head shows the Atlas (config `atlasMode`): "full" (default) or "index". */
+  /**
+   * How the head shows the Atlas: "full" or "index". Absent: "full". Carto's
+   * cli always names one (config `atlasMode`, else config.ts DEFAULT_ATLAS_MODE).
+   */
   atlasMode?: AtlasMode;
   scratch?: ScratchDecision;
   /** Persistent piped jobs owned by the host; preserved across context collapses. */

@@ -24,6 +24,12 @@ export const DEFAULT_BASH_TIMEOUT_SECONDS = 10;
 export const DEFAULT_BASH_MAX_WAIT_SECONDS = 600;
 // Pi's Node environment uses a timer whose maximum is 2^31 - 1 milliseconds.
 export const MAX_BASH_TIMEOUT_SECONDS = 2_147_483_647 / 1000;
+/**
+ * How the head shows the Atlas when the config does not say. This is Carto's
+ * default, applied where the config becomes a session's options (`atlasModeOf`);
+ * a session opened without a mode of its own still shows every node whole.
+ */
+export const DEFAULT_ATLAS_MODE: AtlasMode = "index";
 
 export interface GlobalConfig {
   version: 1;
@@ -51,9 +57,10 @@ export interface GlobalConfig {
   /** Minutes between the footer's reminders that a job is still running (default 5). */
   jobReminderMinutes?: number;
   /**
-   * How the head shows the Atlas. "full" (the default): every node whole.
-   * "index": each node as its title, first line and size; the agent reads a
-   * node's text by its handle.
+   * How the head shows the Atlas. "index" (the default, `DEFAULT_ATLAS_MODE`):
+   * each node as its title, first line and size; the agent reads a node's
+   * text by its handle. "full": every node whole. Unset stays unset here, so
+   * the file is not rewritten; `atlasModeOf` gives the mode a session runs in.
    */
   atlasMode?: AtlasMode;
   /**
@@ -152,9 +159,14 @@ export function parseJobReminderMinutes(value: unknown, where: string): number |
 export function parseAtlasMode(value: unknown, where: string): AtlasMode | undefined {
   if (value === undefined) return undefined;
   if (value !== "full" && value !== "index") {
-    throw new ConfigError(`${where}: atlasMode must be "full" (every Atlas node whole in the head; the default) or "index" (title, first line and size; the text is read by handle); got ${JSON.stringify(value)}.`);
+    throw new ConfigError(`${where}: atlasMode must be "full" (every Atlas node whole in the head) or "index" (title, first line and size; the text is read by handle; the default); got ${JSON.stringify(value)}.`);
   }
   return value;
+}
+
+/** The Atlas mode a session started from this config runs in: the config's own, or Carto's default. */
+export function atlasModeOf(config: Pick<GlobalConfig, "atlasMode">): AtlasMode {
+  return config.atlasMode ?? DEFAULT_ATLAS_MODE;
 }
 
 function parseEndpoint(value: unknown, where: string): string | undefined {
