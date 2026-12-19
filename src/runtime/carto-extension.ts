@@ -48,7 +48,7 @@ import { buildSnapshot, parseSnapshot, renderFooter, withPlainTextNudge, type St
 import { scratchHolds, type ScratchDecision } from "./paths.js";
 import { assertFileScope, lexicalProjectPath, resolvePinnedFile, resolveReadReference, type PathScope } from "./workspace.js";
 import { RoundTerminateTask } from "./round-terminate-task.js";
-import { createSleepTask } from "./sleep-task.js";
+import { createSleepTask, withWokeLine, wokeLine, type RestInput, type RestWatch, type Woke } from "./sleep-task.js";
 import { TreeReadTask } from "./tree-read-task.js";
 import { createTools, refusingRepeatedParameters, type ToolSession } from "./tools.js";
 import type { BrainStore } from "./brain-store.js";
@@ -191,6 +191,8 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
   renderTurnStart?: (pending?: ReadonlyArray<PendingOutput>) => Promise<RenderedBlock>;
   /** The conversation's committed model context, for the footer's size estimates; set by the host. */
   readContextMessages?: () => Promise<readonly import("../domain/state-block.js").MessageLike[]>;
+  /** The watches of rests on a job (§10): the bridge from the job table to the store; set by the host once the harness is open. */
+  restWatch?: RestWatch | undefined;
 }
 
 /**
@@ -1051,6 +1053,16 @@ export function createCartoExtension(given: CartoExtensionOptions) {
       return unavailable(error);
     }
   };
+  // The turn a rest wakes to. A rest on a job opens it with why the rest ended
+  // (§10); a plain rest gets the turn start as it is. The line is added after
+  // the render, so a state that could not be read still says why.
+  const renderWake = async (woke?: Woke, input?: RestInput): Promise<RenderedBlock> => {
+    const block = await renderTurnStart();
+    if (woke === undefined || input === undefined) return block;
+    const text = withWokeLine(block.text, wokeLine(woke, input));
+    if (options.session.lastStateBlock === block.text) options.session.lastStateBlock = text;
+    return { ...block, text };
+  };
   options.session.renderBlock = renderBlock;
   options.session.renderTurnStart = renderTurnStart;
   return defineExtension({
@@ -1060,7 +1072,7 @@ export function createCartoExtension(given: CartoExtensionOptions) {
     // `TreeReadTask` is no longer started (`tree` returns its page and does not
     // end the turn), but a stored session may hold an unfinished instance, and
     // pi-durable blocks a task whose definition is missing: it stays installed.
-    tasks: [createSleepTask(renderTurnStart), TreeReadTask, RoundTerminateTask],
+    tasks: [createSleepTask(renderWake, () => options.session.restWatch), TreeReadTask, RoundTerminateTask],
     sections: [
       /**
        * The instructions, first: §5.1 puts the system prompt ahead of the tools

@@ -769,6 +769,69 @@ async function waitUntil(record: JobRecord, waitMs: number, until: string, seenA
   return "seen";
 }
 
+/** What ended a watch on a job: it exited, a line of its output held the text, or the table has no such job. */
+export type JobWatchEnd =
+  | { readonly kind: "exited"; readonly exit: string }
+  | { readonly kind: "seen"; readonly line: string }
+  | { readonly kind: "gone" };
+
+/**
+ * Tell `onEnd` once when the job exits, or, with `until`, when one line of its
+ * output contains that exact text (`until` absent, empty or `exit`: only the
+ * exit). Not a wait: it has no timer and returns at once, with a cancel that
+ * removes the watch (after the end it does nothing).
+ *
+ * `onEnd` is called before `watchJob` returns when the end is already true:
+ * the handle names no job (`gone`), the output the agent has not read holds
+ * the text, or the job has exited. A line the agent has read does not count;
+ * a line the agent or the person typed never does. A line with the text wins
+ * over the exit that follows it. The watch reads nothing: the agent's unread
+ * output stays unread.
+ */
+export function watchJob(table: JobTable, handle: string, until: string | undefined, onEnd: (end: JobWatchEnd) => void): () => void {
+  const record = table.entries.get(normalizeHandle(handle));
+  if (record === undefined || record.pending) {
+    onEnd({ kind: "gone" });
+    return () => {};
+  }
+  const text = until === undefined || until.trim() === "" || untilIsExit(until) ? undefined : until;
+  let ended = false;
+  const cancel = (): void => {
+    ended = true;
+    record.taps.delete(onLine);
+    record.waiters.delete(onActivity);
+  };
+  const end = (result: JobWatchEnd): void => {
+    if (ended) return;
+    cancel();
+    onEnd(result);
+  };
+  const unreadPartial = (): string | undefined => {
+    const partial = pendingPartialOf(record);
+    return text !== undefined && partial !== record.agentReadPartial && partial.includes(text) ? partial : undefined;
+  };
+  const onLine = (line: string): void => {
+    // `pushLine` appends the line before it calls the taps, so the last line is this one.
+    if (text === undefined || record.lines[record.lines.length - 1]?.kind === "stdin") return;
+    if (line.includes(text)) end({ kind: "seen", line });
+  };
+  // Lines reach the tap before the waiters wake, so a line with the text has ended the watch before its exit is looked at.
+  const onActivity = (): void => {
+    const partial = unreadPartial();
+    if (partial !== undefined) end({ kind: "seen", line: partial });
+    else if (record.status === "exited") end({ kind: "exited", exit: formatExit(record.exitCode, record.exitSignal) });
+  };
+  if (text !== undefined) {
+    const unread = retained(record).find((line) => line.seq > record.agentReadSeq && line.kind !== "stdin" && formatLine(line).includes(text));
+    if (unread !== undefined) end({ kind: "seen", line: formatLine(unread) });
+  }
+  onActivity();
+  if (ended) return () => {};
+  record.taps.add(onLine);
+  record.waiters.add(onActivity);
+  return cancel;
+}
+
 /** What one agent `bash` call returns: the new output, and whether the process is (still) a job. */
 export interface BashCallResult extends JobActionResult {
   /** How the wait ended, when the call named `until`. */

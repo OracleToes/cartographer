@@ -28,8 +28,11 @@ import {
   summarizeJobs,
   sweepExitedJobs,
   typeIntoJob,
+  watchJob,
 } from "../dist/runtime/jobs.js";
 import { createTools } from "../dist/runtime/tools.js";
+import { InboxDoc } from "@earendil-works/pi-durable";
+import { RestCallDoc, RestDoc } from "../dist/runtime/sleep-task.js";
 import { bashTool } from "../dist/runtime/carto-extension.js";
 import { buildSnapshot, diffSnapshots, renderFooter } from "../dist/domain/state-footer.js";
 import { parseConfig } from "../dist/runtime/config.js";
@@ -414,6 +417,225 @@ test("bash: a new command with `until` returns at its text and stays a job; with
     assert.match(prompt.text, /^password: \nstill running as J\d+ .*The output contains "password:"\./);
   } finally {
     await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const eventually = (condition, what) => within((async () => { while (!condition()) await new Promise((r) => setTimeout(r, 10)); })(), 3000, what);
+const watchersOf = (table, handle) => { const record = table.entries.get(handle); return [record.taps.size, record.waiters.size]; };
+
+test("watchJob: a job's exit is told once, with its exit code, and output before it ends nothing", async () => {
+  const root = tempDir();
+  const table = createJobTable({ root });
+  try {
+    await startJob(table, { command: "echo a; sleep 0.2; echo b; exit 3", label: "build", waitMs: 0 });
+    const ends = [];
+    // `exit` is the bash tool's word for "no text": the line `exit` is not looked for.
+    const cancel = watchJob(table, "J1", "exit", (end) => ends.push(end));
+    assert.deepEqual(ends, [], "a running job ends no watch");
+    await eventually(() => ends.length > 0, "the exit");
+    assert.deepEqual(ends, [{ kind: "exited", exit: "3" }]);
+    assert.deepEqual(watchersOf(table, "J1"), [0, 0], "the watch is off the job after its end");
+    cancel();
+    assert.equal(ends.length, 1, "a cancel after the end tells nothing");
+    // The text never came and the job ended: the exit is told, not a `seen`.
+    await startJob(table, { command: "echo x; exit 2", label: "died", waitMs: 0 });
+    const died = [];
+    watchJob(table, "J2", "ready", (end) => died.push(end));
+    await eventually(() => died.length > 0, "the exit without the text");
+    assert.deepEqual(died, [{ kind: "exited", exit: "2" }]);
+    // Already exited: told before the call returns.
+    const late = [];
+    watchJob(table, "J2", undefined, (end) => late.push(end));
+    assert.deepEqual(late, [{ kind: "exited", exit: "2" }]);
+  } finally {
+    await stopAllJobs(table);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("watchJob: a line with the text is told with that line while the job runs, wins over the exit, and nothing is read", async () => {
+  const root = tempDir();
+  const table = createJobTable({ root });
+  try {
+    await startJob(table, { command: "echo starting; sleep 0.2; echo listening on 8080; sleep 30", label: "server", waitMs: 0 });
+    const ends = [];
+    watchJob(table, "J1", "listening on", (end) => ends.push(end));
+    await eventually(() => ends.length > 0, "the line");
+    assert.deepEqual(ends, [{ kind: "seen", line: "listening on 8080" }]);
+    const job = summarizeJobs(table)[0];
+    assert.equal(job.status, "running");
+    assert.equal(job.unreadLines, 2, "the watch read nothing: both lines are still unread for the agent");
+    assert.deepEqual(watchersOf(table, "J1"), [0, 0]);
+    // The text on the job's last line, then its exit: the line is what is told.
+    await startJob(table, { command: "sleep 0.2; echo tests ready", label: "last line", waitMs: 0 });
+    const last = [];
+    watchJob(table, "J2", "ready", (end) => last.push(end));
+    await eventually(() => summarizeJobs(table)[1].status === "exited", "J2's exit");
+    assert.deepEqual(last, [{ kind: "seen", line: "tests ready" }]);
+    // A prompt: the text in a line that has not ended.
+    await startJob(table, { command: 'sleep 0.2; printf "password: "; sleep 30', label: "prompt", waitMs: 0 });
+    const prompt = [];
+    watchJob(table, "J3", "password:", (end) => prompt.push(end));
+    await eventually(() => prompt.length > 0, "the prompt");
+    assert.deepEqual(prompt, [{ kind: "seen", line: "password: " }]);
+  } finally {
+    await stopAllJobs(table);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("watchJob: unread output that already holds the text ends the watch at once; a line the agent has read, or one typed into the job, does not", async () => {
+  const root = tempDir();
+  const table = createJobTable({ root });
+  try {
+    await startJob(table, { command: REPL_CMD, label: "repl", waitMs: 0 });
+    await eventually(() => summarizeJobs(table)[0].unreadLines > 0, "the unread `ready` line");
+    const atOnce = [];
+    watchJob(table, "J1", "ready", (end) => atOnce.push(end));
+    assert.deepEqual(atOnce, [{ kind: "seen", line: "ready" }], "told before the call returns");
+    // The agent reads the job: the same line is now behind it and must not end a new watch.
+    assert.match((await typeIntoJob(table, { handle: "J1", command: "", waitMs: 0 })).output, /ready/);
+    const afterRead = [];
+    const cancel = watchJob(table, "J1", "ready", (end) => afterRead.push(end));
+    assert.deepEqual(afterRead, []);
+    // A line typed into the job is not its output: `> rea` is only in the typed line's echo.
+    cancel();
+    const typed = [];
+    const cancelTyped = watchJob(table, "J1", "> rea", (end) => typed.push(end));
+    await sendJob(table, { handle: "J1", input: "ready", source: "user", waitMs: 2000 });
+    await eventually(() => snapshotJobs(table)[0].lines.some((line) => line.text === "echo:ready"), "the echo of the person's line");
+    assert.deepEqual(typed, []);
+    cancelTyped();
+    // The typed line is unread now; a watch that starts after it does not take it for output either.
+    const typedBefore = [];
+    watchJob(table, "J1", "> rea", (end) => typedBefore.push(end))();
+    assert.deepEqual(typedBefore, []);
+    // An exited job whose unread output holds the text: the line is told, and the exit is not told after it.
+    const done = await unreadExitedJob(table, "one shot");
+    const both = [];
+    watchJob(table, done, "done", (end) => both.push(end));
+    assert.deepEqual(both, [{ kind: "seen", line: "done" }]);
+  } finally {
+    await stopAllJobs(table);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("watchJob: a cancelled watch tells nothing and leaves nothing on the job; a handle with no job is told as gone", async () => {
+  const root = tempDir();
+  const table = createJobTable({ root });
+  try {
+    await startJob(table, { command: "sleep 0.2; echo ready; sleep 0.1", label: "short", waitMs: 0 });
+    const ends = [];
+    const cancel = watchJob(table, "J1", "ready", (end) => ends.push(end));
+    assert.deepEqual(watchersOf(table, "J1"), [1, 1]);
+    cancel();
+    assert.deepEqual(watchersOf(table, "J1"), [0, 0], "a cancel takes the tap and the waiter off the job");
+    await eventually(() => summarizeJobs(table)[0].status === "exited", "J1's exit");
+    assert.deepEqual(ends, [], "neither the line nor the exit is told after a cancel");
+    const gone = [];
+    watchJob(table, "J9", "ready", (end) => gone.push(end))();
+    assert.deepEqual(gone, [{ kind: "gone" }]);
+  } finally {
+    await stopAllJobs(table);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/**
+ * The `sleep` tool on a job table, with an api that records the rests it creates (one receipt per run, as the store keeps it).
+ * `store` is what outlives a restart: pass the first one's to get the same store with another job table.
+ */
+const sleepOn = (jobs, store = { rest: { active: null, legacyAllowed: true }, receipts: new Map(), created: [], run: 0 }) => {
+  const tool = createTools({
+    root: ".", brain: {}, jobs,
+    session: { person: "OracleToes", pending: [], tree: { anchor: ".", depth: 1 }, collapseRequested: null, generation: "test", readOnly: false },
+  }).find((item) => item.name === "sleep");
+  const { rest, receipts, created } = store;
+  const api = (taskId) => ({
+    taskId,
+    conversationId: 2,
+    commit: async (fn) => fn({
+      doc: async (token, id) => {
+        if (token === RestDoc) return rest;
+        if (token === InboxDoc) return { items: [] };
+        assert.equal(token, RestCallDoc);
+        if (!receipts.has(id)) receipts.set(id, { handled: false });
+        return receipts.get(id);
+      },
+      createTask: async (_definition, input) => { created.push(input); return 40 + created.length; },
+    }),
+  });
+  /** One call in a run of its own; `taskId` repeats a run (a replay). The text, whether the turn ended, or the refusal. */
+  const call = async (args, taskId = ++store.run) => {
+    try {
+      const result = await tool.execute(args, api(taskId), BACKGROUND_CONTEXT);
+      return { text: result.output[0].text, ended: result.control?.terminate === true };
+    } catch (error) {
+      return { refused: error.message };
+    }
+  };
+  return { call, created, rest, store, lastRun: () => store.run };
+};
+
+test("sleep on a job: a text without a job, a job without a longest rest, and a job that is not there are refused, and no rest is made", async () => {
+  const root = tempDir();
+  const table = createJobTable({ root });
+  try {
+    await startJob(table, { command: "sleep 30", label: "server", waitMs: 0 });
+    const { call, created, rest } = sleepOn(table);
+    // A text names nothing to look in.
+    assert.match((await call({ seconds: 60, until: "ready" })).refused, /^`until` needs `job`/);
+    assert.match((await call({ until: "ready" })).refused, /^`until` needs `job`/);
+    // No cap: a job that never exits, or a text that never comes, would rest for ever.
+    assert.equal((await call({ job: "j1" })).refused, "Give `seconds` too: the longest to rest if J1 never exits. You wake earlier when it does.");
+    assert.equal((await call({ job: "J1", until: " ready " })).refused, 'Give `seconds` too: the longest to rest if J1 never prints "ready". You wake earlier when it does.');
+    // A handle the table does not hold: the words every job tool uses, with the jobs there are.
+    assert.equal((await call({ seconds: 60, job: "J7" })).refused, 'No job has the handle J7. Jobs: J1 (running).');
+    assert.deepEqual([created, rest.active], [[], null], "a refused call made no rest");
+    assert.deepEqual(watchersOf(table, "J1"), [0, 0], "and left nothing on the job");
+  } finally {
+    await stopAllJobs(table);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("sleep on a job: a running job makes one rest that carries the job and the text; what already happened makes none and the turn goes on", async () => {
+  const root = tempDir();
+  const table = createJobTable({ root });
+  try {
+    await startJob(table, { command: "echo booting; sleep 30", label: "server", waitMs: 0 });
+    await eventually(() => summarizeJobs(table)[0].unreadLines === 1, "the first line");
+    const { call, created, rest, store, lastRun } = sleepOn(table);
+    // The exit: `exit` and a blank text are the same as no text, and the handle is put in its one form.
+    assert.deepEqual(await call({ seconds: 600, job: " j1 ", until: "exit" }), { text: "Resting until J1 exits, or 600 seconds at most, then starting again with a state update as your next turn.", ended: true });
+    assert.deepEqual(created, [{ seconds: 600, tracked: true, job: "J1" }]);
+    assert.equal(rest.active, 41);
+    // A replay of that call after a restart: the job table is new, the rest was made, and it is not made or refused again.
+    const restarted = sleepOn(createJobTable({ root }), store);
+    assert.deepEqual(await restarted.call({ seconds: 600, job: "J1" }, lastRun()), { text: "Resting until J1 exits, or 600 seconds at most, then starting again with a state update as your next turn.", ended: true });
+    assert.equal(created.length, 1, "a replay made no second rest");
+    // A text: kept as given (trimmed), not as a pattern.
+    assert.deepEqual(await call({ seconds: 1, job: "J1", until: " listening on " }), { text: 'Resting until J1 prints "listening on" or exits, or 1 second at most, then starting again with a state update as your next turn.', ended: true });
+    assert.deepEqual(created[1], { seconds: 1, tracked: true, job: "J1", until: "listening on" });
+    // A plain timed rest carries no job: its stored input is what it always was.
+    await call({ seconds: 5 });
+    assert.deepEqual(created[2], { seconds: 5, tracked: true });
+    // The text is already in the output the agent has not read: resting would wait for a second one.
+    assert.deepEqual(await call({ seconds: 600, job: "J1", until: "booting" }), { text: 'Not resting: the output of J1 that you have not read already contains "booting". Read it with `bash` and job J1.', ended: false });
+    // The job is over: there is nothing to wake on.
+    await startJob(table, { command: "exit 3", label: "build", waitMs: 0 });
+    await eventually(() => summarizeJobs(table)[1].status !== "running", "the exit");
+    assert.deepEqual(await call({ seconds: 600, job: "J2" }), { text: "Not resting: J2 already exited (3). Read its output with `bash` and job J2.", ended: false });
+    assert.equal(created.length, 3, "neither made a rest");
+    // Not resting leaves no receipt, so the same run can rest afterwards.
+    assert.equal((await call({ seconds: 600, job: "J1" }, lastRun())).ended, true);
+    assert.equal(created.length, 4);
+    assert.deepEqual(watchersOf(table, "J1"), [0, 0], "the tool's look leaves no watch on the job");
+    assert.equal(summarizeJobs(table)[0].unreadLines, 1, "and reads nothing");
+  } finally {
+    await stopAllJobs(table);
     rmSync(root, { recursive: true, force: true });
   }
 });

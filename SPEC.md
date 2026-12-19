@@ -1388,7 +1388,7 @@ the handle works once that call has finished.
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it, an Atlas node by its `A` handle included (§3.2); the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. The next-step record named in `archive` is left out, not refused: this collapse writes it again. A bad handle in either list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
-| `sleep` | Waits: forever, or for a number of seconds. Offered only in a generation whose snapshot of the sleep setting is on (§10). |
+| `sleep` | Waits: forever, for a number of seconds, or, with `job`, until that job exits or (with `until`) prints a line that contains a text, `seconds` at most (§10). Offered only in a generation whose snapshot of the sleep setting is on (§10). |
 
 `read` and `edit` are taken from the durable package. Cartographer supplies
 their descriptions and scopes file access according to the person’s selected
@@ -1879,6 +1879,48 @@ rebuilt generation starts again on its own (§4, §5.7), so it is not a stop.
   person sends it a message.
 - **`sleep` with a whole number above zero** stops and rests for that many
   seconds, then starts again on its own.
+- **`sleep` with `seconds` and `job`** stops and rests until that job exits,
+  `seconds` at most. With `until` as well, it rests until one line of the job's
+  output contains that exact text, or the job exits, `seconds` at most. The
+  text is matched as the `bash` tool's `until` matches it (§7): contained in
+  one line, no pattern; `until: "exit"` is the same as no `until`.
+
+**A rest on a job.** It exists so that a wait longer than the longest `bash`
+wait (§7) needs no polling: every poll is a request in which the agent reads
+the state again and decides again. There is one condition kind, a job. Anything
+else the agent can wait for is a job that ends when it is true (such as
+`until test -f out.txt; do sleep 5; done`), and the tool's description says so.
+
+- *Refused, and the turn does not end:* `until` without `job`; `job` without
+  `seconds` (the job may never exit and the text may never come, so the rest
+  needs a longest time); a `job` handle that names no job (the error lists the
+  jobs there are).
+- *Already happened, so no rest:* when the job has already exited, or output
+  of it that the agent has not read already contains the text, the call
+  answers `Not resting: …`, names the job to read with `bash`, stores nothing,
+  and the turn goes on. It is a plain result, not an error. Output the agent
+  has already read does not count, before the rest or during it.
+- *The wake.* The rest ends at the first of: the job exits, a line with the
+  text arrives, the seconds pass, the person writes. A line with the text wins
+  over the exit that follows it. A line the agent or the person typed into the
+  job is not output and never matches. The rest moves no read cursor: the
+  job's lines are still unread at the wake.
+- *What the wake says.* The state the agent receives opens, inside its tags,
+  with one line that says what ended the rest:
+  `woke: J3 exited (0)`;
+  `woke: J3 exited (1) without printing "listening on"`;
+  `woke: J3 printed "listening on" — <the line>` (the line cut at 300
+  characters);
+  `woke: the 600 seconds passed; J3 has not exited` (with a text:
+  `… and has not printed "listening on"`);
+  `woke: J3 no longer exists (Carto was restarted during the rest); start it again if it is still needed`.
+  A rest without a job has no such line, and neither has a rest the person's
+  message ended: its bytes are what they were.
+- *A restart.* The rest is durable, the job table is not: jobs are held in
+  the memory of the Carto process and end with it. When Carto opens a generation that holds a rest on a job,
+  it watches the job again; a job table that no longer has the job ends the
+  rest at once, and the agent wakes to the `no longer exists` line rather than
+  resting out its seconds on nothing.
 
 Resuming is always the same thing: the agent receives the state as its next
 turn (a full block on a start or resume with no person message, a compact delta on a wake) and acts on what it says. A timed sleep is not a different kind of event with
@@ -1932,7 +1974,8 @@ it, or when it fails. A timed rest
 already running when the person turns sleep off is left alone, and wakes as
 usual. A pending timed rest lives in its generation's store, so any collapse,
 one the person starts by hand included, sweeps it away with the store: the agent
-does not wake from it.
+does not wake from it. A rest on a job is swept the same way; its watch on the
+job is removed and a running job itself stays, as at any collapse (§4).
 
 Headless sets the setting with `/mode sleep-off` and `/mode sleep-on`; like the
 palette, it says the agent loses or gets sleep at the next collapse.
