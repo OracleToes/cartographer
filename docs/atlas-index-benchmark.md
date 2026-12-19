@@ -1,6 +1,8 @@
 # Atlas index against the full Atlas — benchmark with Qwen4 35B (2026-12-19)
 
-Question: does a small local model work better when the head holds the Atlas as an index (`"atlasMode": "index"`: title, first line and size per node, the body read on demand) or whole (`"full"`, the default)? The feature is described in `docs/atlas-index-breaks.md`.
+Question: does a small local model work better when the head holds the Atlas as an index (`"atlasMode": "index"`: title, first line and size per node, the body read on demand) or whole (`"full"`, the default when the benchmark ran)? The feature is described in `docs/atlas-index-breaks.md`.
+
+After this report (2026-12-19): Momo agreed to the recommendation below, and `"index"` is now the default (`docs/atlas-index-default-breaks.md`). The runs here were made while `"full"` was the default; each run named its mode in its own config, so the change does not touch the numbers.
 
 Short answer: what the model knew and what it built were the same in both modes. With a large Atlas the index halved the tokens the server had to evaluate and left about 15 points more of the window free in every context. Its cost was one to four extra requests when the answer to a question sat in a node's body. With a small Atlas there was no measurable difference. The benchmark does not measure the index's real risk, the quality of the Atlas over hundreds of collapses.
 
