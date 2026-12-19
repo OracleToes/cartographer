@@ -42,9 +42,9 @@ import { ephemeralItemId, generationPaths, readGenerationEphemera } from "../dis
 import { createTools, refusingRepeatedParameters } from "../dist/runtime/tools.js";
 import { promptItemsOf } from "../dist/ui/prompt-handles.js";
 import { bashTool } from "../dist/runtime/carto-extension.js";
-import { createJobTable, stopAllJobs, summarizeJobs } from "../dist/runtime/jobs.js";
+import { createJobTable, sendJob, startJob, stopAllJobs, summarizeJobs } from "../dist/runtime/jobs.js";
 import { STATE_BLOCK_MARKER } from "../dist/domain/state-block.js";
-import { RestCallDoc, RestDoc, SleepTask } from "../dist/runtime/sleep-task.js";
+import { RestCallDoc, RestDoc, SleepTask, createSleepTask } from "../dist/runtime/sleep-task.js";
 
 const fixture = async () => {
   const root = mkdtempSync(join(tmpdir(), "carto-live-"));
@@ -962,6 +962,177 @@ test("a message ends a rest early, and the rest does not then start a second tur
     await closeLiveSession(session);
     await cleanup();
   }
+});
+
+/**
+ * A session whose agent rests on a job: the job is started on the session's own
+ * job table, the first model call is `sleep` with `sleepArgs`, the second (the
+ * turn after the rest) rests for good. The clock is the test's and no timer
+ * fires unless the test fires it, so a rest that ends did not wait out its time.
+ */
+const restingOnJob = async (command, sleepArgs) => {
+  const { root, brain, cleanup } = await fixture();
+  let clock = 1_700_000_000_000;
+  let notifyRest;
+  const restArmed = new Promise((resolve) => { notifyRest = resolve; });
+  const setTimer = (callback, delayMs) => {
+    const timer = { delayMs, callback, cancelled: false };
+    if (delayMs === sleepArgs.seconds * 1000) notifyRest(timer);
+    return () => { timer.cancelled = true; };
+  };
+  let notifyContinuation;
+  const continued = new Promise((resolve) => { notifyContinuation = resolve; });
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", sleepArgs, { id: "call-rest" })], { stopReason: "toolUse" })),
+    factory(() => { notifyContinuation(); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-after" })], { stopReason: "toolUse" }); }),
+  ]);
+  const open = (jobs) => openLiveSession({ root, brain, models, model: ref, now: () => clock, setTimer, ...(jobs === undefined ? {} : { jobs }) });
+  const session = await open();
+  const jobs = session.jobs;
+  await startJob(jobs, { command, label: "watched", waitMs: 0 });
+  await (await submitInput(session, "rest until the job is done")).wait(BACKGROUND_CONTEXT);
+  const restTimer = await restArmed;
+  const restOf = async (live) => (await live.harness.inspect(BACKGROUND_CONTEXT)).tasks.find((task) => task.record.kind === "carto.sleep");
+  const rest = await restOf(session);
+  assert.equal(rest?.state.kind, "sleeping", "the rest on the job is a sleep in the store");
+  assert.equal(captured.length, 1, "and the agent did not act again while it rested");
+  const type = (input) => sendJob(jobs, { handle: "J1", input, source: "user", waitMs: 0 });
+  const watchers = () => { const record = jobs.entries.get("J1"); return record.taps.size + record.waiters.size; };
+  return {
+    session, jobs, rest, restTimer, captured, continued, type, watchers, open, restOf,
+    passSeconds: () => { clock += sleepArgs.seconds * 1000; restTimer.callback(); },
+    // The rest's receipt, or a failure that says so: a rest that does not end must not hang the suite.
+    ended: (live = session) => {
+      let timer;
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("the rest on the job did not end within 3 s")), 3000); });
+      return Promise.race([live.harness.waitForTask(rest.record.id, BACKGROUND_CONTEXT), late]).finally(() => clearTimeout(timer));
+    },
+    close: async (live = session) => { await closeLiveSession(live).catch(() => undefined); await stopAllJobs(jobs); await cleanup(); },
+  };
+};
+
+test("a rest on a job ends when the job exits, long before its seconds, and the agent goes on", async () => {
+  const t = await restingOnJob("read go; exit 3", { seconds: 600, job: "J1" });
+  try {
+    assert.ok(t.watchers() > 0, "the rest watches the job");
+    await t.type("go");
+    const receipt = await t.ended();
+    assert.equal(receipt.state.outcome.status, "completed", "the job's exit woke the rest: no timer was fired");
+    await t.continued;
+    await waitForRunEnd(t.session);
+    assert.equal(t.captured.length, 2, "and the wake started exactly one turn");
+    assert.match(t.captured[1].filter((message) => message.role === "user").at(-1).content, /^job: J1 .*exited\(3\)/m, "whose state update shows the job's exit");
+    assert.equal(t.watchers(), 0, "nothing is left on the job");
+  } finally {
+    await t.close();
+  }
+});
+
+test("a rest on a job with `until` ends at the line with the text, while the job runs on", async () => {
+  const t = await restingOnJob("read go; echo server ready; read stop", { seconds: 600, job: "J1", until: "ready" });
+  try {
+    await t.type("go");
+    const receipt = await t.ended();
+    assert.equal(receipt.state.outcome.status, "completed");
+    await t.continued;
+    await waitForRunEnd(t.session);
+    assert.equal(t.captured.length, 2);
+    assert.equal(summarizeJobs(t.jobs)[0].status, "running", "the line woke the rest, not the job's end");
+    assert.equal(t.watchers(), 0, "and the watch is off the job");
+  } finally {
+    await t.close();
+  }
+});
+
+test("a rest on a job whose seconds pass first wakes then and leaves no watch on the job", async () => {
+  const t = await restingOnJob("read go; exit 0", { seconds: 600, job: "J1", until: "never printed" });
+  try {
+    assert.ok(t.watchers() > 0);
+    t.passSeconds();
+    const receipt = await t.ended();
+    assert.equal(receipt.state.outcome.status, "completed", "the seconds are still a cap");
+    await t.continued;
+    await waitForRunEnd(t.session);
+    assert.equal(t.captured.length, 2);
+    assert.equal(summarizeJobs(t.jobs)[0].status, "running");
+    assert.equal(t.watchers(), 0, "a rest that is over does not go on listening to the job");
+  } finally {
+    await t.close();
+  }
+});
+
+test("a message ends a rest on a job: one turn, the rest is aborted, and the job is no longer watched", async () => {
+  const t = await restingOnJob("read go; exit 0", { seconds: 600, job: "J1" });
+  try {
+    const reply = await submitInput(t.session, "never mind the job");
+    assert.equal((await reply.wait(BACKGROUND_CONTEXT)).status, "done");
+    const receipt = await t.ended();
+    assert.equal(receipt.state.outcome.status, "aborted");
+    assert.equal(t.watchers(), 0, "the person's message took the watch off the job");
+    // The job ends afterwards: nobody is told, so no second turn starts.
+    await t.type("go");
+    await waitForRunEnd(t.session);
+    assert.equal(t.captured.length, 2, "the message's turn is the only one");
+  } finally {
+    await t.close();
+  }
+});
+
+test("a rest on a job wakes at once when Carto is reopened without the job", async () => {
+  const t = await restingOnJob("read go; exit 0", { seconds: 600, job: "J1" });
+  let reopened;
+  try {
+    await closeLiveSession(t.session);
+    assert.equal(t.watchers(), 0, "closing the session takes its watch off the job");
+    // A new process has a new, empty job table.
+    reopened = await t.open();
+    const receipt = await t.ended(reopened);
+    assert.equal(receipt.state.outcome.status, "completed", "the rest did not wait 600 seconds for a job that is gone");
+    await t.continued;
+    await waitForRunEnd(reopened);
+    assert.equal(t.captured.length, 2);
+  } finally {
+    await t.close(reopened);
+  }
+});
+
+test("the wake of a rest on a job tells its renderer what ended the rest; a plain rest tells nothing", async () => {
+  const rendered = [];
+  const disarmed = [];
+  const task = createSleepTask(
+    async (...args) => { rendered.push(args); return { text: "<carto-state-delta>\nx\n</carto-state-delta>" }; },
+    () => ({ arm() {}, disarm: (id) => disarmed.push(id), disarmAll() {} }),
+  );
+  let signal;
+  let reads = 0;
+  const runtime = {
+    taskId: 42,
+    conversationId: 1,
+    now: () => 123,
+    conversation: async () => ({ admit: async () => undefined }),
+    readSignal: async (_token, key) => { reads += 1; assert.equal(key, "job"); return signal; },
+    commit: async (callback) => { await callback({ doc: async () => ({ active: 42, legacyAllowed: false }) }); },
+  };
+  const onJob = { seconds: 600, tracked: true, job: "J1", until: "ready" };
+  for (const [state, woke] of [
+    [{ kind: "value", value: { kind: "exited", exit: "3" } }, { kind: "exited", exit: "3" }],
+    [{ kind: "value", value: { kind: "seen", line: "server ready" } }, { kind: "seen", line: "server ready" }],
+    [{ kind: "value", value: { kind: "gone" } }, { kind: "gone" }],
+    [{ kind: "expired" }, { kind: "time" }],
+    [undefined, { kind: "time" }],
+  ]) {
+    signal = state;
+    rendered.length = 0;
+    await task.definition.phases.wake({ input: onJob }, runtime, BACKGROUND_CONTEXT);
+    assert.deepEqual(rendered, [[woke, onJob]]);
+  }
+  assert.deepEqual(disarmed, [42, 42, 42, 42, 42], "every wake takes its watch off the job");
+  reads = 0;
+  rendered.length = 0;
+  await task.definition.phases.wake({ input: { seconds: 10, tracked: true } }, runtime, BACKGROUND_CONTEXT);
+  assert.deepEqual(rendered, [[]], "a rest without a job renders as it always did");
+  assert.equal(reads, 0, "and reads no signal");
 });
 
 test("chat and sleep in one round: the run ends honestly and the rest stays pending", async () => {

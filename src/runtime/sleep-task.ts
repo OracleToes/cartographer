@@ -17,7 +17,10 @@
  * that, their message was the turn and the rest stays quiet (§10: "A rest that
  * is over is over ... no second start").
  */
-import { defineDoc, defineTask } from "@earendil-works/pi-durable";
+import { defineDoc, defineSignal, defineTask } from "@earendil-works/pi-durable";
+import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+
+import { watchJob, type JobTable, type JobWatchEnd } from "./jobs.js";
 
 import { STATE_BLOCK_MARKER } from "../domain/state-block.js";
 import { STATE_BLOCK_ENTRY_KIND, blockEntryData, type StateSnapshot } from "../domain/state-footer.js";
@@ -26,6 +29,62 @@ import { STATE_BLOCK_ENTRY_KIND, blockEntryData, type StateSnapshot } from "../d
 export interface WakeBlock {
   text: string;
   snapshot?: StateSnapshot | undefined;
+}
+
+/**
+ * What ends a rest on a job before its seconds: the job exited, printed a line
+ * with the text, or is not in the job table (a restart lost it). One key, since
+ * a rest waits on one job.
+ */
+export const JobWake = defineSignal({
+  name: "carto.job-wake",
+  version: 1,
+  schema: obj({ kind: oneOf(["exited", "seen", "gone"] as const), exit: opt(str()), line: opt(str()) }),
+});
+export const JOB_WAKE_KEY = "job";
+
+/** What ended a rest on a job: the job (`JobWatchEnd`), or its seconds passed. */
+export type Woke = JobWatchEnd | { kind: "time" };
+
+/** The rest's own input, as the wake's renderer needs it. */
+export interface RestInput { seconds: number; tracked?: boolean; job?: string; until?: string }
+
+/**
+ * The watches of resting tasks on the session's job table. The job table lives
+ * in memory and a rest lives in the store, so this is the host's bridge: a
+ * watch tells the store (`signal`) once, and the sleeping task wakes on it.
+ */
+export interface RestWatch {
+  /** Watch the job for the rest `taskId`; an earlier watch of that task is removed first. */
+  arm(taskId: number, input: { job: string; until?: string | undefined }): void;
+  /** Remove the task's watch from its job; nothing when it has none. */
+  disarm(taskId: number): void;
+  disarmAll(): void;
+}
+
+export function createRestWatch(jobs: JobTable, signal: (taskId: number, end: JobWatchEnd) => Promise<unknown>): RestWatch {
+  const cancels = new Map<number, () => void>();
+  const disarm = (taskId: number): void => {
+    const cancel = cancels.get(taskId);
+    cancels.delete(taskId);
+    cancel?.();
+  };
+  return {
+    arm(taskId, input) {
+      disarm(taskId);
+      // An end that is already true is told before `watchJob` returns; its
+      // cancel then does nothing, and the wake's `disarm` drops it.
+      cancels.set(taskId, watchJob(jobs, input.job, input.until, (end) => {
+        // The rest may be over already (its seconds passed, the person wrote,
+        // a collapse closed the store): then there is nobody to tell.
+        void Promise.resolve().then(() => signal(taskId, end)).catch(() => undefined);
+      }));
+    },
+    disarm,
+    disarmAll() {
+      for (const taskId of [...cancels.keys()]) disarm(taskId);
+    },
+  };
 }
 
 /** The one timed rest allowed to resume this conversation. */
@@ -56,10 +115,14 @@ export const RestCallDoc = defineDoc<{ handled: boolean }>({
  * (no renderer) is what `sleep` creates and the session's instance is what runs.
  * Without a renderer a wake admits the legacy marker, which is stripped from
  * every payload.
+ *
+ * A rest on a job sleeps on `JobWake` beside its clock. `watch` gives the
+ * session's `RestWatch` when the phase runs (the host makes it after the
+ * harness is open); the wake tells the renderer what ended the rest.
  */
-export const createSleepTask = (render?: () => Promise<WakeBlock>) => defineTask<
+export const createSleepTask = (render?: (woke?: Woke, input?: RestInput) => Promise<WakeBlock>, watch?: () => RestWatch | undefined) => defineTask<
   // `job` (and `until`, a text in its output) make it a rest on a job: `seconds` is then the longest it lasts.
-  { seconds: number; tracked?: boolean; job?: string; until?: string },
+  RestInput,
   { phase: "rest" | "wake" },
   { restedAt: number },
   object
@@ -70,15 +133,34 @@ export const createSleepTask = (render?: () => Promise<WakeBlock>) => defineTask
   phases: {
     rest: async (task, runtime, context) => {
       const until = runtime.now() + task.input.seconds * 1000;
+      const job = task.input.job;
       await runtime.commit(
-        () => ({ status: "sleeping" as const, until, checkpoint: { phase: "wake" as const } }),
+        () => ({
+          status: "sleeping" as const,
+          until,
+          ...(job === undefined ? {} : { signals: [JobWake.key(JOB_WAKE_KEY)] }),
+          checkpoint: { phase: "wake" as const },
+        }),
         context,
       );
+      // Armed after the sleep is committed. A job that ended since the tool
+      // looked is told at once, and the store keeps a signal until a sleep on
+      // its key wakes on it, so neither order loses the wake.
+      if (job !== undefined) watch?.()?.arm(runtime.taskId, { job, until: task.input.until });
     },
     wake: async (task, runtime, context) => {
+      watch?.()?.disarm(runtime.taskId);
       const conversation = await runtime.conversation(runtime.conversationId, context);
+      let woke: Woke | undefined;
+      if (task.input.job !== undefined) {
+        const signal = await runtime.readSignal(JobWake, JOB_WAKE_KEY, context);
+        woke = signal?.kind !== "value" ? { kind: "time" }
+          : signal.value.kind === "exited" ? { kind: "exited", exit: signal.value.exit ?? "" }
+          : signal.value.kind === "seen" ? { kind: "seen", line: signal.value.line ?? "" }
+          : { kind: "gone" };
+      }
       // Rendered now, at fire time.
-      const block = render === undefined ? undefined : await render();
+      const block = render === undefined ? undefined : woke === undefined ? await render() : await render(woke, task.input);
       await runtime.commit(async (tx) => {
         const rest = await tx.doc(RestDoc, runtime.conversationId);
         // Legacy tasks created before RestDoc existed may still be sleeping
@@ -106,6 +188,7 @@ export const createSleepTask = (render?: () => Promise<WakeBlock>) => defineTask
     },
   },
   abort: async (_task, runtime, context) => {
+    watch?.()?.disarm(runtime.taskId);
     await runtime.commit(
       () => ({ status: "terminal" as const, outcome: { status: "aborted" as const, reason: "the host stopped the rest" } }),
       context,

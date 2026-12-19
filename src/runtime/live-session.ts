@@ -69,7 +69,7 @@ import {
   type CollapseTrigger,
 } from "./collapse-log.js";
 import { createStreamFreeze, type StreamFreeze } from "./stream-freeze.js";
-import { RestDoc } from "./sleep-task.js";
+import { JOB_WAKE_KEY, JobWake, RestDoc, createRestWatch } from "./sleep-task.js";
 import { STATE_BLOCK_ENTRY_KIND, appendFooter, blockEntryData, blockSnapshotOf, footerOfParts, stripFooterParts } from "../domain/state-footer.js";
 import { createModelTelemetry } from "./model-telemetry.js";
 import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, isStateBlockText, splitContextMessages, thousands } from "../domain/state-block.js";
@@ -469,6 +469,10 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
       }
     }
     state.readContextMessages = async () => (await conversation.context(BACKGROUND_CONTEXT)).messages;
+    // A rest on a job (§10): the job table tells the store, and the store wakes the rest.
+    const signalTo = harness;
+    const restWatch = createRestWatch(jobs, (taskId, end) => signalTo.signal(taskId as TaskId, JobWake, JOB_WAKE_KEY, end, BACKGROUND_CONTEXT));
+    state.restWatch = restWatch;
     const session: LiveSession = {
       root,
       generation,
@@ -555,6 +559,17 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     };
     await recoverContextEdit(session);
     harness.resume();
+    // A rest on a job that was sleeping when the host went away has no watch.
+    // Watch again: a job table that a restart emptied answers "gone" at once,
+    // so the rest wakes and says so instead of waiting out its seconds.
+    const resting = (await harness.snapshot(RestDoc, conversation.id, BACKGROUND_CONTEXT))?.active;
+    if (typeof resting === "number") {
+      const record = await harness.getTask(resting as TaskId, BACKGROUND_CONTEXT);
+      const input = record?.input as { job?: unknown; until?: unknown } | undefined;
+      if (record?.kind === "carto.sleep" && record.state.status === "sleeping" && typeof input?.job === "string") {
+        restWatch.arm(resting, { job: input.job, ...(typeof input.until === "string" ? { until: input.until } : {}) });
+      }
+    }
     // Only restores already committed by a collapse are retried here. Ordinary
     // archive marks still wait for collapse. An active run can defer recovery;
     // its marked source remains safe and will be retried at the next collapse.
@@ -1619,6 +1634,8 @@ export async function sessionTranscript(session: LiveSession) {
 }
 
 export async function closeLiveSession(session: LiveSession, requireCleanClose = false): Promise<void> {
+  // The job table outlives this store at a collapse; its rests do not.
+  session.state.restWatch?.disarmAll();
   await session.harness.close(BACKGROUND_CONTEXT);
   if (requireCleanClose) await session.database.close();
   else await session.database.close().catch(() => undefined);
