@@ -44,9 +44,25 @@ What each test catches (`test/rest-unsent-answer.test.mjs`; whole sessions with 
 
 Fifteen mutations of the built code (`.scratch/carto/mutate-rest.sh`, not in the repository): 14 are each caught, among them each of the two resets at the person's submit removed, and the count cleared again in `afterRun`. One is not: the refusal given back in `afterRun`. See item 4.
 
-Also on this branch: `test/jobs.test.mjs` "bash: `until` on a job waits past quiet output…" gave a shell 0.05 s to print its first line and failed twice when the whole suite ran with one more test file. It now gives 0.2 s. The suite is 647 tests in about 15 s; the guard stops it at 20 s.
+Also on this branch: `test/jobs.test.mjs` "bash: `until` on a job waits past quiet output…" gave a shell 0.05 s to print its first line and failed twice when the whole suite ran with one more test file. It now gives 0.2 s. The suite is 648 tests in about 15 s; the guard stops it at 20 s.
 
-Checked with Qwen4 35B, and the benchmark count before and after: NOT DONE YET at this commit. Before: 4 answers lost of 54 person messages (5 of 62 rests with the trials). This paragraph is filled before the merge.
+Checked with Qwen4 35B (Qwen4-35B-A3B-GSQ-IQ3_S, headless, 2026-12-19). The benchmark is the one of `docs/atlas-index-benchmark.md`; the tasks used are the four VoidRoids recall questions in both Atlas modes and the last30days task in index mode, 33 person messages per run of three rounds. The VoidRoids task `vr-go` was not used. The VoidRoids copies carry that Brain's pinned rule "no sleeping" and each question ends with "then sleep", so those sessions hold two instructions that differ.
+- Before (main da29a15): 4 answers lost of 54 person messages over all tasks, 5 of 62 rests with the trials. On the 33 messages of the tasks used here: 4 lost (VoidRoids questions 1 of 24, last30days index 3 of 9).
+- What Qwen does with the refusal, replayed: the two kept requests of lost answers were sent again with the refusal as the result of their `sleep`, four samples each. 8 of 8 call `chat` with the whole answer next. None sleeps again and none sends only "done". In 3 of 8 the thought first says "I already sent the chat message" and then corrects itself.
+- After, first run (the first build, 1ebbea8), 33 messages: the refusal fired twice, and both times the next call was `chat` with the whole answer, then `sleep`. In one of the two Qwen had first written the answer as bare text, got the turn-end nudge, answered "I don't have a `chat` tool available in this session" and wrote plain text again; the refused `sleep` is what got the answer sent. 1 answer was lost: the hole below.
+- After, second run (this build, c1db29b), 33 messages: 0 lost, every check of all 27 sessions passed. The refusal did not fire: Qwen answered by `chat` each time. So this run shows no harm and no loss; it does not show the fix at work. The proof of the refusal is the two natural cases and the 8 replays; the proof of the hole's fix is its test.
+- By hand, one long question on a small project: answered by `chat`, no refusal needed.
+Three rounds show large differences only. 4 of 33 against 1 and 0 of 33 is the direction, not a rate.
+
+## The hole the benchmark found
+
+In the first after-run one session (`vr-q2`, full mode, round 12) wrote its answer, 1,179 characters, as plain text beside `sleep({seconds: 1})`. A timed rest is not refused, and it ends the run. The first build cleared the count in `afterRun`, so the run the wake started began at zero, and its bare `sleep` rested. The answer was lost with no refusal.
+
+The fix: `afterRun` no longer touches `unsentText` or `restRefused`. Only a message from the person sets the count to zero and gives the refusal back, and a refusal sets the count to zero. "Once per run" became "once per message of the person". That is also the truer rule: the question is whether the person's message got a reply, and a run is Carto's unit, not the person's.
+
+The test is "an answer written beside a timed `sleep` is still unsent in the run the wake starts…". The case did not come up again in the second after-run, so the test is the only proof.
+
+A fault of the benchmark runner showed in the same run, not of Carto: it took the result of a refused `sleep` for the end of the session and wrote an empty answer file, so one session's checks failed although its answer is in Chat. The runner now waits for a result that says the rest began.
 
 Items are listed for the breaking phase, which runs only when Momo asks. Likelihoods are the reporter's estimates.
 
@@ -62,7 +78,7 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 8 | Text beside a `sleep` with `seconds`, or a rest on a job, is not checked at that call. An agent that answers in plain text and then sleeps 600 seconds leaves the person without the answer for that time, and again after each wake that ends in another timed rest. It is caught only at the rest until the person writes | low |
 | 9 | The check reads Chat as it is. When the person's last message was archived or deleted, the newest record left may be the agent's and nothing is refused. When the agent's reply was archived or deleted, the person's message is the newest again and a closing remark is refused once | low |
 | 10 | An answer shorter than 50 characters ("Yes: 12 items.") written as plain text is not caught | low |
-| 11 | The refusal says "If none of it is for them, call sleep again". A small model with a real answer may take that way out, or chat "done" without the answer. What Qwen does with the refusal is in the paragraph above once it is measured | medium |
+| 11 | The refusal says "If none of it is for them, call sleep again". A small model with a real answer may take that way out, or chat "done" without the answer. Qwen4 35B did neither in 8 replays and 2 natural refusals (the paragraph "Checked with Qwen4 35B"); ten cases, one model | medium |
 | 12 | A model that has no reasoning channel and thinks in plain text has long text parts in every run. The reply condition still holds, so the cost is one refusal when the person's message has no chat reply, which is mostly right | low |
 | 13 | The person sees nothing of a refusal. It is a tool result in the transcript; headless prints only `chat` | low |
 | 14 | The rule was chosen on 62 rests of one model in one benchmark, and tested against the same rests. A different model or a long project run may show closing habits these sessions do not have | medium |
