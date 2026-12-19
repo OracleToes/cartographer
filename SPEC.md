@@ -1103,7 +1103,9 @@ for nothing.
   that has not called `chat`, its continuation carries this line. The line says
   the person cannot see plain text, so call `chat` or sleep. In a generation
   without `sleep` (§10) it says only to call `chat`. Text beside a tool call is
-  mid-run work and is never nudged. The nudge is given at most once per run. It is part
+  mid-run work and is never nudged; when it was an answer, the rest until the person
+  writes catches it instead (§10, "A rest that would leave an answer unseen"). The
+  nudge is given at most once per run. It is part
   of the continuation's kept message, so it stays where it was sent, and every later
   request carries it unchanged.
 - It guides rather than coerces: condition-triggered guidance reflects
@@ -1388,7 +1390,7 @@ the handle works once that call has finished.
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it, an Atlas node by its `A` handle included (§3.2); the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. The next-step record named in `archive` is left out, not refused: this collapse writes it again. A bad handle in either list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
-| `sleep` | Waits: forever, for a number of seconds, or, with `job`, until that job exits or (with `until`) prints a line that contains a text, `seconds` at most (§10). Offered only in a generation whose snapshot of the sleep setting is on (§10). |
+| `sleep` | Waits: forever, for a number of seconds, or, with `job`, until that job exits or (with `until`) prints a line that contains a text, `seconds` at most (§10). With no argument it is refused once in a run when the person's last message has no chat reply and the agent wrote plain text (§10). Offered only in a generation whose snapshot of the sleep setting is on (§10). |
 
 `read` and `edit` are taken from the durable package. Cartographer supplies
 their descriptions and scopes file access according to the person’s selected
@@ -1921,6 +1923,39 @@ else the agent can wait for is a job that ends when it is true (such as
   it watches the job again; a job table that no longer has the job ends the
   rest at once, and the agent wakes to the `no longer exists` line rather than
   resting out its seconds on nothing.
+
+**A rest that would leave an answer unseen.** The person sees only Chat (§2.3).
+A small model at times writes its answer as plain text in a message that also
+calls a tool, rests, and believes it has answered. The turn-end nudge (§5.7)
+does not fire there, because the message called a tool. So `sleep` with no
+argument looks before it rests.
+
+- *When it is refused.* Both of these hold. The newest Chat record written by
+  the person or the agent is the person's: their last message has no chat
+  reply (a system notice is neither a message nor a reply). And in this run,
+  since that message, the agent wrote a plain-text part of 50 characters or
+  more. The length is that of the longest single part, without the spaces
+  around it; parts are not added up, so lines of narration before tool calls
+  never amount to an answer. The text of the message that carries the `sleep`
+  counts.
+- *What it answers.* `Not resting: momo's last message has no reply in chat,
+  and momo cannot see the plain text you wrote. Send what is for them with
+  `chat`, then sleep. If none of it is for them, call sleep again.` (with the
+  person's name). It is a plain result, not an error; nothing is stored as a
+  rest, and the turn goes on. The words are a stored tool result, so no later
+  request changes (the rule the nudge follows, §5.7).
+- *Once per run.* The next `sleep` of the run rests, whatever was written, so
+  it cannot loop. A message from the person starts the count and the one
+  refusal again: text written before a message is not an answer to it.
+- *What it leaves alone.* `sleep` with `seconds`, with or without a job, is
+  never refused for this. A `chat` call does not clear the text: a call that
+  worked is a reply in Chat, which ends the first condition, and a call that
+  failed sent nothing. The refusal and the turn-end nudge are independent, and
+  one run can meet both. A generation without `sleep` has only the nudge.
+- *Why not length alone.* A closing remark beside the `sleep` ("task complete,
+  the person is informed, resting") is often longer than a real answer. What
+  tells them apart is the missing reply; the least length only skips a bare
+  "Done." (docs/rest-unsent-answer-breaks.md has the counts).
 
 Resuming is always the same thing: the agent receives the state as its next
 turn (a full block on a start or resume with no person message, a compact delta on a wake) and acts on what it says. A timed sleep is not a different kind of event with
