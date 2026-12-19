@@ -44,7 +44,7 @@ import { promptItemsOf } from "../dist/ui/prompt-handles.js";
 import { bashTool } from "../dist/runtime/carto-extension.js";
 import { createJobTable, sendJob, startJob, stopAllJobs, summarizeJobs } from "../dist/runtime/jobs.js";
 import { STATE_BLOCK_MARKER } from "../dist/domain/state-block.js";
-import { RestCallDoc, RestDoc, SleepTask, createSleepTask } from "../dist/runtime/sleep-task.js";
+import { RestCallDoc, RestDoc, SleepTask, WOKE_LINE_LIMIT, createSleepTask, withWokeLine, wokeLine } from "../dist/runtime/sleep-task.js";
 
 const fixture = async () => {
   const root = mkdtempSync(join(tmpdir(), "carto-live-"));
@@ -896,6 +896,7 @@ test("a timed rest is durable: it sleeps in the store, survives a reopen, and th
     await waitForRunEnd(session);
     assert.equal(captured.length, 3, "the rest ended and the tree call continued by itself");
     assert.match(blockOf(captured[1]).content, /<carto-state>/, "starting from the state block, as any turn does");
+    assert.doesNotMatch(JSON.stringify(captured[1]), /woke:/, "a rest without a job says nothing about why it ended: its time passed");
     const wakeTree = captured[2].find((m) => m.role === "toolResult" && m.toolCallId === "call-after-rest");
     assert.match(JSON.stringify(wakeTree.content), /tree: src \(depth 1\)/, "the wake's tree call is a result the agent reads");
     assert.doesNotMatch(blockOf(captured[2]).content, /tree: /, "and no state block carries a tree");
@@ -1001,6 +1002,8 @@ const restingOnJob = async (command, sleepArgs) => {
   const watchers = () => { const record = jobs.entries.get("J1"); return record.taps.size + record.waiters.size; };
   return {
     session, jobs, rest, restTimer, captured, continued, type, watchers, open, restOf,
+    // The turn the wake started: the last user message of the second request.
+    wakeTurn: () => captured[1].filter((message) => message.role === "user").at(-1).content,
     passSeconds: () => { clock += sleepArgs.seconds * 1000; restTimer.callback(); },
     // The rest's receipt, or a failure that says so: a rest that does not end must not hang the suite.
     ended: (live = session) => {
@@ -1022,7 +1025,9 @@ test("a rest on a job ends when the job exits, long before its seconds, and the 
     await t.continued;
     await waitForRunEnd(t.session);
     assert.equal(t.captured.length, 2, "and the wake started exactly one turn");
-    assert.match(t.captured[1].filter((message) => message.role === "user").at(-1).content, /^job: J1 .*exited\(3\)/m, "whose state update shows the job's exit");
+    assert.match(t.wakeTurn(), /^job: J1 .*exited\(3\)/m, "whose state update shows the job's exit");
+    assert.match(t.wakeTurn(), /^<carto-state-delta>\nwoke: J1 exited \(3\)\n/, "and opens, inside its tags, with why the rest ended");
+    assert.equal(t.session.state.lastStateBlock, t.wakeTurn(), "the session's record of the last state sent is that same text, reason included");
     assert.equal(t.watchers(), 0, "nothing is left on the job");
   } finally {
     await t.close();
@@ -1039,6 +1044,7 @@ test("a rest on a job with `until` ends at the line with the text, while the job
     await waitForRunEnd(t.session);
     assert.equal(t.captured.length, 2);
     assert.equal(summarizeJobs(t.jobs)[0].status, "running", "the line woke the rest, not the job's end");
+    assert.match(t.wakeTurn(), /^<carto-state-delta>\nwoke: J1 printed "ready" — server ready\n/, "the wake names the text and quotes the line that had it");
     assert.equal(t.watchers(), 0, "and the watch is off the job");
   } finally {
     await t.close();
@@ -1056,6 +1062,7 @@ test("a rest on a job whose seconds pass first wakes then and leaves no watch on
     await waitForRunEnd(t.session);
     assert.equal(t.captured.length, 2);
     assert.equal(summarizeJobs(t.jobs)[0].status, "running");
+    assert.match(t.wakeTurn(), /^<carto-state-delta>\nwoke: the 600 seconds passed; J1 has not exited and has not printed "never printed"\n/, "the wake says the cap ended the rest, not the job");
     assert.equal(t.watchers(), 0, "a rest that is over does not go on listening to the job");
   } finally {
     await t.close();
@@ -1074,6 +1081,7 @@ test("a message ends a rest on a job: one turn, the rest is aborted, and the job
     await t.type("go");
     await waitForRunEnd(t.session);
     assert.equal(t.captured.length, 2, "the message's turn is the only one");
+    assert.doesNotMatch(JSON.stringify(t.captured[1]), /woke:/, "and it is the person's turn: no reason for a wake is in it");
   } finally {
     await t.close();
   }
@@ -1092,6 +1100,7 @@ test("a rest on a job wakes at once when Carto is reopened without the job", asy
     await t.continued;
     await waitForRunEnd(reopened);
     assert.equal(t.captured.length, 2);
+    assert.match(t.wakeTurn(), /^<carto-state(-delta)?>\nwoke: J1 no longer exists \(Carto was restarted during the rest\)/, "the wake says the job is gone, so the agent does not look for it");
   } finally {
     await t.close(reopened);
   }
@@ -1133,6 +1142,24 @@ test("the wake of a rest on a job tells its renderer what ended the rest; a plai
   await task.definition.phases.wake({ input: { seconds: 10, tracked: true } }, runtime, BACKGROUND_CONTEXT);
   assert.deepEqual(rendered, [[]], "a rest without a job renders as it always did");
   assert.equal(reads, 0, "and reads no signal");
+});
+
+test("the wake's reason line: each ending in its own words, a long line cut, and placed inside the block's tags", () => {
+  const plain = { seconds: 600, tracked: true, job: "J3" };
+  const text = { ...plain, until: "listening on" };
+  // With a text, an exit and a passed cap both say the text never came: that is what the agent waited for.
+  assert.equal(wokeLine({ kind: "exited", exit: "0" }, plain), "woke: J3 exited (0)");
+  assert.equal(wokeLine({ kind: "exited", exit: "signal SIGTERM" }, text), 'woke: J3 exited (signal SIGTERM) without printing "listening on"');
+  assert.equal(wokeLine({ kind: "time" }, plain), "woke: the 600 seconds passed; J3 has not exited");
+  assert.equal(wokeLine({ kind: "time" }, { ...text, seconds: 1 }), 'woke: the 1 second passed; J3 has not exited and has not printed "listening on"');
+  assert.equal(wokeLine({ kind: "gone" }, text), "woke: J3 no longer exists (Carto was restarted during the rest); start it again if it is still needed");
+  // A job can print a line of any length; the wake quotes its start and the job's output holds the rest.
+  const long = wokeLine({ kind: "seen", line: `listening on ${"x".repeat(5000)}` }, text);
+  assert.equal(long.length, 'woke: J3 printed "listening on" — '.length + WOKE_LINE_LIMIT + 1);
+  assert.ok(long.endsWith("x…"), "a cut line says it was cut");
+  // Inside the tags: a reader that takes the block as Carto's own (by its opening tag) takes the line too.
+  assert.equal(withWokeLine("<carto-state-delta>\njob: J3\n</carto-state-delta>", "woke: a"), "<carto-state-delta>\nwoke: a\njob: J3\n</carto-state-delta>");
+  assert.equal(withWokeLine("<carto-state>\nstate unavailable: x\n</carto-state>", "woke: a"), "<carto-state>\nwoke: a\nstate unavailable: x\n</carto-state>");
 });
 
 test("chat and sleep in one round: the run ends honestly and the rest stays pending", async () => {

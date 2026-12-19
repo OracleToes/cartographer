@@ -49,6 +49,36 @@ export type Woke = JobWatchEnd | { kind: "time" };
 /** The rest's own input, as the wake's renderer needs it. */
 export interface RestInput { seconds: number; tracked?: boolean; job?: string; until?: string }
 
+/** The longest a job's line is quoted in a wake: the whole line is in the job's output. */
+export const WOKE_LINE_LIMIT = 300;
+
+/**
+ * Why a rest on a job ended, as the one line its wake's turn opens with. The
+ * job's state line beside it says what the job is now; this says which of the
+ * rest's ends came first, so the agent need not work it out.
+ */
+export function wokeLine(woke: Woke, input: RestInput): string {
+  const job = input.job ?? "the job";
+  const text = input.until === undefined ? undefined : `"${input.until}"`;
+  if (woke.kind === "exited") return `woke: ${job} exited (${woke.exit})${text === undefined ? "" : ` without printing ${text}`}`;
+  if (woke.kind === "seen") {
+    const line = woke.line.length > WOKE_LINE_LIMIT ? `${woke.line.slice(0, WOKE_LINE_LIMIT)}…` : woke.line;
+    return `woke: ${job} printed ${text ?? "the text"} — ${line}`;
+  }
+  if (woke.kind === "gone") return `woke: ${job} no longer exists (Carto was restarted during the rest); start it again if it is still needed`;
+  const seconds = `the ${String(input.seconds)} second${input.seconds === 1 ? "" : "s"} passed`;
+  return `woke: ${seconds}; ${job} has not exited${text === undefined ? "" : ` and has not printed ${text}`}`;
+}
+
+/**
+ * A wake's block or delta with the reason as its first line inside the tags,
+ * so every reader that takes the block as Carto's own takes the line with it.
+ */
+export function withWokeLine(block: string, line: string): string {
+  const open = block.indexOf("\n");
+  return open < 0 ? `${block}\n${line}` : `${block.slice(0, open)}\n${line}${block.slice(open)}`;
+}
+
 /**
  * The watches of resting tasks on the session's job table. The job table lives
  * in memory and a rest lives in the store, so this is the host's bridge: a
