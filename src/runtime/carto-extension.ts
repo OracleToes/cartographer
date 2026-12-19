@@ -1246,6 +1246,17 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           session.plainTextPending = message.content.some((part) => part.type === "text" && part.text.trim().length > 0)
             && !message.content.some((part) => part.type === "toolCall");
           if (message.content.some((part) => part.type === "toolCall" && part.name === "chat")) session.chatCalledThisRun = true;
+          // Plain text the person cannot see, for the rest until they write
+          // (§10): the longest part since the last `chat` call, not a sum, so
+          // lines of narration never add up. Text beside a `chat` call counts
+          // as sent. This runs before the round's tools, so a `sleep` in the
+          // same message sees its own message's text.
+          if (message.content.some((part) => part.type === "toolCall" && part.name === "chat")) session.unsentText = 0;
+          else {
+            for (const part of message.content) {
+              if (part.type === "text") session.unsentText = Math.max(session.unsentText ?? 0, part.text.trim().length);
+            }
+          }
           const worked = (message.stopReason === "stop" || message.stopReason === "toolUse")
             && !message.content.some((part) => part.type === "toolCall" && part.name === "collapse");
           if (worked) session.work.steps += 1;
@@ -1329,6 +1340,8 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           options.session.plainTextPending = false;
           options.session.chatCalledThisRun = false;
           options.session.textNudgeGiven = false;
+          options.session.unsentText = 0;
+          options.session.restRefused = false;
         },
       }),
     ],

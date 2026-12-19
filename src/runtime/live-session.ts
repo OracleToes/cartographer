@@ -367,6 +367,8 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     plainTextPending: false,
     chatCalledThisRun: false,
     textNudgeGiven: false,
+    unsentText: 0,
+    restRefused: false,
     toolWorkAtLastReport: 0,
     toolWorkAtLastRequest: 0,
     lastStateBlock: undefined,
@@ -617,6 +619,9 @@ export async function submitInput(session: LiveSession, text: UserInput, whenBus
   session.state.plainTextPending = false;
   session.state.chatCalledThisRun = false;
   session.state.textNudgeGiven = false;
+  // Text written before this message is not an answer to it.
+  session.state.unsentText = 0;
+  session.state.restRefused = false;
   // A `bash` call waiting minutes for a job returns now, so a steering message is read at the next boundary, not after the wait (§7).
   if (whenBusy === "steer") endLongWaits(session.jobs);
   // Person Chat is the person's own message, recorded as it is sent (§2.3): it
