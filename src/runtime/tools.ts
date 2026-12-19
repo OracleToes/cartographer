@@ -34,7 +34,7 @@ import { COLLAPSE_WARNING_PERCENT, thousands, treeLabel } from "../domain/state-
 import { forecastCollapse } from "./collapse.js";
 import { headCosts, headLimitPercent, headLimitSentence, largestCosts, unremovableTokens } from "./head-limit.js";
 import { enabledSkills } from "./skills.js";
-import { createJobTable, hasJob, missingJobMessage, noteFileEdit, type JobTable } from "./jobs.js";
+import { createJobTable, hasJob, missingJobMessage, noteFileEdit, watchJob, type JobTable, type JobWatchEnd } from "./jobs.js";
 
 const TREE_DEFAULT_DEPTH = 2;
 
@@ -1261,10 +1261,25 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "sleep",
       description:
-        `End the turn and rest. Omit \`seconds\` to rest until ${them} messages you, or pass whole seconds (at least 1) to wake on your own to a state update. A message from ${them} wakes you early.`,
-      parameters: obj({ seconds: opt(int({ minimum: 1, description: `Whole seconds to rest before starting again. Omit to rest until ${them} messages you.` })) }),
+        `End the turn and rest. Omit \`seconds\` to rest until ${them} messages you, or pass whole seconds (at least 1) to wake on your own to a state update. A message from ${them} wakes you early. To wait for a job, pass \`job\` with \`seconds\` as the longest rest: you wake when the job exits, or, with \`until\`, when one line of its output contains that text, and the state update says which happened. To wait for anything else, start a job that ends when it is true (such as \`until test -f out.txt; do sleep 5; done\`) and rest on that job.`,
+      parameters: obj({
+        seconds: opt(int({ minimum: 1, description: `Whole seconds to rest before starting again. Omit to rest until ${them} messages you. With \`job\`: the longest to rest.` })),
+        job: opt(str({ description: 'A running job\'s handle, such as "J3": wake when it exits. Needs `seconds`.' })),
+        until: opt(str({ description: 'With `job`: wake when one line of the job\'s output contains this exact text (such as "listening on"), or when the job exits.' })),
+      }),
       replay: "safe",
       execute: async (args, api, context) => {
+        // A rest on a job (§10): `job` alone waits for the exit, `until` for a
+        // line with that text. Blank is absent; `exit` is the bash word for the exit.
+        const job = args.job === undefined || args.job.trim() === "" ? undefined : normalizeHandle(args.job);
+        const until = args.until === undefined || args.until.trim() === "" || args.until.trim().toLowerCase() === "exit" ? undefined : args.until.trim();
+        if (job === undefined && until !== undefined) {
+          throw new Error("`until` needs `job`: it is a text to wait for in a job's output. Give `job` (such as \"J1\") and `seconds` too, or leave `until` out.");
+        }
+        if (job !== undefined && args.seconds === undefined) {
+          // The cap is not optional: a small model sleeps on a text that never comes.
+          throw new Error(`Give \`seconds\` too: the longest to rest if ${job} never ${until === undefined ? "exits" : `prints ${JSON.stringify(until)}`}. You wake earlier when it does.`);
+        }
         if (args.seconds === undefined) {
           // No time: stop, and stay stopped until the person says something. A
           // turn from the person is the only thing that starts the next run, so
@@ -1275,9 +1290,18 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         // A replay after a crash cannot create a second timed rest. If a person
         // already queued a line for this boundary, it ends this rest instead.
         const seconds = args.seconds;
+        // What a rest on a job found when it looked: set only when the rest was not made.
+        let already: JobWatchEnd | undefined;
         await api.commit(async (tx) => {
           const receipt = await tx.doc(RestCallDoc, api.taskId);
           if (receipt.handled) return;
+          if (job !== undefined) {
+            // After the receipt, so a replay of a rest already made does not
+            // look at a job table a restart has emptied. The watch tells at
+            // once when the end is already true, and is removed either way.
+            watchJob(jobs, job, until, (end) => { already = end; })();
+            if (already !== undefined) return;
+          }
           const rest = await tx.doc(RestDoc, api.conversationId);
           const inbox = await tx.doc(InboxDoc, api.conversationId);
           // Any queued input already starts or continues a turn. Do not
@@ -1285,14 +1309,31 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           const hasInput = inbox.items.some((item) => item.mode !== "write");
           rest.legacyAllowed = false;
           if (!hasInput) {
-            rest.active = await tx.createTask(SleepTask, { seconds, tracked: true }, { ownership: { kind: "conversation" }, background: true });
+            const input = { seconds, tracked: true, ...(job === undefined ? {} : { job }), ...(until === undefined ? {} : { until }) };
+            rest.active = await tx.createTask(SleepTask, input, { ownership: { kind: "conversation" }, background: true });
           } else {
             rest.active = null;
           }
           receipt.handled = true;
         }, context);
+        const span = `${seconds} second${seconds === 1 ? "" : "s"}`;
+        if (job !== undefined) {
+          const found = already as JobWatchEnd | undefined;
+          if (found?.kind === "gone") throw new Error(missingJobMessage(jobs, job));
+          // Nothing to wait for: a result, not an error, and the turn goes on.
+          if (found?.kind === "exited") {
+            return { output: [{ type: "text" as const, text: `Not resting: ${job} already exited (${found.exit}). Read its output with \`bash\` and job ${job}.` }] };
+          }
+          if (found?.kind === "seen") {
+            return { output: [{ type: "text" as const, text: `Not resting: the output of ${job} that you have not read already contains ${JSON.stringify(until)}. Read it with \`bash\` and job ${job}.` }] };
+          }
+          return {
+            output: [{ type: "text" as const, text: `Resting until ${job} ${until === undefined ? "exits" : `prints ${JSON.stringify(until)} or exits`}, or ${span} at most, then starting again with a state update as your next turn.` }],
+            control: { terminate: true },
+          };
+        }
         return {
-          output: [{ type: "text" as const, text: `Resting ${args.seconds} second${args.seconds === 1 ? "" : "s"}, then starting again with a state update as your next turn.` }],
+          output: [{ type: "text" as const, text: `Resting ${span}, then starting again with a state update as your next turn.` }],
           control: { terminate: true },
         };
       },

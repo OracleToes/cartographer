@@ -58,7 +58,8 @@ export const RestCallDoc = defineDoc<{ handled: boolean }>({
  * every payload.
  */
 export const createSleepTask = (render?: () => Promise<WakeBlock>) => defineTask<
-  { seconds: number; tracked?: boolean },
+  // `job` (and `until`, a text in its output) make it a rest on a job: `seconds` is then the longest it lasts.
+  { seconds: number; tracked?: boolean; job?: string; until?: string },
   { phase: "rest" | "wake" },
   { restedAt: number },
   object
