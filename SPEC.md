@@ -2056,6 +2056,16 @@ again and holds the request until the server is ready: a new process, with no
 cache or state of the old one. Carto does not retry by itself; the retry and its
 limits stay `pi-durable`'s.
 
+A server can also report the failure inside a stream it already began: an error
+object in place of the next chunk, as a Strata server does when its engine dies
+while it answers. `pi-ai` reports that object's text alone, with no status, and
+`pi-durable` decides from the text whether to retry: it would end the run. Carto
+recognises such a text by its words (the engine stopped, ended, restarted or is
+unavailable; a fatal GPU error; non-finite output) and, in the hook that runs
+before the message is classified, puts `llama-swap server error: ` before it.
+The run is then retried as for any other server failure, and the model is
+unloaded as above.
+
 Carto does not unload for a context overflow (a collapse answers that), for an
 error pi does not retry, or for an answer that says to wait: a 429, a rate
 limit, a server that says it is starting. A failed unload is ignored. A model

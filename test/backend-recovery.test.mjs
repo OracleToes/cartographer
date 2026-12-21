@@ -2,7 +2,16 @@ import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { backendFailed, unloadUrl, withBackendRecovery } from "../dist/runtime/backend-recovery.js";
+import { execFile } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
+
+import { backendFailed, markServerFailure, unloadUrl, withBackendRecovery } from "../dist/runtime/backend-recovery.js";
+import { saveGlobalConfig } from "../dist/runtime/config.js";
 
 const failed = (errorMessage) => ({ stopReason: "error", errorMessage });
 
@@ -90,4 +99,80 @@ test("no unload for an answer, an overflow, a model of another provider, and a f
   assert.equal(unloads, 1);
   recovered.stream(SWAP, {}, { fetch: request });
   assert.equal((await fetches[4]("http://localhost:8888/v1/chat/completions", {})).status, 200);
+});
+
+const ENGINE_DIED = "the engine stopped unexpectedly (process exited; status unavailable); the next request restarts it";
+
+test("an engine death reported inside a stream is a server failure, and is marked so pi retries it", () => {
+  assert.equal(backendFailed(failed(ENGINE_DIED)), true);
+  assert.equal(backendFailed(failed("the engine restarted while this request was running; it was not completed")), true);
+  assert.equal(backendFailed(failed("the engine's logits became non-finite (#879)")), true);
+  assert.equal(backendFailed(failed("the reply did not match the schema")), false);
+
+  const died = { provider: "llama-swap", ...failed(ENGINE_DIED) };
+  assert.equal(isRetryableAssistantError(died), false, "pi alone would end the run on this text");
+  markServerFailure(died);
+  assert.equal(isRetryableAssistantError(died), true);
+  assert.ok(died.errorMessage.endsWith(ENGINE_DIED), "the server's own words are kept");
+
+  for (const untouched of [
+    { provider: "anthropic", ...failed(ENGINE_DIED) },
+    { provider: "llama-swap", ...failed("503 overloaded") },
+    { provider: "llama-swap", ...failed("the reply did not match the schema") },
+    { provider: "llama-swap", ...failed("400 the request exceeds the available context size") },
+    { provider: "llama-swap", stopReason: "stop" },
+  ]) {
+    const before = untouched.errorMessage;
+    markServerFailure(untouched);
+    assert.equal(untouched.errorMessage, before);
+  }
+});
+
+test("headless: an engine death in the middle of a stream is unloaded and retried, and the run goes on", async () => {
+  const home = mkdtempSync(join(tmpdir(), "carto-recover-home-"));
+  const root = mkdtempSync(join(tmpdir(), "carto-recover-project-"));
+  const order = [];
+  const server = createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "Swift", context_length: 32000 }] }));
+    } else if (req.method === "POST" && req.url === "/api/models/unload/Swift") {
+      order.push("unload");
+      res.end("OK");
+    } else if (req.method === "POST" && req.url === "/v1/chat/completions") {
+      req.resume();
+      req.on("end", () => {
+        const first = !order.includes("request");
+        order.push("request");
+        const frame = (delta, finish) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        if (first) {
+          // What a Strata server writes when its engine dies under a started stream.
+          res.write(frame({ role: "assistant", content: "Let me" }, null));
+          res.end(`data: ${JSON.stringify({ error: { type: "server_error", message: ENGINE_DIED } })}\n\ndata: [DONE]\n\n`);
+          return;
+        }
+        res.write(frame({ role: "assistant", tool_calls: [{ index: 0, id: "sleep-1", type: "function", function: { name: "sleep", arguments: "{}" } }] }, null));
+        res.end(`${frame({}, "tool_calls")}data: [DONE]\n\n`);
+      });
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    await saveGlobalConfig({ version: 1, model: "llama-swap/Swift", llamaSwapEndpoint: `http://127.0.0.1:${server.address().port}/v1` }, home);
+    await new Promise((resolve, reject) => {
+      const child = execFile(process.execPath, ["bin/carto.mjs", "--headless", "--root", root], {
+        cwd: process.cwd(), env: { ...process.env, CARTO_HOME: home }, encoding: "utf8",
+      }, (error, _stdout, stderr) => error ? reject(new Error(`${error.message}\n${stderr}`)) : resolve());
+      child.stdin.end("hello\n");
+    });
+    assert.deepEqual(order, ["request", "unload", "request"], "the failed request, the unload, then the retry that the run goes on with");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(home, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
 });

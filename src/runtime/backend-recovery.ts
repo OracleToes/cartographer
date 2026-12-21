@@ -32,16 +32,40 @@ export const UNLOAD_TIMEOUT_MS = 15_000;
 const BUSY_PATTERN = /(?<![a-z0-9])429(?![a-z0-9])|rate.?limit|too many requests|is starting|try again (?:shortly|in a moment)|in use by another program/i;
 
 /**
+ * A server that says its engine is gone. A Strata server whose engine dies
+ * while it answers writes an error object into the stream it already began.
+ * pi reports that object's text alone, with no status, so nothing in it reads
+ * as a server error to pi: the words are the only sign.
+ */
+const ENGINE_DOWN_PATTERN = /\bengine\b[^.;]*\b(?:stopped|ended|exited|restarted|unavailable|not running|did not answer|could not be started|not started again)|GPU reported a fatal error|non-finite|server failed while answering/i;
+
+/**
  * True when a terminal message is a failure of the server behind llama-swap:
- * one pi would retry (a 5xx, a dropped connection, a stream cut short), that is
- * neither a context overflow nor a "wait" answer. An overflow is the request's
- * fault, and a collapse answers it.
+ * one pi would retry (a 5xx, a dropped connection, a stream cut short) or one
+ * that says the engine is gone, and that is neither a context overflow nor a
+ * "wait" answer. An overflow is the request's fault, and a collapse answers it.
  */
 export function backendFailed(message: Pick<AssistantMessage, "stopReason" | "errorMessage">): boolean {
   if (message.stopReason !== "error" || message.errorMessage === undefined) return false;
   if (isContextOverflow(message as AssistantMessage)) return false;
   if (BUSY_PATTERN.test(message.errorMessage)) return false;
-  return isRetryableAssistantError(message as AssistantMessage);
+  return isRetryableAssistantError(message as AssistantMessage) || ENGINE_DOWN_PATTERN.test(message.errorMessage);
+}
+
+/** What `markServerFailure` puts before an error text pi would not retry by itself. */
+export const SERVER_FAILURE_PREFIX = "llama-swap server error: ";
+
+/**
+ * Makes pi retry a llama-swap server failure it would otherwise end the run
+ * on. pi decides from the error text, and the text of an error sent inside a
+ * stream names no status. The message is changed in place, in the hook pi runs
+ * before it classifies the message (`afterResponse`); the stored error keeps
+ * the server's own words after the prefix. Any other message is left alone.
+ */
+export function markServerFailure(message: Pick<AssistantMessage, "provider" | "stopReason" | "errorMessage">): void {
+  if (message.provider !== LLAMA_SWAP_PROVIDER_ID || !backendFailed(message)) return;
+  if (isRetryableAssistantError(message as AssistantMessage)) return;
+  message.errorMessage = `${SERVER_FAILURE_PREFIX}${message.errorMessage ?? ""}`;
 }
 
 /** llama-swap's unload address for one model, from the model's `/v1` endpoint. */
