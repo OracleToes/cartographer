@@ -15,3 +15,4 @@ import "./compose.test.mjs";
 import "./person.test.mjs";
 import "./skills.test.mjs";
 import "./guard-reminder.test.mjs";
+import "./backend-recovery.test.mjs";

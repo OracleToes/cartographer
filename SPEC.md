@@ -2040,6 +2040,27 @@ effects.
 what they produce. No object owns state and exposes methods over it. State is one
 explicit value; behaviour is functions over that value.
 
+### 11.1 A failed llama-swap model is unloaded
+
+A request to a llama-swap model can fail because the server behind llama-swap
+failed: a 5xx answer, a dropped connection, a stream cut short. `pi-durable`
+retries such a request. The retry helps only when it reaches a new server
+process. A server that ends when it crashes is replaced by llama-swap on the
+next request. A server that stays up while its engine is gone is not: llama-swap
+sees a healthy process, and the retries are spent in seconds against it.
+
+So after such a failure Carto asks llama-swap to unload that model
+(`POST /api/models/unload/<model>`). The next request to llama-swap waits until
+the unload has answered, at most 15 seconds. llama-swap then loads the model
+again and holds the request until the server is ready: a new process, with no
+cache or state of the old one. Carto does not retry by itself; the retry and its
+limits stay `pi-durable`'s.
+
+Carto does not unload for a context overflow (a collapse answers that), for an
+error pi does not retry, or for an answer that says to wait: a 429, a rate
+limit, a server that says it is starting. A failed unload is ignored. A model
+of another provider is never touched.
+
 ## 12. Dependencies
 
 Cartographer is built on three `pi` packages and does not rebuild them:
