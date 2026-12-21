@@ -54,7 +54,7 @@ import { TreeReadTask } from "./tree-read-task.js";
 import { createTools, refusingRepeatedParameters, type ToolSession } from "./tools.js";
 import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
-import { createJobTable, formatExit, jobWaitRefusal, refuseJobWaitOnce, runCommand, summarizeJobs, typeIntoJob, type JobTable } from "./jobs.js";
+import { createJobTable, formatExit, jobWaitRefusal, refuseJobWaitOnce, runCommand, summarizeJobs, typeIntoJob, watchJob, type JobTable } from "./jobs.js";
 import { enabledSkills } from "./skills.js";
 import { HandleNumbering, resultStamp, isItemPart, STAMP_DETAILS_KEY, EMPTY_BASE } from "../domain/item-handles.js";
 import type { EntryId } from "@earendil-works/pi-durable";
@@ -725,8 +725,13 @@ export function bashTool(
       // unread output and no `until` returns at once.
       if (!fresh && command === "" && waitSeconds > limit) {
         const waited = summarizeJobs(jobs).find((entry) => entry.handle === job.toUpperCase());
-        if (waited?.status === "running" && (until !== undefined || waited.unreadLines === 0) && refuseJobWaitOnce(jobs, waited.handle)) {
-          return { output: [{ type: "text" as const, text: jobWaitRefusal(waited.handle, "Not waiting", "send this call again") }] };
+        if (waited?.status === "running" && (until !== undefined || waited.unreadLines === 0)) {
+          // A text that the unread output already holds is no wait either: the read returns with it. The look leaves no watch.
+          let answered = false;
+          if (until !== undefined && until.toLowerCase() !== "exit") watchJob(jobs, waited.handle, until, (end) => { answered = end.kind === "seen"; })();
+          if (!answered && refuseJobWaitOnce(jobs, waited.handle)) {
+            return { output: [{ type: "text" as const, text: jobWaitRefusal(waited.handle, "Not waiting", "send this call again") }] };
+          }
         }
       }
       const sink = spillSink(api.env, context);
@@ -770,7 +775,7 @@ export function bashTool(
       // A new command that asked for a long wait and held the turn that long: say what it cost, once it is known.
       const heldSeconds = (Date.now() - startedAt) / 1000;
       const heldNote = fresh && refused === undefined && !cutShort && waitSeconds > limit && heldSeconds >= heldNoteSeconds
-        ? [`(this call held your turn for ${Math.round(heldSeconds)} s. Send a long command with no \`wait\`: after ${formatSeconds(limit)} it becomes a job, you go on with work that does not need its result, and the state names the job when it exits)`]
+        ? [`(this call held your turn for ${Math.round(heldSeconds)} s. Send a long command with no \`wait\` and no \`until\`: after ${formatSeconds(limit)} it becomes a job, you go on with work that does not need its result, and the state names the job when it exits)`]
         : [];
       const bounded = boundOutput(result.output, {
         maxBytes: RESULT_MAX_BYTES - BASH_STATUS_ROOM_BYTES,

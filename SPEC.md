@@ -1471,10 +1471,10 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   when it exits.` A new command that asked for more than the default wait
   and held the turn 30 seconds or more gets one more line after its status
   line: `(this call held your turn for <n> s. Send a long command with no
-  `wait`: …)`; not when the person's message ended the wait. And a long wait
+  `wait` and no `until`: …)`; not when the person's message ended the wait. And a long wait
   that only reads a running job is refused once for that job: a call with
   `job`, no `command`, a wait longer than the default, and either an `until`
-  or no unread output answers `Not waiting: J<n> keeps running without you,
+  whose text is not already in the unread output, or no unread output, answers `Not waiting: J<n> keeps running without you,
   and the state names it when it exits. First do work that does not need its
   result. Do not read J<n> again and again, and do not start a command to
   pass the time. If nothing else can go on until J<n> ends, send this call
@@ -1483,8 +1483,8 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   (§10), which share the one refusal, so it cannot loop and an agent with
   nothing else to do loses one call. Not refused: a new command with any
   wait (the note is its only cost), a read at the default wait, a read with
-  unread output and no `until` (it returns at once), a line typed into a
-  job, a read of an exited job. The refusals are held in the job table, in
+  unread output and no `until`, or with an `until` whose text that output
+  already holds (both return at once), a line typed into a job, a read of an exited job. The refusals are held in the job table, in
   memory, and end with the Carto process. A
   `wait` below 0.5 seconds counts as 0.5 (or the default wait, if that is
   shorter), so even `wait: 0` gives a command a moment to finish. A new

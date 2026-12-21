@@ -689,6 +689,10 @@ test("bash: what is not a wait for a job is not refused: a plain read, a read wi
     assert.match((await bash(tool, { job: "J1" })).text, /^still running as J1 /);
     // A typed line with `until` is a question and its answer, not a wait for the job to end.
     assert.match((await within(bash(tool, { job: "J1", command: "hello", until: "echo:hello" }), 2000, "a typed line")).text, /echo:hello\nstill running as J1 /);
+    // A text the unread output already holds: the read returns with it at once, so it is no wait either.
+    await sendJob(jobs, { handle: "J1", input: "ping", source: "user", waitMs: 1000 });
+    await eventually(() => summarizeJobs(jobs)[0].unreadLines >= 1, "the answer to the person's line");
+    assert.match((await within(bash(tool, { job: "J1", until: "echo:ping" }), 1000, "a text already there")).text, /echo:ping\nstill running as J1 .*The output contains "echo:ping"\./);
     assert.deepEqual([...jobs.waitsRefused], [], "none of these spent the job's refusal");
     // An exited job has nothing to wait for: the read gives its output and its exit.
     await bash(tool, { job: "J1", command: "quit" });
@@ -709,7 +713,7 @@ test("bash: a new command whose long wait held the turn says what it cost; a sho
     // Default 0.05 s, longest 3 s; the note comes at 0.3 s held (30 s outside the tests).
     const tool = bashTool(0.05, jobs, undefined, undefined, 3, 0.3);
     const held = await bash(tool, { command: "sleep 0.4; echo done", wait: 2 });
-    assert.match(held.text, /^done\nexited \(0\)\n\(this call held your turn for 0 s\. Send a long command with no `wait`: after 0\.05 s it becomes a job, you go on with work that does not need its result, and the state names the job when it exits\)$/);
+    assert.match(held.text, /^done\nexited \(0\)\n\(this call held your turn for 0 s\. Send a long command with no `wait` and no `until`: after 0\.05 s it becomes a job, you go on with work that does not need its result, and the state names the job when it exits\)$/);
     // It asked for a long wait and came back soon: the wait cost nothing.
     assert.equal((await bash(tool, { command: "echo quick", wait: 2 })).text, "quick\nexited (0)");
     // Still running at a long wait: the note follows the status line.

@@ -6,7 +6,7 @@ What is true now (SPEC §7 "Work first", §10 "A rest on a job", the §7 `bash` 
 - The `bash` description says that a call that waits holds the whole turn, to let a long command become a job, and to go on with work that does not need its result. `wait` and `until` are for when nothing else can go on. "Wait this way" is gone.
 - The status line of a new command that became a job ends `Go on with work that does not need its result: the state names J<n> when it exits.` A job read does not repeat it.
 - A new command that asked for more than the default wait and held the turn 30 s or more (`BASH_HELD_NOTE_SECONDS`) gets one line after its status line: `(this call held your turn for <n> s. Send a long command with no `wait`: …)`. Not when the person's message ended the wait.
-- A long wait that only reads a running job (`job`, no `command`, a wait over the default, and an `until` or no unread output) is refused once for that job: `Not waiting: J<n> keeps running without you, …, send this call again.` A plain result; nothing is read.
+- A long wait that only reads a running job (`job`, no `command`, a wait over the default, and an `until` whose text is not already in the unread output, or no unread output) is refused once for that job: `Not waiting: J<n> keeps running without you, …, send this call again.` A plain result; nothing is read.
 - `sleep` with `job` on a running job is refused once for that job: `Not resting: J<n> keeps running without you, …, call sleep again.` A plain result; no rest and no receipt.
 - `bash` and `sleep` share the one refusal for a job (`JobTable.waitsRefused`, `refuseJobWaitOnce`). The next wait on that job is made.
 - A new command with a long wait is not refused. `feature/job-wait` (docs/job-wait-breaks.md) added the long wait because an agent that cannot wait polls; many builds finish inside their wait, and a refusal before the start would cost a call each time.
@@ -22,6 +22,7 @@ What each test catches (`test/jobs.test.mjs`):
 - "a new command whose long wait held the turn says what it cost…": no note; a note on a quick command, on a job read, on a wait the person ended, or below 30 s outside the tests.
 - "bash and sleep say in their descriptions…": the old words back; the two figures gone from the description.
 - "sleep on a job: the first rest on a running job is refused…": no refusal; a rest or a receipt stored by the refusal (the same run then cannot rest); a watch left on the job; `bash` and `sleep` each refusing the same job; a plain timed rest refused.
+- The verifier (2026-12-21) found the build to hold, with three low defects. Two are fixed: `bash` refused an `until` whose text was already in the unread output (`sleep` did not), and the held note said "no `wait`" to a call that had only `until`. The third is item 19.
 - `test/01-live-session.test.mjs` `restingOnJob` and three older `jobs.test.mjs` cases spend the refusal first (`waitsRefused.add`): they are about the wait itself.
 
 Not built: a durable place for a standing instruction. It exists: `/rule <message>` pins the Chat record (docs/pinned-instruction-breaks.md). Momo's four messages were plain lines; one of them (C46) is marked for archive.
@@ -48,3 +49,7 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 16 | The refusal names the state as the place that tells of the exit. In a generation with no `bash` capability, or a headless run that prints no state, that is not true in the same way | low | builder |
 | 17 | The longer `bash` and `sleep` descriptions are in the frozen head of every generation: about 60 more words for each request's prefix, and every session's first request after the update reads the head again | low | builder |
 | 18 | Benchmarks made before this change (docs/atlas-index-benchmark.md) counted requests and rests; the refusal adds a request for each job waited on, so counts before and after are not comparable | low | builder |
+| 19 | A `command` of only spaces with `job` and a long `wait` is not an empty command: it is not refused, holds the whole wait, and types a blank line into the job. Confirmed by the verifier | low | verifier |
+| 20 | "Long" is any wait over the default: with the default of 10 s, `{job, wait: 15}` is refused like `{job, wait: 400}` | medium | verifier |
+| 21 | The refusal is spent when its result never reaches the agent: the person interrupts the run at that moment, and the next wait on the job is made with no words seen | low | verifier |
+| 22 | No test sends the refusal through a live session: `restingOnJob` spends it first, and the `sleep` refusal is tested with a stand-in for `api.commit`. The path is the one the `already exited` answer takes | low | verifier |
