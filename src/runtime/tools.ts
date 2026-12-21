@@ -34,7 +34,7 @@ import { COLLAPSE_WARNING_PERCENT, thousands, treeLabel } from "../domain/state-
 import { forecastCollapse } from "./collapse.js";
 import { headCosts, headLimitPercent, headLimitSentence, largestCosts, unremovableTokens } from "./head-limit.js";
 import { enabledSkills } from "./skills.js";
-import { createJobTable, hasJob, missingJobMessage, noteFileEdit, watchJob, type JobTable, type JobWatchEnd } from "./jobs.js";
+import { createJobTable, hasJob, jobWaitRefusal, missingJobMessage, noteFileEdit, refuseJobWaitOnce, watchJob, type JobTable, type JobWatchEnd } from "./jobs.js";
 
 const TREE_DEFAULT_DEPTH = 2;
 
@@ -1295,7 +1295,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "sleep",
       description:
-        `End the turn and rest. Omit \`seconds\` to rest until ${them} messages you, or pass whole seconds (at least 1) to wake on your own to a state update. A message from ${them} wakes you early. To wait for a job, pass \`job\` with \`seconds\` as the longest rest: you wake when the job exits, or, with \`until\`, when one line of its output contains that text, and the state update says which happened. To wait for anything else, start a job that ends when it is true (such as \`until test -f out.txt; do sleep 5; done\`) and rest on that job.`,
+        `End the turn and rest. Omit \`seconds\` to rest until ${them} messages you, or pass whole seconds (at least 1) to wake on your own to a state update. A message from ${them} wakes you early. A rest does no work: while a job runs, first do the work that does not need its result. When nothing else can go on until the job ends, pass \`job\` with \`seconds\` as the longest rest (refused once for each job; the same call again rests): you wake when the job exits, or, with \`until\`, when one line of its output contains that text, and the state update says which happened. To wait for anything else, start a job that ends when it is true (such as \`until test -f out.txt; do sleep 5; done\`) and rest on that job.`,
       parameters: obj({
         seconds: opt(int({ minimum: 1, description: `Whole seconds to rest before starting again. Omit to rest until ${them} messages you. With \`job\`: the longest to rest.` })),
         job: opt(str({ description: 'A running job\'s handle, such as "J3": wake when it exits. Needs `seconds`.' })),
@@ -1335,6 +1335,8 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         const seconds = args.seconds;
         // What a rest on a job found when it looked: set only when the rest was not made.
         let already: JobWatchEnd | undefined;
+        // A rest on a running job that is refused, once for each job: the agent is sent to other work first.
+        let workFirst = false;
         await api.commit(async (tx) => {
           const receipt = await tx.doc(RestCallDoc, api.taskId);
           if (receipt.handled) return;
@@ -1344,6 +1346,9 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
             // once when the end is already true, and is removed either way.
             watchJob(jobs, job, until, (end) => { already = end; })();
             if (already !== undefined) return;
+            // A running job, and the first wait asked for it: not made (§10).
+            // The flag holds the answer if this body runs a second time.
+            if (workFirst || refuseJobWaitOnce(jobs, job)) { workFirst = true; return; }
           }
           const rest = await tx.doc(RestDoc, api.conversationId);
           const inbox = await tx.doc(InboxDoc, api.conversationId);
@@ -1366,6 +1371,9 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           // Nothing to wait for: a result, not an error, and the turn goes on.
           if (found?.kind === "exited") {
             return { output: [{ type: "text" as const, text: `Not resting: ${job} already exited (${found.exit}). Read its output with \`bash\` and job ${job}.` }] };
+          }
+          if (workFirst) {
+            return { output: [{ type: "text" as const, text: jobWaitRefusal(job, "Not resting", "call sleep again") }] };
           }
           if (found?.kind === "seen") {
             return { output: [{ type: "text" as const, text: `Not resting: the output of ${job} that you have not read already contains ${JSON.stringify(until)}. Read it with \`bash\` and job ${job}.` }] };

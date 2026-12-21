@@ -131,6 +131,8 @@ export interface JobTable {
   readonly listeners: Set<(kind: JobsChange) => void>;
   /** Aborted when the person sends a message: a long agent wait ends then (`endLongWaits`). Replaced each time. */
   longWaits: AbortController;
+  /** Handles of the jobs a wait was already refused for (`refuseJobWaitOnce`): the next wait on one is made. */
+  readonly waitsRefused: Set<string>;
 }
 
 /**
@@ -571,8 +573,26 @@ export function createJobTable(options: JobTableOptions): JobTable {
     entries: new Map(),
     listeners: new Set(),
     longWaits: new AbortController(),
+    waitsRefused: new Set(),
   };
 }
+
+/**
+ * Whether a wait on this running job is refused: true the first time for each
+ * job, false ever after, so the agent that has nothing else to do waits at its
+ * second call and a refusal cannot loop (SPEC §7, §10). `bash` and `sleep`
+ * share the one refusal for a job.
+ */
+export function refuseJobWaitOnce(table: JobTable, handle: string): boolean {
+  const normalized = normalizeHandle(handle);
+  if (table.waitsRefused.has(normalized)) return false;
+  table.waitsRefused.add(normalized);
+  return true;
+}
+
+/** What `bash` and `sleep` answer when a wait on a running job is refused; `again` is how to wait all the same. */
+export const jobWaitRefusal = (handle: string, not: "Not waiting" | "Not resting", again: string): string =>
+  `${not}: ${handle} keeps running without you, and the state names it when it exits. First do work that does not need its result. Do not read ${handle} again and again, and do not start a command to pass the time. If nothing else can go on until ${handle} ends, ${again}.`;
 
 /**
  * The person sent a message: every agent `bash` call that asked for a long

@@ -33,7 +33,7 @@ import {
 import { createTools } from "../dist/runtime/tools.js";
 import { InboxDoc } from "@earendil-works/pi-durable";
 import { RestCallDoc, RestDoc } from "../dist/runtime/sleep-task.js";
-import { bashTool } from "../dist/runtime/carto-extension.js";
+import { BASH_HELD_NOTE_SECONDS, bashTool } from "../dist/runtime/carto-extension.js";
 import { buildSnapshot, diffSnapshots, renderFooter } from "../dist/domain/state-footer.js";
 import { parseConfig } from "../dist/runtime/config.js";
 import { SpillExecutionEnv } from "../dist/runtime/spill.js";
@@ -226,11 +226,15 @@ async function bash(tool, args, env) {
 
 const HINT = "; no output yet: it may be waiting for input — type into it, or ^D closes its input";
 const HINT_SINCE = "; no output since your input: it may be waiting for input — type into it, or ^D closes its input";
+/** What a new command that became a job adds to its status line: the agent is sent on to other work. */
+const GO_ON = (handle) => ` Go on with work that does not need its result: the state names ${handle} when it exits.`;
+/** The one refusal of a wait on these jobs is spent: for a test about the wait itself, not about the refusal. */
+const waitRefusedBefore = (jobs, ...handles) => { for (const handle of handles) jobs.waitsRefused.add(handle); };
 /**
  * The still-running status line. `hint` true requires the "no output yet" clause, "since" the "no output since
  * your input" one, false neither; undefined allows any.
  */
-const RUNNING = (handle, hint) => new RegExp(`still running as ${handle} \\(not an error: it keeps running${hint === undefined ? `(${escape(HINT)}|${escape(HINT_SINCE)})?` : hint === "since" ? escape(HINT_SINCE) : hint ? escape(HINT) : ""}\\)\\. Send more with job ${handle}; an empty command reads new output; \\^C interrupts\\.$`);
+const RUNNING = (handle, hint) => new RegExp(`still running as ${handle} \\(not an error: it keeps running${hint === undefined ? `(${escape(HINT)}|${escape(HINT_SINCE)})?` : hint === "since" ? escape(HINT_SINCE) : hint ? escape(HINT) : ""}\\)\\. Send more with job ${handle}; an empty command reads new output; \\^C interrupts\\.(${escape(GO_ON(handle))})?$`);
 function escape(text) { return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
 
 // Independent cases, each with its own table and folder: they run side by side.
@@ -362,6 +366,7 @@ test("bash: a job read with a long `wait` that comes back at the first output sa
     const tool = bashTool(0.05, jobs, undefined, undefined, 3);
     // Beats further apart than the quiet a read waits for, like a server's heartbeat.
     assert.match((await bash(tool, { command: "while true; do echo beat; sleep 0.5; done" })).text, RUNNING("J1"));
+    waitRefusedBefore(jobs, "J1");
     // Qwen sent `{job, wait: 30}` to a talking server, got its lines at once, and reported them as what came "after 30 seconds".
     const early = await within(bash(tool, { job: "J1", wait: 2 }), 1000, "a read of a talking job");
     assert.match(early.text, /still running as J1 \(not an error: it keeps running\)\. This returned as soon as there was new output, not after 2 s: to wait longer, give `until` a text to wait for, or "exit"\. Send more/);
@@ -381,6 +386,7 @@ test("bash: `until` on a job waits past quiet output for its text, says when it 
     // 0.2 s for the first output: a shell started while the whole suite runs can take over 50 ms to print.
     const tool = bashTool(0.2, jobs, undefined, undefined, 3);
     assert.match((await bash(tool, { command: "echo one; sleep 0.4; echo two; sleep 0.4; echo server ready; sleep 30" })).text, /^one\n/);
+    waitRefusedBefore(jobs, "J1", "J2");
     // Without `until` this read returns at `two`: the first output that goes quiet.
     const ready = await within(bash(tool, { job: "J1", until: "ready" }), 2500, "until ready");
     assert.match(ready.text, /^two\nserver ready\nstill running as J1 \(not an error: it keeps running\)\. The output contains "ready"\. Send more/);
@@ -609,6 +615,7 @@ test("sleep on a job: a running job makes one rest that carries the job and the 
     await startJob(table, { command: "echo booting; sleep 30", label: "server", waitMs: 0 });
     await eventually(() => summarizeJobs(table)[0].unreadLines === 1, "the first line");
     const { call, created, rest, store, lastRun } = sleepOn(table);
+    waitRefusedBefore(table, "J1");
     // The exit: `exit` and a blank text are the same as no text, and the handle is put in its one form.
     assert.deepEqual(await call({ seconds: 600, job: " j1 ", until: "exit" }), { text: "Resting until J1 exits, or 600 seconds at most, then starting again with a state update as your next turn.", ended: true });
     assert.deepEqual(created, [{ seconds: 600, tracked: true, job: "J1" }]);
@@ -635,6 +642,132 @@ test("sleep on a job: a running job makes one rest that carries the job and the 
     assert.equal(created.length, 4);
     assert.deepEqual(watchersOf(table, "J1"), [0, 0], "the tool's look leaves no watch on the job");
     assert.equal(summarizeJobs(table)[0].unreadLines, 1, "and reads nothing");
+  } finally {
+    await stopAllJobs(table);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: a long wait that only reads a running job is refused once for that job, and the same call again waits", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(0.2, jobs, undefined, undefined, 3);
+    const started = await bash(tool, { command: "echo one; sleep 0.6; echo two; sleep 30" });
+    assert.match(started.text, /^one\n/);
+    // A new command that became a job: the status line sends the agent on, and says how it learns of the exit.
+    assert.ok(started.text.endsWith(`^C interrupts.${GO_ON("J1")}`), started.text);
+    // The agent waits for the job instead (Qwen4, 2026-12-21: `{job, wait: 400}` right after "couldn't we be doing something while we wait?").
+    const refusal = "Not waiting: J1 keeps running without you, and the state names it when it exits. First do work that does not need its result. Do not read J1 again and again, and do not start a command to pass the time. If nothing else can go on until J1 ends, send this call again.";
+    const refused = await within(bash(tool, { job: " j1 ", until: "two" }), 150, "a refusal does not wait");
+    assert.deepEqual(refused, { text: refusal, isError: false, diagnostics: [] }, "a plain result, not an error");
+    assert.equal(summarizeJobs(jobs)[0].status, "running", "the job is not touched");
+    assert.deepEqual(watchersOf(jobs, "J1"), [0, 0], "and the look for the text leaves no watch on it");
+    // The same call again waits, as it always did: an agent with nothing else to do loses one call, not its wait.
+    const waited = await within(bash(tool, { job: "J1", until: "two" }), 2500, "the second call");
+    assert.match(waited.text, /^two\nstill running as J1 .*The output contains "two"\. Send more with job J1; an empty command reads new output; \^C interrupts\.$/, "and a job read is not told to go on again");
+    // Once for each job, whatever the wait is made of.
+    assert.doesNotMatch((await bash(tool, { job: "J1", wait: 0.4 })).text, /^Not waiting/);
+    // Another job has its own refusal; a long `wait` with no `until` is a wait too.
+    assert.match((await bash(tool, { command: "sleep 30" })).text, RUNNING("J2", true));
+    assert.equal((await bash(tool, { job: "J2", wait: 2 })).text, refusal.replaceAll("J1", "J2"));
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: what is not a wait for a job is not refused: a plain read, a read with output to give, a typed line, an exited job", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(0.2, jobs, undefined, undefined, 3);
+    await startJob(jobs, { command: REPL_CMD, label: "repl", waitMs: 0 });
+    await eventually(() => summarizeJobs(jobs)[0].unreadLines === 1, "the REPL's first line");
+    // Unread output and no `until`: the read returns at once, so it holds nothing.
+    assert.match((await within(bash(tool, { job: "J1", wait: 2 }), 1000, "a read with output to give")).text, /^ready\nstill running as J1 /);
+    // A read at the default wait is how a job is read.
+    assert.match((await bash(tool, { job: "J1" })).text, /^still running as J1 /);
+    // A typed line with `until` is a question and its answer, not a wait for the job to end.
+    assert.match((await within(bash(tool, { job: "J1", command: "hello", until: "echo:hello" }), 2000, "a typed line")).text, /echo:hello\nstill running as J1 /);
+    // A text the unread output already holds: the read returns with it at once, so it is no wait either.
+    await sendJob(jobs, { handle: "J1", input: "ping", source: "user", waitMs: 1000 });
+    await eventually(() => summarizeJobs(jobs)[0].unreadLines >= 1, "the answer to the person's line");
+    assert.match((await within(bash(tool, { job: "J1", until: "echo:ping" }), 1000, "a text already there")).text, /echo:ping\nstill running as J1 .*The output contains "echo:ping"\./);
+    assert.deepEqual([...jobs.waitsRefused], [], "none of these spent the job's refusal");
+    // An exited job has nothing to wait for: the read gives its output and its exit.
+    await bash(tool, { job: "J1", command: "quit" });
+    await eventually(() => summarizeJobs(jobs)[0].status === "exited", "the REPL's exit");
+    assert.doesNotMatch((await bash(tool, { job: "J1", until: "exit" })).text, /^Not waiting/);
+    // A job that does not exist is the error it always was.
+    await assert.rejects(bash(tool, { job: "J9", until: "exit" }), /No job has the handle J9/);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: a new command whose long wait held the turn says what it cost; a short one, and a default wait, say nothing", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    // Default 0.05 s, longest 3 s; the note comes at 0.3 s held (30 s outside the tests).
+    const tool = bashTool(0.05, jobs, undefined, undefined, 3, 0.3);
+    const held = await bash(tool, { command: "sleep 0.4; echo done", wait: 2 });
+    assert.match(held.text, /^done\nexited \(0\)\n\(this call held your turn for 0 s\. Send a long command with no `wait` and no `until`: after 0\.05 s it becomes a job, you go on with work that does not need its result, and the state names the job when it exits\)$/);
+    // It asked for a long wait and came back soon: the wait cost nothing.
+    assert.equal((await bash(tool, { command: "echo quick", wait: 2 })).text, "quick\nexited (0)");
+    // Still running at a long wait: the note follows the status line.
+    const still = await bash(tool, { command: "sleep 30", wait: 0.35 });
+    assert.match(still.text, /^still running as J\d+ .*\n\(this call held your turn for 0 s\. /);
+    // A wait on a job is the refusal's business, not the note's.
+    const handle = still.text.match(/still running as (J\d+)/)[1];
+    waitRefusedBefore(jobs, handle);
+    assert.doesNotMatch((await bash(tool, { job: handle, wait: 0.35 })).text, /held your turn|Not waiting/);
+    // The person ended the wait: they are talking already, and the note would only be in the way.
+    setTimeout(() => endLongWaits(jobs), 320);
+    assert.doesNotMatch((await within(bash(tool, { command: "sleep 30", wait: 2 }), 1500, "a wait the person cut short")).text, /held your turn/);
+    // Outside the tests the note needs 30 s.
+    assert.doesNotMatch((await bash(bashTool(0.05, jobs, undefined, undefined, 3), { command: "sleep 0.4; echo done", wait: 2 })).text, /held your turn/);
+    assert.equal(BASH_HELD_NOTE_SECONDS, 30);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash and sleep say in their descriptions that a job is not waited for while other work can go on", () => {
+  const jobs = createJobTable({ root: "." });
+  const description = bashTool(10, jobs).description;
+  assert.match(description, /A call that waits holds your whole turn\. So let a long command \(a build, a test run, a simulation\) become a job, and go on with work that does not need its result: the state names the job when it exits/);
+  assert.match(description, /When nothing else can go on until it ends, give `wait` \(up to 600 seconds\), or `until`/);
+  assert.match(description, /refused once for that job; the same call again waits/);
+  assert.doesNotMatch(description, /Wait this way/, "the words that made waiting the way to work are gone");
+  const sleep = createTools({ root: ".", brain: {}, jobs, session: { person: "OracleToes", pending: [], tree: { anchor: ".", depth: 1 }, collapseRequested: null, generation: "test", readOnly: false } }).find((item) => item.name === "sleep");
+  assert.match(sleep.description, /A rest does no work: while a job runs, first do the work that does not need its result\. When nothing else can go on until the job ends, pass `job` with `seconds` as the longest rest \(refused once for each job; the same call again rests\)/);
+});
+
+test("sleep on a job: the first rest on a running job is refused and the turn goes on; the same call again rests; bash and sleep share the one refusal", async () => {
+  const root = tempDir();
+  const table = createJobTable({ root });
+  try {
+    await startJob(table, { command: "sleep 30", label: "check", waitMs: 0 });
+    await startJob(table, { command: "sleep 30", label: "suite", waitMs: 0 });
+    const { call, created, rest, lastRun } = sleepOn(table);
+    // Qwen4, 2026-12-21: told to stop the long `bash` waits, it rested on the job instead.
+    const refusal = "Not resting: J1 keeps running without you, and the state names it when it exits. First do work that does not need its result. Do not read J1 again and again, and do not start a command to pass the time. If nothing else can go on until J1 ends, call sleep again.";
+    assert.deepEqual(await call({ seconds: 900, job: "j1", until: "METAB" }), { text: refusal, ended: false });
+    assert.deepEqual([created, rest.active], [[], null], "no rest is stored");
+    assert.deepEqual(watchersOf(table, "J1"), [0, 0], "and nothing is left on the job");
+    // No receipt either: the same run can rest, and it does at the second call.
+    assert.deepEqual(await call({ seconds: 900, job: "J1", until: "METAB" }, lastRun()), { text: 'Resting until J1 prints "METAB" or exits, or 900 seconds at most, then starting again with a state update as your next turn.', ended: true });
+    assert.deepEqual(created, [{ seconds: 900, tracked: true, job: "J1", until: "METAB" }]);
+    // A wait `bash` refused for a job is the job's one refusal: `sleep` then rests on it.
+    const tool = bashTool(0.05, table, undefined, undefined, 3);
+    assert.match((await bash(tool, { job: "J2", until: "exit" })).text, /^Not waiting: J2 /);
+    assert.equal((await call({ seconds: 60, job: "J2" })).ended, true);
+    // A rest with no job is no wait for a job.
+    assert.equal((await call({ seconds: 5 })).ended, true);
   } finally {
     await stopAllJobs(table);
     rmSync(root, { recursive: true, force: true });
