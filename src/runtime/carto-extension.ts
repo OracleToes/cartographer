@@ -22,6 +22,7 @@ import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { Message } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import { isContextOverflow, isRecoverableLength } from "@earendil-works/pi-ai/utils/overflow";
+import { markServerFailure } from "./backend-recovery.js";
 
 import { bashWaitLimits } from "./config.js";
 import { handleOf } from "../domain/handles.js";
@@ -1232,6 +1233,9 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           return { messages: separateFrozenHead(asPiMessages(visible)) };
         },
         afterResponse: (message) => {
+          // Before pi classifies it: a llama-swap server failure pi would not
+          // retry by its text alone is made one it retries (§11.1).
+          markServerFailure(message);
           const usage = message.usage;
           // Pi separates cached tokens from input; all of them occupy context.
           const input = usage === undefined ? 0 : usage.input + usage.cacheRead + usage.cacheWrite;

@@ -28,6 +28,27 @@ Feature branch: `feature/llama-swap-crash-unload` (2026-12-21). Why: Momo runs `
 
 No test talks to a real llama-swap. The check against the running one has not been made: it would unload the model Momo is working with.
 
+## Second part, 2026-12-21 (`feature/llama-swap-stream-error-retry`)
+
+The first part did not help in Momo's use. Read from llama-swap's log of that morning: six stream cuts, one engine death, and no unload. Replayed through the installed Carto with a fake server:
+
+- When the engine dies before the answer starts, the fork answers HTTP 503. pi reports `503: {...}`, retries, and Carto unloads. This worked.
+- When the engine dies while the answer streams (the usual case), the fork writes `data: {"error": {"type": "server_error", "message": "the engine stopped unexpectedly (...); the next request restarts it"}}` into the stream. pi reports the message text alone. Nothing in it matches pi's list of retryable errors, so pi ended the run, and `backendFailed` (which asked pi's list) said no: no retry and no unload.
+
+What is true now:
+- `backendFailed` is also true for a text that says the engine is gone (`ENGINE_DOWN_PATTERN`: the engine stopped / ended / exited / restarted / is unavailable / is not running / did not answer / could not be started / is not started again; "GPU reported a fatal error"; "non-finite"; "server failed while answering").
+- `markServerFailure(message)` puts `llama-swap server error: ` before such a text when pi would not retry it. `src/runtime/carto-extension.ts` calls it first in `afterResponse`, the hook pi-durable runs before it classifies the message. pi then retries it like a 5xx.
+
+What each new test catches:
+- "an engine death reported inside a stream is a server failure, and is marked so pi retries it": the words not recognised; the mark missing, put on another provider's message, or put on an overflow or an ordinary error.
+- "headless: an engine death in the middle of a stream is unloaded and retried, and the run goes on" (starts the real `bin/carto.mjs --headless` against a fake llama-swap whose first answer breaks off with the fork's error object): no retry, no unload, or the retry before the unload. Broken on purpose (the hook call removed): the test failed.
+
+More ways it could break (unfixed):
+
+11. **The words change.** Likely over time. The engine-death texts are the fork's own (`runtime/server/serve/server.py`, `engines.py`). A new release that words them differently is not recognised when it reports inside a stream; the 503 path does not depend on the words.
+12. **Another server's stream error.** Possible. A llama.cpp server that writes an error object into a stream without ending its process is not recognised unless pi already retries its text.
+13. **The mark changes the stored error text.** Certain, by design. The conversation shows `llama-swap server error: ` before the server's words.
+
 ## Ways it could break (unfixed)
 
 1. **A fresh fork server may answer "starting" before its engine is ready.** Likely unknown. After the unload, llama-swap waits for `/health`. The fork answers `/health` with 200 as soon as its HTTP server is up. If the engine is still loading then, requests get `503 … is starting`, Carto does not unload for that (by design), and the remaining retries (4 s, 8 s) may run out. The first load of the day goes the same way and works for Momo, which suggests the engine is ready first; this was not read to the end in the fork's source.
