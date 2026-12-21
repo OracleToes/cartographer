@@ -68,6 +68,7 @@ import {
   type CollapseLogItem,
   type CollapseTrigger,
 } from "./collapse-log.js";
+import { withBackendRecovery } from "./backend-recovery.js";
 import { createStreamFreeze, type StreamFreeze } from "./stream-freeze.js";
 import { JOB_WAKE_KEY, JobWake, RestDoc, createRestWatch } from "./sleep-task.js";
 import { STATE_BLOCK_ENTRY_KIND, appendFooter, blockEntryData, blockSnapshotOf, footerOfParts, stripFooterParts } from "../domain/state-footer.js";
@@ -380,7 +381,9 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   // One gate per session, around every model call the session makes (§9).
   // Opened before the harness, so the first request it makes is already gated.
   const freeze = createStreamFreeze();
-  const gatedModels = freeze.gate(options.models, createModelTelemetry(state), () => state.activeModel);
+  // Under the gate: a llama-swap model whose server failed is unloaded, and
+  // the next request waits for that, so pi's retry reaches a new process (§11.1).
+  const gatedModels = freeze.gate(withBackendRecovery(options.models), createModelTelemetry(state), () => state.activeModel);
   const jobs = options.jobs ?? createJobTable({
     root,
     now,
