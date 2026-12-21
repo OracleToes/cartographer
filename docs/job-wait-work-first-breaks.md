@@ -53,3 +53,4 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 20 | "Long" is any wait over the default: with the default of 10 s, `{job, wait: 15}` is refused like `{job, wait: 400}` | medium | verifier |
 | 21 | The refusal is spent when its result never reaches the agent: the person interrupts the run at that moment, and the next wait on the job is made with no words seen | low | verifier |
 | 22 | No test sends the refusal through a live session: `restingOnJob` spends it first, and the `sleep` refusal is tested with a stand-in for `api.commit`. The path is the one the `already exited` answer takes | low | verifier |
+| 23 | A line with no newline (a prompt, `Password: `) that the agent has already read, then `{job, until: "Password"}`: the look does not count a partial line already read, the read does, so the call is refused once though it would return at once. Confirmed by the verifier | low | verifier |

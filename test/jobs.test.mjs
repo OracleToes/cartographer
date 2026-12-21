@@ -662,6 +662,7 @@ test("bash: a long wait that only reads a running job is refused once for that j
     const refused = await within(bash(tool, { job: " j1 ", until: "two" }), 150, "a refusal does not wait");
     assert.deepEqual(refused, { text: refusal, isError: false, diagnostics: [] }, "a plain result, not an error");
     assert.equal(summarizeJobs(jobs)[0].status, "running", "the job is not touched");
+    assert.deepEqual(watchersOf(jobs, "J1"), [0, 0], "and the look for the text leaves no watch on it");
     // The same call again waits, as it always did: an agent with nothing else to do loses one call, not its wait.
     const waited = await within(bash(tool, { job: "J1", until: "two" }), 2500, "the second call");
     assert.match(waited.text, /^two\nstill running as J1 .*The output contains "two"\. Send more with job J1; an empty command reads new output; \^C interrupts\.$/, "and a job read is not told to go on again");
