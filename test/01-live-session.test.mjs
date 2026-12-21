@@ -992,6 +992,8 @@ const restingOnJob = async (command, sleepArgs) => {
   const session = await open();
   const jobs = session.jobs;
   await startJob(jobs, { command, label: "watched", waitMs: 0 });
+  // These tests are about the rest itself: the one refusal of a wait on J1 (§10) is spent.
+  jobs.waitsRefused.add("J1");
   await (await submitInput(session, "rest until the job is done")).wait(BACKGROUND_CONTEXT);
   const restTimer = await restArmed;
   const restOf = async (live) => (await live.harness.inspect(BACKGROUND_CONTEXT)).tasks.find((task) => task.record.kind === "carto.sleep");

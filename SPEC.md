@@ -1387,11 +1387,11 @@ the handle works once that call has finished.
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. An Atlas handle returns that node: the unit a full head holds, with its whole text, links and attachments, in both modes (§2.1). A file that really has that name is still the file; an `A` handle no node has is an error that says so. `offset` and `limit` do not apply to a node. Only in index mode does the description name Atlas handles. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
 | `create` | Writes a new file, at a path; the reply mentions its new handle. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
-| `bash` | Runs a command inside the project, or types a line into a running job (`J`); with `job` and no `command`, reads the job's new output. `wait` asks for a longer wait, and `until` waits for a text in the output or for the process to end. A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
+| `bash` | Runs a command inside the project, or types a line into a running job (`J`); with `job` and no `command`, reads the job's new output. `wait` asks for a longer wait, and `until` waits for a text in the output or for the process to end. A long wait that only reads a running job is refused once for that job (§7 "Work first"). A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it, an Atlas node by its `A` handle included (§3.2); the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. The next-step record named in `archive` is left out, not refused: this collapse writes it again. A bad handle in either list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
-| `sleep` | Waits: forever, for a number of seconds, or, with `job`, until that job exits or (with `until`) prints a line that contains a text, `seconds` at most (§10). With no argument it is refused once in a run when the person's last message has no chat reply and the agent wrote plain text (§10). Offered only in a generation whose snapshot of the sleep setting is on (§10). |
+| `sleep` | Waits: forever, for a number of seconds, or, with `job`, until that job exits or (with `until`) prints a line that contains a text, `seconds` at most (§10). With no argument it is refused once in a run when the person's last message has no chat reply and the agent wrote plain text (§10). With `job` it is refused once for each job, so that the agent does other work first (§10). Offered only in a generation whose snapshot of the sleep setting is on (§10). |
 
 `read` and `edit` are taken from the durable package. Cartographer supplies
 their descriptions and scopes file access according to the person’s selected
@@ -1458,7 +1458,34 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   `bashMaxWaitSeconds` in the global config, never below the default wait. The
   default stays short because a call that waits stalls the agent; the longest
   wait exists because an agent that cannot wait for a build or a server polls
-  the job again and again, or starts `sleep` commands to pass the time. A
+  the job again and again, or starts `sleep` commands to pass the time.
+  *Work first.* A wait is for when nothing else can go on. An agent that
+  waits for every long command does one thing at a time, and the person
+  watches it do nothing (2026-12-21: Qwen4 held five turns of 1.5 to 2.5
+  minutes on one check, and after "couldn't we be doing something while we
+  wait?" waited on the job, then rested on it). So four things send it to
+  other work. The description says that a call that waits holds the whole
+  turn, and to let a long command become a job and go on with work that does
+  not need its result. The status line of a new command that became a job
+  ends `Go on with work that does not need its result: the state names J<n>
+  when it exits.` A new command that asked for more than the default wait
+  and held the turn 30 seconds or more gets one more line after its status
+  line: `(this call held your turn for <n> s. Send a long command with no
+  `wait`: …)`; not when the person's message ended the wait. And a long wait
+  that only reads a running job is refused once for that job: a call with
+  `job`, no `command`, a wait longer than the default, and either an `until`
+  or no unread output answers `Not waiting: J<n> keeps running without you,
+  and the state names it when it exits. First do work that does not need its
+  result. Do not read J<n> again and again, and do not start a command to
+  pass the time. If nothing else can go on until J<n> ends, send this call
+  again.` It is a plain result, not an error; nothing is read and the job is
+  not touched. The next wait on that job is made, by `bash` or by `sleep`
+  (§10), which share the one refusal, so it cannot loop and an agent with
+  nothing else to do loses one call. Not refused: a new command with any
+  wait (the note is its only cost), a read at the default wait, a read with
+  unread output and no `until` (it returns at once), a line typed into a
+  job, a read of an exited job. The refusals are held in the job table, in
+  memory, and end with the Carto process. A
   `wait` below 0.5 seconds counts as 0.5 (or the default wait, if that is
   shorter), so even `wait: 0` gives a command a moment to finish. A new
   command returns when it exits or at the wait; a call into a job returns when
@@ -1898,6 +1925,18 @@ else the agent can wait for is a job that ends when it is true (such as
   `seconds` (the job may never exit and the text may never come, so the rest
   needs a longest time); a `job` handle that names no job (the error lists the
   jobs there are).
+- *Work first, so no rest the first time:* the first rest asked on a running
+  job answers `Not resting: J<n> keeps running without you, and the state
+  names it when it exits. First do work that does not need its result. Do not
+  read J<n> again and again, and do not start a command to pass the time. If
+  nothing else can go on until J<n> ends, call sleep again.` It is a plain
+  result, not an error; no rest and no receipt is stored, and the turn goes
+  on. The same call again rests. It is once for each job, and one refusal
+  with the `bash` wait on that job (§7 "Work first"). A job that has exited,
+  or a text already in its unread output, gets the answer below instead and
+  spends no refusal; a replay of a rest already made is not refused. The
+  tool's description says that a rest does no work, and to do the work that
+  does not need the job's result first.
 - *Already happened, so no rest:* when the job has already exited, or output
   of it that the agent has not read already contains the text, the call
   answers `Not resting: …`, names the job to read with `bash`, stores nothing,
