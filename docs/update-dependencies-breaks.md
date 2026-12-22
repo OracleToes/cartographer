@@ -17,3 +17,4 @@ TypeScript stays on 6.0.3, the newest 6: the person decided this on 2026-12-04 (
 | 7 | pi-tui spaces out frames when they are expensive, so a very long transcript can refresh less often while the model streams | low | builder |
 | 8 | Carto resolves spellings with its own copy of the package's rule (`workspace.ts`); the package does not export its own. The two can drift apart at the next update, as they did at this one | medium at the next update | builder |
 | 9 | Job tests with short waits (`test/jobs.test.mjs`) fail now and then on a busy machine. `main` did so before the update too | medium under load | builder |
+| 10 | Read only mode is switched on while an `edit` or `create` is already running: that one write can still land. `main` did so before the update too | very low | verifier |
