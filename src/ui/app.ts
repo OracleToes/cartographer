@@ -44,7 +44,7 @@ import {
   type OverlayHandle,
   type ScrollView, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { ConversationTranscript, LiveDoc, type LiveState } from "@earendil-works/pi-durable";
+import { ConversationTranscript, LiveDoc, SessionFailed, type LiveState } from "@earendil-works/pi-durable";
 
 import {
   applyRecordActionNow,
@@ -103,6 +103,7 @@ import { handleOf } from "../domain/handles.js";
 import { FooterView, HeaderView, nextSendMode, sendModeLabel, type Layer, type SendMode, type ViewMode } from "./chrome.js";
 import { Registry, backCommand, copySelectionCommand, copySlashCommand, stopCommand, type Command } from "./commands.js";
 import { RunActivity } from "./run-activity.js";
+import { errorWithCauses, firstCause } from "../runtime/error-text.js";
 import { barRows, TokenBarView, type ContextBarState } from "./context-bar.js";
 import { copyWithFallback, createSelectionCopier, describeFallback } from "./clipboard.js";
 import { composeInEditor, ctrlC, editSourceFile, resumeAfterEditor, CTRL_C_ARM_WINDOW_MS, type EditorOutcome } from "./compose.js";
@@ -121,7 +122,7 @@ import { ArchiveView } from "./archive-view.js";
 import { Screen } from "./screen.js";
 import { connectTree, keepFromDeleting, treeCommands, type TreeHost } from "./tree-actions.js";
 import { TreeView } from "./tree-view.js";
-import { toast, tokens } from "./tokens.js";
+import { drawable, toast, tokens } from "./tokens.js";
 import { Column, edgeLine, panel, PaneScrollView, Row, scrolling, SIDE_BY_SIDE_FROM, sided, splitView, topEdge, type SplitOptions, type Viewport } from "./frame.js";
 import { contextResultRows, transcriptResultText, ephemeralHandleOf, lastNumbers, promptHandles, promptItemsOf, wireOrdered, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
 import type { HandleBase } from "../domain/item-handles.js";
@@ -455,6 +456,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     modelLabel: modelLabel(),
     session: state.session,
     running: state.running,
+    failed: false,
   };
   const header = new HeaderView(headerState);
   const barState: ContextBarState = { session: headerState.session, parts: { system: 0, transcript: 0, toolWork: 0 } };
@@ -696,6 +698,16 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
   };
 
+  /** What the context holds, or undefined when the session failed: a failure must not take the workspace with it. */
+  const landedEntries = async (session: LiveSession): Promise<ContextEntryLike[] | undefined> => {
+    try {
+      return (await sessionTranscript(session)) as unknown as ContextEntryLike[];
+    } catch (error) {
+      if (error instanceof SessionFailed) return undefined;
+      throw error;
+    }
+  };
+
   const syncContextView = async (brainState: Awaited<ReturnType<BrainStore["read"]>>) => {
     const session = state.session;
     // The generation whose store these entries are in: an item's pin id is built
@@ -723,7 +735,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // falls back to a Brain render only when the file is missing.
     const projectionText = await readFile(state.session.markdownPath, "utf8").catch(() => undefined);
 
-    const entries = wireOrdered((await sessionTranscript(state.session)) as unknown as ContextEntryLike[]);
+    const read = await landedEntries(session);
+    // A failed session cannot be read any more: the view keeps what it last showed.
+    if (read === undefined) return;
+    const entries = wireOrdered(read);
     // The payload the request would carry: the transcript, legacy markers
     // stripped, exactly as beforeRequest builds it (kept blocks stay in it). The view shows this, never a guess.
     const messages = stripLegacyMarkers(
@@ -1493,6 +1508,44 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     tui.requestRender();
   };
 
+  /** The failure of the session on screen (§9). A collapse that reopens on a new session leaves it behind. */
+  let failure: { session: LiveSession; error: SessionFailed } | undefined;
+  const sessionFailure = (): SessionFailed | undefined => (failure?.session === state.session ? failure.error : undefined);
+  let shown: { entries: TranscriptEntry[]; pending: Array<{ text: string; mode: string }> } = { entries: [], pending: [] };
+  /** Show the transcript, with a failed session's reason as its last line: what is on screen can no longer be read again. */
+  const showEntries = (entries: TranscriptEntry[], pending: Array<{ text: string; mode: string }>): void => {
+    shown = { entries, pending };
+    const failed = sessionFailure();
+    transcript.setEntries(failed === undefined ? entries : [...entries, {
+      kind: "status",
+      tone: "warn",
+      text: `The session failed, and the agent has stopped: ${drawable(firstCause(failed))}. Close Carto (ctrl+c twice) and open it again: what was saved is kept, and the run goes on.`,
+    } as TranscriptEntry], pending);
+  };
+  // Any key that still asks the failed session for something ends up here: a note, not the end of the workspace.
+  const askedTheDead = (reason: unknown): void => {
+    if (!(reason instanceof SessionFailed)) throw reason;
+    pushStatus("the session failed — close Carto and open it again");
+  };
+  const watchForFailure = (session: LiveSession): void => {
+    process.off("unhandledRejection", askedTheDead);
+    failure = undefined;
+    headerState.failed = false;
+    void session.harness.closed.then((end) => {
+      // A collapse that meets a failure reopens the session itself, and says so.
+      if (end.kind !== "failed" || session !== state.session || state.collapsing || shutdownRequested) return;
+      failure = { session, error: new SessionFailed(end.error) };
+      process.on("unhandledRejection", askedTheDead);
+      state.activity.observeRun(false);
+      headerState.failed = true;
+      headerState.running = false;
+      transcript.setRunning(false);
+      transcript.setLive([]);
+      showEntries(shown.entries, shown.pending);
+      tui.requestRender();
+    });
+  };
+
   let shutdownRequested = false;
   let resolveRun: ((code: number) => void) | undefined;
   const runDone = new Promise<number>((resolve) => {
@@ -1506,11 +1559,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (jobsTimer !== undefined) clearTimeout(jobsTimer);
     if (liveTimer !== undefined) clearInterval(liveTimer);
     projectFiles.halt();
+    process.off("unhandledRejection", askedTheDead);
     tui.stop();
     await state.liveWatch?.stop().catch(() => undefined);
     state.liveWatch = undefined;
+    const failed = sessionFailure();
     try {
-      if (code === WIPE_REQUESTED) {
+      // A failed session has no run to stop and has closed itself already.
+      if (code === WIPE_REQUESTED && failed === undefined) {
         // A queued admission/collapse must finish before closing its session.
         await admission;
         await interruptRun(state.session);
@@ -1519,8 +1575,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         await capacityRefreshFlight?.catch(() => undefined);
       }
       await stopAllJobs(jobs);
-      await closeLiveSession(state.session, code === WIPE_REQUESTED);
-      resolveRun?.(code);
+      await closeLiveSession(state.session, code === WIPE_REQUESTED && failed === undefined);
+      if (failed !== undefined && code !== WIPE_REQUESTED) process.stderr.write(`carto: ${errorWithCauses(failed)}\n`);
+      resolveRun?.(failed !== undefined && code === 0 ? 1 : code);
     } catch (error) {
       process.stderr.write(`Carto could not close cleanly; no wipe was attempted: ${errorText(error)}\n`);
       resolveRun?.(1);
@@ -1540,7 +1597,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // The session is closed on the way out, and a rebuild in flight at that
     // moment reads a closed harness: there is nothing left to draw, and the
     // frame is about to go away with the terminal.
-    if (shutdownRequested) return;
+    if (shutdownRequested || sessionFailure() !== undefined) return;
     try {
       const brainState = await brain.read();
       const entries = (await sessionTranscript(state.session)) as unknown as ContextEntryLike[];
@@ -1758,7 +1815,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         // Why a run failed stands where it failed, after the last thing that run left.
         const failures = (state.session.state.runFailures ?? []).map(({ after, text }) => ({ key: after + 0.9, entry: { kind: "status", text, tone: "warn" } as TranscriptEntry }));
         const live = [...person, ...cards, ...stops, ...agent, ...failures, ...notes];
-        transcript.setEntries(
+        showEntries(
           orderTranscript(head, live),
           state.pending.map((item) => ({ text: item.text, mode: item.mode })),
         );
@@ -1820,6 +1877,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   const startLiveWatch = async (): Promise<void> => {
     const session = state.session;
+    watchForFailure(session);
     const watch = await session.conversation.watch(BACKGROUND_CONTEXT).catch(() => undefined);
     if (watch === undefined) return;
     if (shutdownRequested || session !== state.session) {
@@ -2139,7 +2197,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const collapses = readCollapseLog(options.root);
     const counted = countCollapseLog(collapses);
     const collapseCounts = `collapses recorded: ${counted.collapses} · stops: ${counted.stops}${counted.failed > 0 ? ` · failed collapses: ${counted.failed}` : ""}`;
-    const entries = (await sessionTranscript(state.session)) as unknown as ContextEntryLike[];
+    const entries = await landedEntries(state.session) ?? [];
+    const failed = sessionFailure();
     const lines: string[] = [
       `# carto session dump — ${new Date().toISOString()}`,
       `project: ${options.root}`,
@@ -2148,6 +2207,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       `last provider report: ${state.session.state.lastReportedInput?.toLocaleString("en-US") ?? "none"} input, ${(state.session.state.lastReportedOutput ?? 0).toLocaleString("en-US")} output · of the input, tool work ${state.session.state.toolWorkAtLastReport.toLocaleString("en-US")}`,
       `atlas ${brainState.atlas.length} · ledger ${brainState.ledger.length} · chat ${brainState.chat.length} · pinned files ${brainState.files.length} · archive ${archiveState.items.length}`,
     ];
+    if (failed !== undefined) lines.push("", "## the session failed: its context cannot be read", errorWithCauses(failed));
     if (collapses.length > 0) {
       lines.push("", `## collapse history (${collapseCounts}; oldest first)`, formatCollapseHistory(collapses));
     }
@@ -2335,6 +2395,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       void handleModelSlash(message.slice("/model".length)).catch((error: unknown) => {
         if (!shutdownRequested) pushStatus(`model switch failed: ${errorText(error)}`);
       });
+      return;
+    }
+    if (sessionFailure() !== undefined) {
+      editor.setText(text);
+      pushStatus("not sent: the session failed — close Carto and open it again");
+      tui.requestRender();
       return;
     }
     // `/use <skill> <message>` calls a skill once; so does a skill armed in the skills view.

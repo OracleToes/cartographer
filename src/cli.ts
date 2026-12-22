@@ -14,6 +14,7 @@ import { brainDatabasePath, prepareScratch, resolveProjectRoot, wipeProjectBrain
 import { walk } from "./runtime/scratch.js";
 import { atlasModeOf, ConfigError, loadGlobalConfig, parseModelRef, updateConfigModel, type ModelRef } from "./runtime/config.js";
 import { personName } from "./domain/person.js";
+import { errorWithCauses } from "./runtime/error-text.js";
 import { requireMinimumVersions } from "./runtime/versions.js";
 import { COLLAPSE_WARNING_PERCENT } from "./domain/state-block.js";
 
@@ -89,6 +90,16 @@ function usage(): string {
   ].join("\n");
 }
 
+/** A reader that takes nothing for this long is not waited for any more. */
+const DRAIN_MS = 10_000;
+
+/** End now, whatever else is still open, but not before what was written has reached whoever reads it. */
+async function endWith(code: number): Promise<never> {
+  const written = [process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => { stream.write("", () => resolve()); }));
+  await Promise.race([Promise.all(written), new Promise((resolve) => { setTimeout(resolve, DRAIN_MS); })]);
+  process.exit(code);
+}
+
 const parsed = parseArgs({
   args: process.argv.slice(2),
   options: {
@@ -149,7 +160,10 @@ try {
   // Help and configuration errors do not need the durable runtime, model
   // providers, or terminal UI. Load those only once a session is requested.
   const { openBrain } = await import("./runtime/brain-store.js");
+  const { lockProject } = await import("./runtime/project-lock.js");
   const root = resolveProjectRoot(values.root);
+  const headless = values.headless === true || (process.stdin as { isTTY?: boolean }).isTTY !== true;
+  const lock = lockProject(root, headless);
   let brain = await openBrain(brainDatabasePath(root));
   let scratch = prepareScratch(root);
   if (created) {
@@ -190,6 +204,8 @@ try {
     }
     try { await wipeProjectBrain(root); }
     catch (err) { errors.push(err instanceof Error ? err.message : String(err)); }
+    // The wipe took the lock's file with it: the new `.brain` needs a lock of its own.
+    lock.renew();
     brain = await openBrain(brainDatabasePath(root));
     scratch = prepareScratch(root);
     const error = errors.length > 0 ? errors.join("; ") : undefined;
@@ -204,9 +220,8 @@ try {
     atlasMode: atlasModeOf(config),
     ...(refreshCapacity === undefined ? {} : { refreshCapacity }),
   });
-  const stdinIsTty = (process.stdin as { isTTY?: boolean }).isTTY === true;
   let code: number;
-  if (values.headless === true || !stdinIsTty) {
+  if (headless) {
     code = await (await import("./runtime/headless.js")).runHeadless({
       ...common(), input: process.stdin, output: process.stdout, error: process.stderr, resetProjectBrain,
     });
@@ -223,13 +238,17 @@ try {
     }
   }
   await brain.close();
+  lock.release();
+  // `/quit` ends Carto also while something still holds its input open.
+  if (headless) await endWith(code);
   process.exitCode = code;
 } catch (error) {
   if (error instanceof ConfigError) {
     process.stderr.write(`carto: ${error.message}\n`);
-    process.exitCode = 1;
   } else {
-    process.stderr.write(`carto: ${error instanceof Error ? error.message : String(error)}\n`);
-    process.exitCode = 1;
+    process.stderr.write(`carto: ${errorWithCauses(error)}\n`);
   }
+  // Not only an exit code: an input pipe someone holds open, or work the failure
+  // left behind, would keep the process alive with nobody reading it.
+  await endWith(1);
 }

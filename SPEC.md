@@ -1170,14 +1170,24 @@ normal archive grace. Image files and image results cannot be pinned into the
 text-only frozen head. If an existing pinned text file becomes an image, it is
 not decoded as text into a future head.
 
+### One Carto on a project at a time
+
+A project has one Carto. Starting a second one on it, in the workspace or
+headless, is refused before anything of the project is read or changed: the
+error says that Carto is already open there, names the process and since when,
+and the exit code is 1. The first one is not disturbed. A Carto that is just
+closing gets a second to finish. When Carto ends in any way, a crash included,
+the project is free at once. After a wipe the project still belongs to the Carto
+that wiped it, and one that tried to start meanwhile is refused. The reason: a store has one writer, and a second Carto takes over
+the unfinished run, answers it too, and makes the first one fail.
+
 ### Wiping a project session
 
 The person may permanently wipe all Cartographer state for this project using the
 workspace palette or `/wipe`, or `/wipe` in headless mode. The workspace asks
 them to type `WIPE`; headless asks for `/wipe confirm` as the next nonempty
 line. Cancelling or an unarmed confirmation does nothing. The warning names
-`.brain` and the scratch folder `.scratch/carto/`, the scope of deletion, and asks
-the person to close any other Cartographer instances on the same project first. The
+`.brain` and the scratch folder `.scratch/carto/` and the scope of deletion. The
 live run, jobs, generation store and Brain are closed before the host removes the
 project's entire `.brain` directory,
 including the Brain, archive, all generations, project settings and the project's
@@ -2055,6 +2065,22 @@ the agent does not get it. A message that was queued behind the failed run is
 sent at once and starts the next run; nothing is sent again without a new
 message. When the context ran out, the collapse comes first and carries the
 message over (§5.7).
+
+**A session that fails** (its store cannot be read or written) runs nothing more
+until Carto is started again; what was committed is kept, and the run goes on
+from there. In headless Carto then ends by itself with exit code 1, also when
+the agent was working on its own, when a collapse closed the old session and could
+not open the next, and when something still holds the input open:
+whoever drives it from outside sees that it ended. The last lines on stderr
+name the first error and where it was thrown (a store that is already broken when
+Carto starts gives the error alone), because "storage error" alone does
+not say what to repair (VESSEL, 2026-12-22: a failed session sat silent for 12
+minutes, and its cause was lost).
+The workspace stays open so the person can read it: the header says `● session
+failed` instead of `● working`, the transcript ends with the reason and what to
+do, and a message sent then is not sent but stays in the input box. Every view
+still opens, the context view on what it last showed, and a wipe still works. Leaving
+prints the same lines on stderr, and the exit code is 1.
 
 ## 10. Sleep
 

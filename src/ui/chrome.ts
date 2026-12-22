@@ -25,6 +25,8 @@ export interface HeaderState {
   readonly session: { generation: string; state: { contextWindow: number; readOnly: boolean; paused: boolean; pathScope?: "strict" | "relaxed"; sleep?: boolean; sleepSetting?: boolean } };
   modelLabel: string;
   running: boolean;
+  /** The session failed (§9): nothing runs until Carto is opened again. */
+  failed?: boolean;
 }
 
 /**
@@ -65,7 +67,9 @@ export class HeaderView implements Component {
       sleepLabel(this.state.session.state.sleep !== false, this.state.session.state.sleepSetting ?? this.state.session.state.sleep !== false),
       paused ? tokens.accent(tokens.bold("PAUSED")) : "",
     ].filter((part) => part !== "").join("  ");
-    const status = paused
+    const status = this.state.failed === true
+      ? tokens.warn(tokens.bold("● session failed"))
+      : paused
       ? tokens.accent(this.state.running ? "● held" : "● paused")
       : this.state.running
         ? tokens.agent("● working")
