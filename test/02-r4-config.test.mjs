@@ -499,7 +499,12 @@ test("named servers survive a model change, and the command line's endpoint and 
 
     // Break caught: a server given with --endpoint for one run saved as the
     // default model, so that the next plain start finds no such provider.
-    await assert.rejects(updateConfigModel("elsewhere/Big", home), /"elsewhere" is not in localProviders .* for this run only/);
+    await assert.rejects(updateConfigModel("elsewhere/Big", home), /^ConfigError: elsewhere\/Big is for this run only\. To keep it, add "elsewhere" to localProviders/);
+    const { llamaSwapEndpoint: _address, ...namedOnly } = namedConfig;
+    await saveGlobalConfig(namedOnly, fresh);
+    await assert.rejects(updateConfigModel("llama-swap/x", fresh), /llama-swap\/x is for this run only\. To keep it, add llamaSwapEndpoint/);
+    assert.equal((await loadGlobalConfig({ home: fresh })).config.model, "desktop/Qwen");
+    rmSync(join(fresh, "config.json"));
     assert.equal((await loadGlobalConfig({ home })).config.model, "laptop/Small");
 
     const onDesktop = (await loadGlobalConfig({ home, modelOverride: "desktop/Qwen", llamaSwapEndpointOverride: "http://10.0.0.2:1/v1", contextWindowOverride: 9_000 })).config;
@@ -577,7 +582,7 @@ test("a typed model asks only the server it is on, and a failure names the serve
   assert.deepEqual(await find("only-localhost"), { model: { provider: "llama-swap", modelId: "only-localhost" } });
   assert.deepEqual(asked.sort(), ["desktop", "laptop", "localhost"], "a bare id can be on any server");
 
-  assert.match((await find("laptop/Small")).problem, /unknown model "laptop\/Small" \(laptop: laptop gave no model list at http:\/\/laptop:9000\/v1\/models \(ECONNREFUSED\)\)/);
+  assert.match((await find("laptop/Small")).problem, /unknown model "laptop\/Small" \(laptop gave no model list at http:\/\/laptop:9000\/v1\/models \(ECONNREFUSED\)\)/);
   assert.match((await find("Both")).problem, /"Both" is on more than one server: .*desktop\/Both/);
   assert.equal(refreshErrorLine([{ provider: "a", message: "x" }, { provider: "b", message: "y" }]), "no model list from a, b");
 });

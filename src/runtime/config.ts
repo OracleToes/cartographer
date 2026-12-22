@@ -470,8 +470,8 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
 
 /**
  * Update only `model` in an existing global config file, preserving all other
- * fields on disk. No-op if the config file does not exist. Refused for a named
- * server the file does not have.
+ * fields on disk. No-op if the config file does not exist. Refused for a local
+ * server the file has no address for.
  */
 export async function updateConfigModel(
   model: string,
@@ -499,7 +499,11 @@ export async function updateConfigModel(
   // model of a file that does not name it, it would stop the next start.
   const { provider } = parseModelRef(trimmed);
   if (onNamedProvider(provider) && !Object.hasOwn(current.localProviders ?? {}, provider)) {
-    throw new ConfigError(`"${provider}" is not in localProviders in ${path}, so ${trimmed} is for this run only. Add the server there to keep it.`);
+    throw new ConfigError(`${trimmed} is for this run only. To keep it, add "${provider}" to localProviders in ${path}.`);
+  }
+  // The same for llama-swap, unless the file is on llama-swap without an address already.
+  if (provider === "llama-swap" && current.llamaSwapEndpoint === undefined && parseModelRef(current.model).provider !== provider) {
+    throw new ConfigError(`${trimmed} is for this run only. To keep it, add llamaSwapEndpoint to ${path}.`);
   }
   await saveTo(path, { ...current, model: trimmed });
   return true;

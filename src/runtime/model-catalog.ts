@@ -150,7 +150,8 @@ export function resolveIndexedModel(
 /** One line for the servers whose models could not be listed; undefined when all could. */
 export function refreshErrorLine(errors: readonly ProviderIndexError[]): string | undefined {
   if (errors.length === 0) return undefined;
-  if (errors.length === 1) return `${errors[0]!.provider}: ${errors[0]!.message}`;
+  const [first] = errors;
+  if (errors.length === 1) return first!.message.startsWith(`${first!.provider} `) ? first!.message : `${first!.provider}: ${first!.message}`;
   return `no model list from ${errors.map((error) => error.provider).join(", ")}`;
 }
 

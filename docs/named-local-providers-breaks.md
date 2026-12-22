@@ -20,5 +20,5 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 12 | A misspelt provider on the first run with `--endpoint` (`llama-swp/A`) makes a provider of that name | low | verifier |
 | 13 | A bare `llama-server` may use a file path as the model id, so the model is `phone//sd/x.gguf` | medium for bare servers | verifier |
 | 14 | A small window (4,096) leaves almost no room: Carto's own prompt and tools are about 4,500 tokens | certain at that size | verifier |
-| 15 | A config on `anthropic/` with no `llamaSwapEndpoint`, started with `--model llama-swap/x --endpoint URL`: a model change saves a `llama-swap/` default without an address, and the next start fails. Older than this change | low | builder |
+| 15 | In the workspace, `/model laptop/Z` for a sleeping laptop takes about 10 s: it is asked once for the name and again when the picker opens, and the picker does not show the first reason. The same for a wrong name while any server is asleep | medium | verifier |
 | 16 | After a switch during a slow refresh, a new model whose window is unknown is asked for it only at its next response or run | low | builder |
