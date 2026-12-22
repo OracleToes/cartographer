@@ -852,15 +852,9 @@ export class TreeView implements Component, Focusable {
     this.handleCells = shown.length === 0 ? 0 : handleColumn(shown);
     this.hits = { first: above.length, count: this.rows.length };
     const blank = canvasLine("", width);
-    // In the app the pane is this view's to paint, down to the last row (`listFills`).
-    const filled = (lines: string[]): string[] => {
-      const floor = this.listScroll?.viewportHeight ?? 0;
-      while (lines.length < floor) lines.push(blank);
-      return lines;
-    };
     if (this.rows.length === 0) {
       this.reportCursor(0);
-      return filled([...above, canvasLine(` ${tokens.muted(this.emptyText())}`, width)]);
+      return [...above, canvasLine(` ${tokens.muted(this.emptyText())}`, width)];
     }
     const cursorLine = above.length + this.selectedIndex;
     // Every row has its line, but in a long list only those near the viewport or the cursor are painted.
@@ -874,7 +868,7 @@ export class TreeView implements Component, Focusable {
       lines.push(painted ? this.renderRow(row, width, index === this.selectedIndex) : blank);
     });
     this.reportCursor(cursorLine);
-    return filled(lines);
+    return lines;
   }
 
   private emptyText(): string {

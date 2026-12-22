@@ -156,6 +156,22 @@ test("an open card copies without its gutter, and a bar of the text's own stays"
   });
 });
 
+test("a file's text in the Tree is selected by dragging, with the bars and the indentation it has", async (t) => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "carto-tree-drag-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "a.txt"), "top of it\n│ one\n│   two\n");
+  const view = new TreeView();
+  view.setData({ root, brain: emptyBrain() });
+  for (let tries = 0; tries < 200 && !view.detailPane.render(60).some((line) => plain(line).includes("two")); tries += 1) await new Promise((next) => setTimeout(next, 5));
+  await screen(view.detailPane, async ({ drag }) => {
+    assert.equal(await drag("one", "two"), "│ one\n│   two");
+    assert.equal(await drag("top of it", "two"), "top of it\n│ one\n│   two");
+  });
+});
+
 test("under the selection cursor a block still copies without its bars", async () => {
   const view = new TranscriptView();
   view.setEntries([{ kind: "agent", text: "First line.\n\nSecond line.", recordId: "a", handle: "C3", turn: 1 }]);
