@@ -8,15 +8,16 @@ The test policy for Carto. `AGENTS.md` §5 has the short form.
 suite. It must pass before work is reported as done. During the work, run it, or
 one test file after a build, whenever the result helps.
 
-The budget is **20 seconds for the build and the whole suite together**, not a
-per-test allowance. The guard stops the run at 20 seconds, and that is a failure.
+The budget, `BUDGET_MS` in `test/guard.mjs`, is for the build and the whole suite
+together, not a per-test allowance. The guard stops a run that reaches it, and that
+is a failure.
 The usual cause is a test that sleeps to let a watcher fire, or one that polls until
 a durable task settles. Make the slow test faster or remove the one that earns
 least. Do not add a per-test exemption or raise the budget.
 
 `npm test -- --no-limit` runs the same build and suite with no budget, and reports
-the total time. It is for checking Carto on the phone (Termux), where the build
-alone takes about 9 seconds. Work is accepted on plain `npm test`.
+the total time. It is for checking Carto on the phone (Termux), which may not meet
+the budget. Work is accepted on plain `npm test`.
 
 ## What a test must earn
 

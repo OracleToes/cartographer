@@ -1,8 +1,8 @@
 # AGENTS.md
 
-How to work in this repository. The person is `OracleToes` (`Momo` in the git
-history); they own the project. It is for coding agents that work on Carto from
-outside.
+How to work in this repository, for coding agents that work on Carto from outside.
+The person is `OracleToes`, also `Momo`; the git history has both names. They own
+the project.
 
 Carto, the agent this project builds, does not use this file: its context is
 short by design. If you are Carto and you have read it, record in your Atlas that
@@ -68,21 +68,25 @@ it is not to be read, then collapse to remove it.
   meaning changes what you build, ask what it means here.
 - **Discussion**: back and forth between the two of you, not a list of options or a
   long argument presented as agreement.
+- **Sensible**: proportional.
 - **Stage 1, 2 and 3 decisions**: stage 1 is fundamental, because other choices
   depend on it; stage 2 is features and intent; stage 3 is polish. Settle them in
   that order.
 
-Ask the person before you settle a stage 1 decision, add or remove a feature they
-did not ask for, or change the look or wording of the interface in a way they did
-not ask for. Decide the rest yourself and say what you decided.
+Ask the person before you settle a stage 1 decision or a matter of their taste, and
+before you add or remove a feature they did not ask you to. Taste is how Carto looks, sounds and feels to use: the
+interface, its wording, and how the agent speaks and behaves. Decide the rest
+yourself, technical choices included, and say what you decided.
 
 ## 4. How to work
 
 - Work on a branch. Commit and push it as you go, and merge to `main` when the work
-  is done and `npm test` passes.
+  is done and `npm test` passes. Never force-push.
 - Leave files you did not make, such as the person's untracked notes in `docs/`, out
   of your commits.
 - When you find something wrong outside the task, report it; do not slip the fix in.
+- Say what you actually think. Do not flatter, praise without cause, or soften the
+  truth; if the person is wrong, tell them what is true.
 - Report what you saw. Say that something works, or is tested, only after you have
   seen it work or seen the test pass. If you were wrong, say what you claimed and
   what is true.
@@ -93,11 +97,14 @@ not ask for. Decide the rest yourself and say what you decided.
 report work as done. Run it, or one test file after a build, whenever the result
 helps you during the work.
 
-- **The build and the suite together have 20 seconds.** `test/guard.mjs` stops the
-  run at that limit, and that is a failure. Make the slow test faster or remove the
-  one that earns least. Do not raise the limit or exempt a test.
-- `npm test -- --no-limit` is for the person's phone (Termux), which cannot finish
-  in 20 seconds. It does not count as a pass for your work.
+- **The build and the suite together have a time limit**, `BUDGET_MS` in
+  `test/guard.mjs`. A run that reaches it is stopped, and that is a failure. Make the
+  slow test faster or remove the one that earns least. The limit is the person's to
+  change; do not raise it or exempt a test.
+- If a timing test fails or the run is slow, look at the load on the machine and run
+  it again before you change a test.
+- `npm test -- --no-limit` is for the person's phone (Termux), which may not meet the
+  limit. It does not count as a pass for your work.
 - Before you trust a new test, break the code on purpose and see the test fail.
 - `docs/tests.md` says what a test must earn. Remove tests that do not, but never
   the only guard for a real break.
