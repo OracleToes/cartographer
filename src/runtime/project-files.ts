@@ -103,7 +103,11 @@ async function inSlices<T>(work: Generator<undefined, T>, free: number, signal?:
     if (step.done === true) return step.value;
     if (taken < free || performance.now() - begun < SLICE_MS) continue;
     await new Promise((next) => setImmediate(next));
-    if (signal?.aborted === true) return undefined;
+    if (signal?.aborted === true) {
+      // Closes the folder it was reading.
+      work.return(undefined as T);
+      return undefined;
+    }
     begun = performance.now();
   }
 }

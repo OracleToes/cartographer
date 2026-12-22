@@ -11,7 +11,6 @@ import { openBrain } from "../dist/runtime/brain-store.js";
 import { createTools } from "../dist/runtime/tools.js";
 import { gatherStateInput, newGenerationWork } from "../dist/runtime/carto-extension.js";
 
-// Each tree call below uses its own (anchor, depth) pair: the scan is cached for a second per pair, and a test that changes the disk must not meet a cached scan.
 async function rig(extra = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "carto-stable-")));
   const root = join(base, "proj");
@@ -22,7 +21,7 @@ async function rig(extra = {}) {
   writeFileSync(join(root, "src", "one", "two", "deep.ts"), "export const deep = 3;\n");
   const dbPath = join(root, ".brain", "brain.sqlite");
   let brain = await openBrain(dbPath);
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false, ...extra };
+  const session = { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false, ...extra };
   const make = () => {
     const tools = Object.fromEntries(createTools({ root, brain, session }).map((tool) => [tool.name, tool]));
     return { ...tools, tree: browser({ root, brain, session }), keep: keepWith(tools) };
@@ -40,40 +39,18 @@ async function rig(extra = {}) {
   return rig;
 }
 
-test("a file keeps its handle across trees of different depth, anchor and page, and across a reopen", async () => {
+test("a file keeps its handle however it is reached, and across a reopen", async () => {
   const r = await rig();
   try {
-    const first = r.text(await r.tools.tree.execute({ anchor: "src", depth: 1 }, r.api(), {}));
-    const a = r.handleIn(first, "a.ts");
-    assert.ok(a, first);
-    const deeper = r.text(await r.tools.tree.execute({ anchor: ".", depth: 4 }, r.api(), {}));
-    assert.equal(r.handleIn(deeper, "a.ts"), a, "different anchor and depth, same handle");
-    r.session.tree = { ...r.session.tree, limit: 1 };
-    const paged = r.text(await r.tools.tree.execute({ anchor: "src", depth: 2, offset: 2 }, r.api(), {}));
-    const onPage = r.handleIn(paged, "a.ts") ?? r.handleIn(paged, "b.ts");
-    assert.ok(onPage, paged);
-    r.session.tree = { ...r.session.tree, limit: undefined };
+    const a = r.handleIn(r.text(await r.tools.tree.execute({ anchor: "src", depth: 1 }, r.api(), {})), "a.ts");
+    assert.ok(a);
+    assert.equal(r.handleIn(r.text(await r.tools.tree.execute({ anchor: ".", depth: 4 }, r.api(), {})), "a.ts"), a);
     await r.reopen();
-    const again = r.text(await r.tools.tree.execute({ anchor: "src", depth: 3 }, r.api(), {}));
-    assert.equal(r.handleIn(again, "a.ts"), a, "same handle after a reopen");
+    assert.equal(r.handleIn(r.text(await r.tools.tree.execute({ anchor: "src", depth: 3 }, r.api(), {})), "a.ts"), a, "same handle after a reopen");
   } finally { await r.cleanup(); }
 });
 
-test("a file below the depth has no handle until a deeper tree shows it", async () => {
-  const r = await rig();
-  try {
-    const shallow = r.text(await r.tools.tree.execute({ depth: 2 }, r.api(), {}));
-    assert.doesNotMatch(shallow, /deep\.ts/);
-    const table = await r.table();
-    assert.equal(await table.handleOfPath(join(r.root, "src", "one", "two", "deep.ts")), undefined);
-    const deep = r.text(await r.tools.tree.execute({ depth: 4 }, r.api(), {}));
-    const handle = r.handleIn(deep, "deep.ts");
-    assert.ok(handle, deep);
-    assert.match(r.text(await r.tools.read.execute({ path: handle }, r.api(), {})), /deep = 3/);
-  } finally { await r.cleanup(); }
-});
-
-test("handles from a browse resolve at once", async () => {
+test("a handle resolves as soon as it is given", async () => {
   const r = await rig();
   try {
     const shown = r.text(await r.tools.tree.execute({ anchor: "src", depth: 1 }, r.api("round"), {}));
@@ -129,15 +106,12 @@ test("a deleted file's handle errors as retired with its last path, and its numb
   } finally { await r.cleanup(); }
 });
 
-test("a deleted file is not retired when the scan did not cover its directory", async () => {
+test("a listing that does not reach a file does not retire it", async () => {
   const r = await rig();
   try {
     const deep = r.handleIn(r.text(await r.tools.tree.execute({ depth: 4 }, r.api(), {})), "deep.ts");
     // A depth-1 tree lists only the root; src/one/two is below it.
     await r.tools.tree.execute({ depth: 1 }, r.api(), {});
-    // Paging past it: a page that leaves out src's children does not say they are gone.
-    r.session.tree = { ...r.session.tree, limit: 1 };
-    await r.tools.tree.execute({ depth: 3, offset: 0 }, r.api(), {});
     assert.equal((await (await r.table()).pathOfHandle(deep)).state, "active");
     assert.match(r.text(await r.tools.read.execute({ path: deep }, r.api(), {})), /deep = 3/);
   } finally { await r.cleanup(); }

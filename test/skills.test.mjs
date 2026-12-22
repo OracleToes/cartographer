@@ -59,7 +59,7 @@ test("skills are found by SKILL.md, the person's wins a shared name, and a toggl
     assert.deepEqual(JSON.parse(readFileSync(join(root, ".brain", "settings.json"), "utf8")), { version: 1, readOnly: true, pathScope: "strict" });
 
     // The agent reads only a page that is on.
-    const session = { person: "OracleToes", pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", readOnly: false, skills: ["alpha"] };
+    const session = { person: "OracleToes", pending: [], collapseRequested: null, generation: "gen-test", readOnly: false, skills: ["alpha"] };
     const skill = createTools({ root, brain: { read: async () => emptyBrain() }, session, skillRoots: roots }).find((tool) => tool.name === "skill");
     const read = await skill.execute({ name: "alpha" }, {}, {});
     assert.equal(read.isError, undefined);

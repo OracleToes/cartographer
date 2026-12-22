@@ -557,7 +557,7 @@ test("the agent can mark Atlas, Ledger, and Chat records for archive at collapse
     await store.apply({ kind: "atlas.upsert", node: { id: "a1", title: "Done", text: "atlas work", links: [], attachments: [], createdAt: at(1), updatedAt: at(1) } }, at(1));
     await store.apply({ kind: "ledger.upsert", entry: { id: "l1", kind: "note", text: "ledger work", status: "open", answer: null, createdAt: at(1), updatedAt: at(1) } }, at(1));
     await store.apply({ kind: "chat.record", record: { id: "c1", author: "agent", text: "chat work", createdAt: at(1), updatedAt: at(1) } }, at(1));
-    const session = { person: "OracleToes", pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-20261116T020000Z-agentarchive", readOnly: false };
+    const session = { person: "OracleToes", pending: [], collapseRequested: null, generation: "gen-20261116T020000Z-agentarchive", readOnly: false };
     const { collapseTool } = toolsFor(root, store, session);
     await collapseTool.execute(fields({ archive: ["A1", "L1", "C1"] }), { now: () => at(2), callId: "archive-all" }, {});
     const before = await store.read();
@@ -1372,7 +1372,7 @@ test("pins follow project symlinks outside the project and refresh at collapse, 
     writeFileSync(join(root, ".brain", "secret.md"), "brain secret\n");
     symlinkSync(join(root, ".brain", "secret.md"), join(root, "brain.md"));
     store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    const state = { pending: [], tree: { anchor: alias, depth: 1 }, collapseRequested: null, generation: "gen-link", person: "OracleToes", readOnly: false };
+    const state = { pending: [], collapseRequested: null, generation: "gen-link", person: "OracleToes", readOnly: false };
     const keep = keepWith(createTools({ root: alias, brain: store, session: state }));
     const shown = (await browser({ root: alias, brain: store, session: state }).execute({ depth: 1 })).output[0].text;
     const handles = { get: (path) => new RegExp(`${path.split("/").pop().replace(".", "\\.")}\\S*\\s+\\S+\\s+(F\\d+)`).exec(shown)[1] };
@@ -1645,7 +1645,7 @@ test("the head-limit forecast counts only a pinned slice, not its whole file", (
 });
 
 // The `collapse` tool's own fields: `next`, `keep` and `archive` (§4, §7).
-const collapseFieldsSession = (root, generation) => ({ person: "OracleToes", pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation, readOnly: false });
+const collapseFieldsSession = (root, generation) => ({ person: "OracleToes", pending: [], collapseRequested: null, generation, readOnly: false });
 const toolsFor = (root, store, session) => {
   const tools = createTools({ root, brain: store, session });
   return { collapseTool: tools.find((tool) => tool.name === "collapse"), ledgerTool: tools.find((tool) => tool.name === "ledger") };

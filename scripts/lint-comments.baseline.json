@@ -6,7 +6,6 @@
   "src/runtime/carto-extension.ts": 175,
   "src/runtime/live-session.ts": 273,
   "src/runtime/jobs.ts": 31,
-  "src/runtime/project-tree.ts": 74,
   "src/runtime/headless.ts": 71,
   "src/domain/state-block.ts": 114,
   "src/cli.ts": 14,

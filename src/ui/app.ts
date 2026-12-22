@@ -41,7 +41,6 @@ import {
   Editor,
   ProcessTerminal,
   TuiAltScreen,
-  matchesKey,
   type Component,
   type OverlayHandle,
   type ScrollView, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
@@ -119,7 +118,7 @@ import { LedgerView } from "./ledger-view.js";
 import { JobsView } from "./jobs-view.js";
 import { ContextView, type ContextDialogueMessage, type ContextStateMessage, type ContextToolItem, type ContextWorkItem } from "./context-view.js";
 import { ArchiveView } from "./archive-view.js";
-import { connectTree, treeCommands, type TreeHost } from "./tree-actions.js";
+import { connectTree, keepFromDeleting, treeCommands, type TreeHost } from "./tree-actions.js";
 import { TreeView } from "./tree-view.js";
 import { toast, tokens } from "./tokens.js";
 import { Column, edgeLine, panel, PaneScrollView, Row, scrolling, SIDE_BY_SIDE_FROM, sided, splitView, topEdge, type SplitOptions, type Viewport } from "./frame.js";
@@ -3772,8 +3771,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const mouse = /^\x1b\[<\d+;(\d+);(\d+)[Mm]$/.exec(data);
     if (mouse !== null && sidebar.pointerMoved(Number(mouse[1]) - 1, Number(mouse[2]) - 1)) tui.requestRender();
     if (state.overlayOpen) return undefined;
-    // Any key but `d` and `esc`, which the view takes itself, answers its question with no.
-    if (treeView.waitsToDelete() && !data.startsWith("\x1b[<") && !matchesKey(data, "d") && !matchesKey(data, "escape")) treeView.disarm();
+    keepFromDeleting(treeView, data);
     // The registry sees keys first: a command that is not available returns the
     // keystroke untouched, so the focused view still gets it.
     if (commands.dispatch(data)) return { consume: true };

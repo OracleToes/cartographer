@@ -348,7 +348,7 @@ test("a command still inside its own call is no job: a sibling's footer does not
 // schema refuses that, it loses a turn and retypes the whole record.
 test("an atlas update keeps the title, text, links and attachments it leaves out; [] clears a set", async () => {
   const { root, brain, cleanup } = await fixture();
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const session = { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
   const atlas = createTools({ root, brain, session }).find((tool) => tool.name === "atlas");
   const api = { callId: "atlas-contract", now: () => 123, conversationId: "c", taskId: "t" };
   try {
@@ -399,7 +399,7 @@ test("an atlas update keeps the title, text, links and attachments it leaves out
 // got no text and went on without the plan.
 test("an atlas call that gives only a handle writes nothing and returns the node's whole text", async () => {
   const { root, brain, cleanup } = await fixture();
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const session = { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
   const atlas = createTools({ root, brain, session }).find((tool) => tool.name === "atlas");
   const api = { callId: "handle-only", now: () => 999, conversationId: "c", taskId: "t" };
   try {
@@ -425,7 +425,7 @@ test("an atlas call that gives only a handle writes nothing and returns the node
 // text of a node, or it reads `A2` and is told no such file exists.
 test("read with an Atlas handle returns the node; an unknown or deleted handle says so; only an index head's description names it", async () => {
   const { root, brain, cleanup } = await fixture();
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const session = { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
   const read = createTools({ root, brain, session }).find((tool) => tool.name === "read");
   const api = { callId: "read-node", now: () => 999, conversationId: "c", taskId: "t" };
   try {
@@ -474,7 +474,7 @@ test("read with an Atlas handle returns the node; an unknown or deleted handle s
 
 test("a ledger update keeps the kind, text, status and answer it leaves out; a new record needs kind and text", async () => {
   const { root, brain, cleanup } = await fixture();
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const session = { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
   const ledger = createTools({ root, brain, session }).find((tool) => tool.name === "ledger");
   const api = (callId) => ({ callId, now: () => 123, conversationId: "c", taskId: "t" });
   try {
@@ -516,7 +516,7 @@ test("a ledger update keeps the kind, text, status and answer it leaves out; a n
 
 test("a call whose argument repeats a parameter is refused and writes nothing; file text and a shell line are not checked", async () => {
   const { root, brain, cleanup } = await fixture();
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const session = { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
   const tools = createTools({ root, brain, session });
   const tool = (name) => tools.find((candidate) => candidate.name === name);
   const api = (callId) => ({ callId, now: () => 123, conversationId: "c", taskId: "t" });
@@ -556,7 +556,7 @@ test("`keep` by path on a symlinked root: one pin per file, the person's pin is 
   const holder = mkdtempSync(join(tmpdir(), "carto-alias-"));
   const alias = join(holder, "proj");
   symlinkSync(real, alias);
-  const session = { pending: [], tree: { anchor: alias, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const session = { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
   const tools = Object.fromEntries(createTools({ root: alias, brain, session }).map((tool) => [tool.name, tool]));
   const keep = keepWith(tools);
   try {
@@ -588,7 +588,7 @@ test("`keep` by path on a symlinked root: one pin per file, the person's pin is 
 test("a real file named like a handle is read by its bare name, before and after a browse; handles are case and zero insensitive", async () => {
   const { root, brain, cleanup } = await fixture();
   writeFileSync(join(root, "F3"), "I am a file called F3\n");
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
+  const session = { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
   const tools = Object.fromEntries(createTools({ root, brain, session }).map((tool) => [tool.name, tool]));
   const api = { callId: "call-f3", now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
   const textOf = (result) => result.output.map((part) => part.text).join("");
@@ -611,7 +611,7 @@ test("no product tool carries a bound its own description does not state", async
     const tools = createTools({
       root,
       brain,
-      session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false },
+      session: { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false },
     });
     const BOUND_KEYS = ["minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems"];
     const boundsOf = (schema, path, found = []) => {
@@ -643,7 +643,7 @@ test("no product tool carries a bound its own description does not state", async
 test("timed sleep creation survives replay and respects an already queued message", async () => {
   const tool = createTools({
     root: ".", brain: {},
-    session: { person: "OracleToes", pending: [], tree: { anchor: ".", depth: 1 }, collapseRequested: null, generation: "test", readOnly: false },
+    session: { person: "OracleToes", pending: [], collapseRequested: null, generation: "test", readOnly: false },
   }).find((item) => item.name === "sleep");
   const rest = { active: null, legacyAllowed: true };
   const receipts = new Map();

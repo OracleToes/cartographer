@@ -597,7 +597,7 @@ test("watchJob: a cancelled watch tells nothing and leaves nothing on the job; a
 const sleepOn = (jobs, store = { rest: { active: null, legacyAllowed: true }, receipts: new Map(), created: [], run: 0 }) => {
   const tool = createTools({
     root: ".", brain: {}, jobs,
-    session: { person: "OracleToes", pending: [], tree: { anchor: ".", depth: 1 }, collapseRequested: null, generation: "test", readOnly: false },
+    session: { person: "OracleToes", pending: [], collapseRequested: null, generation: "test", readOnly: false },
   }).find((item) => item.name === "sleep");
   const { rest, receipts, created } = store;
   const api = (taskId) => ({
@@ -795,7 +795,7 @@ test("bash and sleep say in their descriptions that a job is not waited for whil
   assert.match(description, /When nothing else can go on until it ends, give `wait` \(up to 600 seconds\), or `until`/);
   assert.match(description, /refused once for that job; the same call again waits/);
   assert.doesNotMatch(description, /Wait this way/, "the words that made waiting the way to work are gone");
-  const sleep = createTools({ root: ".", brain: {}, jobs, session: { person: "OracleToes", pending: [], tree: { anchor: ".", depth: 1 }, collapseRequested: null, generation: "test", readOnly: false } }).find((item) => item.name === "sleep");
+  const sleep = createTools({ root: ".", brain: {}, jobs, session: { person: "OracleToes", pending: [], collapseRequested: null, generation: "test", readOnly: false } }).find((item) => item.name === "sleep");
   assert.match(sleep.description, /A rest does no work: while a job runs, first do the work that does not need its result\. When nothing else can go on until the job ends, pass `job` with `seconds` as the longest rest \(refused once for each job; the same call again rests\)/);
 });
 
@@ -1174,7 +1174,7 @@ test("bash is the only command tool: proc is gone", () => {
     const tools = createTools({
       root,
       brain: { read: async () => emptyBrain() },
-      session: { person: "OracleToes", pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", readOnly: false },
+      session: { person: "OracleToes", pending: [], collapseRequested: null, generation: "gen-test", readOnly: false },
     });
     assert.equal(tools.some((tool) => tool.name === "proc"), false);
     const tool = bashTool(10, createJobTable({ root }));
@@ -1286,7 +1286,7 @@ test("edit and create mark the running job with the file they wrote; a refused e
   mkdirSync(join(root, ".brain"), { recursive: true });
   const brain = await openBrain(join(root, ".brain/brain.db"));
   const jobs = createJobTable({ root });
-  const session = { person: "OracleToes", pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", readOnly: false };
+  const session = { person: "OracleToes", pending: [], collapseRequested: null, generation: "gen-test", readOnly: false };
   const tools = createTools({ root, brain, session, jobs });
   const tool = (name) => tools.find((candidate) => candidate.name === name);
   const api = (callId) => ({ callId, now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) });
@@ -1488,7 +1488,7 @@ test("collapse keep: a J that does not exist fails the whole call and writes not
   const session = {
     person: "OracleToes",
     pending: [],
-    tree: { anchor: root, depth: 2 },
+    
     collapseRequested: null,
     generation: "gen-test",
     readOnly: false,

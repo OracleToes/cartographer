@@ -147,6 +147,8 @@ export class TreeView implements Component, Focusable {
   /** Where the cursor was when the search began: `esc` while typing goes back there. */
   private beforeSearch: string | undefined;
   private matches: ProjectEntry[] = [];
+  /** The cursor has not been moved since the search was typed, so it goes to a better match that the walk finds. */
+  private onBest = false;
   private showPinnedOnly = false;
 
   private readingText = false;
@@ -245,26 +247,29 @@ export class TreeView implements Component, Focusable {
     if (this.files === undefined) return;
     if (this.isMatching()) this.match();
     this.rebuild();
+    if (this.onBest) this.goTo(this.matches[0]?.path);
   }
 
   /** The rows the list has. The first screen is made to fill them, and made again until the person opens or closes a folder. */
   setRoom(rows: number): void {
     if (rows <= 0 || rows === this.room) return;
     this.room = rows;
-    if (this.touched || this.files === undefined) return;
-    const missing = this.plan();
-    if (missing.length === 0) this.rebuild();
-    else void this.files.read(missing).then(() => this.setRoomAgain());
+    if (!this.touched && this.files !== undefined) this.settle();
   }
 
-  private setRoomAgain(): void {
-    const missing = this.plan();
-    if (missing.length > 0) {
-      void this.files?.read(missing).then(() => this.setRoomAgain());
+  /** Read the folders the picture still needs, then make the rows and draw. Small folders are read at once, on the key press. */
+  private settle(needed: () => readonly string[] = () => [], then: () => void = () => this.rebuild()): void {
+    const files = this.files;
+    if (files === undefined) return;
+    const missing = [...needed(), ...this.plan()].filter((path) => files.folder(path) === undefined);
+    if (missing.length === 0) {
+      then();
+      this.onChange?.();
       return;
     }
-    this.rebuild();
-    this.onChange?.();
+    const reading = files.read(missing);
+    if (missing.every((path) => files.folder(path) !== undefined)) this.settle(needed, then);
+    else void reading.then(() => this.settle(needed, then));
   }
 
   private take(data: TreeViewData): ProjectFiles {
@@ -477,14 +482,10 @@ export class TreeView implements Component, Focusable {
     if (files === undefined) return;
     files.showIgnored(!files.showsIgnored);
     this.pending = undefined;
-    const settle = (): void => {
-      const missing = [...this.onScreen(), ...this.plan()].filter((path) => files.folder(path) === undefined);
-      if (missing.length > 0) { void files.read(missing).then(settle); return; }
+    this.settle(() => this.onScreen(), () => {
       if (this.isMatching()) this.match();
       this.rebuild();
-      this.onChange?.();
-    };
-    settle();
+    });
     this.onWalk?.();
   }
 
@@ -539,6 +540,7 @@ export class TreeView implements Component, Focusable {
       if (escape) return;
     }
     if (this.filtering) return this.searchKey(data, escape);
+    this.onBest = false;
     if (this.readingText) return this.readingKey(data, escape);
     if (escape) {
       if (this.query() !== "") this.leaveSearch();
@@ -567,11 +569,23 @@ export class TreeView implements Component, Focusable {
     if (matchesKey(data, "d")) return this.deleteSelected();
     if (matchesKey(data, "i")) return this.toggleIgnored();
     if (matchesKey(data, "t")) return this.toggleNote();
-    if (matchesKey(data, "f")) {
-      this.showPinnedOnly = !this.showPinnedOnly;
-      this.matching = new Opened();
-      if (this.isMatching()) this.match();
-      this.rebuild();
+    if (matchesKey(data, "f")) this.togglePinnedOnly();
+  }
+
+  /** `f`: the pinned files of the whole project, or everything again. */
+  private togglePinnedOnly(): void {
+    const from = this.selectedKey;
+    this.showPinnedOnly = !this.showPinnedOnly;
+    this.matching = new Opened();
+    if (this.isMatching()) this.match();
+    this.rebuild();
+    if (this.showPinnedOnly) {
+      if (this.selectedRow()?.above === true) this.select(this.rows.findIndex((row) => row.above !== true));
+      return;
+    }
+    // Closed folders stay closed: the cursor goes to the nearest one above the file that has a row.
+    for (let path = from; path !== undefined && isUnder(path, this.start); path = dirname(path)) {
+      if (this.rows.some((row) => row.key === path)) return this.goTo(path);
     }
   }
 
@@ -589,8 +603,10 @@ export class TreeView implements Component, Focusable {
     }
     if (matchesKey(data, "enter")) { this.filtering = false; return; }
     if (matchesKey(data, "tab")) return;
-    if (matchesKey(data, "down")) return this.select(this.selectedIndex + 1);
-    if (matchesKey(data, "up")) return this.select(this.selectedIndex - 1);
+    if (matchesKey(data, "down") || matchesKey(data, "up")) {
+      this.onBest = false;
+      return this.select(this.selectedIndex + (matchesKey(data, "down") ? 1 : -1));
+    }
     this.filterInput.focused = this.focused;
     const before = this.query();
     this.filterInput.handleInput(data);
@@ -602,7 +618,8 @@ export class TreeView implements Component, Focusable {
     this.matching = new Opened();
     if (this.isMatching()) this.match();
     this.rebuild();
-    if (this.query() !== "") this.goTo(this.matches[0]?.path);
+    this.onBest = this.query() !== "";
+    if (this.onBest) this.goTo(this.matches[0]?.path);
   }
 
   /** Take a kept search away and leave the cursor on the file it found, with the folders above it open. */
@@ -622,9 +639,7 @@ export class TreeView implements Component, Focusable {
     }
     const above: string[] = [];
     for (let folder = dirname(path); folder !== this.start && isUnder(folder, this.start); folder = dirname(folder)) above.unshift(folder);
-    const settle = (): void => {
-      const missing = [...above.filter((folder) => files.folder(folder) === undefined), ...this.plan()];
-      if (missing.length > 0) { void files.read(missing).then(settle); return; }
+    this.settle(() => above, () => {
       above.forEach((folder, index) => {
         const next = above[index + 1] ?? path;
         const place = files.folder(folder)?.entries.findIndex((entry) => entry.path === next) ?? -1;
@@ -636,9 +651,7 @@ export class TreeView implements Component, Focusable {
       this.selectedKey = path;
       this.revealCursor = true;
       this.rebuild();
-      this.onChange?.();
-    };
-    settle();
+    });
   }
 
   private readingKey(data: string, escape: boolean): void {
@@ -715,14 +728,8 @@ export class TreeView implements Component, Focusable {
     this.sharedFor = undefined;
     this.selectedKey = key;
     this.selectedIndex = 0;
-    const settle = (): void => {
-      const missing = this.plan();
-      if (missing.length > 0) { void this.files?.read(missing).then(settle); return; }
-      this.revealCursor = true;
-      this.rebuild();
-      this.onChange?.();
-    };
-    settle();
+    this.revealCursor = true;
+    this.settle();
   }
 
   /** `t` over a file: the note attached to it, or back to the file. */

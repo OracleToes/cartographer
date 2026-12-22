@@ -311,7 +311,6 @@ test("live drift guidance stays visible and does not guess from shell commands o
       collapseWarningPercent: 75,
       paused: false,
       pending: [],
-      tree: { anchor: root, depth: 2 },
       collapseRequested: null,
       readOnly: false,
       generation: "gen-flow",
@@ -392,7 +391,6 @@ test("the live state block reports the session's scratch decision from disk", as
       collapseWarningPercent: 75,
       paused: false,
       pending: [],
-      tree: { anchor: root, depth: 2 },
       collapseRequested: null,
       readOnly: false,
       generation: "gen-scratch",
@@ -429,14 +427,13 @@ test("the live state block reports the session's scratch decision from disk", as
   }
 });
 
-test("renderLiveStateBlock fires observe once; gatherStateInput fires nothing, writes no session state and scans no tree", async () => {
+test("renderLiveStateBlock fires observe once; gatherStateInput fires nothing, writes no session state and reads no project tree", async () => {
   const root = mkdtempSync(join(tmpdir(), "carto-gather-"));
   try {
     writeFileSync(join(root, "a.txt"), "a\n");
-    // A tree anchor that does not exist would make a scan throw or report "tree unavailable".
     const session = {
       person: "OracleToes", contextWindow: 40_960, collapseWarningPercent: 75, paused: false, pending: [],
-      tree: { anchor: join(root, "missing"), depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-cb",
+      collapseRequested: null, readOnly: false, generation: "gen-cb",
       lastReportedInput: undefined, desiredMaxOutput: 4000, work: newGenerationWork(), rebuiltAutomatically: false,
       toolWorkAtLastReport: 0, toolWorkAtLastRequest: 5, lastStateBlock: undefined,
     };
@@ -474,7 +471,7 @@ test("Chat pins reach the agent through the state: the full block lists each one
     brain = applyWrite(brain, { kind: "chat.pin", id: "c2", pinned: true }, 2);
     const session = {
       person: "OracleToes", contextWindow: 40_960, collapseWarningPercent: 75, paused: false, pending: [],
-      tree: { anchor: root, depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-chat-pin",
+      collapseRequested: null, readOnly: false, generation: "gen-chat-pin",
       lastReportedInput: undefined, desiredMaxOutput: 4000, work: newGenerationWork(), rebuiltAutomatically: false,
       toolWorkAtLastReport: 0, toolWorkAtLastRequest: 0, liveEphemera: new Map(),
     };
@@ -510,7 +507,7 @@ test("Atlas pins reach the agent through the state: the agent's pin as a pin of 
     brain = applyWrite(brain, { kind: "atlas.pin", id: "a1", pinned: "agent", author: "agent" }, 2);
     const session = {
       person: "OracleToes", contextWindow: 40_960, collapseWarningPercent: 75, paused: false, pending: [],
-      tree: { anchor: root, depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-atlas-pin",
+      collapseRequested: null, readOnly: false, generation: "gen-atlas-pin",
       lastReportedInput: undefined, desiredMaxOutput: 4000, work: newGenerationWork(), rebuiltAutomatically: false,
       toolWorkAtLastReport: 0, toolWorkAtLastRequest: 0, liveEphemera: new Map(), atlasMode: "index",
     };
@@ -550,7 +547,7 @@ test("at the warning, a collapse that would not get under the head limit names t
       brain: { read: async () => brain, treeHandles: async () => ({ handleOfPath: async (path) => (path === big ? "F7" : undefined) }) },
       session: {
         person: "OracleToes", contextWindow: 100_000, collapseWarningPercent: 70, paused: false, pending: [],
-        tree: { anchor: root, depth: 2 }, collapseRequested: null, readOnly: false, generation: "gen-blocked",
+        collapseRequested: null, readOnly: false, generation: "gen-blocked",
         lastReportedInput: reported, desiredMaxOutput: 4000, work: newGenerationWork(), rebuiltAutomatically: false,
         toolWorkAtLastReport: 0, toolWorkAtLastRequest: 0, liveEphemera: new Map(),
       },

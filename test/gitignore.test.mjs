@@ -4,8 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { emptyBrain } from "../dist/domain/records.js";
-import { projectTreeBlock, scanTree } from "../dist/runtime/project-tree.js";
+import { listing } from "./tree-help.mjs";
 
 const makeProject = (build) => {
   const root = mkdtempSync(join(tmpdir(), "carto-ignore-"));
@@ -33,7 +32,7 @@ const write = (root, rel, bytes) => {
   writeFileSync(full, Buffer.alloc(bytes));
 };
 
-const lines = (root, anchor, depth = 8) => projectTreeBlock(root, anchor, depth, emptyBrain()).lines;
+const lines = (root, start) => listing(root, start).lines;
 
 test("a gitignored directory is skipped entirely — no line, no bytes in the aggregate", () => {
   withProject((root) => {
@@ -42,9 +41,9 @@ test("a gitignored directory is skipped entirely — no line, no bytes in the ag
     write(root, "node_modules/pkg/big.bin", 8192);
     writeFileSync(join(root, ".gitignore"), "node_modules/\n");
   }, (root) => {
-    const tree = scanTree(root, root);
+    const { total } = listing(root);
     const ignoreBytes = Buffer.byteLength("node_modules/\n");
-    assert.equal(tree.size, 2048 + 512 + ignoreBytes, "the ignored subtree contributes no bytes; the .gitignore itself counts");
+    assert.equal(total.bytes, 2048 + 512 + ignoreBytes, "the ignored subtree contributes no bytes; the .gitignore itself counts");
     const rendered = lines(root, root);
     assert.ok(!rendered.some((line) => line.includes("node_modules")), "the ignored directory renders nothing");
     assert.ok(rendered.some((line) => line.includes("src/  512B")));
@@ -147,6 +146,6 @@ test("a .gitignore above the anchor still governs the anchor's contents", () => 
     const rendered = lines(root, join(root, "src"));
     assert.ok(!rendered.some((line) => /generated|node_modules/.test(line)), "root rules still prune under the anchor");
     assert.ok(rendered.some((line) => line.includes("keep.ts")));
-    assert.equal(scanTree(root, join(root, "src")).size, 512, "neither ignored subtree contributes to the aggregate");
+    assert.equal(listing(root, join(root, "src")).total.bytes, 512, "neither ignored subtree contributes to the aggregate");
   });
 });

@@ -7,6 +7,8 @@
  */
 import { relative, resolve } from "node:path";
 
+import { matchesKey } from "@earendil-works/pi-tui";
+
 import type { BrainStore } from "../runtime/brain-store.js";
 import { deleteForGood, moveToTrash, trashProgram } from "../runtime/project-files.js";
 import { assertPinnableFile } from "../runtime/workspace.js";
@@ -96,6 +98,16 @@ export function treeCommands(view: TreeView, host: TreeHost): Command[] {
       available: inList,
     },
   ];
+}
+
+/**
+ * Seen before the registry sees the key: any key but `d` answers the view's
+ * question with no, whichever command the key goes on to run. `esc` is left to
+ * the view, which takes it as the answer and does nothing else.
+ */
+export function keepFromDeleting(view: TreeView, data: string): void {
+  const mouse = data.startsWith("\x1b[<");
+  if (view.waitsToDelete() && !mouse && !matchesKey(data, "d") && !matchesKey(data, "escape")) view.disarm();
 }
 
 /** Give the view its acts. */

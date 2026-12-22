@@ -1,0 +1,396 @@
+/**
+ * The Tree as the person uses it. Every key goes the way the app sends it:
+ * the delete question first, then the command registry, then the view. The
+ * fault with `esc` (it left the view instead of clearing the search) passed a
+ * test that called the view directly.
+ */
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+
+import { emptyBrain } from "../dist/domain/records.js";
+import { openBrain } from "../dist/runtime/brain-store.js";
+import { ProjectFiles } from "../dist/runtime/project-files.js";
+import { AtlasView } from "../dist/ui/atlas-view.js";
+import { backCommand, copySelectionCommand, Registry } from "../dist/ui/commands.js";
+import { LedgerView } from "../dist/ui/ledger-view.js";
+import { connectTree, keepFromDeleting, treeCommands } from "../dist/ui/tree-actions.js";
+import { TreeView } from "../dist/ui/tree-view.js";
+
+const until = async (what, holds) => {
+  for (let tries = 0; tries < 400; tries += 1) {
+    if (await holds()) return;
+    await new Promise((next) => setTimeout(next, 5));
+  }
+  assert.fail(`never happened: ${what}`);
+};
+
+/** The Tree wired as `app.ts` wires it, over a project of these files. */
+async function rig(t, paths, { gio, gitignore, room = 24 } = {}) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "carto-browser-")));
+  const root = join(base, "project");
+  mkdirSync(join(root, ".brain"), { recursive: true });
+  for (const path of paths) {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), `text of ${path}\n`);
+  }
+  if (gitignore !== undefined) writeFileSync(join(root, ".gitignore"), gitignore);
+  const bin = join(base, "bin");
+  mkdirSync(join(bin, "taken"), { recursive: true });
+  if (gio !== undefined) {
+    writeFileSync(join(bin, "gio"), `#!/bin/sh\n${gio === "works" ? 'mv -- "$3" "$(dirname "$0")/taken/"' : gio}\n`);
+    chmodSync(join(bin, "gio"), 0o755);
+  }
+  const brain = await openBrain(join(root, ".brain", "brain.sqlite"));
+  t.after(async () => { await brain.close(); rmSync(base, { recursive: true, force: true }); });
+  const files = new ProjectFiles(root);
+  const view = new TreeView();
+  view.setRoom(room);
+  const said = [];
+  const edited = [];
+  const copied = [];
+  let left = 0;
+  const table = await brain.treeHandles(root);
+  const refresh = async () => view.refresh({ root, brain: await brain.read(), files }, table);
+  let changes = 0;
+  const host = {
+    root, brain, open: () => true, notice: (text) => said.push(text), edit: (path) => edited.push(path),
+    changed: async () => { await refresh(); changes += 1; },
+    env: { PATH: gio === undefined ? join(base, "nothing") : `${bin}:/usr/bin:/bin` },
+  };
+  connectTree(view, host);
+  view.onWalk = () => void files.walk(() => view.walked());
+  const registry = new Registry([
+    ...treeCommands(view, host),
+    copySelectionCommand(() => (view.isFiltering() ? undefined : view.selectedText()), (text) => copied.push(text)),
+    backCommand(() => { left += 1; }, () => true, () => view.holdsEscape()),
+  ]);
+  const press = (...keys) => {
+    for (const key of keys) {
+      keepFromDeleting(view, key);
+      if (!registry.dispatch(key)) view.handleInput(key);
+    }
+  };
+  await refresh();
+  await files.walk(() => view.walked());
+  await refresh();
+  const lines = (width = 100) => view.listPane.render(width).map(stripTerminalSequences);
+  return {
+    root, view, files, brain, table, said, edited, copied, press, refresh, registry, lines, taken: join(bin, "taken"),
+    get left() { return left; },
+    get changes() { return changes; },
+    /** Run `act` and wait until the host has read everything again. */
+    acted: async (act) => { const before = changes; act(); await until("the act is over", () => changes > before); },
+    at: () => view.selectedText(),
+    alert: () => stripTerminalSequences(view.listText().alert ?? ""),
+    detail: (width = 80) => view.detailPane.render(width).map(stripTerminalSequences).join("\n").replace(/ +\n/g, "\n"),
+    numbered: async (paths) => (await table.knownHandles(paths.map((path) => join(root, path)), "file")).filter((handle) => handle !== undefined),
+  };
+}
+
+const ENTER = "\r";
+const ESC = "\x1b";
+
+test("every file of a deep project of more than 2,000 entries can be reached and pinned", async (t) => {
+  const paths = [];
+  for (let folder = 0; folder < 21; folder += 1) for (let file = 0; file < 100; file += 1) paths.push(`d${String(folder).padStart(2, "0")}/f${String(file).padStart(2, "0")}`);
+  const deep = "a/b/c/d/e/f/g/h/i/leaf";
+  const r = await rig(t, [...paths, deep]);
+  assert.ok(r.files.entries.length > 2_000);
+  // Browse: open every folder, then walk to the end.
+  const seen = new Set();
+  for (let last; r.at() !== last; r.press("j")) {
+    last = r.at();
+    r.press("l");
+    // On an `N more` row the cursor went on to the first entry it stood for; on a file the keys are in its text.
+    if (r.view.isReading()) r.press("h");
+    if (r.view.selectedEntry()?.directory === false) seen.add(r.at());
+  }
+  for (const path of [...paths, deep]) assert.ok(seen.has(path), `${path} was reached`);
+  // Search: the deepest one, and pin it.
+  r.press("/", ..."leaf", ENTER);
+  assert.equal(r.at(), deep);
+  await r.acted(() => r.press("p"));
+  assert.deepEqual((await r.brain.read()).files.map((file) => file.path), [join(r.root, deep)]);
+});
+
+test("the first screen shows the whole root, opens the folders a little in turn, and says how much is left", async (t) => {
+  const paths = ["z.txt"];
+  for (const folder of ["big", "mid"]) for (let file = 0; file < 30; file += 1) paths.push(`${folder}/f${String(file).padStart(2, "0")}`);
+  paths.push("one/only");
+  const r = await rig(t, paths, { room: 14 });
+  const names = r.lines().map((line) => line.replace(/^[ ▌│├└─]*/, "").split(/ {2,}/)[0].trim());
+  // 14 rows: the pane is full and not passed, and no folder pushed another entry off the screen.
+  assert.deepEqual(names, ["▾ big/", "· f00", "· f01", "· f02", "· f03", "… 26 more", "▾ mid/", "· f00", "· f01", "· f02", "… 27 more", "▾ one/", "· only", "· z.txt"]);
+  // `enter` on an `N more` row opens its folder whole, and the cursor goes on where the list was cut.
+  r.press("j", "j", "j", "j", "j", ENTER);
+  assert.equal(r.at(), "big/f04");
+  assert.ok(r.lines().some((line) => line.includes("f29")));
+  // `h` on the file closes the folder, and the cursor is on it.
+  r.press("h");
+  assert.equal(r.at(), "big");
+  assert.ok(!r.lines().some((line) => line.includes("f29")));
+});
+
+test("`esc` clears a search and does nothing else; the Tree is left only when nothing is open", async (t) => {
+  const r = await rig(t, ["src/ui/view.ts", "src/other.ts", "a.txt", "deep/er/still/found.ts"]);
+  const before = r.lines();
+  r.press("j");
+  const cursor = r.at();
+  r.press("/", ..."found");
+  assert.equal(r.at(), "deep/er/still/found.ts", "the cursor is on the best match");
+  assert.deepEqual(r.lines().map((line) => line.replace(/[^\w./]/g, " ").trim().split(/\s+/)[0]), ["deep/", "er/", "still/", "found.ts"], "with the folders above it, and nothing else");
+  r.press(ESC);
+  assert.equal(r.left, 0, "the Tree is still open");
+  assert.equal(r.view.isFiltering(), false);
+  assert.equal(r.at(), cursor, "the cursor is back where it was");
+  assert.deepEqual(r.lines().map((line) => line.replace("▌", " ")), before.map((line) => line.replace("▌", " ")));
+  // Kept with `enter`, then cleared: the file it found stays under the cursor, its folders open.
+  r.press("/", ..."found", ENTER);
+  assert.equal(r.view.isFiltering(), false);
+  r.press(ESC);
+  assert.equal(r.left, 0);
+  assert.equal(r.at(), "deep/er/still/found.ts");
+  assert.ok(r.lines().some((line) => line.includes("a.txt")), "the whole project is back");
+  // In the text, `esc` returns to the list.
+  r.press(ENTER);
+  assert.equal(r.view.isReading(), true);
+  r.press(ESC);
+  assert.deepEqual([r.view.isReading(), r.left], [false, 0]);
+  r.press(ESC);
+  assert.equal(r.left, 1, "now it leaves");
+});
+
+test("while `/` takes text, the letters of the commands are letters of the search", async (t) => {
+  const r = await rig(t, ["depict.txt", "other.txt"], { gio: "works" });
+  r.press("/", ..."depict");
+  assert.equal(r.at(), "depict.txt");
+  assert.deepEqual([r.edited, r.copied, r.view.waitsToDelete(), r.files.showsIgnored], [[], [], false, false]);
+  assert.equal((await r.brain.read()).files.length, 0);
+});
+
+test("the Atlas and the Ledger keep their `esc` while they filter and while the detail has the keys", () => {
+  const brain = emptyBrain();
+  brain.atlas.push({ id: "a1", title: "node", text: "t", links: [], attachments: [], createdAt: 1, updatedAt: 1 });
+  brain.ledger.push({ id: "l1", kind: "note", text: "node", status: "open", answer: null, createdAt: 1, updatedAt: 1 });
+  brain.handles.entries.push({ kind: "atlas", id: "a1", handle: "A1", timestamp: 1 }, { kind: "ledger", id: "l1", handle: "L1", timestamp: 1 });
+  for (const view of [new AtlasView(), new LedgerView()]) {
+    view.setData(brain, []);
+    let left = 0;
+    const registry = new Registry([backCommand(() => { left += 1; }, () => true, () => view.holdsEscape())]);
+    const press = (key) => { if (!registry.dispatch(key)) view.handleInput(key); };
+    press("/"); press("x"); press(ESC);
+    assert.deepEqual([view.isFiltering(), left], [false, 0], `${view.constructor.name}: esc clears the filter`);
+    press(ENTER); press(ESC);
+    assert.deepEqual([view.detailHasKeys(), left], [false, 0], `${view.constructor.name}: esc goes back to the list`);
+    press(ESC);
+    assert.equal(left, 1, `${view.constructor.name}: then it leaves`);
+  }
+});
+
+test("browsing, searching and reading give no handle; pinning gives one, and only to its file", async (t) => {
+  const paths = ["src/a.ts", "src/b.ts", "src/deep/c.ts", "z.ts"];
+  const r = await rig(t, paths);
+  r.press("l", "j", "l", "j", ENTER, "h", "/", ..."c.ts", ENTER, ESC, "i", "i", "f", "f");
+  await r.refresh();
+  assert.deepEqual(await r.numbered(paths), []);
+  // `i` started another walk: the search finds the file when the walk does, and the cursor goes to it.
+  r.press("/", ..."b.ts", ENTER);
+  await until("the walk finds the file", () => r.at() === "src/b.ts");
+  r.press(ESC);
+  await r.acted(() => r.press("p"));
+  assert.deepEqual(await r.numbered(paths), ["F1"]);
+  assert.match(r.lines().find((line) => line.includes("b.ts")), /F1\s+b\.ts\s+P/);
+  assert.doesNotMatch(r.lines().find((line) => line.includes("a.ts")), /F\d/);
+  assert.match(stripTerminalSequences(r.view.detailText().title), /^F1 src\/b\.ts$/);
+  // The pin comes off; the number stays the file's.
+  await r.acted(() => r.press("p"));
+  assert.deepEqual([(await r.brain.read()).files.length, await r.numbered(paths)], [0, ["F1"]]);
+  // A folder cannot be pinned, and says so.
+  r.press("g");
+  await r.acted(() => r.press("p"));
+  assert.match(r.said.at(-1), /folder holds no bytes/);
+});
+
+test("a folder shown whole retires the handle of a file that is gone; a cut folder and a search do not", async (t) => {
+  const paths = Array.from({ length: 30 }, (_, index) => `src/f${String(index).padStart(2, "0")}`);
+  const r = await rig(t, [...paths, "other/x"], { room: 8 });
+  await r.table.assign([join(r.root, "src/f29")], "file");
+  rmSync(join(r.root, "src/f29"));
+  await r.refresh();
+  assert.equal((await r.numbered(["src/f29"])).length, 1, "the folder is cut: it does not say what it holds");
+  r.press("/", ..."src/f");
+  await r.refresh();
+  assert.equal((await r.numbered(["src/f29"])).length, 1, "a search is no listing");
+  r.press(ESC, "g");
+  while (r.at() !== "src") r.press("j");
+  r.press("l");
+  await r.refresh();
+  assert.deepEqual(await r.numbered(["src/f29"]), []);
+});
+
+test("one `d` deletes nothing; another key, a moved cursor or a held key does not make it two", async (t) => {
+  const r = await rig(t, ["a.txt", "b.txt"], { gio: "works" });
+  r.press("d");
+  assert.match(r.alert(), /d again: move to the trash/);
+  assert.match(r.detail(), /Press d again to move a\.txt to the trash/);
+  for (const other of ["j", "k", "y", "t", "\x1b[B"]) {
+    r.press("g", "d", other, "d");
+    assert.equal(r.view.waitsToDelete(), true, `after ${JSON.stringify(other)} the next d only asks`);
+    r.press("x");
+  }
+  r.press("d", ESC);
+  assert.deepEqual([r.view.waitsToDelete(), r.left], [false, 0], "esc says no, and stays");
+  r.press("d", "\x1b[100;1:2u");
+  assert.equal(r.view.waitsToDelete(), true, "a held key repeats, and is not a second press");
+  r.lines();
+  // A click on the same row, and a refresh that takes the file away under the question.
+  r.view.handleMouse({ type: "click", x: 5, y: 0 });
+  assert.equal(r.view.waitsToDelete(), false);
+  r.press("d");
+  rmSync(join(r.root, "a.txt"));
+  await r.refresh();
+  assert.deepEqual([r.at(), r.view.waitsToDelete()], ["b.txt", false], "the question does not pass to another file");
+  assert.ok(existsSync(join(r.root, "b.txt")));
+});
+
+test("the second `d` moves a file or a folder to the trash, and the cursor takes the next row", async (t) => {
+  const r = await rig(t, ["dir/in/side.txt", "dir/two.txt", "a.txt", "b.txt"], { gio: "works" });
+  await r.table.assign([join(r.root, "a.txt")], "file");
+  r.press("g", "d");
+  assert.match(r.detail(), /move dir and the 2 files in it to the trash/);
+  await r.acted(() => r.press("d"));
+  assert.ok(!existsSync(join(r.root, "dir")) && existsSync(join(r.taken, "dir/in/side.txt")));
+  assert.equal(r.at(), "a.txt");
+  await r.acted(() => r.press("d", "d"));
+  assert.ok(existsSync(join(r.taken, "a.txt")));
+  assert.deepEqual([r.at(), await r.numbered(["a.txt"])], ["b.txt", []], "its number is retired with it");
+  assert.match(r.said.at(-1), /moved a\.txt to the trash/);
+});
+
+test("without a trash the question says the delete is final before the second press", async (t) => {
+  const r = await rig(t, ["a.txt", "b.txt"]);
+  r.press("d");
+  assert.match(r.alert(), /d again: delete for good/);
+  assert.match(r.detail(), /for good\. This machine has no trash\. It cannot\s+be undone/);
+  assert.ok(existsSync(join(r.root, "a.txt")));
+  await r.acted(() => r.press("d"));
+  assert.ok(!existsSync(join(r.root, "a.txt")) && existsSync(join(r.root, "b.txt")));
+});
+
+test("a trash that refuses deletes nothing and asks again; only a new press deletes for good", async (t) => {
+  const r = await rig(t, ["a.txt", "b.txt"], { gio: 'echo "gio: file: not supported here" >&2; exit 1' });
+  await r.acted(() => r.press("d", "d"));
+  assert.ok(existsSync(join(r.root, "a.txt")));
+  assert.match(r.said.at(-1), /not deleted: .*not supported here/);
+  assert.match(r.detail(), /The trash did not take it: .*Nothing was deleted\.[\s\S]*for good/);
+  r.press("j", "k");
+  assert.equal(r.view.waitsToDelete(), false, "the cursor moved: the question is gone");
+  await r.acted(() => r.press("d", "d"));
+  await r.acted(() => r.press("d"));
+  assert.ok(!existsSync(join(r.root, "a.txt")) && existsSync(join(r.root, "b.txt")));
+
+  // The cursor moved while the trash was at work: its refusal must not arm the file it is on now.
+  const slow = await rig(t, ["a.txt", "b.txt"], { gio: "sleep 0.1; exit 1" });
+  await slow.acted(() => slow.press("d", "d", "j"));
+  assert.equal(slow.view.waitsToDelete(), false);
+  assert.ok(existsSync(join(slow.root, "a.txt")) && existsSync(join(slow.root, "b.txt")));
+});
+
+test("the detail shows the file's text without what could move the cursor or colour the screen, and reads it again when it changes", async (t) => {
+  const r = await rig(t, ["a.txt", "b.bin", "c.txt"]);
+  const file = join(r.root, "a.txt");
+  writeFileSync(file, "one\x1b[2J\x1b]0;title\x07 two\rthree\tfour\u202e\nlast\n");
+  utimesSync(file, 1, 1);
+  await r.refresh();
+  await until("the text is read", () => /last/.test(r.detail()));
+  const raw = r.view.detailPane.render(60).join("\n");
+  assert.ok(!raw.includes("\x1b[2J") && !raw.includes("\x1b]0;") && !raw.includes("\r") && !raw.includes("\u202e"));
+  assert.match(r.detail(), /one two\s*\n\s*three {4}four/);
+  writeFileSync(file, "new words\n");
+  await r.refresh();
+  await until("the new text is read", () => /new words/.test(r.detail()));
+  writeFileSync(join(r.root, "b.bin"), Buffer.from([1, 0, 2]));
+  await r.refresh();
+  r.press("j");
+  await until("the binary file is recognised", () => /No text to show: a binary file/.test(r.detail()));
+  r.press("e");
+  assert.deepEqual(r.edited, [join(r.root, "b.bin")]);
+  r.press("y");
+  assert.deepEqual(r.copied, ["b.bin"]);
+});
+
+test("`>` starts the tree at a folder, `<` goes up, and the cursor stays where it came from; a folder that goes does not strand the view", async (t) => {
+  const r = await rig(t, ["app/build/out.js", "app/main.ts", "z.txt"]);
+  while (r.at() !== "app/main.ts") r.press("j");
+  r.press(">");
+  assert.deepEqual([r.view.startsAt(), r.at()], [join(r.root, "app"), "app/main.ts"]);
+  r.press("<");
+  assert.deepEqual([r.view.startsAt(), r.at()], [r.root, "app"]);
+  r.press("<");
+  assert.equal(r.view.startsAt(), r.root, "never above the project");
+  while (r.at() !== "app/build") r.press("j");
+  r.press(">");
+  assert.equal(r.view.startsAt(), join(r.root, "app/build"));
+  // The search is of the whole project all the same, and leaving it shows the file where it is.
+  r.press("/", ..."z.txt", ENTER, ESC);
+  assert.deepEqual([r.view.startsAt(), r.at()], [r.root, "z.txt"]);
+  while (r.at() !== "app/build") r.press("k");
+  r.press(">");
+  rmSync(join(r.root, "app/build"), { recursive: true });
+  await r.refresh();
+  assert.equal(r.view.startsAt(), join(r.root, "app"));
+  assert.ok(r.lines().some((line) => line.includes("main.ts")));
+});
+
+test("`i` shows what git ignores, and hides it again", async (t) => {
+  const r = await rig(t, ["node_modules/pkg/index.js", "a.txt"], { gitignore: "node_modules/\n" });
+  assert.ok(!r.lines().some((line) => line.includes("node_modules")));
+  r.press("i");
+  assert.ok(r.lines().some((line) => line.includes("node_modules")));
+  assert.match(r.alert(), /ignored shown/);
+  await until("the project is walked again", () => r.files.complete);
+  r.press("/", ..."index.js");
+  assert.equal(r.at(), "node_modules/pkg/index.js");
+  r.press(ESC, "i");
+  assert.ok(!r.lines().some((line) => line.includes("node_modules")));
+});
+
+test("the cursor stays on its file while files come and go above it", async (t) => {
+  const r = await rig(t, ["b.txt", "c.txt", "d.txt"]);
+  r.press("j");
+  assert.equal(r.at(), "c.txt");
+  writeFileSync(join(r.root, "a.txt"), "new");
+  await r.refresh();
+  assert.equal(r.at(), "c.txt");
+  rmSync(join(r.root, "b.txt"));
+  await r.refresh();
+  assert.equal(r.at(), "c.txt");
+});
+
+test("every row is exactly as wide as the pane from 24 columns up, whatever a name holds", async (t) => {
+  const r = await rig(t, ["a/b/c/d/e/f/a-very-long-name-that-does-not-fit-anywhere.ts", "wide/漢字漢字漢字漢字漢字漢字漢字.txt", "x\ny\x1b[31m.txt", ...Array.from({ length: 40 }, (_, index) => `many/f${index}`)], { room: 30 });
+  symlinkSync(join(r.root, "a"), join(r.root, "link"));
+  await r.table.assign([join(r.root, "many/f0")], "file");
+  await r.refresh();
+  const widths = (label) => {
+    for (let width = 24; width <= 90; width += 1) {
+      for (const pane of [r.view.listPane, r.view.detailPane]) for (const line of pane.render(width)) {
+        assert.equal(visibleWidth(line), width, `${label} at ${width}: ${JSON.stringify(stripTerminalSequences(line))}`);
+        assert.ok(!line.includes("\n"));
+      }
+    }
+  };
+  widths("first screen");
+  for (let last; r.at() !== last; r.press("j")) { last = r.at(); if (r.view.selectedEntry()?.directory) r.press("l"); }
+  await until("a text is read", () => !/reading…/.test(r.detail()));
+  widths("all open");
+  r.press("d");
+  widths("asking");
+  r.press("/", ..."f3");
+  widths("search");
+});

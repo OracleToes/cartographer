@@ -121,7 +121,7 @@ describe("the sleep setting", () => {
   });
 
   test("the tool list and prompt the Context view shows follow the snapshot it is given", () => {
-    const session = { pending: [], tree: { anchor: "/", depth: 2 }, collapseRequested: null, generation: "g", person: PERSON, readOnly: false };
+    const session = { pending: [], collapseRequested: null, generation: "g", person: PERSON, readOnly: false };
     const names = (sleep) => createTools({ root: "/", brain: {}, session, ...(sleep === undefined ? {} : { sleep }) }).map((tool) => tool.name);
     assert.ok(names(undefined).includes("sleep"), "absent: on");
     assert.ok(names(true).includes("sleep"));
