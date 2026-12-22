@@ -21,6 +21,7 @@ import {
   runCommand,
   sendJob,
   holdsOutputBack,
+  mayBeCutByHead,
   noteOtherWork,
   snapshotJobs,
   startJob,
@@ -350,7 +351,8 @@ test("bash: a command still running at its wait becomes a job, is not killed, an
     assert.equal(late.isError, true);
     assert.equal(late.text, "J1 has exited (0) and takes no more input. Jobs: J1 (exited 0).");
     // A job that does not exist is an error that lists the jobs.
-    await assert.rejects(bash(tool, { command: "x", job: "J9" }), /No job has the handle J9\. Jobs: J1 \(exited 0\)\./);
+    await assert.rejects(bash(tool, { command: "x", job: "J9" }), /No job has the handle J9\. Jobs: J1 \(exited 0\)\. Nothing was run\. To start a new command, leave `job` out/);
+    await assert.rejects(bash(tool, { command: "^C", job: "J9" }), /Jobs: J1 \(exited 0\)\.$/);
   } finally {
     await stopAllJobs(jobs);
     rmSync(root, { recursive: true, force: true });
@@ -751,6 +753,56 @@ test("bash and sleep: a wait on a job is not refused when the agent did other wo
     await bash(tool, { command: "sleep 30" });
     noteOtherWork(jobs, "read", { path: "a" });
     assert.equal((await call({ seconds: 60, job: "J8" })).ended, true);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: a result that `head` can have cut says so", async () => {
+  // VoidRoids, 2026-12-22: ten passed test files filled `| head`, the failed one came after them, and Carto reported that it passes.
+  for (const [command, lines, limit] of [
+    ["cargo test 2>&1 | grep -E \"^test result|FAILED\" | head; echo SUITE-DONE; deckall 2>&1 | tail -3", 11, 10],
+    ["a | head", 9, undefined],
+    ["a | head -20", 20, 20],
+    ["a | head -n5 && b | head --lines=30", 12, 5],
+    ["a | head -n 40 2>&1", 40, 40],
+    ["bash -c 'make | head -3'", 3, 3],
+    ["for f in a b; do run $f | head -2; done", 4, 2],
+    ["cd x && DECK=1 scripts/fly.sh 2>&1 | grep ok | head -4", 4, 4],
+    ["cargo test | head -30; rg -n fn src | head -5", 12, undefined],
+    ["cd x && rg -n fn src | head", 50, undefined],
+    ["make && /usr/bin/ls | head -3", 50, undefined],
+    ["(a | head -4)", 4, 4],
+    ["head -5 log", 50, undefined],
+    ["a | head -5 | sort", 50, undefined],
+    ["a | head -c 100", 50, undefined],
+    ["a | head --bytes=100", 50, undefined],
+    ["N=30; a | head -$N; b | head -n \"$N\"", 50, undefined],
+    ["cargo test 2>&1 | \\\n  grep -E 'result|FAILED' |\n  head -4", 4, 4],
+    ["rg foo \\\n  src | head -3; rg foo src \\\n | head -3", 50, undefined],
+    ["echo q | timeout 5 cargo run 2>&1 | /usr/bin/head -20", 20, 20],
+    ["\"$X/fly.sh\" --fly | head -5", 5, 5],
+    ["timeout 20 \"$BIN\" --list | head -q -n 20 # first part", 20, 20],
+    ["cat ${LOG} | head; ls {src,tests}/* | head; find . -exec wc -l {} + | sort | head; rg x | tee f | head", 50, undefined],
+    ["{ cargo test; } | head; { cargo test 2>&1 | head -7; }", 8, 7],
+    ["ls tests/*.js | xargs node --test | head -20", 20, 20],
+    ["du -sh * | sort -h | head; sudo ls | cut -c1-9 | head; FOO=\"a b\" rg foo | head", 50, undefined],
+    ["a | head -n -5", 50, undefined],
+    ["a | head -5 > out; cat b", 50, undefined],
+    ["N=$(ls | head -1); cat b", 50, undefined],
+    ["echo \"a | head\"; cat b", 50, undefined],
+    ["a || head -3 b", 50, undefined],
+    ["a | headless", 50, undefined],
+  ]) assert.equal(mayBeCutByHead(command, lines), limit, command);
+
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(5, jobs);
+    assert.equal((await bash(tool, { command: "seq 1 30 | head -3" })).text, "(`head` may have cut this at 3 lines: something you do not see here can still be there)\n1\n2\n3\nexited (0)");
+    assert.match((await bash(tool, { command: "seq 1 30 | sed 's/$/\\n/' | head -5" })).text, /may have cut this at 5 lines/, "blank lines count");
+    assert.equal((await bash(tool, { command: "seq 1 2 | head -3; echo x >&2; echo y >&2" })).text.includes("may have cut"), false, "fewer lines than the limit, and errors are not counted");
   } finally {
     await stopAllJobs(jobs);
     rmSync(root, { recursive: true, force: true });
