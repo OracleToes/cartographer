@@ -1,6 +1,7 @@
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,6 +100,41 @@ test("every shipped skill folder is a page named after its folder, with a descri
   assert.deepEqual(skills.map((skill) => skill.name), folders);
   for (const skill of skills) assert.notEqual(skill.description, "", `${skill.name} has a description`);
 });
+
+for (const script of ["install.sh", "scripts/install.sh"]) {
+  test(`${script} installs every shipped skill and keeps the person's files`, () => {
+    const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const base = mkdtempSync(join(tmpdir(), "carto-install-"));
+    try {
+      // npm would build and download; the copy is what is under test.
+      const stubs = join(base, "stubs");
+      mkdirSync(stubs);
+      writeFileSync(join(stubs, "npm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const home = join(base, "home");
+      for (const folder of ["mine", "cli-tools"]) mkdirSync(join(home, "skills", folder), { recursive: true });
+      writeFileSync(join(home, "skills", "mine", "SKILL.md"), "mine");
+      writeFileSync(join(home, "skills", "cli-tools", "SKILL.md"), "old");
+      writeFileSync(join(home, "config.json"), "{}");
+
+      const run = spawnSync(join(repo, script), [], {
+        cwd: base,
+        encoding: "utf8",
+        env: { ...process.env, HOME: base, CARTO_HOME: home, PATH: `${stubs}:${process.env.PATH}` },
+      });
+      assert.equal(run.status, 0, run.stderr);
+      const shipped = readdirSync(join(repo, "skills"));
+      assert.deepEqual(readdirSync(join(home, "skills")).sort(), [...shipped, "mine"].sort());
+      for (const name of shipped) {
+        assert.equal(readFileSync(join(home, "skills", name, "SKILL.md"), "utf8"), readFileSync(join(repo, "skills", name, "SKILL.md"), "utf8"));
+      }
+      assert.equal(readFileSync(join(home, "skills", "mine", "SKILL.md"), "utf8"), "mine");
+      assert.equal(readFileSync(join(home, "config.json"), "utf8"), "{}");
+      assert.ok(statSync(join(home, "bin", "carto")).mode & 0o100, "the launcher can be run");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+}
 
 test("the skills view groups by repository, toggles, arms and folds", async () => {
   const { SkillsView } = await import("../dist/ui/skills-view.js");

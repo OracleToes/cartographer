@@ -1,0 +1,14 @@
+# Install copies skills — ways it could break (unfixed list)
+
+Fix branch: `fix/install-copies-skills` (2026-12-21). Bug: `./install.sh` copied `src`, `dist` and `bin` to `~/.carto`, but not `skills`. Only `npm run install:home` copied the skills. Fix: both `install.sh` files now call `scripts/install-home.mjs`, which holds the only list of what is copied.
+
+Items are listed for the breaking phase, which runs only when Momo asks. Likelihoods are the reporter's estimates.
+
+| # | Way it could break | Likelihood | Source |
+|---|---|---|---|
+| 1 | The person edits a shipped skill in `~/.carto/skills/`; the next install replaces it without a warning. The README says so | medium | builder |
+| 2 | The person has a skill of their own with the same folder name as a shipped one; the install deletes it | low | builder |
+| 3 | A skill that is renamed or removed in the repository stays in `~/.carto/skills/` and is still listed | medium, when it happens | builder |
+| 4 | An install while Carto is open replaces the program files and `node_modules` under it (as before the fix) | medium | builder |
+| 5 | The install stops part way (for example `npm ci` with no network): new code, but old or missing packages (as before the fix) | low | builder |
+| 6 | The test replaces `npm` with a stub, so it does not check the build or `npm ci` | — | builder |
