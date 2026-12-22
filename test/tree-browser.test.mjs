@@ -278,19 +278,22 @@ test("a held `d` deletes nothing in a terminal that does not tell a repeat from 
   const r = await rig(t, ["a.txt", "b.txt"]);
   const all = () => existsSync(join(r.root, "a.txt")) && existsSync(join(r.root, "b.txt"));
   assert.equal(new TreeView().quietMs, 150, "longer than the time between two repeats");
-  // The first repeat comes late, the others close together.
+  // The first repeat comes late, the others close together, but not so close that a press could not act between them.
+  r.view.quietMs = 100;
+  const wait = (ms) => new Promise((next) => setTimeout(next, ms));
   r.press("d");
-  await quiet();
+  await wait(130);
   for (let repeat = 0; repeat < 10; repeat += 1) {
     r.press("d");
-    await new Promise((next) => setImmediate(next));
+    await wait(10);
   }
-  await quiet();
+  await wait(130);
   assert.ok(all());
   assert.equal(r.view.waitsToDelete(), true, "the question stays");
   // Another key inside the wait takes the second press back.
   r.press("d", ESC);
-  await quiet();
+  await wait(130);
+  r.view.quietMs = 20;
   assert.ok(all());
   await r.acted(r.twice);
   assert.ok(!existsSync(join(r.root, "a.txt")), "two presses still delete");
