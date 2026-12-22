@@ -5,7 +5,6 @@
  * was lost: 5 of 62 rests in the Atlas-index benchmark. Offline: the faux
  * provider scripts every response, and each case owns its project.
  */
-import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

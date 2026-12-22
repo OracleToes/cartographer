@@ -1,4 +1,3 @@
-import "./agent-reminder.mjs";
 import { browser, keepWith } from "./tree-help.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
