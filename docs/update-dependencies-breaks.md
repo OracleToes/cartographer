@@ -18,3 +18,5 @@ TypeScript stayed on 6.0.3 in this update and moved to 7.1.2 later the same day,
 | 8 | Carto resolves spellings with its own copy of the package's rule (`workspace.ts`); the package does not export its own. The two can drift apart at the next update, as they did at this one | medium at the next update | builder |
 | 9 | Job tests with short waits (`test/jobs.test.mjs`) fail now and then on a busy machine. `main` did so before the update too | medium under load | builder |
 | 10 | Read only mode is switched on while an `edit` or `create` is already running: that one write can still land. `main` did so before the update too | very low | verifier |
+| 11 | TypeScript 7 is a native binary per platform. On a platform without a package, or after an install with `--omit=optional`, the build fails and says so | low, certain in those cases | builder, verifier |
+| 12 | TypeScript 7 refuses to start when its platform package belongs to another user than the one who runs it, for example after an `npm install` as another account. Read in its launcher, not reproduced | very low | verifier |
