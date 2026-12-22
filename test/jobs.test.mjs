@@ -49,12 +49,14 @@ function tempDir() {
 }
 
 /**
- * Times in this file. A shell can take seconds to start on a busy machine or the phone, so no test asks that
- * something be done within a short time. A call that must see output or an exit gets a long limit, which costs
- * nothing: it returns when that comes. A call that must run out gets a short limit and a command that outlives it.
- * `SOON` only tells a call that returned by itself from one that waited its whole `LONG` wait.
+ * Times in this file. A shell can take seconds to start on a busy machine or the phone, so no test asks for its
+ * output or its exit within a short time. A call that must see one gets a long limit, which costs nothing: it
+ * returns when that comes. A call that must run out gets a short limit and a command that outlives it.
+ * `SOON` bounds what waits for a process; it only tells a call that returned by itself from one that waited `LONG`.
+ * `OWN` bounds what waits for nothing but this process's own shorter timers: they fire in order, however slow it is.
  */
 const SOON = 10_000;
+const OWN = 1_500;
 const LONG = 20;
 /** A promise that loses a race after `ms`: a wait that is not capped fails the test instead of hanging it. */
 /** Its timer is cleared when the race ends: a pending one would keep this file's process alive after its tests. */
@@ -136,14 +138,16 @@ test("jobs runtime shares input and output, handles aborts, and stops the proces
     assert.ok(summary[0].unreadLines > 0);
     assert.doesNotMatch(JSON.stringify(summary), /from-person/, "state summary must not expose job scrollback");
     await printed(table, "echo:from-person");
+    const from = performance.now();
     const agentRead = await typeIntoJob(table, { handle: "J1", command: "", waitMs: SOON });
+    assert.ok(performance.now() - from > 140, "output that is already there is returned once it was quiet for 150 ms, so a burst comes whole");
     assert.match(agentRead.output, /> from-person/);
     assert.match(agentRead.output, /echo:from-person/);
 
     // Aborting a read wait cancels the wait immediately without killing the job.
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 30);
-    const aborted = await typeIntoJob(table, { handle: "J1", command: "", waitMs: SOON, abortSignal: ac.signal });
+    const aborted = await within(typeIntoJob(table, { handle: "J1", command: "", waitMs: SOON, abortSignal: ac.signal }), OWN, "an aborted read");
     assert.equal(aborted.status, "running");
     assert.equal(aborted.settled, false);
 
@@ -178,14 +182,14 @@ test("jobs the person starts run with TMPDIR pointed at the scratch folder and f
   let plain;
   try {
     table = createJobTable({ root, scratchDir });
-    const started = await startJob(table, { command, label: "scratch probe", waitMs: 2000 });
+    const started = await startJob(table, { command, label: "scratch probe", waitMs: SOON });
     assert.ok(started.output.includes(`${scratchDir}|${scratchDir}|${scratchDir}`), started.output);
     assert.ok(started.output.includes("dir-ok"), started.output);
     assert.equal(process.env.TMPDIR ?? "", hostTmp, "the host's own environment is unchanged");
     await stopJob(table, started.handle);
 
     plain = createJobTable({ root });
-    const plainStarted = await startJob(plain, { command, label: "plain probe", waitMs: 2000 });
+    const plainStarted = await startJob(plain, { command, label: "plain probe", waitMs: SOON });
     assert.ok(plainStarted.output.split("\n")[0].startsWith(`${hostTmp}|`), plainStarted.output);
     assert.ok(!plainStarted.output.includes(scratchDir), plainStarted.output);
     await stopJob(plain, plainStarted.handle);
@@ -270,12 +274,16 @@ test("bash: a quick command returns its output and exit code and leaves no job",
     assert.deepEqual(summarizeJobs(jobs), [], "no job is left behind");
     // A wait below the floor (0.5 s) still gives a command that moment to finish. The time is measured on a command
     // that outlives it: whether `echo` makes it in 0.5 s depends on the machine.
-    await Promise.all([0, -5, 0.001].map(async (wait) => {
+    // All three have returned before the first is judged: a call still waiting would outlive a failed test.
+    const calls = await Promise.all([0, -5, 0.001].map(async (wait) => {
       const from = performance.now();
-      assert.match((await bash(tool, { command: "sleep 30", wait })).text, /^still running as J\d+ /, `wait ${wait}`);
-      const took = performance.now() - from;
-      assert.ok(took > 490 && took < 9000, `wait ${wait} took ${took} ms: the floor, not the 10 s default`);
+      const { text } = await bash(tool, { command: "sleep 30", wait });
+      return { wait, text, took: performance.now() - from };
     }));
+    for (const { wait, text, took } of calls) {
+      assert.match(text, /^still running as J\d+ /, `wait ${wait}`);
+      assert.ok(took > 490 && took < 9000, `wait ${wait} took ${took} ms: the floor, not the 10 s default`);
+    }
   } finally {
     await stopAllJobs(jobs);
     rmSync(root, { recursive: true, force: true });
@@ -288,7 +296,7 @@ test("bash: a command still running at its wait becomes a job, is not killed, an
   try {
     // The longest wait is 0.25 s: a wait of 999 is capped at it.
     const tool = bashTool(0.25, jobs, undefined, undefined, 0.25);
-    const started = await within(bash(tool, { command: REPL_CMD, wait: 999 }), SOON, "a wait of 999 under a 0.25 s longest wait");
+    const started = await within(bash(tool, { command: REPL_CMD, wait: 999 }), OWN, "a wait of 999 under a 0.25 s longest wait");
     assert.match(started.text, RUNNING("J1"));
     assert.equal(started.isError, false, "still running is not an error");
     const [job] = summarizeJobs(jobs);
@@ -367,10 +375,10 @@ test("bash: `wait` may ask for more than the default wait, up to the longest wai
     const patient = bashTool(0.05, jobs, undefined, undefined, LONG);
     // Under the default this command would have become a job; the agent would then poll it.
     assert.deepEqual(await bash(patient, { command: "sleep 0.3; echo done", wait: LONG }), { text: "done\nexited (0)", isError: false, diagnostics: [] });
-    assert.match((await within(bash(patient, { command: "sleep 30" }), SOON, "a call with no `wait`")).text, RUNNING("J2"), "with no `wait`, the default still applies");
+    assert.match((await within(bash(patient, { command: "sleep 30" }), OWN, "a call with no `wait`")).text, RUNNING("J2"), "with no `wait`, the default still applies");
     // Default 0.05 s, longest 0.6 s.
     const tool = bashTool(0.05, jobs, undefined, undefined, 0.6);
-    const capped = await within(bash(tool, { command: "sleep 30", wait: 999 }), SOON, "a wait of 999 under a 0.6 s longest wait");
+    const capped = await within(bash(tool, { command: "sleep 30", wait: 999 }), OWN, "a wait of 999 under a 0.6 s longest wait");
     assert.match(capped.text, RUNNING("J3"));
     assert.match(tool.description, /after 0\.05 seconds/);
     assert.match(tool.description, /`wait` \(up to 0\.6 seconds\)/);
@@ -535,7 +543,7 @@ test("watchJob: unread output that already holds the text ends the watch at once
     cancel();
     const typed = [];
     const cancelTyped = watchJob(table, "J1", "> rea", (end) => typed.push(end));
-    await sendJob(table, { handle: "J1", input: "ready", source: "user", waitMs: 2000 });
+    await sendJob(table, { handle: "J1", input: "ready", source: "user", waitMs: SOON });
     await eventually(() => snapshotJobs(table)[0].lines.some((line) => line.text === "echo:ready"), "the echo of the person's line");
     assert.deepEqual(typed, []);
     cancelTyped();
@@ -686,7 +694,7 @@ test("bash: a long wait that only reads a running job is refused once for that j
     assert.ok(started.text.endsWith(`^C interrupts.${GO_ON("J1")}`), started.text);
     // The agent waits for the job instead (Qwen4, 2026-12-21: `{job, wait: 400}` right after "couldn't we be doing something while we wait?").
     const refusal = "Not waiting: J1 keeps running without you, and the state names it when it exits. First do work that does not need its result. Do not read J1 again and again, and do not start a command to pass the time. If nothing else can go on until J1 ends, send this call again.";
-    const refused = await within(bash(tool, { job: " j1 ", until: "two" }), SOON, "a refusal does not wait");
+    const refused = await within(bash(tool, { job: " j1 ", until: "two" }), OWN, "a refusal does not wait");
     writeFileSync(go, "");
     assert.deepEqual(refused, { text: refusal, isError: false, diagnostics: [] }, "a plain result, not an error");
     assert.equal(summarizeJobs(jobs)[0].status, "running", "the job is not touched");
@@ -713,7 +721,7 @@ test("bash: what is not a wait for a job is not refused: a plain read, a read wi
     await startJob(jobs, { command: REPL_CMD, label: "repl", waitMs: 0 });
     await eventually(() => summarizeJobs(jobs)[0].unreadLines === 1, "the REPL's first line");
     // Unread output and no `until`: the read returns at once, so it holds nothing.
-    assert.match((await within(bash(tool, { job: "J1", wait: LONG }), SOON, "a read with output to give")).text, /^ready\nstill running as J1 /);
+    assert.match((await within(bash(tool, { job: "J1", wait: LONG }), OWN, "a read with output to give")).text, /^ready\nstill running as J1 /);
     // A read at the default wait is how a job is read.
     assert.match((await bash(tool, { job: "J1" })).text, /^still running as J1 /);
     // A typed line with `until` is a question and its answer, not a wait for the job to end.
@@ -721,7 +729,7 @@ test("bash: what is not a wait for a job is not refused: a plain read, a read wi
     // A text the unread output already holds: the read returns with it at once, so it is no wait either.
     await sendJob(jobs, { handle: "J1", input: "ping", source: "user", waitMs: 0 });
     await printed(jobs, "echo:ping");
-    assert.match((await within(bash(tool, { job: "J1", until: "echo:ping" }), SOON, "a text already there")).text, /echo:ping\nstill running as J1 .*The output contains "echo:ping"\./);
+    assert.match((await within(bash(tool, { job: "J1", until: "echo:ping" }), OWN, "a text already there")).text, /echo:ping\nstill running as J1 .*The output contains "echo:ping"\./);
     assert.deepEqual([...jobs.waitsRefused], [], "none of these spent the job's refusal");
     // An exited job has nothing to wait for: the read gives its output and its exit.
     await bash(tool, { job: "J1", command: "quit" });
@@ -763,7 +771,7 @@ test("bash: a new command whose long wait held the turn says what it cost; a sho
     assert.doesNotMatch((await bash(tool, { job: handle, wait: 0.35 })).text, /held your turn|Not waiting/);
     // The person ended the wait: they are talking already, and the note would only be in the way.
     setTimeout(() => endLongWaits(jobs), 320);
-    assert.doesNotMatch((await within(bash(tool, { command: "sleep 30", wait: LONG }), SOON, "a wait the person cut short")).text, /held your turn/);
+    assert.doesNotMatch((await within(bash(tool, { command: "sleep 30", wait: LONG }), OWN, "a wait the person cut short")).text, /held your turn/);
     // Outside the tests the note needs 30 s.
     assert.doesNotMatch((await bash(bashTool(0.05, jobs, undefined, undefined, LONG), { command: "sleep 0.4; echo done", wait: LONG })).text, /held your turn/);
     assert.equal(BASH_HELD_NOTE_SECONDS, 30);
@@ -819,7 +827,7 @@ test("bash: the person's steering message ends a long wait, and leaves a default
     const steerSoon = () => setTimeout(() => endLongWaits(jobs), 40);
     // A 20 s wait would hold the person's message back; it ends when they speak, and says why.
     steerSoon();
-    const long = await within(bash(tool, { command: "sleep 30", until: "exit" }), SOON, "a long wait the person cut short");
+    const long = await within(bash(tool, { command: "sleep 30", until: "exit" }), OWN, "a long wait the person cut short");
     assert.match(long.text, /^still running as J1 .*\. The wait ended early: a new message arrived\. Send more/);
     assert.equal(summarizeJobs(jobs)[0].status, "running", "the process is not touched");
     // A call at the default wait finishes as it always did.
@@ -1030,7 +1038,7 @@ test("stopping an exited job leaves a program it left that a running job's proce
     const tagFile = join(root, "running.tag"), childFile = join(root, "child.started");
     // The leftover waits for the running job's tag, then starts a child carrying it: that child is the running job's.
     const daemonCmd = `setsid sh -c "echo \\$\\$ > ${join(root, "daemon.pid")}; while [ ! -s ${tagFile} ]; do sleep 0.02; done; CARTO_JOB=\\$(cat ${tagFile}) sh -c 'touch ${childFile}; exec sleep 30' & wait" > /dev/null 2>&1 < /dev/null & true`;
-    const left = await startJob(jobs, { command: daemonCmd, waitMs: 2000 });
+    const left = await startJob(jobs, { command: daemonCmd, waitMs: SOON });
     daemon = await pidIn(join(root, "daemon.pid"));
     await jobExited(jobs, left.handle);
     await startJob(jobs, { command: `echo "$CARTO_JOB" > ${tagFile}; sleep 30`, waitMs: 0 });
@@ -1066,8 +1074,8 @@ for (const ending of ["a signal", "process.exit"]) {
         `import { createJobTable, runCommand, startJob } from ${JSON.stringify(new URL("../dist/runtime/jobs.js", import.meta.url).href)};`,
         `const jobs = createJobTable({ root: ${JSON.stringify(root)} });`,
         // A command that exits at once and leaves no job, but a detached child.
-        `await runCommand(jobs, { command: ${JSON.stringify(ESCAPED(orphanFile, true))}, waitMs: 2000 });`,
-        ...(HAS_SCRIPT ? [`await runCommand(jobs, { command: ${JSON.stringify(`setsid script -qc 'echo $$ > ${terminalFile}; exec sleep 30' /dev/null > /dev/null 2>&1 < /dev/null &`)}, waitMs: 2000 });`] : []),
+        `await runCommand(jobs, { command: ${JSON.stringify(ESCAPED(orphanFile, true))}, waitMs: ${SOON} });`,
+        ...(HAS_SCRIPT ? [`await runCommand(jobs, { command: ${JSON.stringify(`setsid script -qc 'echo $$ > ${terminalFile}; exec sleep 30' /dev/null > /dev/null 2>&1 < /dev/null &`)}, waitMs: ${SOON} });`] : []),
         `await startJob(jobs, { command: ${JSON.stringify(`${ESCAPED(escapedFile)} trap '' TERM; echo $$ > ${pidFile}; while :; do sleep 0.05; done`)}, waitMs: 200 });`,
         // The job writes its pid after its trap is set: then it ignores SIGTERM.
         `for (const file of ${JSON.stringify([pidFile, escapedFile, orphanFile, ...(HAS_SCRIPT ? [terminalFile] : [])])}) while (true) { try { if (readFileSync(file, "utf8").trim()) break; } catch {} await new Promise((r) => setTimeout(r, 10)); }`,
@@ -1212,7 +1220,7 @@ test("the footer reminds once at each mark of a running job's time, by the confi
     assert.deepEqual(reminders(footer(minutes(4.5), start, { jobReminderMinutes: 2 }).text), ['J1 "sleep 30" running 4 min']);
 
     // An exited job gets no reminder.
-    await typeIntoJob(jobs, { handle: "J1", command: "^C", waitMs: 2000 });
+    await typeIntoJob(jobs, { handle: "J1", command: "^C", waitMs: SOON });
     assert.deepEqual(reminders(footer(minutes(30), last).text), []);
   } finally {
     await stopAllJobs(jobs);
@@ -1316,7 +1324,7 @@ test("persistent jobs survive context collapse and the host can stop them", asyn
   const options = { root, brain, models, model: { provider: "fake", modelId: "m" }, jobs };
   let session = await openLiveSession(options);
   try {
-    await startJob(session.jobs, { command: REPL_CMD, label: "survivor", waitMs: 2000 });
+    await startJob(session.jobs, { command: REPL_CMD, label: "survivor", waitMs: SOON });
     await exitedJob(session.jobs, "finished");
     const unread = await unreadExitedJob(session.jobs, "unread");
     await unreadExitedJob(session.jobs, "ignored");
@@ -1346,7 +1354,7 @@ test("persistent jobs survive context collapse and the host can stop them", asyn
     assert.deepEqual(labelsOf(session.jobs), ["survivor"]);
 
     // Process is still alive after collapse!
-    const ping = await sendJob(session.jobs, { handle: "J1", input: "post-collapse", waitMs: 2000 });
+    const ping = await sendJob(session.jobs, { handle: "J1", input: "post-collapse", waitMs: SOON });
     assert.match(ping.output, /echo:post-collapse/);
   } finally {
     await stopAllJobs(jobs);
@@ -1393,7 +1401,7 @@ test("the agent's collapse sweeps exited jobs; a J in keep stays one collapse; t
     await waitForRunEnd(session);
   };
   try {
-    await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: 2000 });
+    await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: SOON });
     await exitedJob(jobs, "swept-one");
     await exitedJob(jobs, "kept-one");
     await unreadExitedJob(jobs, "unread-one");
@@ -1444,7 +1452,7 @@ test("a forced automatic collapse sweeps exited jobs too", async () => {
   const options = { root, brain, models, model: { provider: "fake", modelId: "m" }, jobs };
   let session = await openLiveSession(options);
   try {
-    await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: 2000 });
+    await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: SOON });
     await exitedJob(jobs, "finished");
     await unreadExitedJob(jobs, "unread");
     let outcome = await collapseLiveSession(session, options, "context overflow", {}, { automatic: true, trigger: "automatic" });
@@ -1491,7 +1499,7 @@ test("collapse keep: a J that does not exist fails the whole call and writes not
       collapse.execute({ message: "Collapsing.", next: "Go on.", keep: ["J9"], archive: [] }, api, {}),
       /keep J9: No job has the handle J9\. There are no jobs\./,
     );
-    await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: 2000 });
+    await startJob(jobs, { command: REPL_CMD, label: "runner", waitMs: SOON });
 
     await assert.rejects(
       collapse.execute({ message: "Collapsing.", next: "Go on.", keep: ["J1", "J9"], archive: [] }, api, {}),
@@ -1515,7 +1523,7 @@ test("JobsView, Sidebar, and JumpOverlay wire the jobs book cleanly", async () =
   const root = tempDir();
   const table = createJobTable({ root });
   try {
-    await startJob(table, { command: REPL_CMD, label: "dev harness", waitMs: 2000 });
+    await startJob(table, { command: REPL_CMD, label: "dev harness", waitMs: SOON });
     await sendJob(table, { handle: "J1", input: "hi", source: "user", waitMs: 0 });
 
     const view = new JobsView();

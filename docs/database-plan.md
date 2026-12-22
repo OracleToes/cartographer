@@ -2811,7 +2811,7 @@ at least seven new top-level files of similar length, outside `grouped`.
 With that, on a desktop with at least seven free cores, the tests take
 about a seventh of the total plus the longest file's excess: perhaps
 5–11 seconds, after the build's 2. So **about 7–13 seconds** in all,
-within the 20-second budget, with no check dropped. The assumptions are
+within the budget (25 seconds since 2026-12-21), with no check dropped. The assumptions are
 unmeasured: the per-child cost, the core count, and an even spread over
 files. Check 16 waits for gate C. No
 figure is given for Termux; it runs under the person's `--no-limit`.
@@ -2819,7 +2819,7 @@ Manual: check 3's kill during a checkpoint, E9, and the real full file
 system.
 
 **Open item for the implementation-plan stage (§6, stage 2).** Measure
-the suite once the checks exist. If it misses 20 seconds, AGENTS.md §5
+the suite once the checks exist. If it misses 25 seconds, AGENTS.md §5
 says improve or drop, never raise the budget, and the owner decides. The
 facts they will need: the measured time per file and per child; whether
 a slimmer child entry point (storage and collapse modules only, no TUI
