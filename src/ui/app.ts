@@ -1433,12 +1433,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     detail: PaneScrollView,
     listWidth: number,
     holdsKeys: () => boolean = () => true,
-    /** In a narrow terminal the detail takes the whole view while it has the keys. */
-    alone = false,
+    /** The Tree: its first screen is made to the room it has, and in a narrow terminal its text takes the whole view while it has the keys. */
+    browser = false,
   ) => {
     const lists = lit(() => holdsKeys() && view.detailHasKeys?.() !== true);
     const details = lit(() => holdsKeys() && view.detailHasKeys?.() === true);
-    return splitView({ view, list, detail, listWidth, detailAlone: () => alone && details(), keysIn: () => (lists() ? "list" : details() ? "detail" : undefined), viewWidth, rows });
+    return splitView({ view, list, detail, listWidth, listFills: browser, detailAlone: () => browser && details(), keysIn: () => (lists() ? "list" : details() ? "detail" : undefined), viewWidth, rows });
   };
   /** The Context view needs more room than the others before its detail stands beside it. */
   const CONTEXT_SPLIT_FROM = 92;

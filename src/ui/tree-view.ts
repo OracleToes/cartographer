@@ -114,7 +114,7 @@ export class TreeView implements Component, Focusable {
   onFocus?: () => void;
   /** Whether a press on the text gives it the keys. Not where that would give it the whole pane too: the text would move under the pointer. */
   readsOnPress: () => boolean = () => true;
-  /** Called when something arrived after a keypress (a handle, a folder, a file's text), so the host redraws. */
+  /** Called when the picture changed and no key given to this view says so: a command, or something that arrived (a handle, a folder, a file's text). The host redraws. */
   onChange?: () => void;
   /** Called (once per distinct message) when the project's handle table cannot be read. */
   onNotice?: (text: string) => void;
@@ -255,6 +255,7 @@ export class TreeView implements Component, Focusable {
     if (rows <= 0 || rows === this.room) return;
     this.room = rows;
     if (!this.touched && this.files !== undefined) this.settle();
+    else this.onChange?.();
   }
 
   /** Read the folders the picture still needs, then make the rows and draw. Small folders are read at once, on the key press. */
@@ -500,6 +501,8 @@ export class TreeView implements Component, Focusable {
       this.pending = { path: row.key, permanent: !this.hasTrash() };
       this.detailNote = undefined;
       this.detailScroll?.scrollToStart();
+      // The registry took the key, so nothing else draws: a question nobody sees is no question.
+      this.onChange?.();
       return;
     }
     this.pending = undefined;
@@ -514,7 +517,11 @@ export class TreeView implements Component, Focusable {
   }
 
   /** Any key but `d` takes the question back. */
-  disarm(): void { this.pending = undefined; }
+  disarm(): void {
+    if (this.pending === undefined) return;
+    this.pending = undefined;
+    this.onChange?.();
+  }
 
   waitsToDelete(): boolean { return this.pending !== undefined; }
 
@@ -842,9 +849,16 @@ export class TreeView implements Component, Focusable {
     const shown = this.rows.flatMap((row) => (row.more === undefined ? this.handles.get(row.key) ?? [] : []));
     this.handleCells = shown.length === 0 ? 0 : handleColumn(shown);
     this.hits = { first: above.length, count: this.rows.length };
+    const blank = canvasLine("", width);
+    // In the app the pane is this view's to paint, down to the last row (`listFills`).
+    const filled = (lines: string[]): string[] => {
+      const floor = this.listScroll?.viewportHeight ?? 0;
+      while (lines.length < floor) lines.push(blank);
+      return lines;
+    };
     if (this.rows.length === 0) {
       this.reportCursor(0);
-      return [...above, canvasLine(` ${tokens.muted(this.emptyText())}`, width)];
+      return filled([...above, canvasLine(` ${tokens.muted(this.emptyText())}`, width)]);
     }
     const cursorLine = above.length + this.selectedIndex;
     // Every row has its line, but in a long list only those near the viewport or the cursor are painted.
@@ -852,14 +866,13 @@ export class TreeView implements Component, Focusable {
     const paintAll = viewport <= 0 || this.rows.length <= PAINT_ALL;
     const near = Math.max(100, 2 * viewport);
     const top = Math.min(this.listScroll?.scrollTop ?? 0, Math.max(0, this.rows.length - viewport));
-    const blank = canvasLine("", width);
     const lines = [...above];
     this.rows.forEach((row, index) => {
       const painted = paintAll || (index >= top - near && index <= top + viewport + near) || (this.revealCursor && Math.abs(index - this.selectedIndex) <= viewport + near);
       lines.push(painted ? this.renderRow(row, width, index === this.selectedIndex) : blank);
     });
     this.reportCursor(cursorLine);
-    return lines;
+    return filled(lines);
   }
 
   private emptyText(): string {
@@ -937,7 +950,9 @@ export class TreeView implements Component, Focusable {
   private askLines({ path, permanent, why }: PendingDelete): string[] {
     const entry = this.selectedEntry();
     const total = this.files?.total(path);
-    const holds = entry?.directory !== true ? "" : total === undefined ? " and everything in it" : ` and the ${plural(total.files, "file")} in it`;
+    // The figures leave out what is not listed, but the delete takes it.
+    const unlisted = [total?.hidden ? "what git ignores there" : "", total?.walled === true ? "a repository's `.git`" : ""].filter((part) => part !== "");
+    const holds = entry?.directory !== true ? "" : total === undefined || total.partial ? " and everything in it" : ` and the ${[`${plural(total.files, "file")} in it`, ...unlisted].join(", and ")}`;
     const what = `${drawableName(this.shown(path))}${holds}`;
     return [
       ...(why === undefined ? [] : [tokens.warn(`The trash did not take it: ${drawableName(why)}. Nothing was deleted.`)]),

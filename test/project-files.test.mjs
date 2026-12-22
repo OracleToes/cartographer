@@ -49,7 +49,7 @@ test("the project is listed folders first, with whole sizes; `.brain`, `.git` an
     `  linked-dir  ${formatSize(link)}`,
     "  MINI.md  2K",
   ]);
-  assert.deepEqual(total, { bytes: 4096 + link, folders: 3, files: 4, partial: false });
+  assert.deepEqual(total, { bytes: 4096 + link, folders: 3, files: 4, partial: false, hidden: 0, walled: true });
   assert.match(files.folder(join(root, ".brain")) === undefined ? "not read" : "read", /not read/);
 });
 

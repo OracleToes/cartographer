@@ -162,10 +162,12 @@ export interface PanelOptions {
   body: StackEntry[];
   /** The screen's height. */
   rows: () => number;
+  /** The body fills the panel and paints all of it, so there is nothing left for a floor to paint. */
+  fills?: boolean;
 }
 
 /** A bordered panel around scrolling content. */
-export function panel({ text, focused, body, rows }: PanelOptions): Column {
+export function panel({ text, focused, body, rows, fills = false }: PanelOptions): Column {
   const side = new Rows(rows, focused, (width, lit) => canvasLine(borderInk(lit)("│"), width));
   const floor = new Rows(rows, focused, (width, lit) => canvasLine(`${" ".repeat(Math.max(0, width - 1))}${borderInk(lit)("│")}`, width));
   return new Column([
@@ -173,7 +175,7 @@ export function panel({ text, focused, body, rows }: PanelOptions): Column {
     {
       component: new Row([
         { component: side, basis: 1 },
-        { component: new Column([...body, { component: floor, basis: 0, grow: 1 }]), basis: 0, grow: 1 },
+        { component: new Column(fills ? body : [...body, { component: floor, basis: 0, grow: 1 }]), basis: 0, grow: 1 },
       ]),
       basis: 0,
       grow: 1,
@@ -196,6 +198,8 @@ export interface SplitOptions {
   keysIn: () => "list" | "detail" | undefined;
   /** Stacked, the detail takes the list's room as well while this is true: for reading in a narrow terminal. */
   detailAlone?: () => boolean;
+  /** The list has the whole panel, however few rows it holds, so that it learns the room there is; it paints the empty rows itself. */
+  listFills?: boolean;
   /** The columns the view has, of the whole screen's. */
   viewWidth: (viewport: Viewport) => number;
   rows: () => number;
@@ -209,8 +213,8 @@ export const scrolling = (component: Component): StackEntry => ({ component, bas
  * a narrow one. Both arrangements hold the same two scroll views, so the cursor
  * is followed and the detail scrolls the same way at every width.
  */
-export function splitView({ view, list, detail, listWidth, keysIn, viewWidth, rows, detailAlone = () => false }: SplitOptions): Column {
-  const listPanel = panel({ text: () => view.listText(), focused: () => keysIn() === "list", body: [scrolling(list)], rows });
+export function splitView({ view, list, detail, listWidth, keysIn, viewWidth, rows, detailAlone = () => false, listFills = false }: SplitOptions): Column {
+  const listPanel = panel({ text: () => view.listText(), focused: () => keysIn() === "list", body: [listFills ? { component: list, basis: 0, grow: 1 } : scrolling(list)], rows, fills: listFills });
   const detailPanel = panel({ text: () => view.detailText(), focused: () => keysIn() === "detail", body: [scrolling(detail)], rows });
   const filling = { basis: 0, grow: 1, minSize: 3 };
   const beside = (viewport: Viewport): boolean => viewWidth(viewport) >= SIDE_BY_SIDE_FROM;

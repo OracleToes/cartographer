@@ -44,6 +44,8 @@ export interface Folder {
   entries: readonly ProjectEntry[];
   /** Entries left out because git ignores them. */
   hidden: number;
+  /** It holds a `.git` or a `.brain`, which is never listed. */
+  walled: boolean;
   /** Why the folder could not be read; `entries` is then empty. */
   problem?: string;
 }
@@ -55,6 +57,9 @@ export interface FolderTotal {
   files: number;
   /** Something in it could not be read, so the figures are a lower bound. */
   partial: boolean;
+  /** What the figures leave out, and a delete would take: entries git ignores, and a `.git` or `.brain`. */
+  hidden: number;
+  walled: boolean;
 }
 
 /** How long a slice of background work may hold the thread. */
@@ -205,13 +210,14 @@ export class ProjectFiles {
   private *list(path: string, rules: Rules): Generator<undefined, Folder> {
     const entries: ProjectEntry[] = [];
     let hidden = 0;
+    let walled = false;
     try {
       insideProject(this.root, path);
       const directory = opendirSync(path, { bufferSize: 256 });
       try {
         for (let child = directory.readSync(); child !== null; child = directory.readSync()) {
           yield;
-          if (child.name === ".brain" || child.name === ".git") continue;
+          if (child.name === ".brain" || child.name === ".git") { walled = true; continue; }
           const childPath = join(path, child.name);
           const ignored = rules.ignored || isIgnored(rules.chain, childPath, child.name, child.isDirectory());
           if (ignored && !this.ignoredShown) { hidden += 1; continue; }
@@ -225,9 +231,9 @@ export class ProjectFiles {
         directory.closeSync();
       }
     } catch (error) {
-      return { path, entries: [], hidden: 0, problem: reasonOf(error) };
+      return { path, entries: [], hidden: 0, walled: false, problem: reasonOf(error) };
     }
-    return { path, entries: inOrder(entries), hidden };
+    return { path, entries: inOrder(entries), hidden, walled };
   }
 
   /**
@@ -299,7 +305,7 @@ export class ProjectFiles {
     for (let index = queue.length - 1; index >= 0; index -= 1) {
       yield;
       const folder = folders.get(queue[index]!.path)!;
-      const total: FolderTotal = { bytes: 0, folders: 0, files: 0, partial: folder.problem !== undefined };
+      const total: FolderTotal = { bytes: 0, folders: 0, files: 0, partial: folder.problem !== undefined, hidden: folder.hidden, walled: folder.walled };
       for (const entry of folder.entries) {
         if (!entry.directory) {
           total.files += 1;
@@ -311,6 +317,8 @@ export class ProjectFiles {
         total.files += below.files;
         total.bytes += below.bytes;
         total.partial ||= below.partial;
+        total.hidden += below.hidden;
+        total.walled ||= below.walled;
       }
       totals.set(folder.path, total);
     }
@@ -479,7 +487,7 @@ export async function moveToTrash(root: string, path: string, env: NodeJS.Proces
   const said = await new Promise<string>((done) => {
     execFile(program, ["trash", "--", target], { env, timeout: 30_000 }, (error, _out, errors) => done(error === null ? "" : errors.trim() || error.message));
   });
-  if (await isThere(target)) throw new Error(said.split("\n")[0]?.replace(/^gio: /, "") || "the file is still there");
+  if (await isThere(target)) throw new Error(said.split("\n")[0]?.replace(/^gio: /, "").replace(`${target}: `, "") || "the file is still there");
 }
 
 /** Delete a file, a link (not what it points to) or a folder with all that is in it. There is no way back. */

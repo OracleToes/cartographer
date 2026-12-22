@@ -235,7 +235,10 @@ test("a folder shown whole retires the handle of a file that is gone; a cut fold
 
 test("one `d` deletes nothing; another key, a moved cursor or a held key does not make it two", async (t) => {
   const r = await rig(t, ["a.txt", "b.txt"], { gio: "works" });
+  let drawn = 0;
+  r.view.onChange = () => { drawn += 1; };
   r.press("d");
+  assert.equal(drawn, 1, "the question is drawn: the registry took the key, so the view must ask for it");
   assert.match(r.alert(), /d again: move to the trash/);
   assert.match(r.detail(), /Press d again to move a\.txt to the trash/);
   for (const other of ["j", "k", "y", "t", "\x1b[B"]) {
@@ -270,6 +273,12 @@ test("the second `d` moves a file or a folder to the trash, and the cursor takes
   assert.ok(existsSync(join(r.taken, "a.txt")));
   assert.deepEqual([r.at(), await r.numbered(["a.txt"])], ["b.txt", []], "its number is retired with it");
   assert.match(r.said.at(-1), /moved a\.txt to the trash/);
+});
+
+test("the question about a folder names what the tree does not list and the delete takes", async (t) => {
+  const r = await rig(t, ["pkg/a.ts", "pkg/out/b.js", "pkg/sub/.git/config"], { gitignore: "out/\n" });
+  r.press("g", "d");
+  assert.match(r.detail(200), /delete pkg and the 1 file in it, and what git ignores there, and a repository's `\.git` for good/);
 });
 
 test("without a trash the question says the delete is final before the second press", async (t) => {
