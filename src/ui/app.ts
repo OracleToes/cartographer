@@ -120,7 +120,7 @@ import { ArchiveView } from "./archive-view.js";
 import { Screen } from "./screen.js";
 import { connectTree, keepFromDeleting, treeCommands, type TreeHost } from "./tree-actions.js";
 import { TreeView } from "./tree-view.js";
-import { hasTerminalFocus, toast, tokens } from "./tokens.js";
+import { toast, tokens } from "./tokens.js";
 import { Column, edgeLine, panel, PaneScrollView, Row, scrolling, SIDE_BY_SIDE_FROM, sided, splitView, topEdge, type SplitOptions, type Viewport } from "./frame.js";
 import { contextResultRows, transcriptResultText, ephemeralHandleOf, lastNumbers, promptHandles, promptItemsOf, wireOrdered, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
 import type { HandleBase } from "../domain/item-handles.js";
@@ -498,7 +498,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
     override render(width: number): string[] {
       const lines = super.render(Math.max(1, width - 2));
-      const focused = promptLit() && hasTerminalFocus();
+      const focused = promptLit();
       const completions = this.isShowingAutocomplete() ? lines.lastIndexOf("") : lines.length - 1;
       const title = focused ? tokens.bold(tokens.accent("message")) : tokens.muted("message");
       const hidden = [this.above > 0 ? `↑${this.above}` : "", this.below > 0 ? `↓${this.below}` : ""].filter((part) => part !== "").join(" ");

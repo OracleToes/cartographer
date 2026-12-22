@@ -15,7 +15,7 @@ const [LIT, QUIET] = [ink(tokens.accent), ink(tokens.rule)];
 const plain = (text) => text.replace(/\x1b\[[0-9;?]*[a-zA-Z]|\x1b\]8;;\x07/g, "");
 
 /** A panel of selectable rows and a field that takes text, on a screen that records what is written. */
-async function rig(t) {
+async function rig(t, more = 0) {
   let input;
   let written = "";
   const terminal = {
@@ -25,7 +25,7 @@ async function rig(t) {
   const tui = new Screen(terminal, {});
   const field = new Input();
   field.setValue("typed");
-  const rows = { invalidate: none, render: (width) => [selectedLine("chosen", width), ...field.render(width)] };
+  const rows = { invalidate: none, render: (width) => [selectedLine("chosen", width), ...field.render(width), ...new Array(more).fill("more")] };
   const focused = () => true;
   tui.setLayoutRoot(panel({ text: () => ({ title: "list" }), focused, body: [scrolling(new PaneScrollView(rows, { focused }))], rows: () => 8 }));
   tui.start();
@@ -59,6 +59,13 @@ test("without the keys the panel, its selected row and the cursor are quiet, and
   assert.equal(await press(IN), "", "the same report again draws nothing");
 });
 
+test("the thumb of a list that scrolls is quiet with the border it is part of", async (t) => {
+  const { press, first } = await rig(t, 30);
+  assert.ok(first.includes("┃"), "there is a thumb");
+  const away = await press(OUT);
+  assert.ok(away.includes("┃") && !away.includes(LIT));
+});
+
 test("an open popup is quiet too", () => {
   const popup = () => boxed(["text"], 20, { title: "jump" }, true).join("\n");
   const lit = popup();
@@ -77,8 +84,11 @@ test("a key pressed here ends a lost report; the mouse, a paste, a reply or a ke
     assert.equal(focusSaid(data), undefined);
   }
   tui.setFocus(field);
-  await press("j");
-  assert.equal(hasTerminalFocus(), true);
+  for (const typed of ["é", "日", "\x1b[A", "j"]) {
+    await press(OUT);
+    await press(typed);
+    assert.equal(hasTerminalFocus(), true, JSON.stringify(typed));
+  }
   assert.ok(field.getValue().includes("j"), "and the key still does what it does");
   // Back from an editor that had the terminal: what happened there was not reported.
   await press(OUT);

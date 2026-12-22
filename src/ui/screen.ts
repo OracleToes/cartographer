@@ -22,7 +22,8 @@ export function focusSaid(data: string): boolean | undefined {
   if (data === FOCUS_OUT) return false;
   // A key can only be pressed where the keys go, so it ends a report that was lost.
   // Letting go of one is no such sign: the key that led away is let go after it.
-  if (data === FOCUS_IN || (parseKey(data) !== undefined && !isKeyRelease(data))) return true;
+  // `parseKey` has no name for `é` or `日`; what is no escape sequence was typed.
+  if (data === FOCUS_IN || !data.startsWith("\x1b") || (parseKey(data) !== undefined && !isKeyRelease(data))) return true;
   return undefined;
 }
 
