@@ -1393,9 +1393,10 @@ export interface PauseOutcome {
  * interrupted where it stands, and nothing starts of its own accord while the
  * pause lasts.
  *
- * Unpausing lets the held body go on. The agent rested while paused is a
- * durable task, so its own timer is what wakes it; nothing here starts work
- * the agent did not ask for.
+ * Unpausing lets the held body go on, or, where the pause ended the run, sends
+ * what the person queued behind it. The agent rested while paused is a durable
+ * task, so its own timer is what wakes it; nothing here starts work that
+ * neither of them asked for.
  */
 /** Persist first so a failed write never silently changes the active mode. */
 export function setProjectModes(session: LiveSession, update: Partial<ProjectSettings>): ProjectSettings {
@@ -1453,13 +1454,16 @@ export async function togglePause(session: LiveSession, to?: boolean): Promise<P
     };
   }
   const resumed = session.freeze.resume();
+  // With no stream to go on with, the pause ended the run, and what the person
+  // sent behind it would wait for their next message.
+  const released = resumed ? 0 : await releaseQueuedInputs(session);
   return {
     paused: false,
     changed: true,
     held: false,
     interrupted: false,
     resumed,
-    line: resumed ? "on again — the agent goes on with its stream" : "on again — the agent may work again",
+    line: resumed ? "on again — the agent goes on with its stream" : released > 0 ? "on again — what you sent goes to the agent now" : "on again — the agent may work again",
   };
 }
 
