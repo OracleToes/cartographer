@@ -85,7 +85,7 @@ test.describe("the person's message is its Chat record", { concurrency: 3 }, () 
     }
   });
 
-  test("mid-run steer is stamped too, and `mark C<n>` works in the same generation; U and pin of a C are refused", async () => {
+  test("mid-run steer is stamped too, and `archive` of C<n> works in the same generation; U and `keep` of a C are refused", async () => {
     const { root, brain, cleanup } = await fixture();
     const { faux, models, captured, factory, ref } = fauxSetup();
     faux.setResponses([
@@ -107,14 +107,14 @@ test.describe("the person's message is its Chat record", { concurrency: 3 }, () 
       assert.deepEqual(partsOf(steer), [`C2 [OracleToes] — ${ISO}\n`, "second"], "a bare steer is the stamp and the words");
       assert.deepEqual((await brain.read()).chat.map((record) => record.text), ["first", "second"]);
 
-      await run(tool(root, brain, session, "mark"), { handle: "C2", action: "archive" });
+      const collapse = (lists) => run(tool(root, brain, session, "collapse"), { message: "m", next: "n", keep: [], archive: [], ...lists });
+      await collapse({ archive: ["C2"] });
       const marked = (await brain.read()).chat.find((record) => record.text === "second");
       assert.equal(marked.mark.action, "archive");
 
-      await assert.rejects(run(tool(root, brain, session, "mark"), { handle: "U1", action: "archive" }), /U1 is not a handle any more.*C handle/s);
-      await assert.rejects(run(tool(root, brain, session, "pin"), { handle: "U1", action: "pin" }), /not a handle any more.*C handle/s);
-      await assert.rejects(run(tool(root, brain, session, "pin"), { handle: "C1", action: "pin" }), /C1 is a Chat record\. Only OracleToes can pin or unpin a Chat record/);
-      await assert.rejects(run(tool(root, brain, session, "pin"), { handle: "c1", action: "unpin" }), /Chat record/);
+      await assert.rejects(collapse({ archive: ["U1"] }), /U1 is not a handle any more.*C handle/s);
+      await assert.rejects(collapse({ keep: ["U1"] }), /not a handle any more.*C handle/s);
+      await assert.rejects(collapse({ keep: ["C1"] }), /C1 is a Chat record.*Only OracleToes can pin a Chat record/);
       assert.deepEqual((await brain.read()).ephemera, [], "nothing was pinned");
     } finally {
       await closeLiveSession(session).catch(() => undefined);
@@ -133,14 +133,14 @@ test.describe("the person's message is its Chat record", { concurrency: 3 }, () 
       const node = (await brain.read()).atlas.at(-1);
       assert.equal(node.attachments.length, 1);
       assert.equal(node.attachments[0].kind, "record");
-      await assert.rejects(run(tool(root, brain, session, "atlas"), { title: "t", text: "x", attachments: [{ kind: "record", handle: "U1" }] }), /U1 is not a handle any more.*C handle.*mark/s);
+      await assert.rejects(run(tool(root, brain, session, "atlas"), { title: "t", text: "x", attachments: [{ kind: "record", handle: "U1" }] }), /U1 is not a handle any more.*C handle.*archive/s);
     } finally {
       await closeLiveSession(session).catch(() => undefined);
       await cleanup();
     }
   });
 
-  test("a message carried across a collapse is stamped with its C in the new generation, and `mark` takes it", async () => {
+  test("a message carried across a collapse is stamped with its C in the new generation, and `delete` takes it", async () => {
     const { root, brain, cleanup } = await fixture();
     const { faux, models, captured, factory, ref } = fauxSetup();
     faux.setResponses([
@@ -164,7 +164,7 @@ test.describe("the person's message is its Chat record", { concurrency: 3 }, () 
       const carried = messageSaying(captured.at(-1), "a real follow-up");
       assert.ok(carried, "the carried message reached the model");
       assert.equal(partsOf(carried).at(-2), `${handle} [OracleToes] — ${ISO}\n`, "it carries the handle the new generation gave its record");
-      await run(tool(root, brain, next, "mark"), { handle, action: "delete" });
+      await run(tool(root, brain, next, "collapse"), { message: "m", next: "n", keep: [], archive: [], delete: [handle] });
       assert.equal((await brain.read()).chat.find((candidate) => candidate.id === record.id).mark.action, "delete");
     } finally {
       await closeLiveSession(next ?? session).catch(() => undefined);

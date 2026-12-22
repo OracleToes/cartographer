@@ -557,7 +557,7 @@ test("at the warning, a collapse that would not get under the head limit names t
       },
       markdownPath: join(root, "snap.md"),
     }, []);
-    const ORDER = /context fill: ~72% · \[COLLAPSE NEEDED\] Write down what you need to continue, mark obsolete records, then collapse\.\n/;
+    const ORDER = /context fill: ~72% · \[COLLAPSE NEEDED\] Write down what you need to continue, then collapse with obsolete records in `archive`\.\n/;
     const BLOCKED = /^context fill: ~72% · \[COLLAPSE WOULD NOT HELP\] The new head would start at ~6[56]%, above the 60% limit \(10 points under the 70% warning\)\. `collapse` will refuse it\.$/m;
     const ADVICE = /^largest pins: F7 \S*big\.rs ~65,\d{3} tokens · \S*small\.rs ~\d+ tokens\. Leave them out of `keep` and read the lines you need when you need them\. List finished or stale records \(A, L, C\) in `archive`\. Then collapse\.$/m;
 

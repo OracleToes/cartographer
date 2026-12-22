@@ -46,7 +46,7 @@ function usage(): string {
     "                              start less than 10 points under it (never below 20%).",
     "  --user <name>               What the agent calls you. Default: the account that launched",
     "                              Carto (config: \"userName\").",
-    "  config: treePageSize         Tree entries per `tree` result page (1–2000; default 100).",
+    "  config: treePageSize         Entries per page of the Tree view (1–2000; default 100).",
     "  config: bashTimeoutSeconds   How long a bash call waits by default, in seconds (default 10);",
     "                              a command still running then becomes a job and keeps running.",
     "  config: bashMaxWaitSeconds   Longest wait a bash call may ask for, in seconds (default 600).",

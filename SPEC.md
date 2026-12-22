@@ -111,7 +111,7 @@ entry. Nothing removes a record on the agent's behalf, and nothing scores it.
 Atlas also holds the agent's loose task/plan graph: larger goals linked to
 smaller steps down to atomic leaves, attached to the files they touch, with
 leaves worked before stems and no forced order beyond that. As leaves finish,
-the agent updates them in place, retires completed task nodes via `mark`, or
+the agent updates them in place, retires completed task nodes in `collapse`'s `archive`, or
 folds lasting understanding into permanent Atlas notes.
 
 **The head holds the Atlas as an index, or whole.** The global config's
@@ -214,8 +214,7 @@ An ephemeral item survives only if it is pinned on the live context layer.
 Otherwise it is swept to the archive at collapse, unless the person has chosen
 to delete it at that collapse (§4.1).
 
-Removing a pin does not delete the item. Whoever removes it (the agent's `pin`,
-an item left out of `collapse`'s `keep`, a lean rebuild, or the person), the
+Removing a pin does not delete the item. Whoever removes it (an item left out of `collapse`'s `keep`, a lean rebuild, or the person), the
 item is unpinned from then on and the next collapse sweeps it to the archive,
 once, where the person can restore it. Until that collapse it stays where the
 model reads it: in the body if this generation pinned it, and in the frozen head
@@ -285,18 +284,18 @@ and which one it has depends on its author.
   node is whole already and this effect is nothing.
 - The person's pin also holds the node against the agent, in both modes, as it
   does for a Chat record: the agent cannot mark the node for archive or delete,
-  by `mark` or by `collapse`'s `archive`; pinning withdraws the agent's pending
+  in `collapse`'s `archive` or `delete`; pinning withdraws the agent's pending
   mark; the agent cannot remove or replace the pin. The agent may still rewrite
   the node's text. The person's own marks still work, and a node the person
   archives carries the pin into the archive. The person places and removes it
   with `p` on the node's row in the Context view, or on a read of the node (§8).
-- The agent's pin is `pin` with the node's `A` handle, or with the handle of a
-  read of the node. It follows the one rule for the agent's pins: a `collapse`
+- The agent pins a node by naming its `A` handle, or the handle of a read of
+  the node, in `collapse`'s `keep`. It follows the one rule for the agent's pins: a `collapse`
   call removes it unless `keep` lists the node (§4). So the agent holds whole
   only what the next step needs, and the index does not grow back into the full
   Atlas. A collapse the person or the host starts has no `keep` and removes no
-  pin. In full mode the agent's `pin` on a node writes nothing and says the
-  head already holds every node whole. The agent's pin does not stop its own
+  pin. In full mode a node in `keep` writes nothing: the head already holds every
+  node whole. The agent's pin does not stop its own
   mark, and the person's pin replaces it.
 
 An update of a node keeps its pin. A pinned node's bytes in the head do not
@@ -305,10 +304,10 @@ name the pin: the node is whole, and the state lists the pin with its author
 delete it`, as a Chat pin's does.
 
 **The person may pin a Chat record on the context layer.** The pin holds the
-record against the agent: the agent cannot mark it for archive or delete, by
-`mark` or by `collapse`'s `archive`, and the tool's error names the handle and
-says the person pinned it. Only the person places or removes this pin; the
-agent's `pin` on a `C` is an error. A pin wins over the agent's pending mark:
+record against the agent: the agent cannot mark it for archive or delete, in
+`collapse`'s `archive` or `delete`, and the tool's error names the handle and
+says the person pinned it. Only the person places or removes this pin; a
+`C` in `keep` is an error. A pin wins over the agent's pending mark:
 pinning withdraws that mark. The person's own marks still work on a pinned
 record, with no unpin first; a pinned record the person archives carries its pin
 into the archive.
@@ -548,7 +547,7 @@ such as a timed rest waking.
   carried into the new generation and are what it starts on. A message sent while
   the rebuild is under way waits for the new session. A paused agent is not
   restarted, but the person's own messages are still delivered.
-- **The agent's collapse decides what carries.** `collapse` also takes three required fields, so these decisions are made at the moment of collapsing. `next` names the next step of the plan, or that the work is done; Carto writes it into one Ledger `progress` record that `next` owns, updated in place at every collapse, so it keeps its `L` handle; the `ledger` tool and `mark` cannot change it, and the context labels it as set by `collapse`. `keep` lists what the next step needs: after the call exactly these are pinned by the agent; a listed item not yet pinned is pinned by `pin`'s rules, and every pin the agent placed that is not listed is removed; an item whose pin is removed goes to the archive at this collapse (§3.1). A pin the person placed is never removed (§2.4, §3.2). A `J` in `keep` is not pinned: it only keeps that exited job through this one collapse; a running one is unaffected. An exited job with unread output is spared one collapse without it. `archive` lists Brain records (`A`, `L`, `C`) to mark for archive by `mark`'s rules; the collapse the call requests applies them (§4.1). Every handle is checked first: if any is wrong, the call writes nothing, does not collapse, and its error lists each bad handle and why. A collapse Carto forces has none of these fields.
+- **The agent's collapse decides what carries.** `collapse` also takes three required fields, so these decisions are made at the moment of collapsing. `next` names the next step of the plan, or that the work is done; Carto writes it into one Ledger `progress` record that `next` owns, updated in place at every collapse, so it keeps its `L` handle; the `ledger` tool, `archive` and `delete` cannot change it, and the context labels it as set by `collapse`. `keep` lists what the next step needs: after the call exactly these are pinned by the agent; a listed item not yet pinned is pinned, and every pin the agent placed that is not listed is removed; an item whose pin is removed goes to the archive at this collapse (§3.1). A pin the person placed is never removed (§2.4, §3.2). A `J` in `keep` is not pinned: it only keeps that exited job through this one collapse; a running one is unaffected. An exited job with unread output is spared one collapse without it. `archive` lists Brain records (`A`, `L`, `C`) to mark for archive, and the optional `delete` lists records to mark for delete; the collapse the call requests applies them (§4.1). A record in both lists is an error, because a deletion cannot be undone. Every handle is checked first: if any is wrong, the call writes nothing, does not collapse, and its error lists each bad handle and why. A collapse Carto forces has none of these fields.
 - **The head limit.** When the agent calls `collapse`, Carto forecasts the head the
   collapse would build — the Brain after this call's `archive` and `keep` and the
   collapse's own marks, pinned files read fresh — plus system, tools and a state
@@ -574,8 +573,9 @@ such as a timed rest waking.
 
 Archive, restore, and delete are three separate actions, and each is a mark by
 default. Marking applies the action at the next collapse, and the mark can be
-changed or withdrawn until then. The agent marks for archive with `mark`, or
-with `collapse`'s `archive` field, which the collapse that call requests applies.
+changed or withdrawn until then. The agent marks only in
+`collapse`, with its `archive` and `delete` fields, which the collapse that call
+requests applies.
 
 - **Marked for archive** leaves the entry in the context for now. It is not in
   the head, not pinned, and it does not stay. The next collapse sweeps it.
@@ -593,8 +593,8 @@ entry in red to confirm the action; the second `a` archives it immediately.
 The highlight is a confirmation, not an archive mark waiting for collapse.
 An omit never shifts a handle: the item's `X`, `R` or `S` stays taken and is
 reported once on the footer's `gone items:` line (§5.4). The agent has no mark on
-an ephemeral item: `mark` refuses an `X`, `R` or `S` and points to `collapse`,
-which sweeps what is not pinned (§5.4).
+an ephemeral item: `archive` and `delete` refuse an `X`, `R` or `S` and say that
+this collapse sweeps what is not in `keep` (§5.4).
 
 The person and the agent can both create, edit, delete, reorder, and mark records
 of every type the Brain knows, from the workspace as much as from a tool. A record
@@ -837,7 +837,7 @@ still comes, empty between its delimiters, since it carries the snapshot. The fu
   path, so a second edit adds no line. Writes made through `bash` are not seen.
 - **Skills** — when the person has turned skills on for this project (§7), one
   line per skill with its name and description; omitted when none is on.
-- **No tree.** The project tree is not in the state; the `tree` tool returns it (§6.3).
+- **No tree.** The project tree is not in the state, and no tool returns it: it is the person's view (§6.3).
 - **Scratch** — one line when it is off (`scratch: off`, with the reason), and one line when the folder holds anything: its path. Omitted when it is on and empty. Whether the folder holds anything is one directory read that stops at the first entry other than Carto's own `.gitignore` and `spills/`, so there is no scan and no cap; the line never carries a count or a size.
 - **Pinned entries** — every pinned entry, with its author.
 - **Marks** — every entry carrying a mark, with its action and its author (§4.1).
@@ -899,11 +899,10 @@ that has been discovered (below) has an `F` (file) or `D` (directory) handle
 in a persistent table kept per project in the Brain database
 (`.brain/brain.sqlite`; `src/runtime/tree-handles.ts`), shared by every chat and
 session of the project. An entry gets its handle once, when it is first
-discovered, and the handle never changes. Three things discover a file: the
-agent's `tree` result (every entry it shows, in display order; ancestors repeated
-only for context are not entries of the page and get none), the agent's `read`,
-`edit`, `create` or `pin` of it by path (the reply mentions the handle), and the
-person's Tree view (only the rows it shows). A file nothing has discovered has no
+discovered, and the handle never changes. Two things discover a file: the
+agent's `read`, `edit` or `create` of it by path (the reply mentions the handle),
+and the person's Tree view (only the rows it shows; ancestors repeated only for
+context are not entries of the page and get none). A file nothing has discovered has no
 handle; the agent reaches it by path, and a file is not part of the context until
 a result or pin brings it in. Some paths are never given a handle: one outside
 the project, anything under `.brain` or `.git`, one that is not on the disk, and
@@ -921,7 +920,7 @@ not list them.
   directory, and a path made again later gets a fresh number. A move or rename is
   a delete plus a new file, so the file has a new handle. A path is found missing
   lazily, never on a timer: when a handle is used and its path is gone from the
-  disk, or when a `tree` result or the Tree view lists a directory whole, does not
+  disk, or when the Tree view lists a directory whole, does not
   find a known child there, and the child is also gone from the disk (a
   gitignored or hidden child that still exists stays active). A file deleted and
   made again before anyone noticed keeps its handle; "a recreated path gets a fresh
@@ -931,15 +930,14 @@ not list them.
 - The agent never sees a database key or a storage-level identifier.
 - A tool parameter that names an item takes a handle. An unknown handle is an
   explicit error. For an `F` or `D` handle the text is neutral (a typo, or a handle
-  from an older session, which no longer resolves) and names a path to use or
-  `tree`. A retired handle errors too, naming the path it last had; `unpin`
-  accepts it, so a stale pin can still be cleared.
+  from an older session, which no longer resolves) and says to give
+  a path. A retired handle errors too, naming the path it last had; a stale pin of
+  the agent's goes at the next `collapse` that does not list it.
 - **A path is a fallback, not an alternative.** `read` and `edit` take a handle
   first and a file path second, and `create` takes a path because the file does
   not exist yet and has no handle to give. A resolved path is the same file its
   handle names, and using a path discovers the file, so the reply mentions its
-  handle. `pin` and `unpin` likewise accept a project path, which is how a
-  footer's pinned file is unpinned. A real file named like a handle (`F3`) is still
+  handle. `collapse`'s `keep` likewise accepts a project path. A real file named like a handle (`F3`) is still
   read by that name when the table has no active handle of that name.
 
 Every durable ID line carries an ISO 8601 UTC timestamp, so the agent can see
@@ -1021,11 +1019,12 @@ The full block lists live ephemeral items by handle and type only, and footers
 say which went away, so the agent can select an item without rewriting the
 cached prompt body.
 
-**The agent removes ephemera by collapsing, which is an owner decision.** `mark`
-takes only Brain records: on an `X`, `R` or `S` it errors and points to
-`collapse`, which sweeps every ephemeral item that is not pinned. `pin` keeps
-one. `U` handles no longer exist, and `mark` and `pin` give a clear error for
-one. Only the person pins a Chat record (§3.2), and `pin` on a `C` says so.
+**The agent removes ephemera by collapsing, which is an owner decision.** A
+collapse sweeps every ephemeral item that is not pinned, and `keep` keeps one.
+`archive` and `delete` take only Brain records: an `X`, `R` or `S` there is an
+error that says so. `U` handles no longer exist, and `collapse` gives a clear
+error for one. Only the person pins a Chat record (§3.2), and a `C` in `keep`
+says so.
 
 A tool row in the transcript is one row — the call's arguments and its result —
 so it wears the result's handle, `R` or `S`, which is the text a person quotes
@@ -1256,42 +1255,33 @@ ancestors. Tree symlink entries are leaves; they are not traversed as directorie
 
 The project tree shows files, directories, and their sizes, and marks which
 files an Atlas node is attached to, so the tree is a map of what the agent
-understands rather than a listing. It is not in the state block: the agent gets
-it from the `tree` tool.
+understands rather than a listing. It is the person's view: it is not in the
+state block, and the agent has no tool for it. The agent lists files with `bash`
+(`rg --files`, `ls`) and names them by path. (Owner decision, 2026-12-21: a model
+that works well in a shell does not need a second way to list files.)
 
-`tree` is a regular tool. It returns its page as its result and does not end the
-turn, so the agent may call it with other tools in the same round. Its arguments
-are all optional, and an omitted one always means its default, never the previous
-call's: the anchor defaults to the project root, the depth to two, the offset to
-zero. The anchor is a `path`, or a `handle`, any active `D` handle from the project's table; if both are given the handle wins.
-A depth of one is the anchor and its immediate contents; anything below one
-renders the same as one, because there is no useful rendering of an anchor with
-nothing under it.
+The view starts at the project root, two levels deep. `+` and `-` show one level
+more or less (from 1 to 64), `>` starts the tree at the directory under the
+cursor (or the one that holds the file under it), and `<` goes one directory up,
+never above the root. So every listed file can be reached, and pinned with `p`.
+A depth of one is the anchor and its immediate contents. The place is kept in
+memory for the session.
 
-Every entry the result shows gets an `F` or `D` handle from the project's
-table (§5.4), assigned in display order if it has none yet and otherwise the one
-it already has: the same path has the same handle in every call, chat and round.
-`read`, `edit`, `pin` and `tree` resolve those handles against the table, in the
-same round, once the call that assigned them has finished. The result stores no map; there is none to restore.
+The view displays at most `treePageSize` scanned entries per page,
+configured in `~/.carto/config.json` (integer 1–2,000; default 100). When the
+tree is paged the header says which entries it shows, and `[` and `]` move
+between pages. Pages follow depth-first tree order; ancestors needed for context
+are repeated without handles. Counts do not claim to include entries the scan
+never saw.
 
-A result displays at most `treePageSize` scanned entries per page,
-configured in `~/.carto/config.json` (integer 1–2,000; default 100). This is an
-entry limit, not an exact tokenizer limit. When the tree is paged the result says
-which entries it shows, the number of scanned entries before and after the page,
-and the next zero-based `tree` offset. Pages
-follow depth-first tree order; ancestors needed for context are repeated without
-handles. The Tree view follows the last `tree` call's anchor, depth and page, and
-uses `[` and `]` to move between pages. Only
-entries on the page receive handles from a `tree` call. Counts do not claim to include entries the scan never saw.
-
-The person's Tree view numbers through the same table and the same code. It
-shows the handle beside each entry it displays, and assigns one to a row that has
-none: only the rows it shows (not those inside a folded directory, not those a
-filter hides), so unfolding or clearing a filter assigns the newly visible rows.
-Its browsing is therefore a discovery like the agent's `tree`, and the numbers
-it gives are the agent's too. Retirement uses the scan's complete listings,
-including those of folded directories and filtered rows, on the same
-two-condition test as the tool. If the table cannot be read at a full refresh the
+Every entry the view shows gets an `F` or `D` handle from the project's table
+(§5.4), assigned in display order if it has none yet and otherwise the one it
+already has. It assigns one only to the rows it shows (not those inside a folded
+directory, not those a filter hides), so unfolding or clearing a filter assigns
+the newly visible rows. The numbers it gives are the agent's too: `read`, `edit`
+and `collapse`'s `keep` resolve them. Retirement uses the scan's complete listings,
+including those of folded directories and filtered rows, on the
+two-condition test of §5.4. If the table cannot be read at a full refresh the
 view still shows the tree, without handles, and says so in the status line; a
 failure while filling rows after a fold, unfold or filter change is silent, and
 the next full refresh reports it.
@@ -1304,7 +1294,7 @@ exact count of bytes found, a lower bound rather than a full subtree size;
 ancestors inherit incompleteness. A listing cut short by the budget or an
 unreadable entry says entries were omitted. The tree view signals partial data
 as well. Ignored entries, `.brain`, and `.git` never contribute to sizes.
-The filesystem result is shared briefly across the sidebar, view, and tool,
+The filesystem result is shared briefly across the sidebar and the view,
 and is eligible for refresh after one second; Brain annotations are projected afresh. Handles
 are not part of that shared result: they come from the project's table (§5.4), and
 a number is given to a path only if it is on the disk when the table is written,
@@ -1374,7 +1364,7 @@ shows, not about a call.
 tool shares, and it is why every item in the context carries one. A file may also
 be named by path: `read` and `edit` prefer the handle and fall back to the path,
 and `create` takes a path because the file it makes has no handle yet. `read`,
-`edit`, `create` and `pin` by path mention the file's handle in their reply, and
+`edit` and `create` by path mention the file's handle in their reply, and
 the handle works once that call has finished.
 
 | Tool | Does |
@@ -1382,21 +1372,32 @@ the handle works once that call has finished.
 | `chat` | Writes one Agent Chat record: something declared person-facing. |
 | `atlas` | Creates or updates one Atlas node, optionally linked to other nodes and attached to a reference. A new node needs `title` and `text`. An update (with `handle`) keeps everything the call leaves out: title, text, links, attachments; `links` or `attachments`, when given, is the complete new set, and an empty list clears it. `append` adds a line after the existing text; `text` and `append` together are an error. A call with `handle` and nothing else writes nothing and returns the node, as `read` with that handle does. In index mode (§2.1) the description also says that the index shows a node's title and first line, so that line should say what the node holds, and that `text` replaces the whole text, so the node is read first. |
 | `ledger` | Writes to the Ledger: a goal, note, question, instruction, or progress. A new record needs `kind` and `text` and is open unless `status` says otherwise. An update (with `handle`) keeps everything the call leaves out: kind, text, status, answer; `answer` with no `status` makes the record answered. `append` works as in `atlas`. |
-| `pin` | Sets or clears the pin on one file (by `F` handle or project path; the reply mentions the handle for a path) or one live ephemeral item (`X`, `R`, `S`) by handle, or one Atlas node by its `A` handle or by the handle of a read of it (§3.2; in full mode this writes nothing, and only in index mode does the description name it); the agent cannot remove the person's pin. An unpinned item stays where the model reads it until the next collapse (in the frozen head if an earlier generation pinned it, in the body if this one did), and that collapse archives it (§3.1). A `C` or a retired `U` handle is an error: only the person pins a Chat record (§3.2). |
-| `mark` | Marks one Brain record (`A`, `L`, `C`) for archive or delete, or withdraws a mark the agent placed. Applies at the next collapse. An `X`, `R` or `S` is an error that points to `collapse`. A Chat record the person pinned is an error that names the pin; only the person can retire it (§3.2). |
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. An Atlas handle returns that node: the unit a full head holds, with its whole text, links and attachments, in both modes (§2.1). A file that really has that name is still the file; an `A` handle no node has is an error that says so. `offset` and `limit` do not apply to a node. Only in index mode does the description name Atlas handles. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
 | `create` | Writes a new file, at a path; the reply mentions its new handle. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
 | `bash` | Runs a command inside the project, or types a line into a running job (`J`); with `job` and no `command`, reads the job's new output. `wait` asks for a longer wait, and `until` waits for a text in the output or for the process to end. A long wait that only reads a running job is refused once for that job (§7 "Work first"). A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
-| `tree` | Returns the project tree's page for an anchor (default root), depth (default 2) and offset (default 0), with `F`/`D` handles, stable for the project. Does not end the turn. |
-| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that `ledger` and `mark` cannot change), `keep` (exactly what the agent has pinned after it, an Atlas node by its `A` handle included (§3.2); the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. The next-step record named in `archive` is left out, not refused: this collapse writes it again. A bad handle in either list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
+| `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that nothing else the agent has can change), `keep` (exactly what the agent has pinned after it, an Atlas node by its `A` handle included (§3.2); the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. The optional `delete` lists records to remove for good at this collapse, under the same rules; the agent says in `message` what it deletes, and a record in both lists is an error. The next-step record named in `archive` or `delete` is left out, not refused: this collapse writes it again. A bad handle in any list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
 | `sleep` | Waits: forever, for a number of seconds, or, with `job`, until that job exits or (with `until`) prints a line that contains a text, `seconds` at most (§10). With no argument it is refused once in a run when the person's last message has no chat reply and the agent wrote plain text (§10). With `job` it is refused once for each job, so that the agent does other work first (§10). Offered only in a generation whose snapshot of the sleep setting is on (§10). |
 
 `read` and `edit` are taken from the durable package. Cartographer supplies
 their descriptions and scopes file access according to the person’s selected
 mode; it does not write a file layer beside them. `bash` is Cartographer's own,
 because the package's shell kills a command at its timeout.
+
+**There is no `pin`, `mark` or `tree` tool** (owner decision, 2026-12-21). `keep`
+pins, `archive` and `delete` mark, and `bash` lists files, so the three were
+second ways to do one thing. In 48 logged generations of the main local model
+they were 45 of 2,130 calls. The person's own pins, marks and Tree view are
+unchanged. The agent therefore pins and marks only at a collapse; a pin it has
+stays through a collapse that Carto forces.
+
+**`bash` may read and change project files.** Its description used to forbid it.
+A capable model makes one change across several files with one script, which
+costs one round instead of one per file. `edit` stays the safer tool for an exact
+change in one file, and only `read` shows an image. A change made through `bash`
+is not checked by read only mode (as before), and does not set a job's
+note that it started before the last edit (§5.3), which only `edit` and `create` set.
 
 **A call that repeats a parameter is refused.** A model sometimes writes one
 parameter twice in a call, and the server's parser keeps both as one string with
@@ -1689,7 +1690,7 @@ pin would be a copy that goes stale. The status line says what the pin does in
 the session's mode, and that the head shows it after the next collapse. Ledger
 records have no pin outside the archive, so `p` is not theirs. The person's press
 unpins a pin whoever placed it, and the file's pin is keyed by the same path the
-agent's `pin` writes, so one file is one pin. In the Context view, Atlas, and
+agent's `keep` writes, so one file is one pin. In the Context view, Atlas, and
 Ledger, `a` marks the record for archive, `d` marks it for delete, `u` withdraws
 the person's mark, and `!` arms the next mark to apply at once; the books route
 these into the same code as the Context view, and the header says when `!` is
@@ -1697,7 +1698,7 @@ armed. In the books `d` and `u` mark and withdraw in the detail pane too, and
 the detail pages with `ctrl+d` and `ctrl+u`. `c` collapses from the Context view,
 Atlas, Ledger, and the Tree, where the marks are applied. While `/` takes a
 filter, every one of these keys is a letter of it. A file carries a pin and no
-mark: the `mark` tool is for Brain records. These keys are commands in the same
+mark: marks are for Brain records. These keys are commands in the same
 list as everything else, so the footer, `f1`, and the palette show them.
 In the Chat prompt, `tab` completes a file or directory path relative to the
 project root using pi-tui; arrow keys select a suggestion, `tab` accepts it,

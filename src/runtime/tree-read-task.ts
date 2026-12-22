@@ -1,6 +1,5 @@
 /**
- * Retired: `tree` returns its page as a result and no longer ends the turn, so
- * nothing starts this task. The definition stays installed because a stored
+ * Retired with the `tree` tool: nothing starts this task. The definition stays installed because a stored
  * session may hold an unfinished instance, and pi-durable blocks a task whose
  * definition is missing. It can go once no such session is expected.
  */

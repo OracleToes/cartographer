@@ -16,7 +16,7 @@
  *   <carto-state>
  *   [EDIT MODE]
  *   context: ~25,410 / 32,768 tokens · the provider counted 22,841 input, tool work since +2,569
- *   context fill: ~77% · [COLLAPSE NEEDED] Write down what you need to continue, mark obsolete records, then collapse.
+ *   context fill: ~77% · [COLLAPSE NEEDED] Write down what you need to continue, then collapse with obsolete records in `archive`.
  *   after collapse: ~12% · what the context would hold if you collapsed now
  *   space: system and tools ~5,900 · transcript ~3,800 · tool work ~2,700 · atlas ~1,200 · ledger ~640 · chat ~980
  *   session-observed writes (not exhaustive):
@@ -323,7 +323,7 @@ export function contextFillLines(input: StateBlockInput): { shown: boolean; full
   const order = blocked !== undefined
     ? ` · [COLLAPSE WOULD NOT HELP] The new head would start at ~${Math.ceil(afterCollapsePercent ?? 0)}%, above the ${blocked.limitPercent}% limit (${blocked.limitPercent < warningPercent ? `${warningPercent - blocked.limitPercent} points under the ${warningPercent}% warning` : `the lowest limit; the warning is ${warningPercent}%`}). \`collapse\` will refuse it.`
     : capabilities.has("collapse")
-      ? " · [COLLAPSE NEEDED] Write down what you need to continue, mark obsolete records, then collapse."
+      ? " · [COLLAPSE NEEDED] Write down what you need to continue, then collapse with obsolete records in `archive`."
       : " · [CONTEXT WARNING] The context is approaching its limit.";
   const percentageLine = percentage === undefined ? [] : [`context fill: ~${Math.floor(percentage)}%${percentage >= warningPercent ? order : ""}`];
   const shown = percentage !== undefined && percentage >= warningPercent;

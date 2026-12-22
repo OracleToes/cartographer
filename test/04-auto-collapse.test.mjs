@@ -671,12 +671,6 @@ describe("a stalled rebuild drops the agent's pins once, then stops", { concurre
     // A 1% warning: every rebuilt generation starts above it, so one that works still gets nowhere.
     faux.setResponses([
       overflow(factory),
-      factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf CURRENT_ITEM" }, { id: "bash-current" })], { stopReason: "toolUse" })),
-      factory((context) => {
-        const result = [...context.messages].reverse().find((message) => message.role === "toolResult");
-        const handle = /\bS\d+\b/.exec(textOf(result))[0];
-        return fauxAssistantMessage([fauxToolCall("pin", { action: "pin", handle }, { id: "pin-current" })], { stopReason: "toolUse" });
-      }),
       overflow(factory),
       sleepCall(factory),
     ]);
@@ -687,8 +681,6 @@ describe("a stalled rebuild drops the agent's pins once, then stops", { concurre
       await ask(first, "go");
       const second = (await carryOut(first, opts)).session;
       sessions.push(second);
-      const current = (await env.brain.read()).ephemera.find((item) => item.pinned === "agent" && item.text.includes("CURRENT_ITEM"));
-      assert.ok(current, "the agent pinned an item of the stalled generation");
       const lean = await carryOut(second, opts);
       sessions.push(lean.session);
       assert.equal(lean.lean, true);
@@ -696,17 +688,16 @@ describe("a stalled rebuild drops the agent's pins once, then stops", { concurre
       assert.deepEqual(after.ephemera.map((item) => [item.id, item.pinned]), [["eph:person", "user"]], "every agent item is unpinned; the person's stays");
       const head = readFileSync(lean.session.markdownPath, "utf8");
       assert.match(head, /PERSON_ITEM kept/);
-      assert.doesNotMatch(head, /EARLIER_ITEM|CURRENT_ITEM|fn line_3/);
-      assert.equal(lean.removedPins.length, 3);
+      assert.doesNotMatch(head, /EARLIER_ITEM|fn line_3/);
+      assert.equal(lean.removedPins.length, 2);
       assert.ok(lean.removedPins.every((item) => item.kind === "pinned item"));
       const told = flat(captured.at(-1));
       assert.match(told, /Keep pinned only what the next step needs\./);
       assert.doesNotMatch(told, /Do not pin whole files/, "no file pin was removed");
       assert.doesNotMatch(told, /Carto stops and waits/);
-      // All three are in the archive once each, and an earlier generation's can be put back.
+      // Both are in the archive once each, and can be put back.
       const archive = (await env.brain.readArchive()).items;
-      for (const id of ["eph:earlier", "eph:slice", current.id]) assert.equal(archive.filter((item) => item.id === id).length, 1, `${id} archived once`);
-      assert.equal(archive.filter((item) => item.ephemeral?.kind === "toolResult" && item.ephemeral.text.includes("CURRENT_ITEM")).length, 1, "the current generation's item is not archived twice");
+      for (const id of ["eph:earlier", "eph:slice"]) assert.equal(archive.filter((item) => item.id === id).length, 1, `${id} archived once`);
       assert.ok(!archive.some((item) => item.id === "eph:person"));
       const slice = archive.find((item) => item.id === "eph:slice");
       assert.deepEqual(slice.ephemeral.model[0].content[0].arguments, { path: small, offset: 3, limit: 2 });
@@ -718,12 +709,15 @@ describe("a stalled rebuild drops the agent's pins once, then stops", { concurre
     }
   });
 
-  test("the agent's `pin` unpin of an earlier generation's item keeps it in this head; the next collapse archives it, restorable", async () => {
+  test("an unpin of an earlier generation's item during a run keeps it in this head; the next collapse archives it, restorable", async () => {
     const env = await fixture();
     await env.brain.apply({ kind: "ephemeral.pin", item: { id: "eph:mid", text: "MID_ITEM ".repeat(20), kind: "toolResult", entity: { callId: "c-mid", tool: "bash" }, createdAt: NOW(), pinned: "agent", handle: "S90" } }, NOW());
     const { faux, models, captured, factory, ref } = fauxFor();
     faux.setResponses([
-      factory(() => fauxAssistantMessage([fauxToolCall("pin", { action: "unpin", handle: "S90" }, { id: "unpin-mid" })], { stopReason: "toolUse" })),
+      async (context) => {
+        await env.brain.apply({ kind: "ephemeral.unpin", id: "eph:mid", author: "user" }, NOW());
+        return factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "true" }, { id: "after-unpin" })], { stopReason: "toolUse" }))(context);
+      },
       sleepCall(factory),
     ]);
     const opts = options({ ...env, models, ref });
@@ -733,7 +727,6 @@ describe("a stalled rebuild drops the agent's pins once, then stops", { concurre
       const headBefore = readFileSync(first.markdownPath, "utf8");
       assert.match(headBefore, /MID_ITEM/);
       await ask(first, "go");
-      assert.match(flat(captured.at(-1)), /S90 is unpinned/);
       const brain = await env.brain.read();
       assert.deepEqual(brain.ephemera, [], "the pin is gone");
       assert.deepEqual(brain.releasedEphemera.map((item) => item.id), ["eph:mid"], "the item waits for the collapse");

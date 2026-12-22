@@ -1,4 +1,5 @@
 import "./agent-reminder.mjs";
+import { browser, keepWith } from "./tree-help.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +24,10 @@ async function rig(extra = {}) {
   const dbPath = join(root, ".brain", "brain.sqlite");
   let brain = await openBrain(dbPath);
   const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false, ...extra };
-  const make = () => Object.fromEntries(createTools({ root, brain, session }).map((tool) => [tool.name, tool]));
+  const make = () => {
+    const tools = Object.fromEntries(createTools({ root, brain, session }).map((tool) => [tool.name, tool]));
+    return { ...tools, tree: browser({ root, brain, session }), keep: keepWith(tools) };
+  };
   const api = (callId = "call") => ({ callId, now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) });
   const text = (result) => result.output.map((part) => part.text).join("");
   const rig = {
@@ -70,15 +74,13 @@ test("a file below the depth has no handle until a deeper tree shows it", async 
   } finally { await r.cleanup(); }
 });
 
-test("handles from a tree call resolve in the same round", async () => {
+test("handles from a browse resolve at once", async () => {
   const r = await rig();
   try {
     const shown = r.text(await r.tools.tree.execute({ anchor: "src", depth: 1 }, r.api("round"), {}));
     const handle = r.handleIn(shown, "b.ts");
     // Same call id, no round boundary in between.
     assert.match(r.text(await r.tools.read.execute({ path: handle.toLowerCase() }, r.api("round"), {})), /b = 2/);
-    const dir = /one\/\s+\S+\s+(D\d+)/.exec(shown)[1];
-    assert.match(r.text(await r.tools.tree.execute({ handle: dir, depth: 1 }, r.api("round"), {})), /^tree: src\/one \(depth 1\)/);
   } finally { await r.cleanup(); }
 });
 
@@ -114,7 +116,7 @@ test("a deleted file's handle errors as retired with its last path, and its numb
     rmSync(join(r.root, "src", "a.ts"));
     await assert.rejects(r.tools.read.execute({ path: a }, r.api(), {}), (error) => /deleted or moved/.test(error.message) && error.message.includes("src/a.ts") && error.message.includes(a));
     await assert.rejects(r.tools.edit.execute({ path: a, edits: [{ oldText: "a", newText: "b" }] }, r.api(), {}), /deleted or moved/);
-    await assert.rejects(r.tools.pin.execute({ action: "pin", handle: a }, r.api(), {}), /deleted or moved/);
+    await assert.rejects(r.tools.keep(a), /deleted or moved/);
     writeFileSync(join(r.root, "src", "a.ts"), "export const a = 9;\n");
     const recreated = r.text(await r.tools.tree.execute({ anchor: "src", depth: 2 }, r.api(), {}));
     const fresh = r.handleIn(recreated, "a.ts");
@@ -184,8 +186,7 @@ test("handles from an old session's results do not resolve, name a path to use, 
     const old = { role: "toolResult", toolCallId: "old", toolName: "tree", content: [{ type: "text", text: "tree: .\n  a.ts  1B  F1" }], details: { cartoTree: [[join(r.root, "src", "a.ts"), "F1"]] } };
     assert.ok(old.details.cartoTree);
     await assert.rejects(r.tools.read.execute({ path: "F1" }, r.api(), {}), (error) => /unknown handle/.test(error.message) && /Give a path/.test(error.message));
-    await assert.rejects(r.tools.tree.execute({ handle: "D1" }, r.api(), {}), /unknown handle/);
-    await assert.rejects(r.tools.pin.execute({ action: "pin", handle: "F1" }, r.api(), {}), /unknown handle/);
+    await assert.rejects(r.tools.keep("F1"), /unknown handle/);
     assert.match(r.text(await r.tools.read.execute({ path: "src/a.ts" }, r.api(), {})), /a = 1/, "a path works");
   } finally { await r.cleanup(); }
 });
@@ -195,10 +196,10 @@ test("pins by handle and by path agree, and the state names the pin by its stabl
   try {
     const shown = r.text(await r.tools.tree.execute({ anchor: "src", depth: 1 }, r.api(), {}));
     const a = r.handleIn(shown, "a.ts");
-    await r.tools.pin.execute({ action: "pin", handle: a }, r.api(), {});
+    await r.tools.keep(a);
     const byHandle = (await r.brain.read()).files.map((file) => file.path);
     assert.equal(byHandle.length, 1);
-    await r.tools.pin.execute({ action: "pin", handle: "src/a.ts" }, r.api(), {});
+    await r.tools.keep("src/a.ts");
     assert.deepEqual((await r.brain.read()).files.map((file) => file.path), byHandle, "pinning the same file by path is the same pin");
     const options = { root: r.root, brain: r.brain, session: { ...r.session, work: newGenerationWork(), toolWorkAtLastRequest: 0, toolWorkAtLastReport: 0 }, markdownPath: join(r.root, "snap.md") };
     const input = await gatherStateInput(options, []);
@@ -213,7 +214,7 @@ test("pins by handle and by path agree, and the state names the pin by its stabl
     const assigned = (await gatherStateInput(options, [])).pinned.find((entry) => entry.key === "src/one/two/deep.ts");
     assert.match(assigned.handle, /^F\d+$/);
     assert.equal(assigned.key, withPath.key, "a handle assignment does not change the key");
-    await r.tools.pin.execute({ action: "unpin", handle: a }, r.api(), {});
+    await r.tools.keep();
     assert.deepEqual((await r.brain.read()).files.map((file) => file.path), [deep]);
   } finally { await r.cleanup(); }
 });
@@ -241,36 +242,26 @@ test("a deleted directory retires everything under it, and a recreated tree gets
     const dir = /one\/\s+\S+\s+(D\d+)/.exec(again)[1];
     const child = r.handleIn(again, "deep.ts");
     rmSync(join(r.root, "src"), { recursive: true });
-    await assert.rejects(r.tools.tree.execute({ handle: dir }, r.api(), {}), /deleted or moved/);
+    await assert.rejects(r.tools.read.execute({ path: dir }, r.api(), {}), /deleted or moved/);
     assert.equal((await table.pathOfHandle(child)).state, "retired");
   } finally { await r.cleanup(); }
 });
 
-test("pin and unpin by path name no handle for a path that is not on disk; a stale pin unpins by its retired handle", async () => {
+test("`keep` mints no handle for a path that is not on disk, refuses a retired handle, and a stale pin goes when it is not listed", async () => {
   const r = await rig();
   try {
     const a = join(r.root, "src", "a.ts");
     const shown = r.text(await r.tools.tree.execute({ anchor: "src", depth: 1 }, r.api(), {}));
     const handle = r.handleIn(shown, "a.ts");
-    await r.tools.pin.execute({ action: "pin", handle }, r.api(), {});
+    await r.tools.keep(handle);
     rmSync(a);
-    const reply = r.text(await r.tools.pin.execute({ action: "unpin", handle: "src/a.ts" }, r.api(), {}));
-    assert.doesNotMatch(reply, /\(F\d+\)/, "no handle is minted for a missing path");
-    assert.equal((await r.brain.read()).files.length, 0, "and unpinning it still works");
     const table = await r.table();
-    assert.equal(await table.handleOfPath(join(r.root, "src", "nope.ts")), undefined);
-    await r.tools.pin.execute({ action: "unpin", handle: "src/nope.ts" }, r.api(), {}).catch(() => undefined);
+    await assert.rejects(r.tools.keep("src/nope.ts"), /not a file path/);
     assert.equal(await table.handleOfPath(join(r.root, "src", "nope.ts")), undefined, "no ghost row");
-    // A stale pin, its file gone: the handle the person saw still unpins it, though it no longer pins.
-    writeFileSync(a, "export const a = 1;\n");
-    const [second] = await table.assign([a], "file");
-    await r.brain.apply({ kind: "file.pin", path: a, pinned: "agent" }, 1);
-    rmSync(a);
-    await table.resolve(second);
-    assert.equal((await table.pathOfHandle(second)).state, "retired");
-    await assert.rejects(r.tools.pin.execute({ action: "pin", handle: second }, r.api(), {}), /deleted or moved/);
-    assert.match(r.text(await r.tools.pin.execute({ action: "unpin", handle: second }, r.api(), {})), /is unpinned/);
-    assert.equal((await r.brain.read()).files.length, 0);
+    await assert.rejects(r.tools.keep(handle), /deleted or moved/);
+    assert.equal((await r.brain.read()).files.length, 1, "a refused collapse changes no pin");
+    await r.tools.keep();
+    assert.equal((await r.brain.read()).files.length, 0, "the stale pin is gone");
   } finally { await r.cleanup(); }
 });
 

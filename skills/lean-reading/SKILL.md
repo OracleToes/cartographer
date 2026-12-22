@@ -14,19 +14,21 @@ new context starts nearly full, and you cannot work.
 1. Check the size: `wc -l src/app.ts`. Over ~300 lines is large.
 2. Find the code with `rg -n` in `bash`. Always give a path, or the command
    waits for input. Example: `rg -n "drawWorld" src/`
-3. Searching with `rg -n` and counting with `wc -l` in `bash` is allowed. To see
-   the lines, use `read`, never `cat`, `head` or `sed`.
+3. In `bash`, always limit what you print: `sed -n '1820,1900p' src/app.ts`, or
+   `| head -80`. Never `cat` a large file: it costs as much as reading it whole.
 4. No output and `exited (1)` means no match. Try another name. The result may
    be flagged as an error. Ignore that.
-5. Read only the part you need: `read` with `offset` and `limit`. Example:
+5. Read only the part you need: `read` with `offset` and `limit`, or `sed -n` as above. Example:
    match at line 1840, read `offset` 1820, `limit` 80. Need more? Read the next slice.
 6. Before you `edit`, read the range again if you edited the file, or ran a
    command that changes it, since you last read it. Your `oldText` must match the file exactly.
 
-## Pins and `keep`
+## `keep`
 
-- Pin a file only if it is small (under ~300 lines), or the work needs most of it.
-- Pinning the R of a small slice keeps only that slice. Carto reads the same
+`keep` in `collapse` is how you pin.
+
+- Keep a file only if it is small (under ~300 lines), or the work needs most of it.
+- Keeping the R of a small `read` slice keeps only that slice. Carto reads the same
   lines again at each collapse, so their content can shift if the file changed.
 - In `collapse` `keep`, list only what the next step needs, not the last list.
 - Instead of keeping a large file, write in the Ledger or in `next` the file, the

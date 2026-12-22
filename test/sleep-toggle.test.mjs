@@ -296,9 +296,9 @@ describe("a mixed round ends the run only when a call really asked to", { concur
     return { env, ...f, session };
   };
 
-  test("off: tree and sleep in one round goes on, because sleep is not offered", async () => {
+  test("off: another call and sleep in one round goes on, because sleep is not offered", async () => {
     const { env, faux, requests, factory, session } = await open(false);
-    faux.setResponses([round(factory, [["tree", {}, "m-t1"], ["sleep", {}, "m-s1"]]), collapseCall(factory, "m-c1")]);
+    faux.setResponses([round(factory, [["bash", { command: "true" }, "m-t1"], ["sleep", {}, "m-s1"]]), collapseCall(factory, "m-c1")]);
     try {
       assert.equal((await run(session, "go")).status, "done");
       assert.equal(requests.length, 2, "the round did not end the run");
@@ -308,8 +308,8 @@ describe("a mixed round ends the run only when a call really asked to", { concur
   test("on: a sleep or a collapse that failed beside another call does not end the run", async () => {
     const { env, faux, requests, factory, session } = await open(true);
     faux.setResponses([
-      round(factory, [["tree", {}, "m-t2"], ["sleep", { seconds: 0 }, "m-s2"]]),
-      round(factory, [["tree", {}, "m-t3"], ["collapse", { message: "", next: "Go on.", keep: [], archive: [] }, "m-c3"]]),
+      round(factory, [["bash", { command: "true" }, "m-t2"], ["sleep", { seconds: 0 }, "m-s2"]]),
+      round(factory, [["bash", { command: "true" }, "m-t3"], ["collapse", { message: "", next: "Go on.", keep: [], archive: [] }, "m-c3"]]),
       call(factory, "sleep", {}, "m-s3"),
     ]);
     try {
@@ -324,7 +324,7 @@ describe("a mixed round ends the run only when a call really asked to", { concur
 
   test("on: a valid sleep beside another call still ends the run", async () => {
     const { env, faux, requests, factory, session } = await open(true);
-    faux.setResponses([round(factory, [["tree", {}, "m-t4"], ["sleep", {}, "m-s4"]]), call(factory, "sleep", {}, "m-s5")]);
+    faux.setResponses([round(factory, [["bash", { command: "true" }, "m-t4"], ["sleep", {}, "m-s4"]]), call(factory, "sleep", {}, "m-s5")]);
     try {
       assert.equal((await run(session, "go")).status, "done");
       assert.equal(requests.length, 1, "the round's sleep ended the run");
@@ -333,7 +333,7 @@ describe("a mixed round ends the run only when a call really asked to", { concur
 
   test("on: a valid collapse beside another call still ends the run", async () => {
     const { env, faux, requests, factory, session } = await open(true);
-    faux.setResponses([round(factory, [["tree", {}, "m-t6"], ["collapse", { message: "Tidy and go on.", next: "Go on.", keep: [], archive: [] }, "m-c6"]]), call(factory, "sleep", {}, "m-s6")]);
+    faux.setResponses([round(factory, [["bash", { command: "true" }, "m-t6"], ["collapse", { message: "Tidy and go on.", next: "Go on.", keep: [], archive: [] }, "m-c6"]]), call(factory, "sleep", {}, "m-s6")]);
     try {
       assert.equal((await run(session, "go")).status, "done");
       assert.equal(requests.length, 1, "the round's collapse ended the run");

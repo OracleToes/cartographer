@@ -179,7 +179,7 @@ describe("a rest until the person writes is refused once when their message has 
     const env = await open();
     env.faux.setResponses([
       env.says(ANSWER, ["sleep", {}, "r6-sleep"]),
-      env.says("", ["tree", {}, "r6-tree"]),
+      env.says("", ["bash", { command: "true" }, "r6-tree"]),
       env.says("", ["sleep", {}, "r6-rest"]),
     ]);
     try {
@@ -222,8 +222,8 @@ describe("a rest that is not refused", { concurrency: 4 }, () => {
     try {
       assert.ok(line.length < REST_UNSENT_TEXT_MIN && line.length * 3 > REST_UNSENT_TEXT_MIN);
       await rests(env, "have a look around", [
-        env.says(line, ["tree", {}, "n7-a"]),
-        env.says(line, ["tree", {}, "n7-b"]),
+        env.says(line, ["bash", { command: "true" }, "n7-a"]),
+        env.says(line, ["bash", { command: "true" }, "n7-b"]),
         env.says(line, ["sleep", {}, "n7"]),
       ], 3, "the longest single text counts, not the sum");
     } finally { await env.close(); }

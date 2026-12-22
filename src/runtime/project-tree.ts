@@ -2,8 +2,8 @@
  * The project tree (§6.3).
  *
  * Anchored at a directory inside the project root, to a depth, rendered as the
- * `tree` tool's result and in the person's Tree view: files, directories, sizes, and which files an Atlas node
- * links to — a map of what the agent understands, not a listing. The agent
+ * person's Tree view: files, directories, sizes, and which files an Atlas node
+ * links to — a map of what the agent understands, not a listing. The person
  * moves the anchor and the depth; the anchor stays inside the project.
  *
  * Sizes aggregate the scanned subtree (lstat, symlinks are leaves). `.brain` and
@@ -15,9 +15,8 @@
  * directories are pruned, not merely hidden. Depth and an entry budget bound
  * the walk; incomplete aggregates and omitted listings are marked explicitly.
  *
- * The `tree` tool returns the rendered page as its result and records the
- * anchor and depth it used in session state so the person's Tree view follows
- * the agent; the state carries no tree.
+ * The agent has no tree tool: it lists files with `bash` and names them by
+ * path, or by the handle a file tool or a pin shows it.
  */
 import { lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -258,15 +257,13 @@ export function completeListings(scanned: TreeEntry, depth: number): Array<{ dir
 }
 
 export interface ShownHandleOptions {
-  /** Assign only these paths (what a view actually shows). The agent's `tree` leaves this out and assigns everything its result shows. */
+  /** Assign only these paths (what a view actually shows). Left out: every entry of the projection. */
   only?: ReadonlySet<string>;
 }
 
 /**
  * Give the entries a projection shows their project handles, in display order,
- * and retire what a completely-listed directory no longer holds. The agent's
- * `tree` and the person's Tree view both go through this, so a browse and a
- * `tree` call number the same paths the same way.
+ * and retire what a completely-listed directory no longer holds.
  *
  * A path new to the table gets a number only if it is on the disk now: a scan
  * can be a second old, and a file that was deleted and retired must not be
@@ -432,7 +429,7 @@ export function projectTreeView(root: string, anchor: string, depth: number, bra
   };
 }
 
-/** The `tree` as the tool renders it: anchor (absolute), depth, lines, and the handles shown on them. */
+/** The tree as text, which is how the tests read a scan: anchor (absolute), depth, lines, and the handles shown on them. */
 export function projectTreeBlock(
   root: string,
   anchor: string,
@@ -456,7 +453,7 @@ export function renderTreeBlock(
   const lines = renderTreeLines(entry, projection.depth, projection.attached, handles);
   const { page } = projection;
   if (page.offset > 0 || page.end < page.total) {
-    const next = page.end < page.total ? `; next: tree offset ${page.end}` : "";
+    const next = page.end < page.total ? `; next: offset ${page.end}` : "";
     const shown = page.end === page.offset ? `empty at offset ${page.offset}` : `${page.offset + 1}-${page.end}`;
     lines.push(`  (page ${shown} of ${page.total} scanned entries; ${page.offset} before, ${page.total - page.end} after${next})`);
   }

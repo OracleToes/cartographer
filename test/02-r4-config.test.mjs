@@ -589,20 +589,20 @@ test("a wipe keeps headless open and the next message reaches a genuinely fresh 
   } finally { await brain.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("headless waits for consecutive tree continuations and prints their chat", async () => {
+test("headless waits for consecutive tool rounds and prints their chat", async () => {
   const { root, brain, cleanup } = await headlessFixture();
   const { faux, models, ref } = fauxFor();
   faux.setResponses([
-    () => fauxAssistantMessage([fauxToolCall("tree", { depth: 1 }, { id: "tree-1" })], { stopReason: "toolUse" }),
-    () => fauxAssistantMessage([fauxToolCall("tree", { depth: 2 }, { id: "tree-2" })], { stopReason: "toolUse" }),
-    () => fauxAssistantMessage([fauxToolCall("chat", { text: "tree checked" }, { id: "tree-chat" })], { stopReason: "toolUse" }),
-    () => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "tree-stop" })], { stopReason: "toolUse" }),
+    () => fauxAssistantMessage([fauxToolCall("bash", { command: "echo 1" }, { id: "round-1" })], { stopReason: "toolUse" }),
+    () => fauxAssistantMessage([fauxToolCall("bash", { command: "echo 2" }, { id: "round-2" })], { stopReason: "toolUse" }),
+    () => fauxAssistantMessage([fauxToolCall("chat", { text: "rounds checked" }, { id: "round-chat" })], { stopReason: "toolUse" }),
+    () => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "round-stop" })], { stopReason: "toolUse" }),
   ]);
   const out = captureStream();
   try {
     const code = await runHeadless({ root, brain, models, model: ref, input: inputFrom(["look", "/quit"]), output: out.stream, now: FIXED_NOW });
     assert.equal(code, 0);
-    assert.match(out.text(), /carto: tree checked/);
+    assert.match(out.text(), /carto: rounds checked/);
     assert.match(out.text(), /carto · faux-test\/faux-model/);
   } finally {
     await cleanup();
@@ -670,14 +670,14 @@ test("/rule sends the message as a Chat record the person pinned; a bare /rule s
 });
 
 // Breaks caught: the rule's pin placed in a second write after the record (or
-// not at all), so the agent's `mark` gets in; a collapse dropping the pin or
+// not at all), so the agent's `archive` gets in; a collapse dropping the pin or
 // the record.
-test("a rule holds against the agent's mark and is still pinned Chat after a collapse", async () => {
+test("a rule holds against the agent's `archive` and is still pinned Chat after a collapse", async () => {
   const { root, brain, cleanup } = await headlessFixture();
   const { faux, models, ref } = fauxFor();
   let afterMark = "";
   faux.setResponses([
-    () => fauxAssistantMessage([fauxToolCall("mark", { handle: "C1", action: "archive" }, { id: "mark-rule" })], { stopReason: "toolUse" }),
+    () => fauxAssistantMessage([fauxToolCall("collapse", { message: "m", next: "n", keep: [], archive: ["C1"] }, { id: "archive-rule" })], { stopReason: "toolUse" }),
     (context) => { afterMark = JSON.stringify(context.messages); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "rest" })], { stopReason: "toolUse" }); },
   ]);
   const out = captureStream();

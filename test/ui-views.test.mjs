@@ -2175,9 +2175,8 @@ test("the tree view shows the harness's own facts: handles, attached notes, pins
   assert.match(pinnedRow, /brain\.ts\s+P\b/, "the pinned file's own row carries P");
 
   // The detail pane teaches the interface rather than only describing the row,
-  // and a file's pane names the move from one file to what holds it.
   assert.match(shown, /read F\d/, "the pane names the call the file's handle is for");
-  assert.match(shown, /tree D\d+/, "and the call that shows its directory");
+  assert.match(shown, /`collapse` `keep` holds it/, "and how the agent keeps it");
 
   // A directory shows its scanned size, with a lower-bound marker when partial.
   assert.match(shown, /(?:>=)?\d+(\.\d+)?[BKMG]?\s+src/, "directories carry a deep size");
@@ -2198,13 +2197,52 @@ test("the tree view shows a handle only where the agent's latest tree result gav
     view.setData(base);
     const none = plain(view.render(120).join("\n"));
     assert.doesNotMatch(none, /\b[FD]\d+\b/, "no agent map, no handles");
-    assert.match(none, /read src\/alpha\.ts|read src\/beta\.ts|tree src/, "the pane names things by path");
+    assert.match(none, /read src\/alpha\.ts|read src\/beta\.ts|starts the tree here/, "the pane names things by path");
     view.setData({ ...base, agentHandles: new Map([[join(root, "src", "beta.ts"), "F7"]]) });
     const some = plain(view.render(120).join("\n"));
     assert.match(some, /beta\.ts/);
     assert.match(some, /F7/);
     assert.equal((some.match(/\bF\d+\b/g) ?? []).length >= 1, true);
     assert.doesNotMatch(some, /\bD\d+\b|\bF1\b/, "entries outside the map have none");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// feature/fewer-tools: no agent tool moves the Tree view any more. Break: the
+// person is held at the root at depth 2, so a deeper file cannot be pinned.
+test("the person reaches and pins a file at any depth: +/- change the depth, > and < move the anchor", async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { TreeView } = await import("../dist/ui/tree-view.js");
+  const root = mkdtempSync(join(tmpdir(), "carto-tree-move-"));
+  try {
+    const deep = join(root, "a", "b", "c", "d");
+    mkdirSync(deep, { recursive: true });
+    writeFileSync(join(deep, "leaf.ts"), "x");
+    const view = new TreeView();
+    let anchor = { anchor: root, depth: 2 };
+    const pins = [];
+    view.onTogglePin = (path, directory) => pins.push([path, directory]);
+    // The host's part, as app.ts does it: keep the place, refresh the view.
+    view.onMove = (to) => { anchor = { ...anchor, ...to }; view.setData({ root, anchor, brain: emptyBrain() }); };
+    view.setData({ root, anchor, brain: emptyBrain() });
+    const shown = () => plain(view.render(140).join("\n"));
+    assert.doesNotMatch(shown(), /leaf\.ts/);
+    for (const key of ["+", "+", "+"]) view.handleInput(key);
+    assert.match(shown(), /leaf\.ts/, "three levels more show it");
+    view.handleInput("G");
+    view.handleInput("p");
+    assert.deepEqual(pins, [[join(deep, "leaf.ts"), false]], "and it can be pinned");
+    view.handleInput(">");
+    assert.equal(anchor.anchor, deep, "> on a file starts at its directory");
+    rmSync(join(root, "a", "b"), { recursive: true });
+    view.handleInput("<");
+    assert.equal(anchor.anchor, join(root, "a"), "< skips directories that are gone");
+    view.handleInput("<");
+    view.handleInput("<");
+    assert.equal(anchor.anchor, root, "and stops at the project root");
+    for (let i = 0; i < 9; i += 1) view.handleInput("-");
+    assert.equal(anchor.depth, 1, "the depth stops at 1");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -2362,7 +2400,7 @@ test("tree page controls track the same page and never mint a handle for context
     writeFileSync(join(root, "src", "b"), "b");
     const view = new TreeView();
     const offsets = [];
-    view.onPage = (offset) => offsets.push(offset);
+    view.onMove = ({ offset }) => offsets.push(offset);
     view.setData({ root, anchor: { anchor: root, depth: 2, limit: 1 }, brain: emptyBrain() });
     view.handleInput("]");
     assert.deepEqual(offsets, [1]);

@@ -604,7 +604,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         options.root,
         contextTokens,
         archive,
-        // The same anchor and depth the `tree` tool last set: the sidebar counts
+        // The anchor and depth the person's Tree view is at: the sidebar counts
         // what the view shows, not a second tree of its own.
         state.session.state.tree,
         {
@@ -950,15 +950,15 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   treeView.onNotice = (text) => pushStatus(text);
   treeView.onHandles = () => tui.requestRender();
   treeView.onBack = () => void switchToView("chat");
-  treeView.onPage = (offset) => {
-    state.session.state.tree = { ...state.session.state.tree, offset };
+  treeView.onMove = (to) => {
+    state.session.state.tree = { ...state.session.state.tree, ...to };
     void (async () => {
       const fresh = await brain.read();
       await loadTreeView(fresh);
       await syncContextView(fresh);
       await refreshSidebar();
       tui.requestRender();
-    })().catch((error: unknown) => pushStatus(`tree page failed: ${errorText(error)}`));
+    })().catch((error: unknown) => pushStatus(`tree move failed: ${errorText(error)}`));
   };
   contextView.onCollapse = () => void runCollapse("context surgery");
   // Keep the cursor on screen as it walks: the view knows which rendered lines
@@ -1142,7 +1142,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
    * Pin or unpin a file from the tree (§3.2). The person may pin or unpin any
    * file, and a file the agent pinned is theirs to take off: one press unpins
    * whoever's pin it is, like every other row. The pin is keyed by the absolute
-   * path the tree names, the key the agent's `pin` tool writes, so one file is
+   * path the tree names, the key `collapse`'s `keep` writes, so one file is
    * one pin whichever side placed it.
    */
   treeView.onTogglePin = (path: string, directory: boolean) => {
@@ -2784,7 +2784,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const target = node?.target;
       if (target?.part === "files") return resolve(options.root, String(target.id));
       if (node?.kind === "system") return fileURLToPath(new URL("../../src/runtime/carto-extension.ts", import.meta.url));
-      if (target?.part === "tools" && ["create", "chat", "atlas", "ledger", "pin", "mark", "tree", "collapse", "sleep"].includes(String(target.id))) {
+      if (target?.part === "tools" && ["create", "chat", "atlas", "ledger", "skill", "collapse", "sleep"].includes(String(target.id))) {
         return fileURLToPath(new URL("../../src/runtime/tools.ts", import.meta.url));
       }
       if (target?.part === "tools" && String(target.id) === "bash") {
@@ -3238,6 +3238,38 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       available: () => inView("tree") && !treeView.isFiltering(),
     },
     {
+      id: "tree-deeper",
+      group: "the workspace",
+      label: "show one level more of the tree",
+      key: "+",
+      run: () => treeView.changeDepth(1),
+      available: () => inView("tree") && !treeView.isFiltering(),
+    },
+    {
+      id: "tree-shallower",
+      group: "the workspace",
+      label: "show one level less of the tree",
+      key: "-",
+      run: () => treeView.changeDepth(-1),
+      available: () => inView("tree") && !treeView.isFiltering(),
+    },
+    {
+      id: "tree-anchor-here",
+      group: "the workspace",
+      label: "start the tree at the directory under the cursor",
+      key: ">",
+      run: () => treeView.anchorAtSelected(),
+      available: () => inView("tree") && !treeView.isFiltering(),
+    },
+    {
+      id: "tree-anchor-up",
+      group: "the workspace",
+      label: "start the tree one directory up",
+      key: "<",
+      run: () => treeView.anchorUp(),
+      available: () => inView("tree") && !treeView.isFiltering(),
+    },
+    {
       id: "book-mark-archive",
       group: "the context",
       label: "mark for archive",
@@ -3358,7 +3390,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       },
       available: () => contextIsOpen(),
     },
-    // The two marks the agent's `mark` tool can place, and the act that applies
+    // The two marks the agent's `collapse` can place, and the act that applies
     // either of them at once (§4.1). They are declared here for the same reason
     // the archive's are: the footer, `f1` and the palette all read one list, so
     // the person can find every operation the agent has.
@@ -3841,9 +3873,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   liveTimer = setInterval(() => {
     void rebuildTranscript().catch(() => undefined);
-    // The tree is live too: the agent moves the anchor with the `tree` tool
-    // mid-run, and the person watching the view should see it move rather than
-    // find out at the next collapse.
+    // The tree is live too: a run adds, changes and removes files, and the
+    // person watching the view should see that before the next collapse.
     if (state.view === "tree") {
       void brain
         .read()

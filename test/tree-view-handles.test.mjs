@@ -1,4 +1,5 @@
 import "./agent-reminder.mjs";
+import { browser } from "./tree-help.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +11,6 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { emptyBrain } from "../dist/domain/records.js";
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { pinnedFileHandles } from "../dist/runtime/carto-extension.js";
-import { createTools } from "../dist/runtime/tools.js";
 import { ContextView } from "../dist/ui/context-view.js";
 import { TreeView } from "../dist/ui/tree-view.js";
 
@@ -26,7 +26,7 @@ async function rig() {
   writeFileSync(join(root, "src", "b.ts"), "b");
   const dbPath = join(root, ".brain", "brain.sqlite");
   let brain = await openBrain(dbPath);
-  const toolsOf = (b) => Object.fromEntries(createTools({ root, brain: b, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "g", person: "OracleToes", readOnly: false } }).map((tool) => [tool.name, tool]));
+  const toolsOf = (b) => ({ tree: browser({ root, brain: b, session: { tree: { anchor: root, depth: 2 } } }) });
   const r = {
     root, tools: toolsOf(brain), text: (result) => result.output.map((part) => part.text).join(""),
     api: () => ({ callId: "c", now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) }),

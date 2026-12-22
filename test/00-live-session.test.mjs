@@ -1,4 +1,5 @@
 import "./agent-reminder.mjs";
+import { keepWith } from "./tree-help.mjs";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -396,18 +397,8 @@ test("vision reads survive the request and archive, while image pins are refused
   const captured = [];
   const factory = (build) => (context) => { captured.push(structuredClone(context.messages)); return build(context); };
   faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("tree", { depth: 1 }, { id: "image-tree" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("read", { path: "pixel.dat" }, { id: "image-read" })], { stopReason: "toolUse" })),
-    factory((ctx) => {
-      const tree = textOf(ctx.messages.find((m) => m.role === "toolResult" && m.toolCallId === "image-tree"));
-      const file = tree.split("\n").find((line) => line.includes("pixel.dat"));
-      const handle = file?.match(/\bF\d+\b/)?.[0];
-      assert.ok(handle);
-      return fauxAssistantMessage([
-        fauxToolCall("pin", { action: "pin", handle: "R2" }, { id: "pin-image-result" }),
-        fauxToolCall("pin", { action: "pin", handle }, { id: "pin-image-file" }),
-      ], { stopReason: "toolUse" });
-    }),
+    factory(() => fauxAssistantMessage([fauxToolCall("collapse", { message: "m", next: "n", keep: ["R1", "pixel.dat"], archive: [] }, { id: "keep-image" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "vision-sleep" })], { stopReason: "toolUse" })),
   ]);
   const options = { root, brain, models, model: { provider: "faux-vision", modelId: "vision" }, person: "OracleToes" };
@@ -415,12 +406,12 @@ test("vision reads survive the request and archive, while image pins are refused
   try {
     assert.equal((await (await submitInput(session, "inspect pixel")).wait(BACKGROUND_CONTEXT)).status, "done");
     assert.match(blockOf(captured[0]).content, /vision: enabled/);
-    const image = captured[2].find((m) => m.role === "toolResult" && m.toolCallId === "image-read");
+    const image = captured[1].find((m) => m.role === "toolResult" && m.toolCallId === "image-read");
     const picture = image.content.find((part) => part.type === "image");
     assert.ok(picture, "the image part is still sent, after the stamp");
     assert.equal(picture.data, png.toString("base64"));
-    assert.match(flatten(captured[3]), /image results cannot be pinned yet/);
-    assert.match(flatten(captured[3]), /image pins are not supported yet/);
+    assert.match(flatten(captured[2]), /image results cannot be pinned yet/);
+    assert.match(flatten(captured[2]), /image pins are not supported yet/);
     assert.equal((await brain.read()).files.length, 0);
     assert.equal((await brain.read()).ephemera.length, 0);
     const outcome = await collapseLiveSession(session, options, "verify image archive");
@@ -441,8 +432,8 @@ test("vision reads survive the request and archive, while image pins are refused
       factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "text-sleep" })], { stopReason: "toolUse" })),
     ]);
     assert.equal((await (await submitInput(session, "try without vision")).wait(BACKGROUND_CONTEXT)).status, "done");
-    assert.match(blockOf(captured[4]).content, /vision: not enabled/);
-    const denied = captured[5].find((m) => m.role === "toolResult" && m.toolCallId === "text-image-read");
+    assert.match(blockOf(captured[3]).content, /vision: not enabled/);
+    const denied = captured[4].find((m) => m.role === "toolResult" && m.toolCallId === "text-image-read");
     assert.equal(denied.isError, true);
     assert.match(JSON.stringify(denied.content), /vision is not enabled/);
   } finally { await closeLiveSession(session); await cleanup(); }
@@ -505,7 +496,7 @@ test("llama-swap wire payload carries read images as data URLs", async () => {
   }
 });
 
-test("the agent pins live ephemera by visible handles and carries them across collapse", async () => {
+test("`keep` pins live ephemera by visible handles and carries them across collapse", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
@@ -514,8 +505,7 @@ test("the agent pins live ephemera by visible handles and carries them across co
       fauxToolCall("read", { path: "src/verify-me.ts" }, { id: "read-for-pin" }),
       fauxToolCall("bash", { command: "printf shell-result" }, { id: "bash-for-pin" }),
     ], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage(["X1", "X2", "X3", "R1", "S1"].map((handle) => fauxToolCall("pin", { handle, action: "pin" }, { id: `pin-${handle}` })), { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "sleep-after-pin" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("collapse", { message: "m", next: "n", keep: ["X1", "X2", "X3", "R1", "S1"], archive: [] }, { id: "keep-all" })], { stopReason: "toolUse" })),
   ]);
   const options = { root, brain, models, model: ref, person: "OracleToes" };
   let session = await openLiveSession(options);
@@ -523,7 +513,7 @@ test("the agent pins live ephemera by visible handles and carries them across co
     const submission = await submitInput(session, "keep this line");
     assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
     // Handles are minted by the live items at each request; the block kept at
-    // the start cannot list items made after it, but `pin` resolves them all.
+    // the start cannot list items made after it, but `keep` resolves them all.
     const pins = (await brain.read()).ephemera;
     assert.deepEqual(pins.map((item) => item.kind).sort(), ["plainText", "readResult", "reasoning", "toolCall", "toolResult"]);
     assert.ok(pins.every((item) => item.pinned === "agent"));
@@ -531,13 +521,11 @@ test("the agent pins live ephemera by visible handles and carries them across co
     assert.equal(reading.entity.path, "src/verify-me.ts");
     const kept = pins.find((item) => item.kind === "reasoning");
     await brain.apply({ kind: "ephemeral.pin", item: { ...kept, pinned: "user" } }, Date.now());
-    const pinTool = createTools({ root, brain, session: session.state }).find((tool) => tool.name === "pin");
-    for (const action of ["pin", "unpin"]) {
-      await assert.rejects(pinTool.execute({ action, handle: "X1" }, { now: Date.now }, {}), /only OracleToes/i);
-    }
-    await pinTool.execute({ action: "unpin", handle: "X2" }, { now: Date.now }, {});
-    assert.ok(!(await brain.read()).ephemera.some((item) => item.kind === "plainText"));
-    await pinTool.execute({ action: "pin", handle: "X2" }, { now: Date.now }, {});
+    const keep = keepWith(createTools({ root, brain, session: session.state }));
+    await keep("X1", "X3", "R1", "S1");
+    assert.ok(!(await brain.read()).ephemera.some((item) => item.kind === "plainText"), "an item left out of `keep` loses the agent's pin");
+    await keep("X2", "X3", "R1", "S1");
+    assert.equal((await brain.read()).ephemera.find((item) => item.id === kept.id).pinned, "user", "the person's pin stays, listed or not");
     writeFileSync(join(root, "src", "verify-me.ts"), "updated file\n");
     const { collapseLiveSession } = await import("../dist/runtime/live-session.js");
     const outcome = await collapseLiveSession(session, options, "person collapse");
@@ -556,12 +544,12 @@ test("the agent pins live ephemera by visible handles and carries them across co
     assert.equal((await next.wait(BACKGROUND_CONTEXT)).status, "done");
     assert.ok([...session.state.headEphemera.keys()].every((handle) => !session.state.liveEphemera.has(handle)));
     const [headHandle, headItem] = [...session.state.headEphemera].find(([, item]) => item.pinned === "agent");
-    const headPin = createTools({ root, brain, session: session.state }).find((tool) => tool.name === "pin");
-    await headPin.execute({ action: "unpin", handle: headHandle }, { now: Date.now }, {});
+    const others = [...session.state.headEphemera.keys()].filter((handle) => handle !== headHandle);
+    await keepWith(createTools({ root, brain, session: session.state }))(...others);
+    assert.ok(!(await brain.read()).ephemera.some((item) => item.id === headItem.id));
     await closeLiveSession(session);
     session = await openLiveSession(options);
-    const reopenedPin = createTools({ root, brain, session: session.state }).find((tool) => tool.name === "pin");
-    await reopenedPin.execute({ action: "pin", handle: headHandle }, { now: Date.now }, {});
+    await keepWith(createTools({ root, brain, session: session.state }))(headHandle, ...others);
     assert.ok((await brain.read()).ephemera.some((item) => item.id === headItem.id));
   } finally {
     await closeLiveSession(session);
@@ -573,7 +561,7 @@ test("the agent pins live ephemera by visible handles and carries them across co
 // is told no such file exists; (2) it pins that read, and the collapse re-reads
 // a file named "A1", finds none and calls the pin stale; (3) a project file
 // that really is named A1 can no longer be read.
-test("read of an Atlas handle reaches the model, a pin of that read pins the node whole into the next head, and a real file named A1 is still the file", async () => {
+test("read of an Atlas handle reaches the model, `keep` of that read pins the node whole into the next head, and a real file named A1 is still the file", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   await brain.apply({ kind: "atlas.upsert", node: { id: "plan", title: "The plan", text: "Step one.\nStep two, the last line.", links: [], attachments: [], createdAt: 5, updatedAt: 5 } }, 5);
   const handle = handleOf((await brain.read()).handles, "atlas", "plan");
@@ -581,8 +569,7 @@ test("read of an Atlas handle reaches the model, a pin of that read pins the nod
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
     factory(() => fauxAssistantMessage([fauxToolCall("read", { path: "A1" }, { id: "read-node" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("pin", { handle: "R1", action: "pin" }, { id: "pin-node-read" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "sleep-1" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("collapse", { message: "m", next: "n", keep: ["R1"], archive: [] }, { id: "keep-node-read" })], { stopReason: "toolUse" })),
   ]);
   const options = { root, brain, models, model: ref, person: "OracleToes", atlasMode: "index" };
   let session = await openLiveSession(options);
@@ -592,9 +579,7 @@ test("read of an Atlas handle reaches the model, a pin of that read pins the nod
     const node = resultOf(captured[1], "read-node");
     assert.notEqual(node.isError, true);
     assert.match(unstamped(textOf(node)), /^A1 The plan — .*\n {2}Step one\.\nStep two, the last line\.(\n<carto-state-delta>|$)/, "the whole node, with no file handle after it");
-    const pinned = resultOf(captured[2], "pin-node-read");
-    assert.notEqual(pinned.isError, true, "the pin is answered, not refused: a refusal inside `collapse` keep would stop the collapse");
-    assert.match(textOf(pinned), /R1 is a read of the Atlas node A1, so the pin goes on the node\. A1 is pinned: after the next collapse the head holds its whole text/);
+    assert.equal(session.state.collapseRequested, "the agent collapsed", "the read in `keep` did not stop the collapse");
     assert.deepEqual((await brain.read()).ephemera, [], "no pin that a collapse would re-read as a file");
     assert.equal((await brain.read()).atlas[0].pinned, "agent");
     assert.equal(JSON.stringify(captured[0]).includes("Step two, the last line."), false, "the first head held the node as an index entry");
@@ -619,67 +604,6 @@ test("read of an Atlas handle reaches the model, a pin of that read pins the nod
   }
 });
 
-test("a tree call returns its page in the result, does not end the run, and a second call keeps them", async () => {
-  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "call-tree-1" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("read", { path: "F1" }, { id: "call-read-f1" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("tree", { anchor: root, depth: 2 }, { id: "call-tree-2" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep" })], { stopReason: "toolUse" })),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
-  try {
-    const settled = await (await submitInput(session, "look at src")).wait(BACKGROUND_CONTEXT);
-    assert.equal(settled.status, "done");
-    await waitForRunEnd(session);
-    assert.equal(captured.length, 4, "the tree calls did not end the run: every round continued in the same run");
-    const first = unstamped(textOf(resultOf(captured[1], "call-tree-1")));
-    assert.match(first, /^tree: src \(depth 1\)\n/, "the first result is the tree at src");
-    assert.match(first, /verify-me\.ts.*\bF1\b/, "its files carry handles");
-    // F1 of the first result is what `read` resolved.
-    assert.match(textOf(resultOf(captured[2], "call-read-f1")), /answer = 42/);
-    const second = unstamped(textOf(resultOf(captured[3], "call-tree-2")));
-    assert.match(second, /^tree: \. \(depth 2\)\n/);
-    assert.equal(session.state.tree.anchor, realpathSync(root));
-    // No state block carries a tree.
-    for (const messages of captured) assert.doesNotMatch(blockOf(messages).content, /T1 tree|\btree: /);
-    // The second call is rooted higher: src is an entry, and the file keeps the handle the first call gave it.
-    assert.match(second, /verify-me\.ts.*\bF1\b/, "verify-me.ts is still F1");
-    assert.ok(await (await brain.treeHandles(root)).handleOfPath(join(root, "src")), "src is an entry of the second result, so the table has it");
-  } finally {
-    await closeLiveSession(session);
-    await cleanup();
-  }
-});
-
-test("configured tree pages reach the agent and the next page's handles read the right file", async () => {
-  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  writeFileSync(join(root, "src", "a.ts"), "page payload\n");
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("tree", {}, { id: "page-first" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("tree", { offset: 1 }, { id: "page-next" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("read", { path: "F1" }, { id: "page-read" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "page-sleep" })], { stopReason: "toolUse" })),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, treePageSize: 1, person: "OracleToes" });
-  try {
-    await (await submitInput(session, "page through the tree")).wait(BACKGROUND_CONTEXT);
-    await waitForRunEnd(session);
-    assert.equal(captured.length, 4);
-    const first = textOf(resultOf(captured[1], "page-first"));
-    assert.match(first, /next: tree offset 1/);
-    assert.doesNotMatch(first, /a\.ts/);
-    const next = textOf(resultOf(captured[2], "page-next"));
-    assert.match(next, /src\/.*\(context\)/);
-    assert.match(next, /a\.ts.*F1/);
-    assert.match(flatten(captured[3]), /page payload/);
-    assert.equal(session.state.tree.limit, 1);
-    assert.equal(session.state.tree.offset, 1);
-  } finally { await closeLiveSession(session); await cleanup(); }
-});
-
 test("the boundary holds: .brain is unreadable, escapes are rejected", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const tools = createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } });
@@ -692,15 +616,6 @@ test("the boundary holds: .brain is unreadable, escapes are rejected", async () 
   await assert.rejects(editBrain, /\.brain/);
   const createBrain = byName.create.execute({ path: ".brain/new.txt", content: "x" }, api, {});
   await assert.rejects(createBrain, /\.brain/);
-  const tree = byName.tree.execute({ anchor: "..", depth: 1 }, api, {});
-  await assert.rejects(tree, /an anchor stays inside the project root/);
-  const treeGit = byName.tree.execute({ anchor: ".git", depth: 1 }, api, {});
-  await assert.rejects(treeGit, /the tree does not show/);
-  const validTree = await byName.tree.execute({ anchor: "src", depth: 1 }, api, {});
-  // §6.3: the tree is the result, rendered at the anchor, and the call does not end the turn.
-  assert.match(validTree.output[0].text, /^tree: src \(depth 1\)\n  /);
-  assert.match(validTree.output[0].text, /verify-me\.ts/);
-  assert.equal(validTree.control?.terminate, undefined, "the tree call does not end the turn");
   await cleanup();
 });
 
@@ -917,7 +832,7 @@ test("unknown handles are explicit errors, never guesses", async () => {
     /No Atlas record here has the handle Z9/,
   );
   await assert.rejects(
-    byName.pin.execute({ action: "pin", handle: "Q4" }, api, {}),
+    keepWith(tools)("Q4"),
     /Q4 is not a file path or a visible ephemeral item/,
   );
   await cleanup();
