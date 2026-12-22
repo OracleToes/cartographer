@@ -156,7 +156,7 @@ test("every tool the agent sees is written in the person's name, not a role word
     const session = {
       person: "OracleToes",
       pending: [],
-      tree: { anchor: root, depth: 2 },
+      
       collapseRequested: null,
       generation: "gen-test",
       readOnly: false,

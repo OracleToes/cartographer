@@ -77,6 +77,11 @@ export class LedgerView implements Component, Focusable {
     return this.filtering;
   }
 
+  /** True while `esc` has something of this view's to undo before it leaves: the filter being typed, or the detail's focus. */
+  holdsEscape(): boolean {
+    return this.filtering || this.focusedPane === "detail";
+  }
+
   /** The id the cursor is on, which the marks act on. */
   selectedId(): string | undefined {
     return this.getFilteredEntries()[this.selectedIndex]?.id;

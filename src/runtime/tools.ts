@@ -51,8 +51,6 @@ export interface ToolSession {
   modelSupportsImages?: () => boolean | undefined;
   /** Pending Brain writes since the last rebuild; ephemeral, cleared at collapse. */
   pending: PendingWrite[];
-  /** Where the person's Tree view looks, and what the sidebar counts. No tool moves it. */
-  tree: { anchor: string; depth: number; limit?: number; offset?: number };
   /** Set by the collapse tool; the host ends the generation and rebuilds when the run settles. */
   collapseRequested: string | null;
   /** Who triggered the pending collapse request (`agent` tool call vs forced `automatic` limit). */

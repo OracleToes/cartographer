@@ -83,7 +83,9 @@ Type a request and press **Enter**. For example: “Explain how this project is 
 | **Ctrl+L** | Choose a model. |
 | **Ctrl+C** | Clear the prompt; press twice with an empty prompt to exit. |
 
-The **Tree** shows project files; **Jobs** shows running processes; **Context** shows what the model reads: `/` filters it, `s` puts the largest entries first, `[` and `]` jump between its sections, and on a wide screen `enter` opens the selected entry in a pane of its own. In the relevant views, `p` pins an eligible item, `a` marks a record for archive, `d` marks it for deletion, and `u` withdraws a mark. The footer and F1 explain the keys available at your current selection.
+The **Tree** is a file browser. `enter` opens a folder in place, or moves the keys into a file's text; `h` or `esc` goes back. `/` searches the paths of the whole project. `e` opens the file in your editor, `p` pins it, `y` copies its path, `i` shows the files git ignores, and `d` deletes when you press it again a moment later: to the trash through `gio`, or for good where there is no trash, which Carto says before the second press.
+
+**Jobs** shows running processes; **Context** shows what the model reads: `/` filters it, `s` puts the largest entries first, `[` and `]` jump between its sections, and on a wide screen `enter` opens the selected entry in a pane of its own. In the relevant views, `p` pins an eligible item, `a` marks a record for archive, `d` marks it for deletion, and `u` withdraws a mark. The footer and F1 explain the keys available at your current selection.
 
 For a line-based interface, run `carto --headless` (also selected automatically when stdin is not a terminal). Use `/help` there for commands such as `/model`, `/mode`, `/collapse`, and `/quit`.
 

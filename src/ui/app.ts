@@ -95,13 +95,13 @@ import { applyEphemeralActionNow, restoreEphemeral, togglePersonEphemeralPin, ty
 import { scanSkills, skillRoots, toggledSkills } from "../runtime/skills.js";
 import { SkillsView } from "./skills-view.js";
 import { bashTool as cartoBashTool, cartoInstructions, liveStaleMarks, pinnedFileHandles } from "../runtime/carto-extension.js";
-import { moveTree, projectTreeView, standingPlace, type TreeEntry, type TreePlace } from "../runtime/project-tree.js";
+import { gitStatuses, ProjectFiles, type FolderTotal } from "../runtime/project-files.js";
 import { isMarkerMessage, isStateBlockMessage, isStateBlockText, splitContextMessages, stripLegacyMarkers, STATE_BLOCK_MARKER, type MessageLike as BlockMessageLike } from "../domain/state-block.js";
 import type { BrainStore } from "../runtime/brain-store.js";
 import { handleOf } from "../domain/handles.js";
 
 import { FooterView, HeaderView, nextSendMode, sendModeLabel, type Layer, type SendMode, type ViewMode } from "./chrome.js";
-import { Registry, copySelectionCommand, copySlashCommand, stopCommand, type Command } from "./commands.js";
+import { Registry, backCommand, copySelectionCommand, copySlashCommand, stopCommand, type Command } from "./commands.js";
 import { RunActivity } from "./run-activity.js";
 import { barRows, TokenBarView, type ContextBarState } from "./context-bar.js";
 import { copyWithFallback, createSelectionCopier, describeFallback } from "./clipboard.js";
@@ -118,9 +118,10 @@ import { LedgerView } from "./ledger-view.js";
 import { JobsView } from "./jobs-view.js";
 import { ContextView, type ContextDialogueMessage, type ContextStateMessage, type ContextToolItem, type ContextWorkItem } from "./context-view.js";
 import { ArchiveView } from "./archive-view.js";
+import { connectTree, keepFromDeleting, treeCommands, type TreeHost } from "./tree-actions.js";
 import { TreeView } from "./tree-view.js";
 import { toast, tokens } from "./tokens.js";
-import { Column, edgeLine, panel, PaneScrollView, Row, scrolling, sided, splitView, topEdge, type SplitOptions, type Viewport } from "./frame.js";
+import { Column, edgeLine, panel, PaneScrollView, Row, scrolling, SIDE_BY_SIDE_FROM, sided, splitView, topEdge, type SplitOptions, type Viewport } from "./frame.js";
 import { contextResultRows, transcriptResultText, ephemeralHandleOf, lastNumbers, promptHandles, promptItemsOf, wireOrdered, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
 import type { HandleBase } from "../domain/item-handles.js";
 import { enablePromptPathCompletion } from "./prompt-completion.js";
@@ -180,7 +181,7 @@ export function countSidebar(
   root: string,
   contextTokens: number = 0,
   archive?: { total: number; pinned: number },
-  tree?: TreePlace,
+  tree?: FolderTotal,
   jobs?: { total: number; unread: number },
 ): SidebarCounts {
   const marks = liveStaleMarks(brainState, root);
@@ -194,26 +195,6 @@ export function countSidebar(
   for (const record of brainState.chat) if (record.mark !== undefined) marked.chat = (marked.chat ?? 0) + 1;
   for (const node of brainState.atlas) if (node.mark !== undefined) marked.atlas = (marked.atlas ?? 0) + 1;
   for (const entry of brainState.ledger) if (entry.mark !== undefined) marked.ledger = (marked.ledger ?? 0) + 1;
-  // The tree's figures are the rows the view shows, counted from the same
-  // projection it renders, so the sidebar and the pane cannot disagree.
-  let treeDirs = 0;
-  let treeFiles = 0;
-  if (tree !== undefined) {
-    const place = standingPlace(root, tree);
-    // Two figures are not worth the program: a tree that cannot be read counts nothing.
-    let projection: ReturnType<typeof projectTreeView> | undefined;
-    try { projection = projectTreeView(root, place.anchor, place.depth, brainState, place); } catch { /* counted as none */ }
-    const depth = projection?.depth ?? 0;
-    const walk = (entry: TreeEntry, level: number): void => {
-      if (level > depth) return;
-      for (const child of entry.children ?? []) {
-        if (child.directory) treeDirs += 1;
-        else treeFiles += 1;
-        walk(child, level + 1);
-      }
-    };
-    if (projection !== undefined) walk(projection.entry, 1);
-  }
   return {
     chat: brainState.chat.length,
     jobs: jobs?.total ?? 0,
@@ -224,8 +205,8 @@ export function countSidebar(
     marked,
     stale,
     staleTotal: marks.length,
-    treeDirs,
-    treeFiles,
+    treeDirs: tree?.folders,
+    treeFiles: tree?.files,
     archive: archive?.total ?? 0,
     archivePinned: archive?.pinned ?? 0,
   };
@@ -580,13 +561,13 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (line < top + 1) scroll.scrollTo(line - 1);
     else if (line >= top + viewport - 1) scroll.scrollTo(line - (viewport - 2));
   };
-  const treeListScroll = new PaneScrollView(treeView.listPane, { primary: false, overscroll: "contain", focused: lit(() => true) });
-  const treeDetailScroll = new PaneScrollView(treeView.detailPane, { primary: false, overscroll: "contain" });
+  const projectFiles = new ProjectFiles(options.root);
+  const treeListScroll = new PaneScrollView(treeView.listPane, { primary: false, overscroll: "contain", focused: lit(() => !treeView.detailHasKeys()), onHeight: (rows) => treeView.setRoom(rows) });
+  const treeDetailScroll = new PaneScrollView(treeView.detailPane, { primary: false, overscroll: "contain", focused: lit(() => treeView.detailHasKeys()) });
+  treeView.attachScrolls(treeListScroll, treeDetailScroll);
   treeView.onFocus = () => tui.setFocus(treeView);
-  treeView.onCursorLine = (line) => {
-    followCursor(treeListScroll, line);
-    treeDetailScroll.scrollToStart();
-  };
+  treeView.readsOnPress = () => viewWidth({ width: terminal.columns, height: terminal.rows }) >= SIDE_BY_SIDE_FROM;
+  treeView.onCursorLine = (line) => followCursor(treeListScroll, line);
   const skillsView = new SkillsView();
   const skillsListScroll = new PaneScrollView(skillsView.listPane, { primary: false, overscroll: "contain", focused: lit(() => true) });
   const skillsDetailScroll = new PaneScrollView(skillsView.detailPane, { primary: false, overscroll: "contain" });
@@ -629,9 +610,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         options.root,
         contextTokens,
         archive,
-        // The anchor and depth the person's Tree view is at: the sidebar counts
-        // what the view shows, not a second tree of its own.
-        state.session.state.tree,
+        // What the folder the person's Tree view starts at holds, once the project has been read.
+        projectFiles.total(treeView.startsAt() || projectFiles.root),
         {
           total: jobSummaries.length,
           unread: jobSummaries.filter((job) => job.unreadLines > 0).length,
@@ -658,11 +638,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     return sidecar.ephemeralItems === undefined ? state.session.state.headEphemera ?? new Map() : new Map(sidecar.ephemeralItems.map(({ handle, item }) => [handle, item]));
   };
 
-  /** Refresh the Tree view from the project's handle table: what it shows is numbered there, by anyone. */
+  /** Read again what the Tree view shows. */
   // One refresh at a time; calls that arrive meanwhile collapse into one more run with the newest Brain.
   let treeLoading: Promise<void> | undefined;
   let treeNoticed = "";
   let treeQueued: Awaited<ReturnType<BrainStore["read"]>> | undefined;
+  let treeDueAt = 0;
   const loadTreeView = (brainState: Awaited<ReturnType<BrainStore["read"]>>): Promise<void> => {
     if (treeLoading !== undefined) {
       treeQueued = brainState;
@@ -672,23 +653,46 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       let next: typeof brainState | undefined = brainState;
       while (next !== undefined) {
         treeQueued = undefined;
-        state.session.state.tree = standingPlace(options.root, state.session.state.tree);
-        const data = { root: options.root, anchor: state.session.state.tree, brain: next };
+        const begun = Date.now();
+        const data = { root: options.root, brain: next, files: projectFiles };
         try {
-          await treeView.setDataWithHandles(data, await brain.treeHandles(options.root));
+          await treeView.refresh(data, await brain.treeHandles(options.root));
           treeNoticed = "";
         } catch (error) {
           // No table (closed database, lock): the tree still shows, without handles, and says so.
-          // A tree that cannot be read at all keeps its last picture.
           try { treeView.setData(data); } catch { /* said below */ }
           const text = errorText(error);
           if (text !== treeNoticed) pushStatus(`tree handles unavailable: ${text}`);
           treeNoticed = text;
         }
+        treeDueAt = Date.now() + restAfter(begun, 1_000);
         next = treeQueued;
       }
     })().finally(() => { treeLoading = undefined; });
     return treeLoading;
+  };
+
+  /** Work that repeats while the Tree is open rests ten times as long as it took, so it never takes much of the machine. */
+  const restAfter = (begun: number, least: number): number => Math.max(least, 10 * (Date.now() - begun));
+
+  /** Walk the whole project in the background: search, folder sizes and the sidebar's figures come from it. */
+  const walkProject = (): void => {
+    void projectFiles.walk(() => { treeView.walked(); tui.requestRender(); }).then(() => refreshSidebar()).catch(() => undefined);
+  };
+
+  let gitBusy = false;
+  let gitDueAt = 0;
+  const refreshGit = async (): Promise<void> => {
+    if (gitBusy || Date.now() < gitDueAt) return;
+    gitBusy = true;
+    const begun = Date.now();
+    try {
+      treeView.setGit(await gitStatuses(options.root));
+      tui.requestRender();
+    } finally {
+      gitDueAt = Date.now() + restAfter(begun, 1_000);
+      gitBusy = false;
+    }
   };
 
   const syncContextView = async (brainState: Awaited<ReturnType<BrainStore["read"]>>) => {
@@ -869,6 +873,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
 
   const switchToView = async (view: ViewMode) => {
+    treeView.disarm();
     if (view !== "chat") transcript.stopSelecting();
     if (view !== "jobs") jobsView.exitTyping();
     state.view = view;
@@ -886,6 +891,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       ledgerView.setData(brainState);
     } else if (view === "tree") {
       await loadTreeView(brainState);
+      void refreshGit();
+      if (!projectFiles.walking && projectFiles.walkAge > 5_000) walkProject();
     } else if (view === "context") {
       await syncContextView(brainState);
     } else if (view === "skills") {
@@ -970,18 +977,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   });
   contextView.onBack = () => void switchToView("chat");
   treeView.onNotice = (text) => pushStatus(text);
-  treeView.onHandles = () => tui.requestRender();
+  treeView.onChange = () => tui.requestRender();
+  treeView.onWalk = walkProject;
   treeView.onBack = () => void switchToView("chat");
-  treeView.onMove = (move) => {
-    state.session.state.tree = moveTree(options.root, state.session.state.tree, move);
-    void (async () => {
-      const fresh = await brain.read();
-      await loadTreeView(fresh);
-      await syncContextView(fresh);
-      await refreshSidebar();
-      tui.requestRender();
-    })().catch((error: unknown) => pushStatus(`tree move failed: ${errorText(error)}`));
-  };
   contextView.onCollapse = () => void runCollapse("context surgery");
   // Keep the cursor on screen as it walks: the view knows which rendered lines
   // its row occupies, and the pane is the only thing that can scroll to them.
@@ -1160,39 +1158,21 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (state.view === "context") await syncContextView(fresh);
   };
 
-  /**
-   * Pin or unpin a file from the tree (§3.2). The person may pin or unpin any
-   * file, and a file the agent pinned is theirs to take off: one press unpins
-   * whoever's pin it is, like every other row. The pin is keyed by the absolute
-   * path the tree names, the key `collapse`'s `keep` writes, so one file is
-   * one pin whichever side placed it.
-   */
-  treeView.onTogglePin = (path: string, directory: boolean) => {
-    void (async () => {
-      if (directory) {
-        pushStatus("a directory holds no bytes to keep; pin a file in it");
-        tui.requestRender();
-        return;
-      }
-      const brainState = await brain.read();
-      const held = brainState.files.find((file) => resolve(options.root, file.path) === path);
-      const shown = relative(options.root, path);
-      if (held === undefined) {
-        assertPinnableFile(options.root, path);
-        await brain.apply({ kind: "file.pin", path, pinned: "user" }, Date.now());
-        pushStatus(`pinned ${shown} (you): the head reads it at the next collapse`);
-      } else {
-        await brain.apply({ kind: "file.pin", path: held.path, pinned: null }, Date.now());
-        pushStatus(held.pinned === "user" ? `unpinned ${shown}` : `took the agent's pin off ${shown}`);
-      }
+  const treeHost: TreeHost = {
+    root: options.root,
+    brain,
+    open: () => state.layer === "context" && state.view === "tree",
+    notice: (text) => pushStatus(text),
+    edit: (path) => void openInEditor(path),
+    changed: async () => {
+      gitDueAt = 0;
       await refreshBrainViews();
       await refreshSidebar();
+      if (state.view === "tree") void refreshGit();
       tui.requestRender();
-    })().catch((error: unknown) => {
-      pushStatus(`pin failed: ${errorText(error)}`);
-      tui.requestRender();
-    });
+    },
   };
+  connectTree(treeView, treeHost);
   /**
    * Pin or unpin one ephemeral item in the live context (§3.1, §3.2). This is
    * the person's action, and the only thing that keeps an item through a
@@ -1453,10 +1433,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     detail: PaneScrollView,
     listWidth: number,
     holdsKeys: () => boolean = () => true,
+    /** The Tree: its first screen is made to the room it has, and in a narrow terminal its text takes the whole view while it has the keys. */
+    browser = false,
   ) => {
     const lists = lit(() => holdsKeys() && view.detailHasKeys?.() !== true);
     const details = lit(() => holdsKeys() && view.detailHasKeys?.() === true);
-    return splitView({ view, list, detail, listWidth, keysIn: () => (lists() ? "list" : details() ? "detail" : undefined), viewWidth, rows });
+    return splitView({ view, list, detail, listWidth, listFills: browser, detailAlone: () => browser && details(), keysIn: () => (lists() ? "list" : details() ? "detail" : undefined), viewWidth, rows });
   };
   /** The Context view needs more room than the others before its detail stands beside it. */
   const CONTEXT_SPLIT_FROM = 92;
@@ -1472,7 +1454,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     { component: jobsView.inputPane, basis: 3, visible: () => onView("jobs")() && jobsView.isTyping() },
     { component: split(atlasView, atlasListScroll, atlasDetailScroll, 42), ...filling, visible: onView("atlas") },
     { component: split(ledgerView, ledgerListScroll, ledgerDetailScroll, 46), ...filling, visible: onView("ledger") },
-    { component: split(treeView, treeListScroll, treeDetailScroll, 54), ...filling, visible: onView("tree") },
+    { component: split(treeView, treeListScroll, treeDetailScroll, 54, () => true, true), ...filling, visible: onView("tree") },
     { component: split(skillsView, skillsListScroll, skillsDetailScroll, 38), ...filling, visible: onView("skills") },
     { component: split(contextView, contextListScroll, contextDetailScroll, 58), ...filling, visible: (viewport: Viewport) => onView("context")() && viewWidth(viewport) >= CONTEXT_SPLIT_FROM },
     {
@@ -1522,6 +1504,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     unsubJobs();
     if (jobsTimer !== undefined) clearTimeout(jobsTimer);
     if (liveTimer !== undefined) clearInterval(liveTimer);
+    projectFiles.halt();
     tui.stop();
     await state.liveWatch?.stop().catch(() => undefined);
     state.liveWatch = undefined;
@@ -1796,13 +1779,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         else ledgerView.setData(brainState);
         tui.requestRender();
       }
-      // Tree annotations and the agent's anchor follow the same drain, not
-      // just the slower filesystem refresh timer.
+      // Tree annotations follow the same drain, not just the slower filesystem refresh timer.
       if (state.layer === "context" && state.view === "tree") {
-        const treeSig = `${brainSig}|${JSON.stringify(state.session.state.tree)}`;
-        if (treeSig !== shownTreeSig) {
+        if (brainSig !== shownTreeSig) {
           await loadTreeView(brainState);
-          shownTreeSig = treeSig;
+          shownTreeSig = brainSig;
           tui.requestRender();
         }
       }
@@ -1966,7 +1947,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       );
       state.collapseEpoch += 1;
       // The person's place in the Tree view is theirs: a collapse does not move it (§6.3).
-      outcome.session.state.tree = state.session.state.tree;
       state.session = outcome.session;
       state.activity.observeRun(false);
       headerState.running = state.running;
@@ -1997,7 +1977,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       try {
         await closeLiveSession(state.session).catch(() => undefined);
         const recovered = await openLiveSession(sessionOptions());
-        recovered.state.tree = state.session.state.tree;
         state.session = recovered;
         state.activity.observeRun(false);
         headerState.running = state.running;
@@ -2717,6 +2696,23 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     return undefined;
   };
 
+  /** Give the terminal to the person's editor, and take it back when it closes. */
+  const openInEditor = async (path: string): Promise<void> => {
+    let stopped = false;
+    try {
+      tui.stop(); stopped = true;
+      const result = await editSourceFile(path);
+      pushStatus(result.ok ? `Editor closed: ${path}` : `Editor: ${result.error}`);
+    } catch (error) {
+      pushStatus(`Editor failed: ${errorText(error)}`);
+    } finally {
+      if (stopped && !shutdownRequested) resumeAfterEditor(tui);
+      focusCurrent();
+      await refreshBrainViews().catch(() => undefined);
+      tui.requestRender();
+    }
+  };
+
   const editSource = (path: string) => {
     if (state.overlayOpen) return;
     state.overlayOpen = true;
@@ -2724,21 +2720,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     dialog.onClose = closeOverlay;
     dialog.onConfirm = () => {
       closeOverlay();
-      void (async () => {
-        let stopped = false;
-        try {
-          tui.stop(); stopped = true;
-          const result = await editSourceFile(path);
-          pushStatus(result.ok ? `Editor closed: ${path}` : `Editor: ${result.error}`);
-        } catch (error) {
-          pushStatus(`Editor failed: ${errorText(error)}`);
-        } finally {
-          if (stopped && !shutdownRequested) resumeAfterEditor(tui);
-          focusCurrent();
-          await refreshBrainViews().catch(() => undefined);
-          tui.requestRender();
-        }
-      })();
+      void openInEditor(path);
     };
     state.overlayHandle = tui.showOverlay(dialog, { width: 78, anchor: "center" });
     tui.setFocus(dialog);
@@ -2873,9 +2855,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       brief: "edit source",
       group: "the record",
       label: "edit selected source file",
-      hint: "confirmation required",
+      hint: "asks first, but not in the Tree",
       key: "ctrl+g",
-      run: () => { const path = selectedSourcePath(); if (path !== undefined) editSource(path); },
+      run: () => { const path = selectedSourcePath(); if (path !== undefined) { if (inView("tree")) void openInEditor(path); else editSource(path); } },
       available: () => !state.overlayOpen && selectedSourcePath() !== undefined,
     },
     {
@@ -3170,52 +3152,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // these keys too, because they know where the cursor is; the palette comes
     // here, and the footer and `f1` read them. Each is unavailable while the
     // view is taking a `/` filter, because then the key is a letter of it.
-    {
-      id: "pin-tree-file",
-      brief: "pin",
-      group: "the workspace",
-      label: "pin or unpin the file under the cursor",
-      hint: "a pinned file is read again at every collapse, so the head holds it as it stands",
-      key: "p",
-      run: () => treeView.pinSelected(),
-      available: () => inView("tree") && !treeView.isFiltering(),
-    },
-    {
-      id: "tree-deeper",
-      brief: "deeper",
-      group: "the workspace",
-      label: "show one level more of the tree",
-      key: "+",
-      run: () => treeView.changeDepth(1),
-      available: () => inView("tree") && !treeView.isFiltering(),
-    },
-    {
-      id: "tree-shallower",
-      brief: "shallower",
-      group: "the workspace",
-      label: "show one level less of the tree",
-      key: "-",
-      run: () => treeView.changeDepth(-1),
-      available: () => inView("tree") && !treeView.isFiltering(),
-    },
-    {
-      id: "tree-anchor-here",
-      brief: "start here",
-      group: "the workspace",
-      label: "start the tree at the directory under the cursor",
-      key: ">",
-      run: () => treeView.anchorAtSelected(),
-      available: () => inView("tree") && !treeView.isFiltering(),
-    },
-    {
-      id: "tree-anchor-up",
-      brief: "up",
-      group: "the workspace",
-      label: "start the tree one directory up",
-      key: "<",
-      run: () => treeView.anchorUp(),
-      available: () => inView("tree") && !treeView.isFiltering(),
-    },
+    ...treeCommands(treeView, treeHost),
     {
       id: "book-mark-archive",
       brief: "mark archive",
@@ -3619,15 +3556,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       run: () => void copySession().catch((error: unknown) => pushStatus(`copy failed: ${errorText(error)}`)),
       available: () => true,
     },
-    {
-      id: "back",
-      brief: "back",
-      group: "anywhere",
-      label: "back to the transcript",
-      key: "escape",
-      run: () => void switchToView("chat"),
-      available: () => state.layer === "context" && state.view !== "chat" && !(state.view === "jobs" && jobsView.isTyping()) && !(state.view === "context" && contextView.holdsEscape()),
-    },
+    backCommand(
+      () => void switchToView("chat"),
+      () => state.layer === "context" && state.view !== "chat",
+      () => (state.view === "jobs" && jobsView.isTyping())
+        || (state.view === "context" && contextView.holdsEscape())
+        || (state.view === "tree" && treeView.holdsEscape())
+        || bookOf()?.holdsEscape() === true,
+    ),
   ] satisfies Command[]);
 
   function footerHints(): Array<{ key: string; label: string }> {
@@ -3835,6 +3771,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const mouse = /^\x1b\[<\d+;(\d+);(\d+)[Mm]$/.exec(data);
     if (mouse !== null && sidebar.pointerMoved(Number(mouse[1]) - 1, Number(mouse[2]) - 1)) tui.requestRender();
     if (state.overlayOpen) return undefined;
+    keepFromDeleting(treeView, data);
     // The registry sees keys first: a command that is not available returns the
     // keystroke untouched, so the focused view still gets it.
     if (commands.dispatch(data)) return { consume: true };
@@ -3864,7 +3801,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       live.person,
       live.sleep,
       live.atlasMode,
-      JSON.stringify(live.tree),
       state.layer,
       state.view,
     ];
@@ -3874,7 +3810,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (!shutdownRequested && !state.collapsing) void refreshIfChanged().catch(() => undefined);
     // The tree is live too: a run adds, changes and removes files, and the
     // person watching the view should see that before the next collapse.
-    if (state.view === "tree") {
+    if (state.view === "tree" && Date.now() >= treeDueAt) {
+      void refreshGit();
+      if (!projectFiles.walking && projectFiles.walkAge > Math.max(30_000, 20 * projectFiles.walkTook)) walkProject();
       void brain
         .read()
         .then(async (brainState) => {
@@ -3887,6 +3825,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   void startLiveWatch();
   await rebuildTranscript();
+  walkProject();
   if (options.startupNotice !== undefined) flash(options.startupNotice, 6_000);
   return runDone;
 }

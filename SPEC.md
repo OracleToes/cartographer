@@ -901,14 +901,13 @@ in a persistent table kept per project in the Brain database
 session of the project. An entry gets its handle once, when it is first
 discovered, and the handle never changes. Two things discover a file: the
 agent's `read`, `edit` or `create` of it by path (the reply mentions the handle),
-and the person's Tree view (only the rows it shows; ancestors repeated only for
-context are not entries of the page and get none). A file nothing has discovered has no
+and the person's pin on it in the Tree. Browsing, searching and reading in the Tree
+discover nothing: the Tree shows a handle on a file that has one, and gives none
+(owner decision, 2026-12-22). A file nothing has discovered has no
 handle; the agent reaches it by path, and a file is not part of the context until
 a result or pin brings it in. Some paths are never given a handle: one outside
 the project, anything under `.brain` or `.git`, one that is not on the disk, and
-the target of a `read`, `edit` or `create` that failed to find or make it. Ignored
-or hidden entries get one only if a tool touches them by path, since the tree does
-not list them.
+the target of a `read`, `edit` or `create` that failed to find or make it.
 
 - A Brain record's handle (`A`, `L`, `C`) is assigned when the record is first
   seen, from counters that only grow: the number survives a collapse with the
@@ -920,12 +919,12 @@ not list them.
   directory, and a path made again later gets a fresh number. A move or rename is
   a delete plus a new file, so the file has a new handle. A path is found missing
   lazily, never on a timer: when a handle is used and its path is gone from the
-  disk, or when the Tree view lists a directory whole, does not
-  find a known child there, and the child is also gone from the disk (a
-  gitignored or hidden child that still exists stays active). A file deleted and
+  disk, when the person deletes it in the Tree, or when the Tree view shows a
+  directory whole, does not find a known child there, and the child is also gone
+  from the disk (a gitignored child that still exists stays active). A file deleted and
   made again before anyone noticed keeps its handle; "a recreated path gets a fresh
   number" holds once the deletion was noticed. Gaps in the numbering are normal:
-  other chats, the Tree view and retired numbers all take numbers. Handles from sessions
+  other chats, pins and retired numbers all take numbers. Handles from sessions
   before this table existed are not migrated; they start fresh.
 - The agent never sees a database key or a storage-level identifier.
 - A tool parameter that names an item takes a handle. An unknown handle is an
@@ -968,7 +967,7 @@ block's `P <handle>` names a pin by the handle of the entry it marks, and no too
 takes a `P`. A Brain entry written since the last collapse has no letter of its
 own: it shows under its real `A`, `L` or `C`.
 
-Nothing mints a `T` handle: the project tree is a tool result, not an item, so
+Nothing mints a `T` handle: the project tree is the person's view, not an item, so
 it has no prefix. A file has one handle and one letter whether the tree is rendering it, a pinned
 copy is sitting in the head, or a tool is being pointed at it. Pinning a file does
 not give it a second name.
@@ -1254,55 +1253,69 @@ ancestors. Tree symlink entries are leaves; they are not traversed as directorie
 
 ### 6.3 The project tree
 
-The project tree shows files, directories, and their sizes, and marks which
-files an Atlas node is attached to, so the tree is a map of what the agent
-understands rather than a listing. It is the person's view: it is not in the
-state block, and the agent has no tool for it. The agent lists files with `bash`
-(`rg --files`, `ls`) and names them by path. (Owner decision, 2026-12-21: a model
-that works well in a shell does not need a second way to list files.)
+The project tree is a file browser for the person: they find any file of the
+project in it, read it, open it in their editor, pin it, or delete it. It marks
+which files an Atlas node is attached to, so it is also a map of what the agent
+understands. It is not in the state block, and the agent has no tool for it. The agent
+lists files with `bash` (`rg --files`, `ls`) and names them by path. (Owner decision,
+2026-12-21: a model that works well in a shell does not need a second way to list
+files.) The keys are in §8.
 
-The view starts at the project root, two levels deep. `+` and `-` show one level
-more or less (from 1 to 64), `>` starts the tree at the directory under the
-cursor (or the one that holds the file under it), and `<` goes one directory up,
-never above the root. So every listed file can be reached, and pinned with `p`.
-A depth of one is the anchor and its immediate contents. The place is kept in
-memory until Carto ends, through a collapse too. When its directory is deleted, the view
-and the sidebar's figures move to the nearest directory above it that exists.
+**The first screen.** Every entry of the folder the tree starts at has a row. The
+folders among them are then opened a little in turn, until the pane is full. A folder
+that is cut short ends with a row that says how many entries are left out, and a
+closed folder shows how many it holds. `enter` opens the folder under the cursor
+whole, in place. There is no limit on depth, on the entries of a folder or on the
+entries of the project, and there are no pages, so every listed file can be reached.
+`>` starts the tree at the folder under the cursor, or at the folder of the file under
+it; `<` goes one folder up, never above the root, and the cursor stays on the folder it
+came from. The place is kept until Carto ends, through a collapse too. When
+the folder the tree starts at is deleted, the tree starts at the nearest folder above
+it that exists.
 
-The view displays at most `treePageSize` scanned entries per page,
-configured in `~/.carto/config.json` (integer 1–2,000; default 100). When the
-tree is paged the header says which entries it shows, and `[` and `]` move
-between pages. Pages follow depth-first tree order; ancestors needed for context
-are repeated without handles. Counts do not claim to include entries the scan
-never saw.
+**What is listed.** Entries git ignores are left out until `i` shows them. `.brain`
+and `.git` are never listed. A symbolic link is a leaf. The size of a folder, and the
+number of files in it, count what is listed; a size prefixed `>=` is a lower
+bound, because something in the folder could not be read. A row also shows what git
+says of the file.
 
-Every entry the view shows gets an `F` or `D` handle from the project's table
-(§5.4), assigned in display order if it has none yet and otherwise the one it
-already has. It assigns one only to the rows it shows (not those inside a folded
-directory, not those a filter hides), so unfolding or clearing a filter assigns
-the newly visible rows. The numbers it gives are the agent's too: `read`, `edit`
-and `collapse`'s `keep` resolve them. Retirement uses the scan's complete listings,
-including those of folded directories and filtered rows, on the
-two-condition test of §5.4. If the table cannot be read at a full refresh the
-view still shows the tree, without handles, and says so in the status line; a
-failure while filling rows after a fold, unfold or filter change is silent, and
-the next full refresh reports it.
+**Search.** `/` searches the paths of the whole project, wherever the tree starts. A
+path matches when it holds every word as typed; only when none does are the letters
+matched loosely, in order. The matches are shown in the tree, under their folders, with
+the cursor on the best one. The best 500 are shown, and the header says how many there are.
 
-The scan itself stops at the requested display depth (at most 64 levels) and
-a budget of 2,000 encountered entries. Skipped and ignored entries cost no
-budget, so a large ignored directory cannot starve the rest of the tree.
-Directories at the depth boundary are not opened. A directory size prefixed `>=` is the
-exact count of bytes found, a lower bound rather than a full subtree size;
-ancestors inherit incompleteness. A listing cut short by the budget or an
-unreadable entry says entries were omitted. The tree view signals partial data
-as well. Ignored entries, `.brain`, and `.git` never contribute to sizes.
-The filesystem result is shared briefly across the sidebar and the view,
-and is eligible for refresh after one second; Brain annotations are projected afresh. Handles
-are not part of that shared result: they come from the project's table (§5.4), and
-a number is given to a path only if it is on the disk when the table is written,
-so a stale scan cannot number a deleted file.
+**Reading.** The detail shows the facts of the entry, then the file's text, up to
+256 KiB. A file that is not text says so, and a text cut short says so. Control
+characters and escape sequences in a file are never sent to the terminal.
 
-The anchor stays inside the project.
+**Deleting.** The first `d` changes nothing on the disk: it asks, and says what will
+happen. The second `d` deletes. It counts only when the question has stood for 0.7 s with no
+`d` pressed, and no other `d` follows within 150 ms: a held key repeats, and few
+terminals say so. The panel says when the question can be answered. A `d` that comes too
+early puts the question again, so one long press and quick presses in a row delete
+nothing. Any other key, a click in the list or a moved cursor takes the question back.
+The entry goes to the trash through `gio trash`. When there is no trash, the
+question says that the delete is for good. When the trash refuses, nothing is
+deleted, and the person is asked again, this time about a delete for good. A folder is
+counted again when the question is put: until that is done it says "everything in it",
+then how many files are in it, and whether it holds ignored entries, a `.git` or a
+`.brain`, which the tree does not list. The project itself, `.brain`,
+`.git`, and anything outside the project, also through a link, cannot be deleted
+here. Of a symbolic link the link is deleted, not its target. The deleted entry's
+handle is retired. (Owner decision, 2026-12-22.)
+
+**Handles.** The tree reads the project's handle table (§5.4) and shows a handle on an
+entry that has one. Only a pin assigns one. A folder shown whole retires the
+handles of its missing children, on the two-condition test of §5.4; a folder cut
+short, a search and the pinned files do not. When the table cannot be read, the tree is
+shown without handles and the status line says so.
+
+**The walk.** Folders on screen are read when they are shown. Everything else is read by a walk in
+the background, which works in slices of about 8 ms, so keys and drawing do not
+wait for it. Search, the pinned files and the figures of a closed folder use what
+the walk has found, and fill in as it goes on. It runs once at startup, and
+again as the Tree is used; the sidebar shows `—` until its figures are known. Git
+is asked in the background too.
 
 ### 6.4 Scratch
 
@@ -1734,13 +1747,26 @@ armed. In the books `d` and `u` mark and withdraw in the detail pane too, and
 the detail pages with `ctrl+d` and `ctrl+u`. `c` collapses from the Context view,
 Atlas, Ledger, and the Tree, where the marks are applied. While `/` takes a
 filter, every one of these keys is a letter of it. A file carries a pin and no
-mark: marks are for Brain records. These keys are commands in the same
+mark: marks are for Brain records, and `d` in the Tree deletes the file itself (§6.3). These keys are commands in the same
 list as everything else, so the footer, `f1`, and the palette show them.
 In the Chat prompt, `tab` completes a file or directory path relative to the
 project root using pi-tui; arrow keys select a suggestion, `tab` accepts it,
 and `escape` dismisses it. Completion inserts text only, not file contents.
 Pi-tui treats a leading `/` as a slash command, so an absolute path at the
 start of a line needs preceding text or a relative alternative.
+
+**The keys of the Tree** (§6.3). `j` and `k` move the cursor. `enter` or `l` opens the
+folder under it, or gives the keys to the text of the file under it. `h` closes the folder; on
+a file, or a folder already closed, it closes the folder around it and goes there. While the text has the keys,
+`j`, `k`, `g`, `G`, `ctrl+d` and `ctrl+u` scroll it, `h` or `esc` gives the keys back,
+and on a narrow terminal the text takes the whole view. `/` searches, `enter` keeps the search, and `f`
+shows only the pinned files. `t` shows the Atlas node attached to the file. `e` opens the file in the external editor at once,
+`p` pins, `d` twice deletes, `i` shows ignored entries, and `>` and `<` move where the tree starts.
+
+**`esc` undoes the smallest thing first.** In the Tree it takes back the delete question,
+leaves the text, or clears the search, and does nothing else on that press; only
+when there is none of these does it leave the view. In Atlas and Ledger it ends the filter being typed, or
+leaves the detail, before it leaves the view.
 
 In Chat, `escape` leaves the prompt and selects a block (the last one); `j`/`k`
 (or the arrows) walk the Chat blocks, the person's and the agent's, and the cards;
@@ -1759,8 +1785,9 @@ selected record as JSON. Archived Brain records are edited the same way. The id,
 creation time, pending mark and Chat author stay unchanged; invalid JSON and
 concurrent edits are rejected and the draft is saved in a private temporary file.
 The frozen head is not rewritten; Brain changes appear there on collapse.
-On project files (Tree or a Context file row), and on Cartographer's system prompt or
-Cartographer-defined tool descriptions, it confirms before opening their source file.
+On a file in the Tree it opens the file at once, as `e` does. On a Context file row,
+and on Cartographer's system prompt or Cartographer-defined tool descriptions, it
+confirms before opening the source file.
 Editing Cartographer source may require a rebuild or reinstall and restart. The state
 block, job output and directory selections open as scratch files; the path is
 reported and the original is unchanged. Archived ephemeral items can be edited:

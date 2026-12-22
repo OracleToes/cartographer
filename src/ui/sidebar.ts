@@ -31,9 +31,9 @@ export interface SidebarCounts {
   marked: Partial<Record<BookKind, number>>;
   /** Stale attachments, by book. */
   stale: Partial<Record<BookKind, number>>;
-  /** The project tree: how many directories and files it shows at the anchor. */
-  treeDirs: number;
-  treeFiles: number;
+  /** The folders and files in the folder the Tree starts at; not known until the project has been read. */
+  treeDirs?: number | undefined;
+  treeFiles?: number | undefined;
   /** Skills found, and how many are on for this project; default to 0 when omitted. */
   skills?: number;
   skillsOn?: number;
@@ -51,8 +51,6 @@ const EMPTY: SidebarCounts = {
   marked: {},
   stale: {},
   staleTotal: 0,
-  treeDirs: 0,
-  treeFiles: 0,
   archive: 0,
   archivePinned: 0,
 };
@@ -236,7 +234,7 @@ export class Sidebar implements Component {
     if (kind === "tree") {
       // Two figures, because a tree is two things: the folders and the files.
       // Faint, because they are counts of what is there, not a size to judge.
-      return `${this.counts.treeDirs}/${this.counts.treeFiles}`;
+      return this.counts.treeDirs === undefined || this.counts.treeFiles === undefined ? "—" : `${this.counts.treeDirs}/${this.counts.treeFiles}`;
     }
     return String(kind === "atlas" ? this.counts.atlas : this.counts.ledger);
   }

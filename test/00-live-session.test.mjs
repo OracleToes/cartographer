@@ -605,7 +605,7 @@ test("read of an Atlas handle reaches the model, `keep` of that read pins the no
 
 test("the boundary holds: .brain is unreadable, escapes are rejected", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  const tools = createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } });
+  const tools = createTools({ root, brain, session: { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } });
   const api = { callId: "call-x", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
   await assert.rejects(byName.read.execute({ path: ".brain/brain.sqlite", offset: 1, limit: 1 }, api, {}), /\.brain/);
@@ -682,7 +682,7 @@ test("file scope guards normalized and symlinked paths while relaxed read/edit w
   symlinkSync(file, join(root, "external-link"));
   symlinkSync(join(root, ".brain"), join(root, "brain-link"));
   symlinkSync(join(outside, "missing"), join(root, "dangling"));
-  const state = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false, pathScope: "strict" };
+  const state = { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false, pathScope: "strict" };
   const byName = Object.fromEntries(createTools({ root, brain, session: state }).map((tool) => [tool.name, tool]));
   const api = { callId: "scope-test", now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
   const edit = (path) => byName.edit.execute({ path, edits: [{ oldText: "before", newText: "after" }] }, api, {});
@@ -707,7 +707,7 @@ test("file scope guards normalized and symlinked paths while relaxed read/edit w
 
 test("the file tools are the package's: read takes offset and limit", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  const tools = createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } });
+  const tools = createTools({ root, brain, session: { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } });
   const api = { callId: "call-whole", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
   // Verify both ends of the slice, not merely that the first line is absent.
@@ -721,7 +721,7 @@ test("the file tools are the package's: read takes offset and limit", async () =
 
 test("create refuses a path that exists; edit never creates", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  const tools = createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } });
+  const tools = createTools({ root, brain, session: { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } });
   const api = { callId: "call-create", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
   const created = await byName.create.execute({ path: "src/new-file.ts", content: "export const x = 1;\n" }, api, {});
@@ -733,7 +733,7 @@ test("create refuses a path that exists; edit never creates", async () => {
 
 test("read only mode refuses create and edit, and the block says so", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: true };
+  const session = { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: true };
   const tools = createTools({ root, brain, session });
   const api = { callId: "call-ro", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
@@ -754,7 +754,7 @@ test("the scratch folder is writable in read only mode and nothing outside it is
   writeFileSync(join(scratch, ".gitignore"), "*\n");
   writeFileSync(join(scratch, "probe.txt"), "old\n");
   const mkTools = (readOnly) => Object.fromEntries(
-    createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly } })
+    createTools({ root, brain, session: { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly } })
       .map((tool) => [tool.name, tool]),
   );
   const rw = mkTools(false);
@@ -837,7 +837,7 @@ test("read only mode refuses a write the package would make under another spelli
     for (const each of [root, sibling]) mkdirSync(join(each, ".scratch", "carto"), { recursive: true });
     writeFileSync(join(sibling, ".scratch", "carto", "n.txt"), "before\n");
     const tools = Object.fromEntries(
-      createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: true, pathScope: "relaxed" } })
+      createTools({ root, brain, session: { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: true, pathScope: "relaxed" } })
         .map((tool) => [tool.name, tool]),
     );
     const api = { callId: "call-sibling", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
@@ -853,7 +853,7 @@ test("file tools and saved reads take a path as written, then its other spelling
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { resolveReadReference, resolveToolFile } = await import("../dist/runtime/workspace.js");
   const tools = Object.fromEntries(
-    createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } })
+    createTools({ root, brain, session: { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } })
       .map((tool) => [tool.name, tool]),
   );
   const api = { callId: "call-path", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
@@ -901,7 +901,7 @@ test("file tools and saved reads take a path as written, then its other spelling
 
 test("unknown handles are explicit errors, never guesses", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  const tools = createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } });
+  const tools = createTools({ root, brain, session: { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } });
   const api = { callId: "call-z", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t" };
   const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
   await assert.rejects(
@@ -1041,7 +1041,6 @@ test("an agent-triggered collapse: the run ends, the ceremony runs, the fresh co
     assert.equal(handleOf((await brain.read()).handles, "atlas", nodes[0].id), "A1");
     // The fresh session starts empty and its tree wiring is the root again.
     assert.deepEqual(outcome.session.state.pending, []);
-    assert.equal(outcome.session.state.tree.anchor, realpathSync(root));
     assert.equal(outcome.session.markdownPath.includes(outcome.report.generation), true);
     assert.equal(readFileSync(outcome.session.markdownPath, "utf8").includes("A1 The answer"), true);
     // The old store is deleted whole, not sealed (§3.4).

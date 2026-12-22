@@ -19,8 +19,8 @@ import { Sidebar } from "./sidebar.js";
 import { TranscriptView } from "./transcript.js";
 import { ArchiveView } from "./archive-view.js";
 import { ContextView, type ContextViewData } from "./context-view.js";
+import { ProjectFiles } from "../runtime/project-files.js";
 import { TreeView } from "./tree-view.js";
-import { projectTreeView } from "../runtime/project-tree.js";
 import { HelpPanel, type HelpExtra } from "./help-panel.js";
 import { Palette } from "./palette.js";
 import { boxed, type PanelText } from "./frame.js";
@@ -376,12 +376,12 @@ export function previewTree(width = 110): string {
   );
 
   const view = new TreeView();
-  // As if the agent had called `tree` at this anchor: its handles are the ones shown.
-  view.setData({ root, anchor: { anchor: root, depth: 3 }, brain, agentHandles: projectTreeView(root, root, 3, brain).handles });
-  // Three rows down is the first file: the pane then shows the facts for a file
-  // — its handle's tool calls, the pin, the note attached to it — rather than a
-  // directory's size.
-  for (const key of ["j", "j", "j"]) view.handleInput(key);
+  // The pinned files have a handle, as the table would say; a file nobody used has none.
+  const files = new ProjectFiles(root);
+  files.walkNow();
+  view.setData({ root, brain, files, agentHandles: new Map([[join(root, "src/domain/brain.ts"), "F1"], [join(root, "src/ui/tree-view.ts"), "F2"]]) });
+  // The first file: the detail then shows a file's pin, note and text.
+  while (view.selectedEntry()?.directory === true) view.handleInput("j");
 
   const header = new HeaderView({
     project: "cartographer",
@@ -406,10 +406,12 @@ export function previewTree(width = 110): string {
   sidebar.setActiveBook("tree");
   const footer = new FooterView(() => [
     { key: "↑↓", label: "move" },
-    { key: "h/l", label: "fold" },
-    { key: "t", label: "note" },
-    { key: "f", label: "pinned" },
-    { key: "/", label: "filter" },
+    { key: "⏎", label: "open" },
+    { key: "h", label: "close" },
+    { key: "/", label: "search" },
+    { key: "e", label: "edit" },
+    { key: "p", label: "pin" },
+    { key: "d", label: "delete" },
   ]);
   const rows = workspace(header, sidebar.render(sidebarWidth), (mainWidth) => beside(view, Math.min(54, Math.floor(mainWidth / 2)), mainWidth), width);
   const barState: ContextBarState = {

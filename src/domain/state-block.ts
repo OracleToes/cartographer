@@ -250,15 +250,6 @@ export const pendingWord = (write: PendingWrite, person: string): string => {
   }
 };
 
-/** A path as the agent thinks of it: `.` at the root, else the path inside it. */
-export const treeLabel = (root: string, projectRoot: string | undefined): string => {
-  if (projectRoot === undefined) return root;
-  const inside = root.startsWith(projectRoot);
-  if (!inside) return root;
-  const rest = root.slice(projectRoot.length).replace(/^[/\\]/, "");
-  return rest === "" ? "." : rest;
-};
-
 /** The estimate that the block, the percentage and the collapse warning share. */
 export function estimatedContextTokens(input: StateBlockInput): number {
   return input.lastReportedInput === undefined

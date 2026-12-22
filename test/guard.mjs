@@ -23,7 +23,7 @@ const unlimited = process.argv.includes("--no-limit");
 // Everything else is still discovered automatically as its own test worker.
 const grouped = new Set([
   "brain.test.mjs", "brain-store.test.mjs", "freshness.test.mjs", "gitignore.test.mjs",
-  "handles.test.mjs", "project-tree.test.mjs", "projection.test.mjs", "state-block.test.mjs", "state-footer.test.mjs", "ui-views.test.mjs",
+  "handles.test.mjs", "project-files.test.mjs", "projection.test.mjs", "state-block.test.mjs", "state-footer.test.mjs", "ui-views.test.mjs",
   "compose.test.mjs", "person.test.mjs", "skills.test.mjs", "backend-recovery.test.mjs",
 ]);
 const files = readdirSync("test")

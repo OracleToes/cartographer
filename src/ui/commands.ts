@@ -18,7 +18,7 @@
  * has no keypress of its own). A command's `label` is written as a verb phrase
  * so a footer reads like a sentence when skimmed.
  */
-import { matchesKey, type KeyId } from "@earendil-works/pi-tui";
+import { isKeyRelease, isKeyRepeat, matchesKey, type KeyId } from "@earendil-works/pi-tui";
 
 export interface Command {
   /** Stable id, used by the palette and by tests; never shown. */
@@ -35,6 +35,8 @@ export interface Command {
   hint?: string;
   /** Not drawn in the footer even when available (help travels in the palette). */
   quiet?: boolean;
+  /** A held key does not run it again, where the terminal tells a repeat from a press. */
+  once?: boolean;
   /** Whether the command does anything where the cursor is now. */
   available(): boolean;
   run(): void;
@@ -52,6 +54,15 @@ export function copySlashCommand(message: string): "transcript" | "session" | un
   if (message === "/copy") return "transcript";
   if (message === "/copy-session") return "session";
   return undefined;
+}
+
+/**
+ * `esc` leaves a view for the transcript, unless the view has something of its
+ * own to undo first: then the key goes to the view. The registry sees every key
+ * before the view does, so a view that is not asked here never gets its `esc`.
+ */
+export function backCommand(leave: () => void, elsewhere: () => boolean, holds: () => boolean): Command {
+  return { id: "back", brief: "back", group: "anywhere", label: "back to the transcript", key: "escape", run: leave, available: () => elsewhere() && !holds() };
 }
 
 /** Copy a semantic selection, leaving text entry and empty views to their own keys. */
@@ -103,6 +114,9 @@ export class Registry {
 
   /** Match a keystroke. Returns true when a command consumed it. */
   dispatch(data: string): boolean {
+    // A terminal with the Kitty protocol also tells when a key is let go. pi-tui
+    // drops that for a component, but this runs before it: it is not a press.
+    if (isKeyRelease(data)) return false;
     for (const command of this.commands) {
       if (command.key === undefined) continue;
       if (!matchesKey(data, command.key)) continue;
@@ -113,7 +127,7 @@ export class Registry {
         available = false;
       }
       if (!available) continue; // another command on this key may be available in the active view
-      command.run();
+      if (command.once !== true || !isKeyRepeat(data)) command.run();
       return true;
     }
     return false;

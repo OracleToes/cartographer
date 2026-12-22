@@ -16,7 +16,6 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { cartoConfigPath, cartoHome } from "./paths.js";
-import { DEFAULT_TREE_PAGE_SIZE, TREE_ENTRY_BUDGET } from "./project-tree.js";
 import type { AtlasMode } from "../domain/projection.js";
 import { COLLAPSE_WARNING_PERCENT, JOB_REMINDER_MINUTES } from "../domain/state-block.js";
 
@@ -74,8 +73,6 @@ export interface GlobalConfig {
   collapseWarningPercent?: number;
   /** Exact llama-swap model IDs explicitly configured for image input. */
   visionModels?: string[];
-  /** Maximum scanned tree entries shown per state-block page (default 100). */
-  treePageSize?: number;
   /** How long a bash call waits when it names no `wait`, in seconds (default 10); a command still running then becomes a job. */
   bashTimeoutSeconds?: number;
   /** The longest `wait` a bash call may ask for, in seconds (default 600; never less than `bashTimeoutSeconds`). */
@@ -140,14 +137,6 @@ function parseCollapseWarningPercent(value: unknown, where: string): number | un
   if (value === undefined) return undefined;
   if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value) || value < 1 || value > 100) {
     throw new ConfigError(`${where}: collapseWarningPercent must be an integer from 1 to 100 (default ${COLLAPSE_WARNING_PERCENT}); got ${JSON.stringify(value)}.`);
-  }
-  return value;
-}
-
-function parseTreePageSize(value: unknown, where: string): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > TREE_ENTRY_BUDGET) {
-    throw new ConfigError(`${where}: treePageSize must be an integer from 1 to ${TREE_ENTRY_BUDGET} (default ${DEFAULT_TREE_PAGE_SIZE}); got ${JSON.stringify(value)}.`);
   }
   return value;
 }
@@ -285,7 +274,6 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
   const anthropicContextWindow = parseContextWindow(record.anthropicContextWindow, where, "anthropicContextWindow");
   const collapseWarningPercent = parseCollapseWarningPercent(record.collapseWarningPercent, where);
   const userName = parseUserName(record.userName, where);
-  const treePageSize = parseTreePageSize(record.treePageSize, where);
   const bashTimeoutSeconds = parseBashTimeoutSeconds(record.bashTimeoutSeconds, where);
   const bashMaxWaitSeconds = parseBashMaxWaitSeconds(record.bashMaxWaitSeconds, where);
   const jobReminderMinutes = parseJobReminderMinutes(record.jobReminderMinutes, where);
@@ -300,7 +288,6 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
     ...(anthropicContextWindow === undefined ? {} : { anthropicContextWindow }),
     ...(collapseWarningPercent === undefined ? {} : { collapseWarningPercent }),
     ...(userName === undefined ? {} : { userName }),
-    ...(treePageSize === undefined ? {} : { treePageSize }),
     ...(bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds }),
     ...(bashMaxWaitSeconds === undefined ? {} : { bashMaxWaitSeconds }),
     ...(jobReminderMinutes === undefined ? {} : { jobReminderMinutes }),
@@ -457,7 +444,6 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
   if (effectiveWindow !== undefined) merged.contextWindow = effectiveWindow;
   if (effectiveAnthropicWindow !== undefined) merged.anthropicContextWindow = effectiveAnthropicWindow;
   if (effectiveCollapseWarning !== undefined) merged.collapseWarningPercent = effectiveCollapseWarning;
-  if (config.treePageSize !== undefined) merged.treePageSize = config.treePageSize;
   if (config.bashTimeoutSeconds !== undefined) merged.bashTimeoutSeconds = config.bashTimeoutSeconds;
   if (config.bashMaxWaitSeconds !== undefined) merged.bashMaxWaitSeconds = config.bashMaxWaitSeconds;
   if (config.jobReminderMinutes !== undefined) merged.jobReminderMinutes = config.jobReminderMinutes;

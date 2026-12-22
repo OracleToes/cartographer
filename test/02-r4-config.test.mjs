@@ -147,20 +147,11 @@ test("the head limit follows the collapse warning: no setting of its own, 10 poi
   }
 });
 
-test("the tree page size is validated and survives config loading and model changes", async () => {
+test("a config that still names the tree's page size starts Carto, whatever the value", async () => {
   const home = tempDir();
   try {
-    const base = { version: 1, model: "llama-swap/x" };
-    assert.equal(parseConfig(base).treePageSize, undefined);
-    for (const value of [0, -1, 1.5, 2001, "100", null]) {
-      assert.throws(() => parseConfig({ ...base, treePageSize: value }), /treePageSize must be an integer/);
-    }
-    assert.equal(parseConfig({ ...base, treePageSize: 1 }).treePageSize, 1);
-    assert.equal(parseConfig({ ...base, treePageSize: 2000 }).treePageSize, 2000);
-    await saveGlobalConfig({ ...base, treePageSize: 37 }, home);
-    assert.equal((await loadGlobalConfig({ home, contextWindowOverride: 4096 })).config.treePageSize, 37);
-    await updateConfigModel("llama-swap/y", home);
-    assert.equal(JSON.parse(readFileSync(join(home, "config.json"), "utf8")).treePageSize, 37);
+    writeFileSync(join(home, "config.json"), JSON.stringify({ version: 1, model: "llama-swap/x", treePageSize: "many" }));
+    assert.equal((await loadGlobalConfig({ home, contextWindowOverride: 4096 })).config.model, "llama-swap/x");
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

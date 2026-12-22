@@ -19,7 +19,6 @@ const BANNED = [
   "src/runtime/carto-extension.ts",
   "src/runtime/live-session.ts",
   "src/runtime/jobs.ts",
-  "src/runtime/project-tree.ts",
   "src/runtime/headless.ts",
   "src/domain/state-block.ts",
   "src/cli.ts",

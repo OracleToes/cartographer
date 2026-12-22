@@ -407,6 +407,8 @@ test("notifications flash transiently instead of accumulating in the transcript"
   clock += 3_001;
   notify("that entry is not a Brain record");
   assert.equal(flashes.length, 3, "different or later notifications can still be shown");
+  notify("pinned a\x1b]52;c;aGk=\x07b\u009bc\nd");
+  assert.equal(flashes.at(-1).text, "pinned abc⏎d", "a file's name cannot reach the terminal as a command");
   assert.equal(transcript.toPlainText(), "you: hello");
 });
 
@@ -2185,10 +2187,10 @@ test("the tree view shows the harness's own facts: handles, attached notes, pins
   const frame = previewTree(110);
   const shown = plain(frame);
 
-  // Handles come from the same minting the block uses, so a file the tree lists
-  // wears the handle the `read` tool would take.
-  assert.match(shown, /F1\b/, "files carry their handles");
-  assert.match(shown, /D1\b/, "directories carry theirs");
+  // A file with a handle wears it; the others have none, and no folder has.
+  assert.match(shown, /F1\s+brain\.ts/);
+  assert.match(shown, /F2\s+tree-view\.ts/);
+  assert.doesNotMatch(shown, /D\d\b|F3\b/);
 
   // A note attached to a file, and the node's handle, on the file's own row: this
   // is the fact that makes the tree more than a listing.
@@ -2197,109 +2199,13 @@ test("the tree view shows the harness's own facts: handles, attached notes, pins
 
   // The pin on the row itself, not merely somewhere in the frame: the head is
   // holding this file's bytes, and `P` beside its handle is how the row says so.
-  const pinnedRow = shown.split("\n").find((line) => line.includes("brain.ts"));
+  const pinnedRow = shown.split("\n").find((line) => /[├└].*brain\.ts/.test(line));
   assert.ok(pinnedRow !== undefined, "the pinned file is in the tree");
   assert.match(pinnedRow, /brain\.ts\s+P\b/, "the pinned file's own row carries P");
 
-  // The detail pane teaches the interface rather than only describing the row,
-  assert.match(shown, /read F\d/, "the pane names the call the file's handle is for");
-  assert.match(shown, /`collapse` `keep` holds it/, "and how the agent keeps it");
-
-  // A directory shows its scanned size, with a lower-bound marker when partial.
-  assert.match(shown, /(?:>=)?\d+(\.\d+)?[BKMG]?\s+src/, "directories carry a deep size");
-});
-
-test("the tree view shows a handle only where the agent's latest tree result gave one, and names the rest by path", async () => {
-  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const { TreeView } = await import("../dist/ui/tree-view.js");
-  const root = mkdtempSync(join(tmpdir(), "carto-tree-agent-handles-"));
-  try {
-    mkdirSync(join(root, "src"));
-    writeFileSync(join(root, "src", "alpha.ts"), "a");
-    writeFileSync(join(root, "src", "beta.ts"), "b");
-    const view = new TreeView();
-    const base = { root, anchor: { anchor: root, depth: 2 }, brain: emptyBrain() };
-    view.setData(base);
-    const none = plain(view.render(120).join("\n"));
-    assert.doesNotMatch(none, /\b[FD]\d+\b/, "no agent map, no handles");
-    assert.match(none, /read src\/alpha\.ts|read src\/beta\.ts|starts the tree here/, "the pane names things by path");
-    view.setData({ ...base, agentHandles: new Map([[join(root, "src", "beta.ts"), "F7"]]) });
-    const some = plain(view.render(120).join("\n"));
-    assert.match(some, /beta\.ts/);
-    assert.match(some, /F7/);
-    assert.equal((some.match(/\bF\d+\b/g) ?? []).length >= 1, true);
-    assert.doesNotMatch(some, /\bD\d+\b|\bF1\b/, "entries outside the map have none");
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-// feature/fewer-tools: no agent tool moves the Tree view any more. Break: the
-// person is held at the root at depth 2, so a deeper file cannot be pinned.
-test("the person reaches and pins a file at any depth: +/- change the depth, > and < move the anchor", async () => {
-  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const { TreeView } = await import("../dist/ui/tree-view.js");
-  const { moveTree } = await import("../dist/runtime/project-tree.js");
-  const root = mkdtempSync(join(tmpdir(), "carto-tree-move-"));
-  try {
-    const deep = join(root, "a", "b", "c", "d");
-    mkdirSync(deep, { recursive: true });
-    writeFileSync(join(deep, "leaf.ts"), "x");
-    const view = new TreeView();
-    let anchor = { anchor: root, depth: 2 };
-    const pins = [];
-    view.onTogglePin = (path, directory) => pins.push([path, directory]);
-    // The host's part, as app.ts does it: keep the place, refresh the view.
-    view.onMove = (move) => { anchor = moveTree(root, anchor, move); view.setData({ root, anchor, brain: emptyBrain() }); };
-    view.setData({ root, anchor, brain: emptyBrain() });
-    const shown = () => plain(view.render(140).join("\n"));
-    assert.doesNotMatch(shown(), /leaf\.ts/);
-    for (const key of ["+", "+", "+"]) view.handleInput(key);
-    assert.match(shown(), /leaf\.ts/, "three levels more show it");
-    view.handleInput("G");
-    view.handleInput("p");
-    assert.deepEqual(pins, [[join(deep, "leaf.ts"), false]], "and it can be pinned");
-    view.handleInput(">");
-    assert.equal(anchor.anchor, deep, "> on a file starts at its directory");
-    rmSync(join(root, "a", "b"), { recursive: true });
-    view.handleInput("<");
-    assert.equal(anchor.anchor, join(root, "a"), "< skips directories that are gone");
-    view.handleInput("<");
-    view.handleInput("<");
-    assert.equal(anchor.anchor, root, "and stops at the project root");
-    for (let i = 0; i < 9; i += 1) view.handleInput("-");
-    assert.equal(anchor.depth, 1, "the depth stops at 1");
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-// Breaks found in review: (1) the directory the Tree view starts at is deleted
-// (a clean build) and the sidebar's count throws, which ended the program; (2)
-// `>` on a directory that has just gone strands the view; (3) quick `+` presses
-// before a refresh count as one.
-test("a Tree view place whose directory is deleted falls back to one that exists, for the view and the sidebar, and quick moves add up", async () => {
-  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const { countSidebar } = await import("../dist/ui/app.js");
-  const { moveTree, standingPlace } = await import("../dist/runtime/project-tree.js");
-  const root = mkdtempSync(join(tmpdir(), "carto-tree-gone-"));
-  try {
-    mkdirSync(join(root, "app", "build"), { recursive: true });
-    writeFileSync(join(root, "app", "main.ts"), "x");
-    const start = { anchor: root, depth: 2, limit: 50 };
-    const inBuild = moveTree(root, start, { anchor: join(root, "app", "build") });
-    assert.equal(inBuild.anchor, join(root, "app", "build"));
-    rmSync(join(root, "app", "build"), { recursive: true });
-    const counts = countSidebar(emptyBrain(), root, 0, undefined, inBuild);
-    assert.deepEqual([counts.treeDirs, counts.treeFiles], [0, 1], "the sidebar counts app/, and does not throw");
-    assert.deepEqual(standingPlace(root, inBuild), { anchor: join(root, "app"), depth: 2, limit: 50, offset: 0 });
-    assert.equal(moveTree(root, start, { anchor: join(root, "app", "build") }).anchor, join(root, "app"), "a place that is gone is never stored");
-    const plus = { depthBy: 1 };
-    assert.equal([plus, plus, plus].reduce((place, move) => moveTree(root, place, move), start).depth, 5);
-    assert.doesNotThrow(() => countSidebar(emptyBrain(), root, 0, undefined, { anchor: join(root, "..", ".."), depth: 2 }));
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  // The detail says what the harness does with the file, and a folder's size is all it holds.
+  assert.match(shown, /pinned — read into the head/);
+  assert.match(shown, /src\/\s+123B/);
 });
 
 test("tree retains annotations in narrow rows and pinned filtering sees folded descendants", async (t) => {
@@ -2308,6 +2214,7 @@ test("tree retains annotations in narrow rows and pinned filtering sees folded d
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { TreeView } = await import("../dist/ui/tree-view.js");
+  const { gitStatuses } = await import("../dist/runtime/project-files.js");
   const repo = mkdtempSync(join(tmpdir(), "carto-tree-marks-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q", repo]);
@@ -2320,7 +2227,8 @@ test("tree retains annotations in narrow rows and pinned filtering sees folded d
   brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: "a1", title: "note", text: "note", links: [], attachments: [{ kind: "file", path: `src/${filename}` }], createdAt: 1, updatedAt: 1 } }, 1);
   brain = applyWrite(brain, { kind: "file.pin", path, pinned: "user" }, 1);
   const view = new TreeView();
-  view.setData({ root, anchor: { anchor: root, depth: 2 }, brain });
+  view.setData({ root, brain });
+  view.setGit(await gitStatuses(root));
   const row = plain(view.render(90).find((line) => plain(line).includes("a-very")) ?? "").split("│")[0];
   assert.match(row, /P\s+A1!?\s+new\s+4B/, "pin, note, git status and size survive a long name in a nested project");
   view.handleInput("h"); // Fold src.
@@ -2330,9 +2238,9 @@ test("tree retains annotations in narrow rows and pinned filtering sees folded d
   assert.equal(view.selectedEntry()?.path, path);
   view.handleInput("f");
   assert.doesNotMatch(plain(view.render(90).join("\n")), /a-very/, "the original fold is preserved");
-  view.setData({ root, anchor: { anchor: root, depth: 2, limit: 1 }, brain });
+  view.setData({ root, brain: emptyBrain() });
   view.handleInput("f");
-  assert.match(plain(view.render(90).join("\n")), /No pinned files on this page at this depth/);
+  assert.match(plain(view.render(90).join("\n")), /No file is pinned/);
 });
 
 /**
@@ -2365,7 +2273,7 @@ test("the wheel scrolls the tree pane past its cursor, and a key brings the curs
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (let index = 0; index < 40; index += 1) writeFileSync(join(root, `f${String(index).padStart(2, "0")}.ts`), "x");
   const view = new TreeView();
-  view.setData({ root, anchor: { anchor: root, depth: 1 }, brain: emptyBrain() });
+  view.setData({ root, brain: emptyBrain() });
   const { scroll, frame } = await paneOf(view, 10);
   assert.equal(scroll.scrollTop, 0, "the cursor starts on the first row, at the top");
 
@@ -2374,7 +2282,7 @@ test("the wheel scrolls the tree pane past its cursor, and a key brings the curs
   frame();
   assert.equal(scroll.scrollTop, 20, "the render after the wheel keeps the wheel's position");
   frame();
-  view.setData({ root, anchor: { anchor: root, depth: 1 }, brain: emptyBrain() });
+  view.setData({ root, brain: emptyBrain() });
   frame();
   assert.equal(scroll.scrollTop, 20, "a refresh that keeps the cursor on its entry does not snap the pane back");
   scroll.scrollBy(-15);
@@ -2424,7 +2332,7 @@ test("the tree pins the file under the cursor with p, and a directory or a filte
   mkdirSync(join(root, "src"));
   writeFileSync(join(root, "src", "a.ts"), "export {};\n");
   const view = new TreeView();
-  view.setData({ root, anchor: { anchor: root, depth: 3 }, brain: emptyBrain() });
+  view.setData({ root, brain: emptyBrain() });
   view.render(100);
   const asked = [];
   view.onTogglePin = (path, directory) => asked.push([path, directory]);
@@ -2441,33 +2349,6 @@ test("the tree pins the file under the cursor with p, and a directory or a filte
   assert.equal(view.isFiltering(), true);
   view.handleInput("p");
   assert.equal(asked.length, 2);
-});
-
-test("tree page controls track the same page and never mint a handle for context ancestors", async () => {
-  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const { TreeView } = await import("../dist/ui/tree-view.js");
-  const root = mkdtempSync(join(tmpdir(), "carto-tree-pages-ui-"));
-  try {
-    mkdirSync(join(root, "src"));
-    writeFileSync(join(root, "src", "a"), "a");
-    writeFileSync(join(root, "src", "b"), "b");
-    const view = new TreeView();
-    const offsets = [];
-    view.onMove = ({ offset }) => offsets.push(offset);
-    view.setData({ root, anchor: { anchor: root, depth: 2, limit: 1 }, brain: emptyBrain() });
-    view.handleInput("]");
-    assert.deepEqual(offsets, [1]);
-    const { projectTreeView } = await import("../dist/runtime/project-tree.js");
-    const agentHandles = projectTreeView(root, root, 2, emptyBrain(), { limit: 1, offset: 1 }).handles;
-    view.setData({ root, anchor: { anchor: root, depth: 2, limit: 1, offset: 1 }, brain: emptyBrain(), agentHandles });
-    const shown = plain(view.render(120).join("\n"));
-    assert.match(shown, /ancestor shown for context; no handle on this page/);
-    assert.match(shown, /F1/);
-    view.handleInput("[");
-    assert.deepEqual(offsets, [1, 0]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("Atlas and Ledger mark, withdraw and apply now from the list and from the detail pane", () => {
@@ -3073,6 +2954,54 @@ test("a book at any width: the cursor stays on screen, the lit panel has the key
   }
 });
 
+test("the Tree fills its panel, long lists follow the cursor, and in a narrow terminal the text has the whole view while it has the keys", async (t) => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { PaneScrollView, splitView } = await import("../dist/ui/frame.js");
+  const { TreeView } = await import("../dist/ui/tree-view.js");
+  const root = mkdtempSync(join(tmpdir(), "carto-tree-fill-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "many"));
+  for (let index = 0; index < 1_500; index += 1) writeFileSync(join(root, "many", `f${String(index).padStart(4, "0")}`), `words of ${index}\n`);
+  writeFileSync(join(root, "z.txt"), "last\n");
+  for (const [width, height] of [[110, 20], [50, 30]]) {
+    const at = `${width}x${height}`;
+    const view = new TreeView();
+    const list = new PaneScrollView(view.listPane, { primary: false, onHeight: (rows) => view.setRoom(rows) });
+    const detail = new PaneScrollView(view.detailPane, { primary: false });
+    view.attachScrolls(list, detail);
+    view.onCursorLine = (line) => { if (line < list.scrollTop + 1 || line >= list.scrollTop + list.viewportHeight - 1) list.scrollTo(line - 2); };
+    const screen = await screenOf(width, height, splitView({ view, list, detail, listWidth: 54, listFills: true, detailAlone: () => view.isReading(), keysIn: () => (view.isReading() ? "detail" : "list"), viewWidth: (viewport) => viewport.width, rows: () => height }));
+    try {
+      view.setData({ root, brain: emptyBrain() });
+      await screen.frame();
+      const first = (await screen.frame()).slice(1, 1 + list.viewportHeight).map((line) => line.slice(1, 40).trimEnd());
+      assert.ok(first.every((line) => line !== "") && first.length > 5, `${at}: the first screen has as many rows as the panel`);
+      assert.match(first.at(-2), / more$/, at);
+      assert.match(first.at(-1), /z\.txt/, at);
+      // The folder whole: 1,500 rows, of which only those near the cursor or the viewport are painted.
+      view.handleInput("l");
+      view.handleInput("G");
+      view.handleInput("k");
+      await screen.frame();
+      const end = await screen.frame();
+      assert.ok(end.some((line) => /▌.*f1499/.test(line)), `${at}: the cursor's row is on screen and painted`);
+      list.scrollTo(700);
+      await screen.frame();
+      const middle = (await screen.frame()).slice(1, 1 + list.viewportHeight);
+      assert.ok(middle.every((line) => /f0\d\d\d/.test(line)), `${at}: rows the wheel brings are painted`);
+      view.handleInput("l");
+      for (let tries = 0; tries < 200 && !(await screen.frame()).some((line) => line.includes("words of 1499")); tries += 1) await new Promise((next) => setTimeout(next, 5));
+      const reading = await screen.frame();
+      assert.ok(reading.some((line) => line.includes("words of 1499")), at);
+      assert.equal(reading.some((line) => line.includes("f1498")), width === 110, `${at}: beside the text, or not there at all`);
+      view.handleInput("h");
+      assert.ok((await screen.frame()).some((line) => line.includes("f1498")), `${at}: the list is back`);
+    } finally { screen.stop(); }
+  }
+});
+
 test("after a click on a row, the list keys go on from that row", async () => {
   // The break this names: the click moved the keyboard focus to a pane that
   // reads no keys, so `j` did nothing while the panel was still lit.
@@ -3092,7 +3021,7 @@ test("after a click on a row, the list keys go on from that row", async () => {
       brain.handles.entries.push({ kind: "atlas", id: `a${index}`, handle: `A${index}`, timestamp: index }, { kind: "ledger", id: `l${index}`, handle: `L${index}`, timestamp: index });
     }
     const tree = new TreeView();
-    tree.setData({ root, anchor: { anchor: root, depth: 1 }, brain: emptyBrain() });
+    tree.setData({ root, brain: emptyBrain() });
     const skills = new SkillsView();
     skills.setData({ enabled: [], roots: [], skills: ["one", "two", "three", "four"].map((name) => ({ name, description: name, root: "project", path: `/s/${name}/SKILL.md`, dir: `/s/${name}`, body: name })) });
     const atlas = new AtlasView(); atlas.setData(brain, []);
@@ -3242,12 +3171,7 @@ test("HelpPanel clamps its scroll offset to the last row instead of scrolling in
   assert.ok(lines.some((line) => line.includes("second")), "clamped at the final row");
 });
 
-test("Atlas, Ledger, and Tree filter their entries and escape clears the filter", async () => {
-  const { TreeView } = await import("../dist/ui/tree-view.js");
-  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-
+test("Atlas and Ledger filter their entries and escape clears the filter", async () => {
   const brain = emptyBrain();
   brain.atlas.push(
     { id: "a1", title: "SessionStorage", text: "sqlite backing", links: [], attachments: [], createdAt: 1, updatedAt: 1 },
@@ -3291,24 +3215,6 @@ test("Atlas, Ledger, and Tree filter their entries and escape clears the filter"
   assert.equal(ledger.isFiltering(), false);
   assert.match(ledger.listPane.render(80).map(plain).join("\n"), /UnrelatedNote/, "Escape clears the filter");
 
-  // Tree: fuzzy match "ctx" matches context-bar.ts.
-  const root = mkdtempSync(join(tmpdir(), "carto-tree-filter-"));
-  try {
-    mkdirSync(join(root, "src"), { recursive: true });
-    writeFileSync(join(root, "src", "context-bar.ts"), "export {};\n");
-    writeFileSync(join(root, "src", "readme.md"), "hi\n");
-    const tree = new TreeView();
-    tree.setData({ root, anchor: { anchor: root, depth: 2 }, brain });
-    tree.handleInput("/");
-    for (const ch of "ctxb") tree.handleInput(ch);
-    const rendered = tree.render(100).map(plain).join("\n");
-    assert.match(rendered, /context-bar\.ts/);
-    assert.doesNotMatch(rendered, /readme\.md/);
-    tree.handleInput("\x1b");
-    assert.match(tree.render(100).map(plain).join("\n"), /readme\.md/, "Esc clears the filter");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 });
 
 test("Atlas and Ledger expose split-pane ScrollViews with no fixed line cap", async () => {
@@ -3618,7 +3524,7 @@ test("copy selection follows the cursor and copies full unfolded content across 
   const root = mkdtempSync(join(tmpdir(), "carto-copy-"));
   try {
     writeFileSync(join(root, "name.txt"), "private file contents");
-    const tree = new TreeView(); tree.setData({ root, anchor: { anchor: root, depth: 1 }, brain: emptyBrain() });
+    const tree = new TreeView(); tree.setData({ root, brain: emptyBrain() });
     assert.equal(tree.selectedText(), "name.txt");
     assert.equal(tree.selectedEntry().path, join(root, "name.txt"));
   } finally { rmSync(root, { recursive: true, force: true }); }

@@ -176,7 +176,7 @@ test("tree names start in one column, and an entry without a handle keeps its sp
       brain.atlas.push({ id: handle, title: "Note title", text: "", links: [], attachments: [{ kind: "file", path: "a-name" }], createdAt: 1, updatedAt: 1 });
       brain.handles.entries.push({ kind: "atlas", id: handle, handle, timestamp: 1 });
     }
-    await view.setDataWithHandles({ root, anchor: { anchor: root, depth: 1 }, brain }, table);
+    await view.refresh({ root, brain }, table);
     oneColumn(view.listPane.render(60), /[abc]-name/, 3, "tree");
     oneColumn(view.detailPane.render(60), /Note title/, 2, "the notes on a file");
   } finally { rmSync(root, { recursive: true, force: true }); }
