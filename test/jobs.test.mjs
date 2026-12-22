@@ -805,6 +805,13 @@ test("bash: a job whose output goes through `tail` says that nothing shows befor
     assert.match(header, /^=== build ===\nstill running as J5 .*Its output goes through `tail`/);
     jobs.waitsRefused.add("J5");
     assert.match((await bash(tool, { job: "J5", until: "done", wait: 0.4 })).text, /"done" did not appear within the 0\.4 s wait\. Its output goes through `tail`/);
+    // Errors that print live do not hide it either.
+    const warn = join(root, "warn");
+    const live = (await bash(tool, { command: `(until test -f ${warn}; do sleep 0.05; done; echo careful >&2; sleep 30) | tail -3` })).text.match(/J\d+/)[0];
+    writeFileSync(warn, "");
+    await eventually(() => summarizeJobs(jobs).find((job) => job.handle === live).unreadLines === 1, "the error line");
+    jobs.waitsRefused.add(live);
+    assert.match((await bash(tool, { job: live, until: "done", wait: 0.4 })).text, /careful\n.*"done" did not appear .* Its output goes through `tail`/);
     // The advice is for `tail`: `sort` is there for its result.
     assert.doesNotMatch((await bash(tool, { command: "sleep 30 | sort" })).text, /Leave/);
     // A signal is no exit code of `tail`.
