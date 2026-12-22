@@ -18,5 +18,7 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 10 | `skills` in `CARTO_HOME` links to another clone or worktree; the install replaces the shipped skills there, with any uncommitted edits | low | verifier |
 | 11 | `skills` in `CARTO_HOME` is a link to nothing; the install stops with a raw error before `npm ci` | very low | verifier |
 | 12 | `node_modules` in `CARTO_HOME` links to the checkout's; `npm ci --omit=dev` could remove its development packages | very low | verifier |
+| 13 | No test catches a wrong refusal: a home whose `src` is only a link to the checkout must still install (it does today) | — | verifier |
+| 14 | The checkout's own `skills` is a link and `skills` in `CARTO_HOME` links to the same place; the shipped skills could be deleted | very low | verifier |
 
 Fixed after the checks: the install deleted its own source when `CARTO_HOME` was the checkout, when the checkout was in a folder the install replaces (such as `~/.carto/src`), or when `skills` in `CARTO_HOME` linked to the checkout's.
