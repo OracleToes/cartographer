@@ -2,7 +2,7 @@ import "./agent-reminder.mjs";
 import { browser, keepWith } from "./tree-help.mjs";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import test from "node:test";
@@ -1798,7 +1798,7 @@ test("live Chat edits update the Brain, the exact Pi contribution and its pin", 
     const entries = await sessionTranscript(session);
     const personContent = entries.find((item) => item.id === snapshot.entryId).model[0].content;
     assert.match(personContent[0].text, /^<carto-state>\n[\s\S]*<\/carto-state>\n\n$/, "the block part survives the edit, with its separator");
-    assert.match(personContent[1].text, /^C1 \[momo\] — /, "and so does the Chat stamp");
+    assert.ok(personContent[1].text.startsWith(`C1 [${userInfo().username}] — `), "and so does the Chat stamp, in the launching account's name");
     assert.equal(personContent[2].text, "person edited", "the edit lands on the person's text");
     assert.equal(personContent[3].data, "YWJj");
     const agentEntry = entries.find((item) => item.id === agentSnapshot.entryId);
