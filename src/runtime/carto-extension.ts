@@ -54,7 +54,7 @@ import { TreeReadTask } from "./tree-read-task.js";
 import { createTools, refusingRepeatedParameters, type ToolSession } from "./tools.js";
 import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
-import { createJobTable, formatExit, holdsOutputBack, jobCommand, jobWaitRefusal, noteOtherWork, refuseJobWaitOnce, runCommand, summarizeJobs, typeIntoJob, watchJob, type JobTable } from "./jobs.js";
+import { createJobTable, formatExit, holdsOutputBack, jobStart, jobWaitRefusal, noteOtherWork, refuseJobWaitOnce, runCommand, summarizeJobs, typeIntoJob, watchJob, type JobTable } from "./jobs.js";
 import { enabledSkills } from "./skills.js";
 import { HandleNumbering, resultStamp, isItemPart, STAMP_DETAILS_KEY, EMPTY_BASE } from "../domain/item-handles.js";
 import type { EntryId } from "@earendil-works/pi-durable";
@@ -768,12 +768,16 @@ export function bashTool(
         : result.until === "exited" ? (untilExit ? "" : `; ${quoted} did not appear in the output`)
         : untilExit ? ` It did not exit within the ${formatSeconds(waitSeconds)} wait.`
         : ` ${quoted} did not appear within the ${formatSeconds(waitSeconds)} wait.`;
-      // Its output is held back by the command itself: silence says nothing about it, and no text can be waited for.
-      const held = holdsOutputBack(fresh ? command : jobCommand(jobs, job) ?? "");
-      const heldBack = held === undefined || result.status !== "running" || result.until === "seen" || (!fresh && until === undefined && result.output.trim() !== "") ? undefined
-        : `It pipes its output through \`${held.by}\`, which prints nothing until its input ends: until then you see no output, and \`until\` cannot see a text.${fresh ? ` ${held.exitIsIts ? `The exit code will be \`${held.by}\`'s, not the command's. ` : ""}Leave \`${held.by}\` out of a long command: long output is cut to its end here anyway.` : ""}`;
-      // The state and the status line show only the number, and 0 from `tail` reads as success.
-      const exitNote = !fresh && result.status === "exited" && held?.exitIsIts === true ? ` (the exit code of \`${held.by}\`, not of the command before it)` : "";
+      // Its output is held back by the command itself: silence says nothing about it, and no text can be waited
+      // for. Said only while it printed nothing at all: once something shows, the text is no proof of the rest.
+      const started = fresh ? { command, printed: result.silent !== "since start" } : jobStart(jobs, job);
+      const held = started === undefined ? undefined : holdsOutputBack(started.command);
+      const heldBack = held === undefined || started?.printed !== false || result.status !== "running" ? undefined
+        : `Its output goes through \`${held.by}\`, which prints nothing until its input ends: until then none of it shows, and \`until\` cannot see a text in it.${!fresh ? "" : `${held.exit === "command" ? ` The exit code will be \`${held.by}\`'s, not the command's.` : held.exit === "$?" ? ` \`$?\` after it is \`${held.by}\`'s exit code, not the command's.` : ""} Leave \`${held.by}\` out of a long command: long output is cut to its end here anyway.`}`;
+      // The status line shows only the number, and 0 from `tail` reads as success.
+      const exitNote = fresh || result.status !== "exited" || result.exitSignal !== null || held?.exit === undefined ? ""
+        : held.exit === "command" ? ` (the exit code of \`${held.by}\`, not of the command before it)`
+        : ` (\`$?\` after the pipe was the exit code of \`${held.by}\`, not of the command before it)`;
       const status = refused !== undefined
         ? refused
         : result.status === "exited"

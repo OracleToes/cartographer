@@ -1391,7 +1391,7 @@ the handle works once that call has finished.
 | `read` | Reads a file by handle, or by path, from a start line, for a number of lines; the reply mentions the file's handle. An Atlas handle returns that node: the unit a full head holds, with its whole text, links and attachments, in both modes (§2.1). A file that really has that name is still the file; an `A` handle no node has is an error that says so. `offset` and `limit` do not apply to a node. Only in index mode does the description name Atlas handles. |
 | `edit` | Applies ordered text replacements to an existing file, named by handle or by path; the reply mentions its handle. Never creates, never replaces a file whole. Errors in read only mode, except in the scratch folder. |
 | `create` | Writes a new file, at a path; the reply mentions its new handle. Refuses a path that already exists. Errors in read only mode, except in the scratch folder. |
-| `bash` | Runs a command inside the project, or types a line into a running job (`J`); with `job` and no `command`, reads the job's new output. `wait` asks for a longer wait, and `until` waits for a text in the output or for the process to end. A long wait that only reads a running job is refused once for that job (§7 "Work first"). A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
+| `bash` | Runs a command inside the project, or types a line into a running job (`J`); with `job` and no `command`, reads the job's new output. `wait` asks for a longer wait, and `until` waits for a text in the output or for the process to end. A long wait that only reads a running job is refused once for that job, when the agent did nothing else since it started (§7 "Work first"). A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that nothing else the agent has can change), `keep` (exactly what the agent has pinned after it, an Atlas node by its `A` handle included (§3.2); the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. The optional `delete` lists records to remove for good at this collapse, under the same rules; the agent says in `message` what it deletes, and a record that `archive` or `keep` names too is an error. The next-step record named in `archive` or `delete` is left out, not refused: this collapse writes it again. A bad handle in any list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
 | `sleep` | Waits: forever, for a number of seconds, or, with `job`, until that job exits or (with `until`) prints a line that contains a text, `seconds` at most (§10). With no argument it is refused once in a run when the person's last message has no chat reply and the agent wrote plain text (§10). With `job` it is refused once for each job, so that the agent does other work first (§10). Offered only in a generation whose snapshot of the sleep setting is on (§10). |
@@ -1501,7 +1501,8 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   (§10), which share the one refusal, so it cannot loop and an agent with
   nothing else to do loses one call. Any tool call made since the job started counts as
   other work, except a call into a job, `sleep`, `chat` and a command that begins with
-  `sleep`: an agent that has done the other work is not asked to do it (2026-12-22: Qwen4 was
+  `sleep`. A call sent in the same message as the start does not count when it begins before
+  the command has become a job. An agent that has done the other work is not asked to do it (2026-12-22: Qwen4 was
   refused six times in an hour, four of them after other work, and took it that waits were
   not allowed). Not refused: a new command with any
   wait (the note is its only cost), a read at the default wait, a read with
@@ -1540,12 +1541,14 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   new command printed nothing since it started, or a job printed nothing since
   the line the agent typed), that line adds `no output yet` (or `no output
   since your input`, when the job printed before) and that it may be waiting for input:
-  type into it, or `^D` closes its input. When the job's command pipes its output through
-  `tail` (not `tail -f`), `sort` or `wc`, the line says instead that nothing shows until the
-  end, that `until` cannot see a text before then, and, for a new command that ends in that
-  pipe, whose exit code it will be; so does a wait that ended without its text, and a read
-  that found nothing. The exit of such a job is `exited (<code>) (the exit code of `tail`, not
-  of the command before it)`. The description says not to pipe a long command through `tail`.
+  type into it, or `^D` closes its input. When the command pipes its output through `tail`,
+  `sort` or `wc` and has printed nothing at all yet, the line says instead that none of the
+  output shows until the end and that `until` cannot see a text in it, and, for a new command,
+  that the exit code (or a `$?` asked for after the pipe) will be that program's. Not counted:
+  `tail -f`, `tail -n +2`, a pipe in quotes, in `$(…)` or in a here-document, and one whose
+  result goes to a file while the command goes on. When such a job exits with a code, the line adds
+  whose code it is: `exited (<code>) (the exit code of `tail`, not of the command before it)`.
+  The description says not to pipe a long command through `tail`.
   A process still running at the wait is never
   killed: it is spawned into the job table and stays there as its `J`; one
   that exits within the wait is removed at once and leaves no job. A job that

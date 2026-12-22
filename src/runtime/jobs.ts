@@ -579,8 +579,8 @@ export function createJobTable(options: JobTableOptions): JobTable {
   };
 }
 
-/** A new command that only passes the time. */
-const ONLY_SLEEPS = /^\s*sleep\s+[\d.]+[smh]?\s*(?:$|[;&])/;
+/** A new command that passes the time first. */
+const ONLY_SLEEPS = /^\s*sleep\s/;
 
 /**
  * The agent is about to call a tool: the jobs that run now are marked, so that
@@ -597,23 +597,44 @@ export function noteOtherWork(table: JobTable, tool: string, args: unknown): voi
   for (const record of table.entries.values()) if (!record.pending) record.workedSince = true;
 }
 
-/** The programs that print nothing until their input ends. `tail -f` is no such one. */
-const HOLDS_BACK = /\|\s*(tail|sort|wc)\b(?![^|;&\n]*\s(?:-[a-zA-Z0-9]*[fF]|--follow))([^|;&\n]*)/g;
+/** What a pipe can end in that prints nothing until its input ends; `tail -f` and `tail -n +2` print as they read. */
+const HOLDS_BACK = /(?<!\|)\|&?\s*(tail(?![^|;&\n]*\s(?:-[a-zA-Z0-9]*[fF]|--follow|(?:-n\s*|-c\s*)?\+\d))|sort|wc)\b((?:>&|[^|;&\n])*)/g;
 
-/**
- * The program this command's output goes through that holds it back to the end,
- * and whether the command ends with it, so that its exit code is that
- * program's. Read from the text: a quoted `| tail` is taken for one too.
- */
-export function holdsOutputBack(command: string): { by: string; exitIsIts: boolean } | undefined {
-  const last = [...command.matchAll(HOLDS_BACK)].at(-1);
-  if (last === undefined) return undefined;
-  const ends = command.slice(last.index + last[0].length).trim() === "";
-  return { by: last[1]!, exitIsIts: ends && !/\bpipefail\b/.test(command) };
+/** The parts of a command that only look like a pipe, or whose pipe does not carry its output: here-documents, quoted text, `$(…)`. */
+const NOT_ITS_PIPE = /<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\s*\2(?=\s|$)|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`[^`]*`|\$\((?:[^()]|\([^()]*\))*\)/g;
+
+/** The next command after a pipe names `$?`. */
+const ASKS_EXIT = /^[^\S\n]*[;\n]\s*[^;\n|&]*\$\?/;
+
+/** A pipe that holds a command's output back: the program at its end, and what that program's exit code is taken for. */
+export interface HeldOutput {
+  readonly by: string;
+  /** `command`: the command ends with the pipe, so its exit code is that program's. `$?`: the command asks for `$?` after it. */
+  readonly exit?: "command" | "$?";
 }
 
-/** The command a job was started with; undefined when no job has the handle. */
-export const jobCommand = (table: JobTable, handle: string): string | undefined => table.entries.get(normalizeHandle(handle))?.command;
+/**
+ * Whether this command's output goes through a program that holds it back.
+ * Read from the text, so it says what the command will do only as long as it
+ * printed nothing: the callers look at that too.
+ */
+export function holdsOutputBack(command: string): HeldOutput | undefined {
+  const text = command.replace(NOT_ITS_PIPE, (part) => part.startsWith("\"") && part.includes("$?") ? " $? " : " _ ");
+  const pipes = [...text.matchAll(HOLDS_BACK)].map((pipe) => ({ by: pipe[1]!, args: pipe[2]!, rest: text.slice(pipe.index + pipe[0].length) }))
+    // Its result goes to a file and the command goes on: what follows is not held back.
+    .filter((pipe) => pipe.rest.trim() === "" || !/>(?!&)/.test(pipe.args));
+  const first = pipes[0];
+  const last = pipes.at(-1);
+  if (first === undefined || last === undefined) return undefined;
+  const exit = /\bpipefail\b/.test(command) ? undefined : last.rest.trim() === "" ? "command" : ASKS_EXIT.test(last.rest) ? "$?" : undefined;
+  return { by: exit === "command" ? last.by : first.by, ...(exit === undefined ? {} : { exit }) };
+}
+
+/** The command a job was started with, and whether it printed anything since; undefined when no job has the handle. */
+export function jobStart(table: JobTable, handle: string): { command: string; printed: boolean } | undefined {
+  const record = table.entries.get(normalizeHandle(handle));
+  return record === undefined ? undefined : { command: record.command, printed: record.outputChunks > 0 };
+}
 
 /**
  * Whether a wait on this running job is refused: true the first time for each
