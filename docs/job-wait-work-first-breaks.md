@@ -61,3 +61,4 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 28 | The state line, `woke:` and "already exited" still show a bare `exited(0)` for a failed `… \| tail`; the next `bash` read says whose code it is. A command that ends within its first wait says nothing about it either | medium | verifier |
 | 29 | Two jobs started in one message are each refused once. A line typed into another job (a REPL) is real work and does not count | low | verifier |
 | 30 | `make \| tail -5 && echo OK \|\| echo FAILED` always prints OK: `&&` tests the exit code of `tail`. Only the general sentence in the description warns of it | medium | verifier |
+| 31 | A server in the background, then `… \| tail -3`: the pipe is over while the job runs on, and a missed `until` still names it | low | verifier |
