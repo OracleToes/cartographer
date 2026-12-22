@@ -126,6 +126,26 @@ test("a long entry costs its own row only: no other row loses text to it", () =>
   assert.match(shown, /262,144/);
   assert.match(shown, /200,000/);
 
+  const wide = new ModelPicker({
+    activeLabel: "x",
+    models: [
+      { provider: "a-provider-of-20-cells", modelId: "a-very-long-model-name-with-its-quant-Q4_K_M.gguf", contextWindow: 262_144, active: false },
+      { provider: "anthropic", modelId: "b", contextWindow: 200_000, active: false },
+    ],
+  });
+  assert.match(plain(wide.render(76).join("\n")), /anthropic +· 200,000/, "a long provider's name cuts no other row");
+
+  const marked = new ContextView();
+  const brain = emptyBrain();
+  brain.handles.entries.push({ kind: "atlas", id: "a1", handle: "A1", timestamp: 0 });
+  brain.atlas.push({ id: "a1", title: "Title", text: "The text.", links: [], attachments: [], createdAt: 0, updatedAt: 0, mark: { action: "delete", author: "user" } });
+  marked.setData({
+    brain, systemPrompt: "", tools: [], toolWorkItems: [], stateBlockText: "",
+    projectionText: "Atlas — what you understand about the project\nA1 Title — 1970-01-01T00:00:00.000Z\n  The text.",
+    transcriptMessages: [{ id: 1, entry: 1, role: "user", text: "word ".repeat(4000), handle: "C7" }],
+  });
+  assert.match(marked.listPane.render(25).map(plain).find((row) => /A1/.test(row)), /◆ delete +~\d+ tok/, "a marked row keeps its cost");
+
   const context = new ContextView();
   const message = (id, handle) => ({ id, entry: id, role: "user", text: "word ".repeat(40), handle });
   context.setData({ brain: emptyBrain(), systemPrompt: "", tools: [], toolWorkItems: [], stateBlockText: "", projectionText: "", transcriptMessages: [message(1, "C7"), message(2, "SPEC.md")] });
@@ -151,7 +171,13 @@ test("tree names start in one column, and an entry without a handle keeps its sp
       activeChildren: async () => [],
     };
     const view = new TreeView();
-    await view.setDataWithHandles({ root, anchor: { anchor: root, depth: 1 }, brain: emptyBrain() }, table);
+    const brain = emptyBrain();
+    for (const handle of ["A5", "A162"]) {
+      brain.atlas.push({ id: handle, title: "Note title", text: "", links: [], attachments: [{ kind: "file", path: "a-name" }], createdAt: 1, updatedAt: 1 });
+      brain.handles.entries.push({ kind: "atlas", id: handle, handle, timestamp: 1 });
+    }
+    await view.setDataWithHandles({ root, anchor: { anchor: root, depth: 1 }, brain }, table);
     oneColumn(view.listPane.render(60), /[abc]-name/, 3, "tree");
+    oneColumn(view.detailPane.render(60), /Note title/, 2, "the notes on a file");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

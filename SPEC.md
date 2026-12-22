@@ -1638,7 +1638,8 @@ do.
 token cost, a skill's `on` or `off`, a job's state) stands in one column as wide as
 its widest entry on show, so the text after it starts in the same place on every row.
 The exceptions are a row with a pending mark, which comes before the name; a file
-named by its path; and a row whose own text would otherwise be cut.
+named by its path; a row whose own text would otherwise be cut; and one entry so long
+that a column as wide as it would cut the other rows.
 
 **The width decides the arrangement.** A terminal of 72 columns or more opens with
 the sidebar; a narrower one opens without it, and `ctrl+h` shows or hides it at any

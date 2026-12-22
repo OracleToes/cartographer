@@ -15,5 +15,6 @@ the lists (`columnWidth` in `src/ui/tokens.ts`). Nothing here is fixed.
 | 7 | A pending mark (`◆ archive`) still moves the rest of its own row | Certain | The mark is put before the name so that it survives a narrow pane |
 | 8 | A job ended by a signal (`○ signal SIGTERM`) starts its state further left than the others | Certain, and small | A state wider than 6 cells is left out of the measure, or it would cut every job's label |
 | 9 | The armed skill's `on` leaves the column when the pane has no room for `next message` | Certain beside the page | What the armed skill says comes before its place in the column |
-| 10 | In the model picker a provider wider than 12 cells, or an unknown window, runs over its column | Low | The figures must fit beside a 40-character model name |
+| 10 | In the model picker a provider wider than 12 cells, or an unknown window, runs over its column | Low | The figures must fit beside a 40-character model name; there the word `active` is cut too, and the `●` still marks that row |
 | 11 | In the command palette the keys do not line up, because group names differ in length | Certain, and small | With the group column padded, the key of a long command would be cut |
+| 12 | Every figure of the sidebar moves left by 2 to 4 cells when the first mark appears, and back when the last one goes | Certain, and small | The figures leave room for the widest marks on show |
