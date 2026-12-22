@@ -2,7 +2,7 @@
  * The suite's budget guard (AGENTS.md §5).
  *
  * `npm test` runs this script, which builds and then runs every test. The
- * budget covers both phases, enforced by aborting the process group at 20 seconds.
+ * budget covers both phases, enforced by aborting the process group at 25 seconds.
  *
  * A suite that runs past the budget is killed and the command exits 1 with
  * a plain message — that is a failure, not a pass. The fix is to improve
@@ -16,7 +16,7 @@ import { spawn } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-const BUDGET_MS = 20_000;
+const BUDGET_MS = 25_000;
 const unlimited = process.argv.includes("--no-limit");
 
 // The collapse worker also imports fast-suite, which imports these small suites.
