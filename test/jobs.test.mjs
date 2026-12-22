@@ -400,7 +400,9 @@ test("bash: `until` on a job waits past quiet output for its text, says when it 
     assert.match(noExit.text, /It did not exit within the 0\.2 s wait\./);
     assert.equal(summarizeJobs(jobs)[0].status, "running", "a wait that passes kills nothing");
     // `until: "exit"` on a job returns when it ends, with its last output.
-    assert.match((await bash(tool, { command: "echo a; sleep 0.3; echo b" })).text, RUNNING("J2"));
+    const end = join(root, "end");
+    assert.match((await bash(tool, { command: `echo a; until test -f ${end}; do sleep 0.05; done; echo b`, until: "a" })).text, /^a\nstill running as J2 /);
+    writeFileSync(end, "");
     const ended = await within(bash(tool, { job: "J2", until: "exit" }), 2500, "until exit");
     assert.equal(ended.text, "b\nexited (0)");
   } finally {
@@ -719,12 +721,21 @@ test("bash: a new command whose long wait held the turn says what it cost; a sho
   try {
     // Default 0.05 s, longest 3 s; the note comes at 0.3 s held (30 s outside the tests).
     const tool = bashTool(0.05, jobs, undefined, undefined, 3, 0.3);
-    const held = await bash(tool, { command: "sleep 0.4; echo done", wait: 2 });
+    // The seconds it names are the ones this call took, however slow the machine: not the wait asked for, not milliseconds.
+    const timed = async (args) => {
+      const from = Date.now();
+      const { text } = await bash(tool, args);
+      const said = Number(/held your turn for (\d+) s\./.exec(text)?.[1]);
+      const took = (Date.now() - from) / 1000;
+      assert.ok(said <= Math.ceil(took) && said >= Math.floor(took) - 1, `said ${said} s, took ${took} s`);
+      return { text };
+    };
+    const held = await timed({ command: "sleep 0.4; echo done", wait: 3 });
     assert.match(held.text, /^done\nexited \(0\)\n\(this call held your turn for \d+ s\. Send a long command with no `wait` and no `until`: after 0\.05 s it becomes a job, you go on with work that does not need its result, and the state names the job when it exits\)$/);
     // It asked for a long wait and came back soon: the wait cost nothing. Soon is under 2 s here, so a slow shell is still soon.
     assert.equal((await bash(bashTool(0.05, jobs, undefined, undefined, 3, 2), { command: "echo quick", wait: 3 })).text, "quick\nexited (0)");
     // Still running at a long wait: the note follows the status line.
-    const still = await bash(tool, { command: "sleep 30", wait: 0.35 });
+    const still = await timed({ command: "sleep 30", wait: 0.35 });
     assert.match(still.text, /^still running as J\d+ .*\n\(this call held your turn for \d+ s\. /);
     // A wait on a job is the refusal's business, not the note's.
     const handle = still.text.match(/still running as (J\d+)/)[1];
