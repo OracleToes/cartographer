@@ -27,7 +27,7 @@
   },
   "devDependencies": {
     "@types/node": "22.20.8",
-    "typescript": "6.0.3"
+    "typescript": "7.1.2"
   },
   "allowScripts": {
     "protobufjs@7.6.6": true
