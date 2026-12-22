@@ -3584,13 +3584,15 @@ test("all copy paths preserve text and report tmux buffer and clipboard outcomes
     assert.equal(result.bytes, Buffer.byteLength(text));
     assert.equal((await stat(result.fallbackPath)).mode & 0o077, 0);
   } finally { await rm(result.fallbackPath); }
-  const mouse = await createSelectionCopier(tmuxOnly)(text);
+  const mouse = await createSelectionCopier(tmuxOnly, () => undefined)(text);
   assert.equal(typeof mouse, "string", "pi-tui must not report a verified clipboard when only tmux accepted the buffer");
-  assert.match(mouse, /tmux buffer saved/);
-  const path = mouse.match(/saved to (.*)$/)?.[1];
+  assert.match(mouse, /^copy sent, unverified · carto-copy-\w{8}\.txt in /);
+  assert.ok(mouse.indexOf(" in ") <= 48, "the file's name fits on a phone");
+  const [, name, folder] = mouse.match(/ · (\S+) in (.*)$/) ?? [];
+  const path = `${folder}/${name}`;
   assert.ok(path);
   try { assert.equal(await readFile(path, "utf8"), text); } finally { await rm(path); }
-  const confirmed = await createSelectionCopier({ env: {}, run(command) { if (command !== "pbcopy") throw new Error("unavailable"); } })("mouse text");
+  const confirmed = await createSelectionCopier({ env: {}, run(command) { if (command !== "pbcopy") throw new Error("unavailable"); } }, () => undefined)("mouse text");
   assert.equal(confirmed, true);
   assert.equal(copySlashCommand("/copy"), "transcript");
   assert.equal(copySlashCommand("/copy-session"), "session");

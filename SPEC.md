@@ -1819,9 +1819,10 @@ copies the complete transcript, and `/copy-session` still copies the dump.
 **Text is selected with the mouse everywhere but in the sidebar.** Dragging selects and copies on
 release, in Chat, on cards and rounds, and in every list and detail; a double click
 selects a word and a triple click a line. A click that does not move still opens,
-folds or moves the cursor; on such a row a double click does that once, and selects. The margin and the bar
-beside a block are not copied, and lines keep their indentation relative to each
-other. A line the view wrapped is copied as it is drawn, in two lines; `y` copies the
+folds or moves the cursor; on such a row a second click at once
+selects a word. The margin, the bar
+and the gutter beside a block are not copied, and lines keep their indentation relative
+to each other. A line the view wrapped is copied as it is drawn, in two lines; `y` copies the
 text as it was written.
 
 Without tmux, over SSH or where no native clipboard tool works, a copy is written to

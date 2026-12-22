@@ -435,8 +435,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   const terminal = new ProcessTerminal();
   const clipboardOptions = { write: (data: string): void => terminal.write(data) };
-  const tui = new TuiAltScreen(terminal, undefined, undefined, {
-    copySelection: createSelectionCopier(clipboardOptions),
+  const tui: TuiAltScreen = new TuiAltScreen(terminal, undefined, undefined, {
+    copySelection: createSelectionCopier(clipboardOptions, () => tui),
     searchMatchStyle: tokens.searchMatch,
     searchCurrentMatchStyle: tokens.searchCurrentMatch,
     searchNavigationButtonStyle: (text, hovered) =>
