@@ -4,10 +4,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ScrollView, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
 import { emptyBrain } from "../dist/domain/records.js";
+import { ArchiveView } from "../dist/ui/archive-view.js";
 import { AtlasView } from "../dist/ui/atlas-view.js";
-import { createSelectionCopier, selectionText, writeClipboard } from "../dist/ui/clipboard.js";
+import { createSelectionCopier, selectionSource, selectionText, writeClipboard } from "../dist/ui/clipboard.js";
+import { ContextView } from "../dist/ui/context-view.js";
+import { JobsView } from "../dist/ui/jobs-view.js";
 import { LedgerView } from "../dist/ui/ledger-view.js";
+import { SkillsView } from "../dist/ui/skills-view.js";
 import { TranscriptView } from "../dist/ui/transcript.js";
+import { TreeView } from "../dist/ui/tree-view.js";
 
 const plain = (line) => line.replace(/\x1b\[[0-9;]*m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\]133;.\x07/g, "");
 const none = () => {};
@@ -20,7 +25,7 @@ async function screen(component, run) {
     clearLine: none, clearFromCursor: none, clearScreen: none, setTitle: none, setProgress: none, drainInput: async () => {}, kittyProtocolActive: false,
   };
   const copied = [];
-  const tui = new TuiAltScreen(terminal, undefined, undefined, { copySelection: async (text) => { copied.push(selectionText(text)); return true; } });
+  const tui = new TuiAltScreen(terminal, undefined, undefined, { copySelection: async (text) => { copied.push(selectionText(text, selectionSource(tui))); return true; } });
   tui.setLayoutRoot(new VStack([{ component: new ScrollView(component), basis: 0, grow: 1 }]));
   tui.start();
   const settle = () => new Promise((done) => setTimeout(done, 40));
@@ -56,13 +61,16 @@ test("Carto's Chat, a folded round and an open card can be selected by dragging,
   view.setEntries([
     { kind: "agent", text: "First sentence here.\n\n```js\nif (x) {\n  run();\n}\n```", recordId: "a", handle: "C3", turn: 1 },
     { kind: "tool", id: "c2", name: "bash", args: "command: ls", turn: 2 },
-    { kind: "tool", id: "r2", name: "bash", args: "", output: "file-one\nfile-two", resultId: "r2", turn: 2 },
+    { kind: "tool", id: "r2", name: "bash", args: "", output: "file-one\n  │ file-two\nfile-three", resultId: "r2", turn: 2 },
   ]);
   await screen(view, async ({ drag, click, shown }) => {
     assert.equal(await drag("First sentence", "First sentence"), "First sentence here.", "without the bar and the margin");
     assert.equal(await drag("First sentence", "First sentence", 1, 9), "First");
-    const code = await drag("if (x)", "}");
-    assert.match(code, /^( *)if \(x\) \{\n\1 {2}run\(\);\n\1\}$/, "code keeps its indentation");
+    assert.equal(await drag("if (x)", "}"), "if (x) {\n  run();\n}");
+    // From the first letter, and without a line as shallow as the first.
+    const letter = plain(view.render(79).find((line) => plain(line).includes("if (x)"))).indexOf("if") + 1;
+    assert.equal(await drag("if (x)", "run();", letter), "if (x) {\n  run();", "code keeps its indentation");
+    assert.equal(await drag("if (x)", "run();", letter + 3), "(x) {\n  run();", "also from the middle of a line");
     assert.equal(await click("First sentence", 2, 14), "sentence", "a double click selects a word");
     assert.equal(await click("First sentence", 2, 5), "First", "also on its first letter, where pi-tui asks the view about a click");
     assert.match(await drag("▸ bash", "▸ bash"), /bash .*1 result/);
@@ -111,6 +119,8 @@ test("a copy reaches the terminal the person sits at: OSC 52 over SSH and where 
 
   assert.deepEqual(writeClipboard(text, options({ SSH_CONNECTION: "a b c d" }, "xclip")), { native: "xclip", terminal: true });
   assert.deepEqual(sent.splice(0), [code], "over SSH the remote machine's clipboard is not enough");
+  assert.equal(writeClipboard(text, options({ SSH_TTY: "/dev/pts/1" }, "xclip")).terminal, true);
+  sent.length = 0;
   assert.deepEqual(writeClipboard(text, options({}, "none")), { terminal: true });
   assert.deepEqual(sent.splice(0), [code], "a phone or a console with no tool");
   assert.deepEqual(writeClipboard(text, options({}, "xclip")), { native: "xclip" });
@@ -121,9 +131,62 @@ test("a copy reaches the terminal the person sits at: OSC 52 over SSH and where 
   assert.equal(await createSelectionCopier(options({}, "xclip"))("   "), "nothing but space selected");
 });
 
-test("a selection loses the margin and the bar, and keeps what was indented", () => {
-  assert.equal(selectionText("  ▌ one\n  ▌\n  ▌   two\n  ▌ three"), "one\n\n  two\nthree");
-  assert.equal(selectionText("middle of a line\n  ▌ and the next"), "middle of a line\nand the next");
-  assert.equal(selectionText("   if (x) {\n  ▌     run();\n  ▌   }"), "if (x) {\n  run();\n}", "begun in the cell after the bar");
+test("an open card copies without its gutter, and a bar of the text's own stays", async () => {
+  const view = new TranscriptView();
+  view.setEntries([
+    { kind: "tool", id: "c2", name: "bash", args: "command: ls", turn: 2 },
+    { kind: "tool", id: "r2", name: "bash", args: "", output: "file-one\n  │ file-two\nfile-three", resultId: "r2", turn: 2 },
+  ]);
+  view.toggleAllCards();
+  await screen(view, async ({ drag }) => {
+    assert.equal(await drag("file-one", "file-three"), "file-one\n  │ file-two\nfile-three");
+    assert.equal(await drag("file-one", "file-three", 13), "file-one\n  │ file-two\nfile-three", "also from the first letter");
+    assert.equal(await drag("file-two", "file-two"), "│ file-two");
+    assert.equal(await drag("command: ls", "file-one"), "command: ls\n\n▾ bash\nfile-one", "a header's margin is its own");
+  });
+
+  // What `tree` prints, in a pane that draws no gutter.
+  const jobs = new JobsView();
+  const lines = ["│   ├── one", "│   └── two"].map((text) => ({ kind: "stdout", text }));
+  jobs.setData([{ handle: "J1", label: "tree", command: "tree", pid: 1, status: "exited", exitCode: 0, exitSignal: null, startedAt: 1, exitedAt: 2, unreadLines: 0, lines, pendingPartial: "", leftovers: 0 }]);
+  await screen(jobs.detailPane, async ({ drag }) => {
+    assert.equal(await drag("one", "two"), "│   ├── one\n│   └── two");
+  });
+});
+
+test("under the selection cursor a block still copies without its bars", async () => {
+  const view = new TranscriptView();
+  view.setEntries([{ kind: "agent", text: "First line.\n\nSecond line.", recordId: "a", handle: "C3", turn: 1 }]);
+  assert.ok(view.startSelecting());
+  await screen(view, async ({ drag, shown }) => {
+    assert.match(shown(), /▌ ▌ First/);
+    assert.equal(await drag("First line", "Second line"), "First line.\n\nSecond line.");
+  });
+});
+
+test("no pane keeps the press for itself: each gives the keys to its view and leaves the press to the selection", () => {
+  const press = { type: "press", button: "left", x: 3, y: 1, screenX: 3, screenY: 1, width: 60, height: 20, shift: false, alt: false, ctrl: false };
+  for (const View of [AtlasView, LedgerView, ContextView, TreeView, SkillsView, JobsView]) {
+    const view = new View();
+    let focused = 0;
+    view.onFocus = () => { focused += 1; };
+    for (const pane of ["listPane", "detailPane"]) {
+      view[pane].render(60);
+      assert.equal(view[pane].handleMouse(press), undefined, `${View.name} ${pane}`);
+    }
+    assert.equal(focused, 2, `${View.name}: a press gives it the keys`);
+  }
+  for (const view of [new ContextView(), new ArchiveView()]) {
+    let focused = 0;
+    view.onFocus = () => { focused += 1; };
+    view.render(60);
+    assert.equal(view.handleMouse(press), undefined, view.constructor.name);
+    assert.equal(focused, 1);
+  }
+});
+
+test("without pi-tui's own account of the selection, no indentation is lost", () => {
+  assert.equal(selectionSource({}), undefined);
+  assert.equal(selectionText("def foo():\n  ▌     return 1"), "def foo():\n    return 1");
   assert.equal(selectionText("plain"), "plain");
 });

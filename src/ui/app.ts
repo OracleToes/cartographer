@@ -104,7 +104,7 @@ import { FooterView, HeaderView, nextSendMode, sendModeLabel, type Layer, type S
 import { Registry, copySelectionCommand, copySlashCommand, stopCommand, type Command } from "./commands.js";
 import { RunActivity } from "./run-activity.js";
 import { barRows, TokenBarView, type ContextBarState } from "./context-bar.js";
-import { copyWithFallback, createSelectionCopier, describeFallback } from "./clipboard.js";
+import { copyWithFallback, createSelectionCopier, describeFallback, selectionSource } from "./clipboard.js";
 import { composeInEditor, ctrlC, editSourceFile, resumeAfterEditor, CTRL_C_ARM_WINDOW_MS, type EditorOutcome } from "./compose.js";
 import { flattenEntry } from "./dump.js";
 import { HelpPanel, keyText, type HelpExtra } from "./help-panel.js";
@@ -454,8 +454,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   const terminal = new ProcessTerminal();
   const clipboardOptions = { write: (data: string): void => terminal.write(data) };
-  const tui = new TuiAltScreen(terminal, undefined, undefined, {
-    copySelection: createSelectionCopier(clipboardOptions),
+  const tui: TuiAltScreen = new TuiAltScreen(terminal, undefined, undefined, {
+    copySelection: createSelectionCopier({ ...clipboardOptions, source: () => selectionSource(tui) }),
     searchMatchStyle: tokens.searchMatch,
     searchCurrentMatchStyle: tokens.searchCurrentMatch,
     searchNavigationButtonStyle: (text, hovered) =>
