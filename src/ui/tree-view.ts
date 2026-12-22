@@ -131,6 +131,8 @@ export class TreeView implements Component, Focusable {
   private selectedIndex = 0;
   private selectedKey: string | undefined;
   private revealCursor = true;
+  /** The last frame could not bring the cursor on screen, and this one tries again. */
+  private revealedAgain = false;
 
   private shares: Map<string, number> = new Map();
   /** The room and the folder `shares` was made for; undefined when it must be made again. */
@@ -933,6 +935,7 @@ export class TreeView implements Component, Focusable {
       for (const line of wrapTextWithAnsi(text, Math.max(8, width - 2))) lines.push(` ${line}`);
     };
     const entry = this.selectedEntry();
+    let text: readonly string[] = [];
     const node = this.detailNote === undefined ? undefined : this.noteNode(this.detailNote);
     if (this.pending !== undefined) this.askLines(this.pending).forEach(put);
     if (node !== undefined) {
@@ -941,9 +944,12 @@ export class TreeView implements Component, Focusable {
       put(tokens.faint(`created ${shortTime(node.createdAt)} · updated ${shortTime(node.updatedAt)}`));
     } else if (entry !== undefined) {
       this.factLines(entry).forEach(put);
-      if (!entry.directory) lines.push("", ...this.textLines(entry, width));
+      if (!entry.directory) {
+        lines.push("");
+        text = this.textLines(entry, width);
+      }
     }
-    return lines.map((line) => canvasLine(line, width));
+    return [...lines.map((line) => canvasLine(line, width)), ...text];
   }
 
   /** The question the first `d` asks, in full. */
@@ -996,9 +1002,9 @@ export class TreeView implements Component, Focusable {
   }
 
   /** The file's text, wrapped to the pane once and kept until the text or the width changes. */
-  private textLines(entry: ProjectEntry, width: number): string[] {
+  private textLines(entry: ProjectEntry, width: number): readonly string[] {
     const content = this.text?.path === entry.path ? this.text.content : undefined;
-    if (content === undefined) return [` ${tokens.faint("reading…")}`];
+    if (content === undefined) return [canvasLine(` ${tokens.faint("reading…")}`, width)];
     if (this.painted?.content === content && this.painted.width === width) return this.painted.lines;
     const lines: string[] = [];
     if ("problem" in content) lines.push(` ${tokens.muted(`No text to show: ${content.problem}.`)}`);
@@ -1011,8 +1017,8 @@ export class TreeView implements Component, Focusable {
       }
       if (content.cut) lines.push("", ` ${tokens.warn(`The first ${formatSize(TEXT_LIMIT)} of ${formatSize(entry.size)}. \`e\` opens the whole file.`)}`);
     }
-    this.painted = { content, width, lines };
-    return lines;
+    this.painted = { content, width, lines: lines.map((line) => canvasLine(line, width)) };
+    return this.painted.lines;
   }
 
   /** One panel, for a preview and for tests: what the cursor is on, then the tree. */
@@ -1020,11 +1026,20 @@ export class TreeView implements Component, Focusable {
     return this.renderList(width, [canvasLine(` ${this.detailText().title}`, width), ...this.renderDetail(width).slice(1), canvasLine("", width)]);
   }
 
-  /** Tell the app where the cursor is, once per selection move: other renders leave the scroll alone. */
+  /**
+   * Tell the app where the cursor is, once per selection move: other renders
+   * leave the scroll alone. A list that has just grown is scrolled no further
+   * than its height at the last layout, so the cursor can still be off screen:
+   * then it is told once more, on the next frame.
+   */
   private reportCursor(line: number): void {
     if (!this.revealCursor) return;
-    this.revealCursor = false;
     this.onCursorLine?.(line);
+    const { scrollTop = 0, viewportHeight = 0 } = this.listScroll ?? {};
+    const seen = viewportHeight <= 0 || (line >= scrollTop && line < scrollTop + viewportHeight);
+    this.revealCursor = !seen && !this.revealedAgain;
+    this.revealedAgain = this.revealCursor;
+    if (this.revealCursor) this.onChange?.();
   }
 }
 

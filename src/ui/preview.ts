@@ -406,10 +406,12 @@ export function previewTree(width = 110): string {
   sidebar.setActiveBook("tree");
   const footer = new FooterView(() => [
     { key: "↑↓", label: "move" },
-    { key: "h/l", label: "fold" },
-    { key: "t", label: "note" },
-    { key: "f", label: "pinned" },
-    { key: "/", label: "filter" },
+    { key: "⏎", label: "open" },
+    { key: "h", label: "close" },
+    { key: "/", label: "search" },
+    { key: "e", label: "edit" },
+    { key: "p", label: "pin" },
+    { key: "d", label: "delete" },
   ]);
   const rows = workspace(header, sidebar.render(sidebarWidth), (mainWidth) => beside(view, Math.min(54, Math.floor(mainWidth / 2)), mainWidth), width);
   const barState: ContextBarState = {

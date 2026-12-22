@@ -86,6 +86,12 @@ async function rig(t, paths, { gio, gitignore, room = 24 } = {}) {
     /** Run `act` and wait until the host has read everything again. */
     acted: async (act) => { const before = changes; act(); await until("the act is over", () => changes > before); },
     at: () => view.selectedText(),
+    /** Walk the cursor down from the top to this row. */
+    goTo: (path) => {
+      press("g");
+      for (let step = 0; step < 200 && view.selectedText() !== path; step += 1) press("j");
+      assert.equal(view.selectedText(), path);
+    },
     alert: () => stripTerminalSequences(view.listText().alert ?? ""),
     detail: (width = 80) => view.detailPane.render(width).map(stripTerminalSequences).join("\n").replace(/ +\n/g, "\n"),
     numbered: async (paths) => (await table.knownHandles(paths.map((path) => join(root, path)), "file")).filter((handle) => handle !== undefined),
@@ -218,19 +224,20 @@ test("browsing, searching and reading give no handle; pinning gives one, and onl
 
 test("a folder shown whole retires the handle of a file that is gone; a cut folder and a search do not", async (t) => {
   const paths = Array.from({ length: 30 }, (_, index) => `src/f${String(index).padStart(2, "0")}`);
-  const r = await rig(t, [...paths, "other/x"], { room: 8 });
-  await r.table.assign([join(r.root, "src/f29")], "file");
+  const r = await rig(t, [...paths, "other/x", "top"], { room: 8 });
+  await r.table.assign([join(r.root, "src/f29"), join(r.root, "top")], "file");
   rmSync(join(r.root, "src/f29"));
   await r.refresh();
   assert.equal((await r.numbered(["src/f29"])).length, 1, "the folder is cut: it does not say what it holds");
   r.press("/", ..."src/f");
+  rmSync(join(r.root, "top"));
   await r.refresh();
-  assert.equal((await r.numbered(["src/f29"])).length, 1, "a search is no listing");
-  r.press(ESC, "g");
-  while (r.at() !== "src") r.press("j");
+  assert.equal((await r.numbered(["src/f29", "top"])).length, 2, "a search is no listing");
+  r.press(ESC);
+  r.goTo("src");
   r.press("l");
   await r.refresh();
-  assert.deepEqual(await r.numbered(["src/f29"]), []);
+  assert.deepEqual(await r.numbered(["src/f29", "top"]), []);
 });
 
 test("one `d` deletes nothing; another key, a moved cursor or a held key does not make it two", async (t) => {
@@ -273,6 +280,11 @@ test("the second `d` moves a file or a folder to the trash, and the cursor takes
   assert.ok(existsSync(join(r.taken, "a.txt")));
   assert.deepEqual([r.at(), await r.numbered(["a.txt"])], ["b.txt", []], "its number is retired with it");
   assert.match(r.said.at(-1), /moved a\.txt to the trash/);
+  // Among matches too, where no folder is listed whole to notice that it is gone.
+  await r.table.assign([join(r.root, "b.txt")], "file");
+  r.press("/", ..."b.txt", ENTER);
+  await r.acted(() => r.press("d", "d"));
+  assert.deepEqual([r.lines().length, r.at(), await r.numbered(["b.txt"])], [1, undefined, []]);
 });
 
 test("the question about a folder names what the tree does not list and the delete takes", async (t) => {
@@ -335,20 +347,20 @@ test("the detail shows the file's text without what could move the cursor or col
 
 test("`>` starts the tree at a folder, `<` goes up, and the cursor stays where it came from; a folder that goes does not strand the view", async (t) => {
   const r = await rig(t, ["app/build/out.js", "app/main.ts", "z.txt"]);
-  while (r.at() !== "app/main.ts") r.press("j");
+  r.goTo("app/main.ts");
   r.press(">");
   assert.deepEqual([r.view.startsAt(), r.at()], [join(r.root, "app"), "app/main.ts"]);
   r.press("<");
   assert.deepEqual([r.view.startsAt(), r.at()], [r.root, "app"]);
   r.press("<");
   assert.equal(r.view.startsAt(), r.root, "never above the project");
-  while (r.at() !== "app/build") r.press("j");
+  r.goTo("app/build");
   r.press(">");
   assert.equal(r.view.startsAt(), join(r.root, "app/build"));
   // The search is of the whole project all the same, and leaving it shows the file where it is.
   r.press("/", ..."z.txt", ENTER, ESC);
   assert.deepEqual([r.view.startsAt(), r.at()], [r.root, "z.txt"]);
-  while (r.at() !== "app/build") r.press("k");
+  r.goTo("app/build");
   r.press(">");
   rmSync(join(r.root, "app/build"), { recursive: true });
   await r.refresh();

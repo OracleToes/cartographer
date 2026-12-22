@@ -2952,6 +2952,54 @@ test("a book at any width: the cursor stays on screen, the lit panel has the key
   }
 });
 
+test("the Tree fills its panel, long lists follow the cursor, and in a narrow terminal the text has the whole view while it has the keys", async (t) => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { PaneScrollView, splitView } = await import("../dist/ui/frame.js");
+  const { TreeView } = await import("../dist/ui/tree-view.js");
+  const root = mkdtempSync(join(tmpdir(), "carto-tree-fill-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "many"));
+  for (let index = 0; index < 1_500; index += 1) writeFileSync(join(root, "many", `f${String(index).padStart(4, "0")}`), `words of ${index}\n`);
+  writeFileSync(join(root, "z.txt"), "last\n");
+  for (const [width, height] of [[110, 20], [50, 30]]) {
+    const at = `${width}x${height}`;
+    const view = new TreeView();
+    const list = new PaneScrollView(view.listPane, { primary: false, onHeight: (rows) => view.setRoom(rows) });
+    const detail = new PaneScrollView(view.detailPane, { primary: false });
+    view.attachScrolls(list, detail);
+    view.onCursorLine = (line) => { if (line < list.scrollTop + 1 || line >= list.scrollTop + list.viewportHeight - 1) list.scrollTo(line - 2); };
+    const screen = await screenOf(width, height, splitView({ view, list, detail, listWidth: 54, listFills: true, detailAlone: () => view.isReading(), keysIn: () => (view.isReading() ? "detail" : "list"), viewWidth: (viewport) => viewport.width, rows: () => height }));
+    try {
+      view.setData({ root, brain: emptyBrain() });
+      await screen.frame();
+      const first = (await screen.frame()).slice(1, 1 + list.viewportHeight).map((line) => line.slice(1, 40).trimEnd());
+      assert.ok(first.every((line) => line !== "") && first.length > 5, `${at}: the first screen has as many rows as the panel`);
+      assert.match(first.at(-2), / more$/, at);
+      assert.match(first.at(-1), /z\.txt/, at);
+      // The folder whole: 1,500 rows, of which only those near the cursor or the viewport are painted.
+      view.handleInput("l");
+      view.handleInput("G");
+      view.handleInput("k");
+      await screen.frame();
+      const end = await screen.frame();
+      assert.ok(end.some((line) => /▌.*f1499/.test(line)), `${at}: the cursor's row is on screen and painted`);
+      list.scrollTo(700);
+      await screen.frame();
+      const middle = (await screen.frame()).slice(1, 1 + list.viewportHeight);
+      assert.ok(middle.every((line) => /f0\d\d\d/.test(line)), `${at}: rows the wheel brings are painted`);
+      view.handleInput("l");
+      for (let tries = 0; tries < 200 && !(await screen.frame()).some((line) => line.includes("words of 1499")); tries += 1) await new Promise((next) => setTimeout(next, 5));
+      const reading = await screen.frame();
+      assert.ok(reading.some((line) => line.includes("words of 1499")), at);
+      assert.equal(reading.some((line) => line.includes("f1498")), width === 110, `${at}: beside the text, or not there at all`);
+      view.handleInput("h");
+      assert.ok((await screen.frame()).some((line) => line.includes("f1498")), `${at}: the list is back`);
+    } finally { screen.stop(); }
+  }
+});
+
 test("after a click on a row, the list keys go on from that row", async () => {
   // The break this names: the click moved the keyboard focus to a pane that
   // reads no keys, so `j` did nothing while the panel was still lit.

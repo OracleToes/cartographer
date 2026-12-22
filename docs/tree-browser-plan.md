@@ -1,7 +1,7 @@
 # The Tree view as a file browser: plan
 
-Status: agreed with Momo on 2026-12-22, to be built once `feature/align-columns` is
-merged. Ideas come from canop/broot (MIT), read at commit `6b2e509`; no code is copied.
+Status: agreed with Momo on 2026-12-22 and built on `feature/tree-browser`. SPEC §6.3 and
+§8 say what it does now; `docs/tree-browser-breaks.md` lists how it could break. Ideas come from canop/broot (MIT), read at commit `6b2e509`; no code is copied.
 
 ## What Momo asked for
 

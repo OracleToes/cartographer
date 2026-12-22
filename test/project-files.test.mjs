@@ -148,11 +148,13 @@ test("git's word on each file is keyed by the tree's own path, for a project ins
   const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, stdio: "ignore" });
   git("init", "-q");
   mkdirSync(join(repo, "project/a b"), { recursive: true });
-  writeFileSync(join(repo, "project/old.ts"), "a long enough line to be found again\n");
+  // Read as a record of its own, the source of this rename would name `project/old.ts`.
+  mkdirSync(join(repo, "aa project"));
+  writeFileSync(join(repo, "aa project/old.ts"), "a long enough line to be found again\n");
   writeFileSync(join(repo, "outside.ts"), "1");
   git("add", ".");
   git("commit", "-qm", "one");
-  git("mv", "project/old.ts", "project/moved.ts");
+  git("mv", "aa project/old.ts", "project/moved.ts");
   writeFileSync(join(repo, "outside.ts"), "2");
   writeFileSync(join(repo, "project/a b/new.ts"), "x");
   symlinkSync(join(repo, "project"), join(repo, "alias"));
@@ -177,6 +179,7 @@ test("the walls: the project itself, `.brain`, `.git` and anything outside are n
     await assert.rejects(moveToTrash(root, path, env), `${path} is refused to the trash`);
   }
   assert.ok(existsSync(join(outside, "mine.txt")) && existsSync(join(root, ".brain/brain.sqlite")) && existsSync(join(root, ".git/config")));
+  assert.throws(() => deletablePath(root, root), /the project itself/);
   await deleteForGood(root, "way-out");
   assert.ok(!existsSync(join(root, "way-out")) && existsSync(join(outside, "mine.txt")), "the link goes, what it points to stays");
   await moveToTrash(root, "linked-dir", env);
