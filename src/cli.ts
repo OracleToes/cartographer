@@ -14,6 +14,7 @@ import { brainDatabasePath, prepareScratch, resolveProjectRoot, wipeProjectBrain
 import { walk } from "./runtime/scratch.js";
 import { atlasModeOf, ConfigError, loadGlobalConfig, parseModelRef, updateConfigModel, type ModelRef } from "./runtime/config.js";
 import { personName } from "./domain/person.js";
+import { errorWithCauses } from "./runtime/error-text.js";
 import { requireMinimumVersions } from "./runtime/versions.js";
 import { COLLAPSE_WARNING_PERCENT } from "./domain/state-block.js";
 
@@ -227,9 +228,10 @@ try {
 } catch (error) {
   if (error instanceof ConfigError) {
     process.stderr.write(`carto: ${error.message}\n`);
-    process.exitCode = 1;
   } else {
-    process.stderr.write(`carto: ${error instanceof Error ? error.message : String(error)}\n`);
-    process.exitCode = 1;
+    process.stderr.write(`carto: ${errorWithCauses(error)}\n`);
   }
+  // Not only an exit code: an input pipe someone holds open, or work the failure
+  // left behind, would keep the process alive with nobody reading it.
+  process.exit(1);
 }

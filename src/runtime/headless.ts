@@ -30,7 +30,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { LiveDoc } from "@earendil-works/pi-durable";
+import { LiveDoc, SessionFailed } from "@earendil-works/pi-durable";
 
 import {
   closeLiveSession,
@@ -222,6 +222,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   let scratchClearArmed = false;
   let closing = false;
   let sessionClosed = false;
+  let failure: SessionFailed | undefined;
 
   // Everything that touches the session runs one at a time: a line, and the
   // collapse a run ended in. A line that arrives during a collapse waits in the
@@ -284,6 +285,12 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     if (closing) return;
     const mine = session;
     bindResponseRefresh(mine);
+    // A failed session runs nothing more, also when the agent was working on its own and no line waits for it.
+    void mine.harness.closed.then((end) => {
+      if (end.kind !== "failed" || mine !== session || closing) return;
+      failure = new SessionFailed(end.error);
+      rl.close();
+    });
     const next = await mine.harness.watchDoc(LiveDoc, mine.conversation.id, BACKGROUND_CONTEXT).catch(() => undefined);
     if (next === undefined) return;
     watch = next;
@@ -556,6 +563,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     await stopAllJobs(jobs);
     if (!sessionClosed) await closeLiveSession(session);
   }
+  if (failure !== undefined) throw failure;
   if (linesSeen === 0 && !inputIsTTY) {
     writeLine(error, "(nothing arrived on stdin and there was no terminal to type into. Pipe the person's messages in, or run carto in a terminal.)");
   }
