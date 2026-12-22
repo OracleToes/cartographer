@@ -21,4 +21,3 @@ not confirmed.
 | 6 | A script that starts Carto again whenever it ends will loop while the store stays broken | low | builder |
 | 7 | `/quit` and `/exit` wait behind an answer that is still streaming or held by `/pause`; with an answer that never ends Carto does not end. The same before this branch | medium | verifier |
 | 8 | A `/collapse` that fails before the old session is closed ends headless Carto, though the session still works. The same before this branch | low | verifier |
-| 9 | Whoever reads the output closes it early: Carto ends with `write EPIPE` and code 1. The same before this branch | low | verifier |
