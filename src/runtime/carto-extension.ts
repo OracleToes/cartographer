@@ -55,6 +55,7 @@ import { createTools, refusingRepeatedParameters, type ToolSession } from "./too
 import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
 import { createJobTable, formatExit, holdsOutputBack, jobStart, jobWaitRefusal, noteOtherWork, refuseJobWaitOnce, runCommand, summarizeJobs, typeIntoJob, watchJob, type JobTable } from "./jobs.js";
+import { runEndText } from "./run-end.js";
 import { enabledSkills } from "./skills.js";
 import { HandleNumbering, resultStamp, isItemPart, STAMP_DETAILS_KEY, EMPTY_BASE } from "../domain/item-handles.js";
 import type { EntryId } from "@earendil-works/pi-durable";
@@ -1386,6 +1387,17 @@ export function createCartoExtension(given: CartoExtensionOptions) {
           }
           if (asked === 0 || asked >= calls) return undefined;
           return { tasks: [hookTask(RoundTerminateTask, {})] };
+        },
+        // A run that failed says why in the transcript, and does not keep what the
+        // person sent meanwhile waiting: pi leaves it queued until the next input.
+        // pi's own `afterFailedRun: "continue"` would start that run on a context
+        // that overflowed too, before the collapse that must come first. A run the
+        // person stopped is handled where they stop it.
+        onRunEnd: (end) => {
+          const session = options.session;
+          if (end.kind !== "unanswered" || end.reason === "aborted" || end.reason === "nothing_to_answer" || session.collapseRequested !== null) return;
+          (session.runFailures ??= []).push({ after: Number(end.last ?? 0), text: runEndText({ status: end.kind, reason: end.reason, detail: end.detail }) });
+          session.onRunFailed?.();
         },
         afterRun: () => {
           // A settled run ends its nudge accounting: whatever the reason, the

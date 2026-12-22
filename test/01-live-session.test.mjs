@@ -2160,6 +2160,56 @@ test("collapse keeps the wire system prefix stable and orders unchanged projecti
   }
 });
 
+test("a message queued behind a run that fails is sent when it has failed, and the failure is kept with its place", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, ref } = fauxSetup();
+  let fail;
+  const failing = new Promise((resolve) => { fail = resolve; });
+  const refused = () => fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 no such key" });
+  faux.setResponses([
+    async () => { await failing; return refused(); },
+    (context) => { captured.push(structuredClone(context.messages)); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "rest" })], { stopReason: "toolUse" }); },
+    refused,
+    refused,
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref });
+  try {
+    const first = await submitInput(session, "the first line");
+    const queued = await submitInput(session, "the line sent meanwhile", "steer");
+    fail();
+    assert.equal((await first.wait(BACKGROUND_CONTEXT)).status, "unanswered");
+    // Nobody presses anything: before, it stayed queued and the screen said that the agent worked.
+    const settled = await Promise.race([queued.wait(BACKGROUND_CONTEXT), new Promise((resolve) => setTimeout(resolve, 3000, "still queued").unref())]);
+    assert.equal(settled.status, "done", String(settled));
+    assert.match(JSON.stringify(captured.at(-1)), /the first line.*the line sent meanwhile/, "and the agent reads both");
+    await waitForRunEnd(session);
+    const [failure, ...more] = session.state.runFailures;
+    assert.deepEqual([failure.text, more], ["the model did not answer: 401 no such key", []]);
+    const place = (text) => session.conversation.entries({}, 50, undefined, BACKGROUND_CONTEXT).then(({ items }) => Number(items.find((entry) => JSON.stringify(entry.model ?? "").includes(text)).id));
+    assert.ok(failure.after >= await place("the first line") && failure.after < await place("the line sent meanwhile"), "it stands between the two");
+
+    // Every message fails: each is tried once, and nothing goes round.
+    const third = await submitInput(session, "a third line");
+    assert.equal((await third.wait(BACKGROUND_CONTEXT)).status, "unanswered");
+    await waitForRunEnd(session);
+    assert.equal(session.state.runFailures.length, 2);
+    // A context that overflowed is for the collapse, which carries what waits: no run comes before it.
+    let overflow;
+    const overflowing = new Promise((resolve) => { overflow = resolve; });
+    faux.setResponses([async () => { await overflowing; return fauxAssistantMessage([], { stopReason: "error", errorMessage: "prompt is too long: 213462 tokens > 200000 maximum" }); }, refused]);
+    const long = await submitInput(session, "a long line");
+    const waits = await submitInput(session, "waits for the collapse", "steer");
+    overflow();
+    await long.wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    assert.equal((await waits.status(BACKGROUND_CONTEXT)).status, "queued");
+    assert.equal(session.state.runFailures.length, 2, "and the collapse says itself what happened");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
 test("a message queued behind a stopped run is sent by the stop, not by the next restart", async () => {
   const { root, brain, cleanup } = await fixture();
   const stand = await pausedServer(["started "], ["must not continue"]);

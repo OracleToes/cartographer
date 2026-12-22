@@ -97,6 +97,10 @@ export interface ToolSession {
   unsentText?: number;
   /** A rest was already refused for unsent text since the person's last message; the next `sleep` rests, so it cannot loop. */
   restRefused?: boolean;
+  /** Every run of this generation that failed, for the transcript: why, and the entry it stands after. In memory only. */
+  runFailures?: Array<{ readonly after: number; readonly text: string }>;
+  /** A run failed and no collapse follows it: what waits behind it is sent (`releaseQueuedInputs`). */
+  onRunFailed?: () => void;
 }
 
 /**

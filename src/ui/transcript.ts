@@ -1175,7 +1175,7 @@ export class TranscriptView implements Component, Focusable {
         this.selectables.push({ key, ...(target === undefined ? {} : { target }), ...(entry.kind === "agent" && target?.part === "tool-work" ? { unboundChat: true as const } : {}), text: entry.text, start, end: lines.length });
       } else {
         const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
-        for (const line of wrapTextWithAnsi(`${text}`, width - 3)) lines.push(`  ${line}`);
+        for (const line of wrapTextWithAnsi(text, Math.max(1, width - INSET - 2))) lines.push(`  ${line}`);
       }
     }
     flushTurnRun();

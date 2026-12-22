@@ -22,7 +22,8 @@ import { advertisedCapacityOf, advertisedVisionOf, catalogModel, configuredModel
 import { findModel, refreshErrorLine } from "../dist/runtime/model-catalog.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
 import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
-import { openLiveSession, closeLiveSession, runEndText, submitInput, applyRecordActionNow } from "../dist/runtime/live-session.js";
+import { openLiveSession, closeLiveSession, submitInput, applyRecordActionNow } from "../dist/runtime/live-session.js";
+import { runEndText } from "../dist/runtime/run-end.js";
 import { ATLAS_INDEX_TITLE } from "../dist/domain/projection.js";
 import { isOlder, MINIMUM_NODE } from "../dist/runtime/versions.js";
 import { createServer } from "node:http";

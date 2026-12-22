@@ -46,11 +46,11 @@ import {
   submitSkillInput,
   switchSessionModel,
   togglePause,
-  runEndText,
   waitForRunEnd,
   type LiveSession,
   type LiveSessionOptions,
 } from "./live-session.js";
+import { runEndText } from "./run-end.js";
 import { clearScratch } from "./paths.js";
 import type { ModelRef } from "./config.js";
 import { advertisesCapacity, findModel, formatModelRef, indexModels } from "./model-catalog.js";
@@ -448,10 +448,10 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
             const outcome = await resumeSession(session);
             if (outcome.kind !== "started" || outcome.submission === undefined) return;
             const settled = await outcome.submission.wait(BACKGROUND_CONTEXT);
-            await waitForRunEnd(session);
             if (settled.status !== "done" && session.state.collapseRequested === null) {
               writeLine(error, `(${runEndText(settled)})`);
             }
+            await waitForRunEnd(session);
           } catch (err) {
             writeLine(error, `(resume failed: ${err instanceof Error ? err.message : String(err)})`);
           }
@@ -537,12 +537,12 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
           const submission = called === undefined ? await submitInput(session, message, "followUp", { rule }) : await submitSkillInput(session, called, message);
           if (rule) writeLine(output, `(${await ruleSentLine(session.brain, message)})`);
           const settled = await submission.wait(BACKGROUND_CONTEXT);
-          await waitForRunEnd(session);
           // A run that ended because the context ran out is not "nothing left
           // to do": the collapse that follows is the answer.
           if (settled.status !== "done" && session.state.collapseRequested === null) {
             writeLine(error, `(${runEndText(settled)})`);
           }
+          await waitForRunEnd(session);
         } catch (err) {
           writeLine(error, `(the run failed: ${err instanceof Error ? err.message : String(err)})`);
         }

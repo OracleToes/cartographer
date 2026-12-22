@@ -499,6 +499,16 @@ test("TranscriptView mouse click folds and unfolds cards", () => {
   assert.match(plain(transcript.render(80).join("\n")), /16 lines more/, "bulk fold also resets the full view");
 });
 
+test("the reason a run failed is drawn whole on a narrow screen", () => {
+  const view = new TranscriptView();
+  const reason = 'the model did not answer: 401: {"message":"no such key, and a reason that needs more than one line on a narrow screen of sixty columns"}';
+  view.setEntries([{ kind: "person", text: "look" }, { kind: "status", text: reason, tone: "warn" }], []);
+  for (let width = 40; width <= 80; width += 1) {
+    const drawn = view.render(width).map((line) => plain(line).trim()).join(" ").replace(/\s+/g, " ");
+    assert.ok(drawn.includes(reason), `at ${width} columns: ${drawn}`);
+  }
+});
+
 test("a completed turn folds into a compact card; enter opens and folds it", () => {
   const transcript = new TranscriptView();
   transcript.setEntries([
