@@ -13,6 +13,9 @@ import { dirname, join } from "node:path";
 
 const CGROUPS = "/sys/fs/cgroup";
 const PROBE_LIMIT_MS = 2_000;
+/** Asked when a machine may just have run out of memory, so it gets more time. */
+const ANSWER_LIMIT_MS = 10_000;
+const LOOK_AGAIN_MS = 60_000;
 
 /** `$$` and `%h` in a command are the shell's: systemd-run must not fill them in. */
 const FLAGS = ["--user", "--scope", "--quiet", "--expand-environment=no", "--description=Carto command", "-p", "TimeoutStopSec=5s"];
@@ -22,7 +25,7 @@ export interface JobGroups {
   readonly folder: string;
 }
 
-/** Ask once, with a command that does nothing: a system without systemd, a container and a phone all say no. */
+/** Ask, with a command that does nothing: a system without systemd, a container and a phone all say no. */
 export function findJobGroups(env: NodeJS.ProcessEnv = process.env): JobGroups | undefined {
   if (process.platform !== "linux") return undefined;
   const said = spawnSync("systemd-run", [...FLAGS, "--", "/bin/sh", "-c", "cat /proc/self/cgroup"], { env, encoding: "utf8", timeout: PROBE_LIMIT_MS });
@@ -30,9 +33,21 @@ export function findJobGroups(env: NodeJS.ProcessEnv = process.env): JobGroups |
   return path === undefined ? undefined : { folder: join(CGROUPS, dirname(path)) };
 }
 
-let found: { groups: JobGroups | undefined } | undefined;
+/**
+ * Remember what was found, but not for ever. The folder goes when the person's
+ * systemd does, and a command given to it then would not run at all; and one
+ * "no" from a busy machine must not leave Carto unprotected until it restarts.
+ */
+export function rememberGroups(find: () => JobGroups | undefined, now: () => number = Date.now): () => JobGroups | undefined {
+  let last: { groups: JobGroups | undefined; at: number } | undefined;
+  return () => {
+    const holds = last !== undefined && (last.groups === undefined ? now() - last.at < LOOK_AGAIN_MS : existsSync(last.groups.folder));
+    if (last === undefined || !holds) last = { groups: find(), at: now() };
+    return last.groups;
+  };
+}
 /** The groups of this machine, looked for at the first command. */
-export const jobGroups = (): JobGroups | undefined => (found ??= { groups: findJobGroups() }).groups;
+export const jobGroups = rememberGroups(findJobGroups);
 
 /** The program and its arguments that run `command` in the group `unit`. The shell keeps the pid it is started with. */
 export const inGroup = (unit: string, command: string): [string, string[]] =>
@@ -53,13 +68,14 @@ export function groupMembers(folder: string): number[] {
  * before the group was ready, until it is told to forget them.
  */
 export function closeGroup(folder: string, unit: string): Promise<boolean> {
-  const tell = (...args: string[]): void => { execFile("systemctl", ["--user", ...args, unit], { timeout: PROBE_LIMIT_MS }, () => undefined); };
+  const tell = (...args: string[]): void => { execFile("systemctl", ["--user", ...args, unit], { timeout: ANSWER_LIMIT_MS }, () => undefined); };
   return new Promise((resolve) => {
-    execFile("systemctl", ["--user", "show", "-p", "Result", "--value", unit], { timeout: PROBE_LIMIT_MS }, (error, stdout) => {
+    execFile("systemctl", ["--user", "show", "-p", "Result", "--value", unit], { timeout: ANSWER_LIMIT_MS }, (error, stdout) => {
       const result = error === null ? stdout.trim() : "";
-      if (result !== "" && result !== "success") tell("reset-failed");
+      // No answer in time: it may have failed, and to forget one that did not is harmless.
+      if (result !== "success") tell("reset-failed");
       // A group that still holds a program (a tmux server is left alone) is not stopped.
-      else if (existsSync(folder) && groupMembers(folder).length === 0) tell("stop");
+      if ((result === "" || result === "success") && existsSync(folder) && groupMembers(folder).length === 0) tell("stop");
       resolve(result === "oom-kill");
     });
   });

@@ -6,10 +6,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findJobGroups, jobGroups } from "../dist/runtime/job-group.js";
+import { findJobGroups, rememberGroups } from "../dist/runtime/job-group.js";
 import { createJobTable, runCommand, startJob, stopJob, stopAllJobs } from "../dist/runtime/jobs.js";
 
-const skip = jobGroups() === undefined ? "no systemd groups here" : false;
+// Asked of systemd and not of the code under test: when that finds no groups any more, these must fail, not be skipped.
+const systemd = Number.parseInt(spawnSync("systemctl", ["--user", "show", "-p", "Version", "--value"], { encoding: "utf8" }).stdout ?? "", 10);
+const skip = systemd >= 254 ? false : "no systemd of the person's own here, or one older than 254";
 const rig = (t, options = {}) => {
   const root = mkdtempSync(join(tmpdir(), "carto-group-"));
   const jobs = createJobTable({ root, ...options });
@@ -71,6 +73,20 @@ test("stopping a job reaches a program that left its session and cleared its env
   for (let i = 0; i < 40; i += 1) { try { process.kill(pid, 0); } catch { return; } await new Promise((next) => setTimeout(next, 50)); }
   process.kill(pid, "SIGKILL");
   assert.fail("it still ran");
+});
+
+test("groups are found where there is systemd, and looked for again when they went or were not found in time", { skip }, () => {
+  const real = findJobGroups();
+  assert.ok(existsSync(real?.folder ?? ""), "this machine has them");
+  const answers = [undefined, real, { folder: "/gone" }, undefined];
+  let time = 0;
+  let asked = 0;
+  const groups = rememberGroups(() => answers[asked++], () => time);
+  assert.deepEqual([groups(), groups(), asked], [undefined, undefined, 1], "a no holds for a while");
+  time = 60_000;
+  assert.deepEqual([groups(), groups(), asked], [real, real, 2]);
+  const lost = rememberGroups(() => answers[asked++]);
+  assert.deepEqual([lost()?.folder, lost(), asked], ["/gone", undefined, 4], "systemd went: the next command runs without it");
 });
 
 test("without systemd a command runs as it did", { skip: OWN_GROUP === undefined }, async (t) => {

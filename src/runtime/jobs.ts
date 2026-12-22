@@ -686,13 +686,13 @@ export function onJobsChange(table: JobTable, listener: (kind: JobsChange) => vo
   };
 }
 
-/** Spawn `command` in the project root as the next `J` and put it in the table. */
 /** A command that ran shorter than this is not asked about: nothing fills a machine's memory so fast. */
 const OOM_ASK_MS = 1_000;
 
 /** What the agent and the person read when the system ended a command for its memory. The exit code may be 0, behind a pipe. */
 export const OUT_OF_MEMORY = "out of memory: the system ended this command, because a program in it used up the memory. Do not run it again as it is: find what fills the memory first, or run it with a memory limit";
 
+/** Spawn `command` in the project root as the next `J` and put it in the table. */
 function spawnRecord(table: JobTable, command: string, options: { label?: string; scratchDir?: string; pending?: boolean }): JobRecord {
   const handle = `J${table.nextNumber}`;
   table.nextNumber += 1;
