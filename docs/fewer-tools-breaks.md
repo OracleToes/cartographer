@@ -18,3 +18,9 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 8 | Fewer files have an `F` handle, so the agent names more files by path, and long paths cost more tokens than handles | low | builder |
 | 9 | A Tree view depth of many levels in a large project stops at the 2,000 entry budget; a file past it is reached only by moving the anchor with `>` | low | builder |
 | 10 | Whether the change saves tokens or time on Qwen4 and Glimmer is not measured. Compare this branch with the `main` before it on tasks that change several existing files | open question | builder |
+| 11 | The agent reads a file with `sed` in `bash` and keeps that result (S). Its text is frozen, unlike a `read` slice (R), which is read again at the collapse, so the agent may trust old lines | medium | verifier |
+| 12 | `keep` of a directory is refused with the name in capitals ("SRC is not a file path"), which may confuse a small model | low | verifier |
+| 13 | A directory with more than 2,000 direct entries: the files past the budget cannot be reached or pinned from the Tree view | low | verifier |
+| 14 | A filter or a fold set before `>` hides what is under the new anchor (not tested) | low | verifier |
+| 15 | A stored session calls `pin`, `mark` or `tree` again and gets "Tool pin is not available", which names no replacement | low | verifier |
+| 16 | On a narrow pane (80 columns) the Tree header shows none of the new keys; `f1` should list them (not opened) | medium | verifier |

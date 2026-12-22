@@ -1016,12 +1016,17 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         // The record that holds `next` is left out of the archive, not
         // refused: this call writes it again, and a refusal would cost the
         // whole call a second time for a handle that changes nothing.
-        const leftOut: string[] = [];
+        const leftOut = new Set<string>();
         const retire = (field: "archive" | "delete", handles: readonly string[], into: RetireTarget[]): void => {
           for (const handle of handles) {
             try {
               const target = planRetire(existing, handle);
-              if (target.kind === "ledger" && target.id === NEXT_LEDGER_ID) leftOut.push(normalizeHandle(handle));
+              const { mark } = target;
+              if (target.kind === "ledger" && target.id === NEXT_LEDGER_ID) leftOut.add(`${target.handle} was left in place: it holds \`next\`, which this collapse wrote again.`);
+              // The person's mark is theirs to withdraw (§4.1), and this collapse applies it.
+              else if (mark?.author === "user") {
+                if (mark.action !== field) leftOut.add(`${target.handle} keeps ${them}'s mark: ${mark.action}, not ${field}.`);
+              }
               else into.push(target);
             }
             catch (error) { problems.push(`${field} ${shownHandle(handle)}: ${reason(error)}`); }
@@ -1029,8 +1034,11 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         };
         retire("archive", args.archive, archived);
         retire("delete", args.delete ?? [], deleted);
-        // Deletion cannot be undone, so a record named in both lists is not guessed at.
+        // Deletion cannot be undone, so a record that another list names too is not guessed at.
         for (const target of deleted) {
+          if (kept.some((pin) => pin.target.kind === "atlas" && target.kind === "atlas" && pin.target.id === target.id)) {
+            problems.push(`delete ${target.handle}: it is in \`keep\` too. Name it in one list.`);
+          }
           if (archived.some((other) => other.kind === target.kind && other.id === target.id)) {
             problems.push(`delete ${target.handle}: it is in \`archive\` too. Name it in one list.`);
           }
@@ -1127,7 +1135,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         session.collapseTrigger = "agent";
         session.collapseKeepJobs = keptJobs;
         return {
-          output: [{ type: "text" as const, text: `Said to ${them}. This run ends here. The context rebuilds from the Brain, and the state block is your next turn.${leftOut.length === 0 ? "" : ` ${leftOut.join(", ")} was left in place: it holds \`next\`, which this collapse wrote again.`}` }],
+          output: [{ type: "text" as const, text: `Said to ${them}. This run ends here. The context rebuilds from the Brain, and the state block is your next turn.${[...leftOut].map((line) => ` ${line}`).join("")}` }],
           control: { terminate: true },
         };
       },

@@ -2214,6 +2214,7 @@ test("the person reaches and pins a file at any depth: +/- change the depth, > a
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { TreeView } = await import("../dist/ui/tree-view.js");
+  const { moveTree } = await import("../dist/runtime/project-tree.js");
   const root = mkdtempSync(join(tmpdir(), "carto-tree-move-"));
   try {
     const deep = join(root, "a", "b", "c", "d");
@@ -2224,7 +2225,7 @@ test("the person reaches and pins a file at any depth: +/- change the depth, > a
     const pins = [];
     view.onTogglePin = (path, directory) => pins.push([path, directory]);
     // The host's part, as app.ts does it: keep the place, refresh the view.
-    view.onMove = (to) => { anchor = { ...anchor, ...to }; view.setData({ root, anchor, brain: emptyBrain() }); };
+    view.onMove = (move) => { anchor = moveTree(root, anchor, move); view.setData({ root, anchor, brain: emptyBrain() }); };
     view.setData({ root, anchor, brain: emptyBrain() });
     const shown = () => plain(view.render(140).join("\n"));
     assert.doesNotMatch(shown(), /leaf\.ts/);
@@ -2243,6 +2244,34 @@ test("the person reaches and pins a file at any depth: +/- change the depth, > a
     assert.equal(anchor.anchor, root, "and stops at the project root");
     for (let i = 0; i < 9; i += 1) view.handleInput("-");
     assert.equal(anchor.depth, 1, "the depth stops at 1");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Breaks found in review: (1) the directory the Tree view starts at is deleted
+// (a clean build) and the sidebar's count throws, which ended the program; (2)
+// `>` on a directory that has just gone strands the view; (3) quick `+` presses
+// before a refresh count as one.
+test("a Tree view place whose directory is deleted falls back to one that exists, for the view and the sidebar, and quick moves add up", async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { countSidebar } = await import("../dist/ui/app.js");
+  const { moveTree, standingPlace } = await import("../dist/runtime/project-tree.js");
+  const root = mkdtempSync(join(tmpdir(), "carto-tree-gone-"));
+  try {
+    mkdirSync(join(root, "app", "build"), { recursive: true });
+    writeFileSync(join(root, "app", "main.ts"), "x");
+    const start = { anchor: root, depth: 2, limit: 50 };
+    const inBuild = moveTree(root, start, { anchor: join(root, "app", "build") });
+    assert.equal(inBuild.anchor, join(root, "app", "build"));
+    rmSync(join(root, "app", "build"), { recursive: true });
+    const counts = countSidebar(emptyBrain(), root, 0, undefined, inBuild);
+    assert.deepEqual([counts.treeDirs, counts.treeFiles], [0, 1], "the sidebar counts app/, and does not throw");
+    assert.deepEqual(standingPlace(root, inBuild), { anchor: join(root, "app"), depth: 2, limit: 50, offset: 0 });
+    assert.equal(moveTree(root, start, { anchor: join(root, "app", "build") }).anchor, join(root, "app"), "a place that is gone is never stored");
+    const plus = { depthBy: 1 };
+    assert.equal([plus, plus, plus].reduce((place, move) => moveTree(root, place, move), start).depth, 5);
+    assert.doesNotThrow(() => countSidebar(emptyBrain(), root, 0, undefined, { anchor: join(root, "..", ".."), depth: 2 }));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

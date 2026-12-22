@@ -1,6 +1,6 @@
 ---
 name: lean-reading
-description: Use before you read, pin or keep a large file (more than ~300 lines), and when the state says [COLLAPSE WOULD NOT HELP] or `collapse` refuses. Teaches how to find and read only the lines you need, so the context stays small.
+description: Use before you read or keep a large file (more than ~300 lines), and when the state says [COLLAPSE WOULD NOT HELP] or `collapse` refuses. Teaches how to find and read only the lines you need, so the context stays small.
 ---
 
 # lean-reading

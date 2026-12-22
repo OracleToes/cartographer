@@ -1939,6 +1939,32 @@ test("collapse `delete` removes a record for good, refuses one that is also in `
   }
 });
 
+// Breaks found in review: the agent's `delete` replaces the person's archive
+// mark, so text they wanted kept is gone for good; a node in `keep` and
+// `delete` is deleted.
+test("collapse `archive` and `delete` leave the person's marks, and `delete` refuses a node that `keep` names", async () => {
+  const root = tempRoot();
+  let store;
+  try {
+    fakeGeneration(root, "gen-20261116T020000Z-personmarks", 1_700_000_100);
+    store = await openBrain(":memory:");
+    for (const id of ["a1", "a2", "a3"]) await store.apply({ kind: "atlas.upsert", node: { id, title: id, text: id, links: [], attachments: [], createdAt: at(1), updatedAt: at(1) } }, at(1));
+    await store.apply({ kind: "mark.set", target: "atlas", id: "a1", action: "archive", author: "user" }, at(1));
+    await store.apply({ kind: "mark.set", target: "atlas", id: "a2", action: "delete", author: "user" }, at(1));
+    const { collapseTool } = toolsFor(root, store, { ...collapseFieldsSession(root, "gen-20261116T020000Z-personmarks"), atlasMode: "index" });
+    const before = await store.read();
+    await assert.rejects(collapseTool.execute(fields({ keep: ["A3"], delete: ["A3"] }), { now: () => at(2), callId: "keep-delete" }, {}), /delete A3: it is in `keep` too/);
+    assert.deepEqual(await store.read(), before);
+    const said = await collapseTool.execute(fields({ archive: ["A2"], delete: ["A1"] }), { now: () => at(2), callId: "over-marks" }, {});
+    assert.match(said.output[0].text, /A2 keeps OracleToes's mark: delete, not archive\. A1 keeps OracleToes's mark: archive, not delete\./);
+    const marks = Object.fromEntries((await store.read()).atlas.map((node) => [node.id, node.mark]));
+    assert.deepEqual(marks, { a1: { action: "archive", author: "user" }, a2: { action: "delete", author: "user" }, a3: undefined });
+  } finally {
+    if (store !== undefined) await store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a bad handle in `keep` or `archive` lists every one and changes nothing", async () => {
   const root = tempRoot();
   let store;

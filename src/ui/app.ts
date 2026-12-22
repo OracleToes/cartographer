@@ -95,7 +95,7 @@ import { applyEphemeralActionNow, restoreEphemeral, togglePersonEphemeralPin, ty
 import { scanSkills, skillRoots, toggledSkills } from "../runtime/skills.js";
 import { SkillsView } from "./skills-view.js";
 import { bashTool as cartoBashTool, cartoInstructions, liveStaleMarks, pinnedFileHandles } from "../runtime/carto-extension.js";
-import { projectTreeView, type TreeEntry } from "../runtime/project-tree.js";
+import { moveTree, projectTreeView, standingPlace, type TreeEntry, type TreePlace } from "../runtime/project-tree.js";
 import { isMarkerMessage, isStateBlockMessage, isStateBlockText, splitContextMessages, stripLegacyMarkers, STATE_BLOCK_MARKER, type MessageLike as BlockMessageLike } from "../domain/state-block.js";
 import type { BrainStore } from "../runtime/brain-store.js";
 import { handleOf } from "../domain/handles.js";
@@ -174,12 +174,12 @@ interface TuiState {
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const suffix = (generation: string): string => generation.slice(-6);
 
-function countSidebar(
+export function countSidebar(
   brainState: Awaited<ReturnType<BrainStore["read"]>>,
   root: string,
   contextTokens: number = 0,
   archive?: { total: number; pinned: number },
-  tree?: { anchor: string; depth: number; limit?: number; offset?: number },
+  tree?: TreePlace,
   jobs?: { total: number; unread: number },
 ): SidebarCounts {
   const marks = liveStaleMarks(brainState, root);
@@ -198,16 +198,20 @@ function countSidebar(
   let treeDirs = 0;
   let treeFiles = 0;
   if (tree !== undefined) {
-    const projection = projectTreeView(root, tree.anchor, tree.depth, brainState, tree);
+    const place = standingPlace(root, tree);
+    // Two figures are not worth the program: a tree that cannot be read counts nothing.
+    let projection: ReturnType<typeof projectTreeView> | undefined;
+    try { projection = projectTreeView(root, place.anchor, place.depth, brainState, place); } catch { /* counted as none */ }
+    const depth = projection?.depth ?? 0;
     const walk = (entry: TreeEntry, level: number): void => {
-      if (level > projection.depth) return;
+      if (level > depth) return;
       for (const child of entry.children ?? []) {
         if (child.directory) treeDirs += 1;
         else treeFiles += 1;
         walk(child, level + 1);
       }
     };
-    walk(projection.entry, 1);
+    if (projection !== undefined) walk(projection.entry, 1);
   }
   return {
     chat: brainState.chat.length,
@@ -647,13 +651,15 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       let next: typeof brainState | undefined = brainState;
       while (next !== undefined) {
         treeQueued = undefined;
+        state.session.state.tree = standingPlace(options.root, state.session.state.tree);
         const data = { root: options.root, anchor: state.session.state.tree, brain: next };
         try {
           await treeView.setDataWithHandles(data, await brain.treeHandles(options.root));
           treeNoticed = "";
         } catch (error) {
           // No table (closed database, lock): the tree still shows, without handles, and says so.
-          treeView.setData(data);
+          // A tree that cannot be read at all keeps its last picture.
+          try { treeView.setData(data); } catch { /* said below */ }
           const text = errorText(error);
           if (text !== treeNoticed) pushStatus(`tree handles unavailable: ${text}`);
           treeNoticed = text;
@@ -950,8 +956,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   treeView.onNotice = (text) => pushStatus(text);
   treeView.onHandles = () => tui.requestRender();
   treeView.onBack = () => void switchToView("chat");
-  treeView.onMove = (to) => {
-    state.session.state.tree = { ...state.session.state.tree, ...to };
+  treeView.onMove = (move) => {
+    state.session.state.tree = moveTree(options.root, state.session.state.tree, move);
     void (async () => {
       const fresh = await brain.read();
       await loadTreeView(fresh);
@@ -2043,6 +2049,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         { automatic, ...(trigger === undefined ? {} : { trigger }) },
       );
       state.collapseEpoch += 1;
+      // The person's place in the Tree view is theirs: a collapse does not move it (§6.3).
+      outcome.session.state.tree = state.session.state.tree;
       state.session = outcome.session;
       state.activity.observeRun(false);
       headerState.running = state.running;
@@ -2073,6 +2081,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       try {
         await closeLiveSession(state.session).catch(() => undefined);
         const recovered = await openLiveSession(sessionOptions());
+        recovered.state.tree = state.session.state.tree;
         state.session = recovered;
         state.activity.observeRun(false);
         headerState.running = state.running;

@@ -19,7 +19,7 @@
  * path, or by the handle a file tool or a pin shows it.
  */
 import { lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { handleOf } from "../domain/handles.js";
 import type { ProjectHandles } from "./tree-handles.js";
@@ -427,6 +427,34 @@ export function projectTreeView(root: string, anchor: string, depth: number, bra
     sizes: subtreeSizes(entry, shown),
     attached: atlasAttachedPaths(brain, root),
   };
+}
+
+/** Where the person's Tree view is: a directory, how many levels below it, and the page. */
+export interface TreePlace { anchor: string; depth: number; limit?: number; offset?: number }
+/** One step of that place: levels more or less, a directory to start at, one directory up, or a page. */
+export type TreeMove = { depthBy: 1 | -1 } | { anchor: string } | { up: true } | { offset: number };
+
+/** The place, or, when its directory is gone, the nearest one above it that is there: a clean build must not strand the view. */
+export function standingPlace(root: string, place: TreePlace): TreePlace {
+  const top = resolve(root);
+  const isDirectory = (path: string): boolean => {
+    try { return lstatSync(path).isDirectory(); } catch { return false; }
+  };
+  const asked = resolve(top, place.anchor);
+  let anchor = asked;
+  while (anchor !== top && anchor !== dirname(anchor) && !isDirectory(anchor)) anchor = dirname(anchor);
+  return anchor === asked ? place : { ...place, anchor, offset: 0 };
+}
+
+/** The place after one move. It counts from the place asked for last, not from what is drawn, so quick key presses add up. */
+export function moveTree(root: string, place: TreePlace, move: TreeMove): TreePlace {
+  const top = resolve(root);
+  const from = standingPlace(top, place);
+  if ("offset" in move) return { ...from, offset: move.offset };
+  if ("depthBy" in move) return { ...from, depth: Math.min(TREE_MAX_DEPTH, Math.max(1, from.depth + move.depthBy)), offset: 0 };
+  if ("anchor" in move) return standingPlace(top, { ...from, anchor: move.anchor, offset: 0 });
+  const here = resolve(top, from.anchor);
+  return here === top ? from : standingPlace(top, { ...from, anchor: dirname(here), offset: 0 });
 }
 
 /** The tree as text, which is how the tests read a scan: anchor (absolute), depth, lines, and the handles shown on them. */

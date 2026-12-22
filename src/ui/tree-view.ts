@@ -20,7 +20,7 @@
  * not have.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 
 import {
@@ -37,17 +37,12 @@ import {
 import { handleOf } from "../domain/handles.js";
 import type { CartoBrain } from "../domain/records.js";
 import { liveStaleMarks } from "../runtime/carto-extension.js";
-import { assignShownHandles, formatTreeSize, projectTreeView, TREE_MAX_DEPTH, type TreeEntry, type TreeProjection } from "../runtime/project-tree.js";
+import { assignShownHandles, formatTreeSize, projectTreeView, type TreeEntry, type TreeMove, type TreePlace, type TreeProjection } from "../runtime/project-tree.js";
 import type { ProjectHandles } from "../runtime/tree-handles.js";
 import { padLine, tokens } from "./tokens.js";
 
 /** Where the view looks: a directory, how many levels below it, and the page. */
-export interface TreeAnchor {
-  anchor: string;
-  depth: number;
-  limit?: number;
-  offset?: number;
-}
+export type TreeAnchor = TreePlace;
 
 export interface TreeViewData {
   /** The project root, so the header can name the anchor the way the agent thinks of it. */
@@ -124,8 +119,8 @@ function gitStatuses(root: string, paths: readonly string[]): Map<string, string
 export class TreeView implements Component, Focusable {
   focused = false;
   onBack?: () => void;
-  /** Move the view to another page, depth or anchor. The host keeps the place and refreshes the view. */
-  onMove?: (to: { anchor?: string; depth?: number; offset: number }) => void;
+  /** Ask for another page, depth or anchor. The host keeps the place (`moveTree`) and refreshes the view. */
+  onMove?: (move: TreeMove) => void;
   /** Fired on `p` over a row: pin or unpin it. `directory` is true for a folder, which cannot be pinned. */
   onTogglePin?: (path: string, directory: boolean) => void;
   /**
@@ -513,34 +508,23 @@ export class TreeView implements Component, Focusable {
 
   /** Show more or fewer levels below the anchor. Every file is reachable by depth and paging, so every file can be pinned. */
   changeDepth(by: 1 | -1): void {
-    const now = this.projection?.depth;
-    if (now === undefined) return;
-    const depth = Math.min(TREE_MAX_DEPTH, Math.max(1, now + by));
-    if (depth !== now) this.onMove?.({ depth, offset: 0 });
+    this.onMove?.({ depthBy: by });
   }
 
   /** Start the tree at the selected directory, or at the directory that holds the selected file. */
   anchorAtSelected(): void {
     const selected = this.selectedRow();
     if (selected === undefined) return;
-    this.anchorTo(selected.entry.directory ? selected.entry.path : dirname(selected.entry.path));
-  }
-
-  /** Start the tree one directory up, never above the project root. Skips a directory that is gone, so a deleted anchor is no trap. */
-  anchorUp(): void {
-    if (this.projection === undefined || this.data === undefined) return;
-    const root = resolve(this.data.root);
-    if (this.projection.anchor === root) return;
-    let up = dirname(this.projection.anchor);
-    while (up !== root && !existsSync(up)) up = dirname(up);
-    this.anchorTo(up);
-  }
-
-  private anchorTo(anchor: string): void {
-    if (anchor === this.projection?.anchor) return;
     this.selectedIndex = 0;
     this.detailNote = undefined;
-    this.onMove?.({ anchor, offset: 0 });
+    this.onMove?.({ anchor: selected.entry.directory ? selected.entry.path : dirname(selected.entry.path) });
+  }
+
+  /** Start the tree one directory up, never above the project root. */
+  anchorUp(): void {
+    this.selectedIndex = 0;
+    this.detailNote = undefined;
+    this.onMove?.({ up: true });
   }
 
   /** Fold the selected directory, or unfold it. On a file, on a fold, the parent closes. */
@@ -737,7 +721,7 @@ export class TreeView implements Component, Focusable {
     }
     const page = this.projection?.page;
     const paging = page !== undefined && (page.offset > 0 || page.end < page.total) ? ` ${tokens.warn(`· ${page.end === page.offset ? "empty" : `${page.offset + 1}–${page.end}`}/${page.total} scanned`)}` : "";
-    const partial = this.projection?.entry.incomplete ? ` ${tokens.warn("· partial (>= sizes; entries may be omitted)")}` : "";
+    const partial = this.projection?.entry.incomplete ? ` ${tokens.warn("· partial (>= sizes)")}` : "";
     const pinnedOnly = this.showPinnedOnly ? ` ${tokens.pin("· pinned only")}` : "";
     const left = ` ${name} ${tokens.faint("·")} ${anchor} ${figure}${paging}${partial}${filter}${pinnedOnly}`;
     const right = `${tokens.faint("p pin · +/- depth · </> anchor · [/] page · j/k move · h/l fold · t note · f pinned · / filter ")}`;
