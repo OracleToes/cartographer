@@ -224,8 +224,9 @@ export class ProjectFiles {
           let facts;
           try { facts = lstatSync(childPath); } catch {
             // Deleted since the folder was read: it is not an entry any more. But a name that is not
-            // UTF-8 cannot be asked for either, and that file is there: it is shown, and can only be looked at.
-            if (child.name.includes("\ufffd")) entries.push({ name: child.name, path: childPath, directory: false, link: false, size: 0, mtimeMs: 0, ignored });
+            // UTF-8 cannot be asked for either, and that entry is there: it is shown, and nothing can be done with it.
+            // Such a folder cannot be read, so whatever holds it is not counted as if it were known whole.
+            if (child.name.includes("\ufffd")) entries.push({ name: child.name, path: childPath, directory: child.isDirectory(), link: child.isSymbolicLink(), size: 0, mtimeMs: 0, ignored });
             continue;
           }
           const isFolder = facts.isDirectory();

@@ -5,7 +5,7 @@
  * test that called the view directly.
  */
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -54,6 +54,7 @@ async function rig(t, paths, { gio, gitignore, room = 24 } = {}) {
   const view = new TreeView();
   view.setRoom(room);
   view.readMs = 20;
+  view.readAgainMs = 20;
   view.quietMs = 20;
   const said = [];
   const edited = [];
@@ -397,6 +398,16 @@ test("a trash that refuses deletes nothing and asks again; only a new press dele
   r.press("d");
   await quiet();
   assert.ok(existsSync(join(r.root, "a.txt")));
+  // It stands longer than the first one before it can be answered, so a steady rhythm does not run into it.
+  assert.ok(new TreeView().readAgainMs >= 2_000);
+  r.view.readAgainMs = 100;
+  r.press("x");
+  await r.acted(r.twice);
+  await quiet();
+  r.press("d");
+  await quiet();
+  assert.ok(existsSync(join(r.root, "a.txt")));
+  await new Promise((next) => setTimeout(next, 100));
   await r.acted(() => r.press("d"));
   assert.ok(!existsSync(join(r.root, "a.txt")) && existsSync(join(r.root, "b.txt")));
 
@@ -405,6 +416,38 @@ test("a trash that refuses deletes nothing and asks again; only a new press dele
   await slow.acted(async () => { await slow.twice(); await quiet(); slow.press("j"); });
   assert.equal(slow.view.waitsToDelete(), false);
   assert.ok(existsSync(join(slow.root, "a.txt")) && existsSync(join(slow.root, "b.txt")));
+});
+
+test("what is deleted loses its pins, the person's and the agent's, and no other file does", async (t) => {
+  const r = await rig(t, ["dir/in/one.txt", "dir/two.txt", "dir-too.txt", "a.txt"], { gio: "works" });
+  const pins = async () => (await r.brain.read()).files.map((file) => file.path);
+  await r.brain.apply({ kind: "file.pin", path: join(r.root, "dir/in/one.txt"), pinned: "agent" }, 1);
+  // An older pin can be written from the root.
+  for (const path of ["dir/two.txt", "dir-too.txt", join(r.root, "a.txt")]) await r.brain.apply({ kind: "file.pin", path, pinned: "user" }, 1);
+  r.goTo("dir");
+  await r.acted(r.twice);
+  assert.deepEqual(await pins(), ["dir-too.txt", join(r.root, "a.txt")]);
+  assert.match(r.said.at(-1), /moved dir to the trash, and unpinned 2 files/);
+  r.goTo("a.txt");
+  await r.acted(r.twice);
+  assert.deepEqual(await pins(), ["dir-too.txt"]);
+  assert.match(r.said.at(-1), /moved a\.txt to the trash, and unpinned it/);
+  // A trash that refuses leaves the file, and its pin.
+  const refused = await rig(t, ["a.txt"], { gio: "exit 1" });
+  await refused.brain.apply({ kind: "file.pin", path: join(refused.root, "a.txt"), pinned: "user" }, 1);
+  await refused.acted(refused.twice);
+  assert.equal((await refused.brain.read()).files.length, 1);
+});
+
+test("a delete that is still running is not started again", async (t) => {
+  const r = await rig(t, ["a.txt", "b.txt"], { gio: 'echo run >> "$(dirname "$0")/runs"; sleep 0.3; mv -- "$3" "$(dirname "$0")/taken/"' });
+  await r.twice();
+  await quiet();
+  await r.acted(r.twice);
+  assert.match(r.said.at(-1), /already being deleted: a\.txt/);
+  await until("the first one ends", () => r.said.some((text) => /moved a\.txt to the trash/.test(text)));
+  assert.equal(readFileSync(join(r.taken, "../runs"), "utf8"), "run\n");
+  assert.ok(existsSync(join(r.root, "b.txt")));
 });
 
 test("a name that holds terminal commands is drawn without them, in the list, the detail and the question", async (t) => {
@@ -424,6 +467,15 @@ test("a file that went away is not said to be in the trash, and a name that is n
   await r.acted(() => r.press("d"));
   assert.match(r.said.at(-1), /nothing deleted: no file is found under the name a\.txt/);
   assert.ok(r.lines().some((line) => line.includes("caf\ufffd")), "it is listed, so a question about its folder counts it");
+  // Such a folder is not a file, and what holds it does not claim to know how much goes.
+  mkdirSync(Buffer.concat([Buffer.from(`${r.root}/box/`), Buffer.from([0xe9])]), { recursive: true });
+  await r.files.walk();
+  await r.refresh();
+  r.goTo("box");
+  r.press("d");
+  await quiet();
+  await until("it is counted", () => !r.files.walking);
+  assert.match(r.detail(), /move box and everything in it to the trash/);
 });
 
 test("the detail shows the file's text without what could move the cursor or colour the screen, and reads it again when it changes", async (t) => {

@@ -10,7 +10,7 @@ import { relative, resolve } from "node:path";
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
 
 import type { BrainStore } from "../runtime/brain-store.js";
-import { deleteForGood, isThere, moveToTrash, trashProgram } from "../runtime/project-files.js";
+import { deleteForGood, isThere, isUnder, moveToTrash, trashProgram } from "../runtime/project-files.js";
 import { assertPinnableFile } from "../runtime/workspace.js";
 import type { Command } from "./commands.js";
 import type { TreeView } from "./tree-view.js";
@@ -138,8 +138,31 @@ export function connectTree(view: TreeView, host: TreeHost): void {
     host.notice(`pinned ${shown(path)} (you): the head reads it at the next collapse`);
   };
 
+  /** Take off the pins of what was deleted, the agent's too: each names a file that is gone. Returns how many. */
+  const unpinUnder = async (path: string): Promise<number> => {
+    const gone = (await host.brain.read()).files.filter((file) => isUnder(resolve(host.root, file.path), path));
+    for (const file of gone) await host.brain.apply({ kind: "file.pin", path: file.path, pinned: null }, Date.now());
+    return gone.length;
+  };
+
+  /** What is being deleted now. A slow trash leaves the entry on the screen, and a second delete of it could meet a new file of the same name. */
+  const leaving = new Set<string>();
+
   /** The second `d`. A trash that refuses deletes nothing: the view asks again, for a delete that is final. */
   const remove = async (path: string, permanent: boolean): Promise<void> => {
+    if (leaving.has(path)) {
+      host.notice(`already being deleted: ${shown(path)}`);
+      return;
+    }
+    leaving.add(path);
+    try {
+      await removeNow(path, permanent);
+    } finally {
+      leaving.delete(path);
+    }
+  };
+
+  const removeNow = async (path: string, permanent: boolean): Promise<void> => {
     if (!(await isThere(path))) {
       host.notice(`nothing deleted: no file is found under the name ${shown(path)}`);
       return;
@@ -156,7 +179,9 @@ export function connectTree(view: TreeView, host: TreeHost): void {
       }
     }
     view.removed(path);
-    host.notice(permanent ? `deleted ${shown(path)} for good` : `moved ${shown(path)} to the trash`);
+    const done = permanent ? `deleted ${shown(path)} for good` : `moved ${shown(path)} to the trash`;
+    const pins = await unpinUnder(path).catch((error: unknown) => errorText(error));
+    host.notice(typeof pins === "string" ? `${done}, but its pin stays: ${pins}` : pins === 0 ? done : `${done}, and unpinned ${pins === 1 ? "it" : `${pins} files`}`);
     await (await host.brain.treeHandles(host.root)).retire(path);
   };
 
