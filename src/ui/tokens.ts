@@ -68,9 +68,14 @@ export const canvasLine = (line: string, width: number): string => fillLine(line
 /** A header band: an entry's first line, one quiet step above its body. */
 export const raisedLine = (line: string, width: number): string => fillLine(line, width, palette.raised);
 
+/** Whether the terminal has the keys (`screen.ts`). One screen, one answer, like the colour mode. */
+let terminalFocus = true;
+export const hasTerminalFocus = (): boolean => terminalFocus;
+export const setTerminalFocus = (focused: boolean): void => { terminalFocus = focused; };
+
 /** The selected row: its full tint where the keys are, a quieter one where they are not. */
 export const selectedLine = (line: string, width: number, focused = true): string =>
-  fillLine(line, width, focused ? palette.selection : palette.selectionQuiet);
+  fillLine(line, width, focused && terminalFocus ? palette.selection : palette.selectionQuiet);
 
 /** A line filled to the width in any one colour. */
 export const fillLine = (line: string, width: number, hex: string): string => {

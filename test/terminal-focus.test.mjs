@@ -1,0 +1,88 @@
+// The sign that the terminal has the keys. The break this names: a panel that
+// stays lit in a window the person has left, or stays dark in the one they are in.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Input } from "@earendil-works/pi-tui";
+import { PaneScrollView, boxed, panel, scrolling } from "../dist/ui/frame.js";
+import { Screen, focusSaid } from "../dist/ui/screen.js";
+import { hasTerminalFocus, selectedLine, setTerminalFocus, tokens } from "../dist/ui/tokens.js";
+
+const none = () => {};
+const IN = "\x1b[I";
+const OUT = "\x1b[O";
+const ink = (paint) => paint("│").split("│")[0];
+const [LIT, QUIET] = [ink(tokens.accent), ink(tokens.rule)];
+const plain = (text) => text.replace(/\x1b\[[0-9;?]*[a-zA-Z]|\x1b\]8;;\x07/g, "");
+
+/** A panel of selectable rows and a field that takes text, on a screen that records what is written. */
+async function rig(t) {
+  let input;
+  let written = "";
+  const terminal = {
+    start: (onInput) => { input = onInput; }, stop: none, write: (data) => { written += data; }, columns: 40, rows: 8, moveBy: none, hideCursor: none, showCursor: none,
+    clearLine: none, clearFromCursor: none, clearScreen: none, setTitle: none, setProgress: none, drainInput: async () => {}, kittyProtocolActive: false,
+  };
+  const tui = new Screen(terminal, {});
+  const field = new Input();
+  field.setValue("typed");
+  const rows = { invalidate: none, render: (width) => [selectedLine("chosen", width), ...field.render(width)] };
+  const focused = () => true;
+  tui.setLayoutRoot(panel({ text: () => ({ title: "list" }), focused, body: [scrolling(new PaneScrollView(rows, { focused }))], rows: () => 8 }));
+  tui.start();
+  t.after(() => { tui.stop(); setTerminalFocus(true); });
+  const drawn = async (act = none) => {
+    written = "";
+    act();
+    await new Promise((done) => setTimeout(done, 40));
+    return written;
+  };
+  return { tui, field, press: (data) => drawn(() => input(data)), first: await drawn(() => tui.requestRender(true)) };
+}
+
+test("without the keys the panel, its selected row and the cursor are quiet, and no text moves", async (t) => {
+  const { press, first } = await rig(t);
+  const fill = (row) => row.split("chosen")[0];
+  const chosen = (screen, lit) => { setTerminalFocus(lit); const same = screen.includes(fill(selectedLine("chosen", 38))); return same; };
+  assert.ok(first.includes(LIT) && !first.includes(QUIET) && first.includes("\x1b[7m"), "lit from the start: a terminal that reports nothing stays so");
+
+  const away = await press(OUT);
+  assert.equal(hasTerminalFocus(), false);
+  // Every row holds a border, so every row is drawn again: none may keep the old colour.
+  assert.ok(away.includes(QUIET) && !away.includes(LIT), "no part of the border stays lit");
+  assert.ok(away.includes("\x1b[4m") && !away.includes("\x1b[7m"), "the cursor is a line under its character");
+  assert.ok(chosen(away, false) && !chosen(away, true), "the selected row has its quieter tint");
+  setTerminalFocus(false);
+  assert.equal(plain(away), plain(first), "the same text in the same places");
+
+  const back = await press(IN);
+  assert.ok(back.includes(LIT) && !back.includes(QUIET) && back.includes("\x1b[7m"));
+  assert.equal(await press(IN), "", "the same report again draws nothing");
+});
+
+test("an open popup is quiet too", () => {
+  const popup = () => boxed(["text"], 20, { title: "jump" }, true).join("\n");
+  const lit = popup();
+  setTerminalFocus(false);
+  try {
+    assert.ok(lit.includes(LIT) && !popup().includes(LIT) && popup().includes(QUIET));
+  } finally { setTerminalFocus(true); }
+});
+
+test("a key pressed here ends a lost report; the mouse, a paste, a reply or a key let go does not", async (t) => {
+  const { press, tui, field } = await rig(t);
+  for (const data of ["\x1b[<35;3;4M", "\x1b[200~x\x1b[201~", "\x1b[?62;c", "\x1b]11;rgb:00/00/00\x07", "\x1b[57441;1:3u", "\x1b[97;1:3u"]) {
+    await press(OUT);
+    await press(data);
+    assert.equal(hasTerminalFocus(), false, JSON.stringify(data));
+    assert.equal(focusSaid(data), undefined);
+  }
+  tui.setFocus(field);
+  await press("j");
+  assert.equal(hasTerminalFocus(), true);
+  assert.ok(field.getValue().includes("j"), "and the key still does what it does");
+  // Back from an editor that had the terminal: what happened there was not reported.
+  await press(OUT);
+  tui.stop();
+  tui.start();
+  assert.equal(hasTerminalFocus(), true);
+});
