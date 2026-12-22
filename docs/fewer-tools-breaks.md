@@ -28,3 +28,4 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 18 | `-` at depth 1 goes back to the first page; `<` at the root and `>` on a file directly in the anchor move the cursor to the top | low, cosmetic | verifier |
 | 19 | No test covers the two lines in `src/ui/app.ts` that carry the Tree view's place over a collapse, or the guarded `loadTreeView` | open gap | verifier |
 | 20 | Esc while typing a Tree filter goes to the transcript and leaves the filter open. Older than this branch | medium, reproduced | verifier |
+| 21 | Tests, not the product, and older than this branch: job tests in `test/jobs.test.mjs` with fixed short waits can fail on a busy machine. Seen at load 41: "a job read with a long `wait` that comes back at the first output…" and "the person's steering message ends a long wait…". Fix idea: wait for the output or a gate file, as the four repaired tests do | medium on a busy machine, seen once in three runs | builder |
