@@ -12,3 +12,4 @@ was discussed and put off; a second Carto that connects to the first would start
 | 4 | File locks do not work on some network folders: then a second one is not refused, or the first cannot start | low | builder |
 | 5 | In the moment between a wipe deleting `.brain` and the new lock, a Carto that starts can take the project; the one that wiped then ends with the refusal. Never both | very low | builder |
 | 6 | `.brain` copied or renamed while Carto runs: the copy has a lock of its own | very low | builder |
+| 7 | The lock is tried again without a limit while its file keeps changing identity; on an unusual file system that could go on without end | very low | verifier |
