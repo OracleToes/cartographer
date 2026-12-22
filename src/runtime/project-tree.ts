@@ -454,6 +454,8 @@ export function moveTree(root: string, place: TreePlace, move: TreeMove): TreePl
   if ("depthBy" in move) return { ...from, depth: Math.min(TREE_MAX_DEPTH, Math.max(1, from.depth + move.depthBy)), offset: 0 };
   if ("anchor" in move) return standingPlace(top, { ...from, anchor: move.anchor, offset: 0 });
   const here = resolve(top, from.anchor);
+  // The directory shown is gone: the nearest one above it is already the step up.
+  if (from !== place) return from;
   return here === top ? from : standingPlace(top, { ...from, anchor: dirname(here), offset: 0 });
 }
 

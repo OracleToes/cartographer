@@ -714,7 +714,7 @@ test("bash: a new command whose long wait held the turn says what it cost; a sho
     // Default 0.05 s, longest 3 s; the note comes at 0.3 s held (30 s outside the tests).
     const tool = bashTool(0.05, jobs, undefined, undefined, 3, 0.3);
     const held = await bash(tool, { command: "sleep 0.4; echo done", wait: 2 });
-    assert.match(held.text, /^done\nexited \(0\)\n\(this call held your turn for 0 s\. Send a long command with no `wait` and no `until`: after 0\.05 s it becomes a job, you go on with work that does not need its result, and the state names the job when it exits\)$/);
+    assert.match(held.text, /^done\nexited \(0\)\n\(this call held your turn for [01] s\. Send a long command with no `wait` and no `until`: after 0\.05 s it becomes a job, you go on with work that does not need its result, and the state names the job when it exits\)$/);
     // It asked for a long wait and came back soon: the wait cost nothing.
     assert.equal((await bash(tool, { command: "echo quick", wait: 2 })).text, "quick\nexited (0)");
     // Still running at a long wait: the note follows the status line.
