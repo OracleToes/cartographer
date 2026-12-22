@@ -22,3 +22,6 @@ to attach Atlas nodes to files; more on what a result proves in `proof-before-do
 | 11 | Lines from another part of the command are counted: `bash t.sh \| head -20; seq 30` gets the note though `head` cut nothing, and a job can get it again on a later read | medium, low harm | verifier |
 | 12 | A look-up not in the list (`npm ls`, `cargo tree`, `tar tf`), one sent through a formatter (`cat f.json \| python3 -m json.tool \| head`) or one in a loop or a group (`for …; done \| head`) gets the note | medium, low harm | verifier |
 | 13 | `OUT=$(cargo test \| head -30); echo "$OUT"` gets no note | low | verifier |
+| 14 | A quoted option value after a wrapper is taken for the program, so a look-up gets the note: `xargs -d '\n' rg bar \| head`, `timeout "$T" ls \| head`; `xargs -I {} rg … \| head` too | low, harmless | verifier |
+| 15 | A pipe inside a comment: `# show \| head`, then `ls` on the next line, gets the note; `cargo test \| head -30 # a \| b` gets none | low | verifier |
+| 16 | `head -qn30` gets no note | low | verifier |
