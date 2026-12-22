@@ -21,6 +21,10 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 11 | The agent reads a file with `sed` in `bash` and keeps that result (S). Its text is frozen, unlike a `read` slice (R), which is read again at the collapse, so the agent may trust old lines | medium | verifier |
 | 12 | `keep` of a directory is refused with the name in capitals ("SRC is not a file path"), which may confuse a small model | low | verifier |
 | 13 | A directory with more than 2,000 direct entries: the files past the budget cannot be reached or pinned from the Tree view | low | verifier |
-| 14 | A filter or a fold set before `>` hides what is under the new anchor (not tested) | low | verifier |
+| 14 | A filter stays on after `>`: filter `deep`, Enter, `>` on `deep/` shows "Nothing here matches". `/` then Enter clears it | medium, reproduced | verifier |
 | 15 | A stored session calls `pin`, `mark` or `tree` again and gets "Tool pin is not available", which names no replacement | low | verifier |
-| 16 | On a narrow pane (80 columns) the Tree header shows none of the new keys; `f1` should list them (not opened) | medium | verifier |
+| 16 | On a narrow pane (80 columns) the Tree header shows none of the new keys; `f1` lists all four | medium | verifier |
+| 17 | The agent lists a record the person marked, and does not see the reply "keeps the mark": the collapse sweeps that result. Its `message` in Chat may wrongly say the record was deleted. The state does show the mark before the collapse. Fix idea: carry the line into the next state | medium, reproduced | verifier |
+| 18 | `-` at depth 1 goes back to the first page; `<` at the root and `>` on a file directly in the anchor move the cursor to the top | low, cosmetic | verifier |
+| 19 | No test covers the two lines in `src/ui/app.ts` that carry the Tree view's place over a collapse, or the guarded `loadTreeView` | open gap | verifier |
+| 20 | Esc while typing a Tree filter goes to the transcript and leaves the filter open. Older than this branch | medium, reproduced | verifier |
