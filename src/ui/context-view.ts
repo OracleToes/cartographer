@@ -65,7 +65,7 @@ import type { CartoBrain, ChatRecord, Mark, PinnedEphemeral } from "../domain/re
 import { ATLAS_INDEX_TITLE, projectContext, type AtlasMode } from "../domain/projection.js";
 import { carriesPlainTextNudge } from "../domain/state-footer.js";
 import { filterText, type PanelText } from "./frame.js";
-import { canvasLine, raisedLine, selectedLine, tokens } from "./tokens.js";
+import { canvasLine, columnWidth, handleColumn, padColumn, raisedLine, selectedLine, tokens } from "./tokens.js";
 import type { PromptHandles } from "./prompt-handles.js";
 
 export interface ContextToolItem {
@@ -450,6 +450,8 @@ export class ContextView implements Component, Focusable {
   private focusedPane: "list" | "detail" = "list";
   /** Whether the split is what was drawn last: the list pane sets it, the single pane clears it. */
   private split = false;
+  /** Cells of the shared columns, measured from the shown rows at each draw. */
+  private columns = { handle: 3, cost: 0 };
   private listScroll: ScrollView | undefined;
   private detailScroll: ScrollView | undefined;
   private readonly filterInput = new Input({ prompt: "/" });
@@ -1470,6 +1472,7 @@ export class ContextView implements Component, Focusable {
       return lines;
     }
 
+    this.measureColumns();
     for (const index of this.shown()) {
       const row = this.rows[index];
       if (row === undefined) continue;
@@ -1486,6 +1489,7 @@ export class ContextView implements Component, Focusable {
   private renderListRows(width: number): string[] {
     this.split = true;
     if (this.data === undefined) return [canvasLine(` ${tokens.muted("The context has not been read yet.")}`, width)];
+    this.measureColumns();
     return this.listLayout().map((index) => {
       if (index === undefined) return canvasLine("", width);
       const row = this.rows[index];
@@ -1493,6 +1497,13 @@ export class ContextView implements Component, Focusable {
       if ("node" in row) return this.renderNode(row.node, width, index === this.cursor, true)[0] ?? "";
       return this.paintListRow(this.headingText(row.section, width, index === this.cursor), width, index === this.cursor);
     });
+  }
+
+  /** The columns every shown row shares: a handle's, and a token figure's at the right edge. */
+  private measureColumns(): void {
+    const nodes = this.shown().flatMap((index) => this.nodeAt(index) ?? []);
+    const dearest = nodes.reduce((most, node) => Math.max(most, node.tokens), 0);
+    this.columns = { handle: handleColumn(nodes.map((node) => node.handle)), cost: nodes.length === 0 ? 0 : formatTokenCost(dearest).length };
   }
 
   /** A list row's colour: the page, and the selection's own tint, quieter while the detail has the keys. */
@@ -1573,8 +1584,7 @@ export class ContextView implements Component, Focusable {
       : (text: string): string => (selected ? selectedLine(text, width) : raisedLine(text, width));
     const cursor = selected ? (confirmed ? tokens.danger("▌") : tokens.accent("▌")) : " ";
     const glyph = inList ? "" : `${tokens.muted(open ? "▾" : "▸")} `;
-    // Four cells: a three-character handle (`X12`, `F40`) still has its space.
-    const handle = ink(`${node.handle.padEnd(3)} `);
+    const handle = ink(`${node.handle.padEnd(this.columns.handle)} `);
     const markText = node.marked === undefined ? "" : inList ? (node.marked.split(" ")[0] ?? "") : node.marked;
     const mark = markText === "" ? "" : `${tokens.warn(`◆ ${markText}`)} `;
     // One name column. The handle's prefix already says what kind of thing the
@@ -1597,7 +1607,8 @@ export class ContextView implements Component, Focusable {
           : `${tokens.pin(`P ${(node.pinHandle ?? node.handle).trim()} ${node.pinned === "user" ? who : "agent"}`)} `;
     // Put the pending action before the name and preview so it survives narrow panes.
     const head = `${cursor} ${glyph}${handle}${mark}${name}${badge}${pinned}`;
-    const costText = formatTokenCost(node.tokens);
+    // As wide as the dearest, so every preview ends in the same place.
+    const costText = formatTokenCost(node.tokens).padStart(this.columns.cost);
     const cost = confirmed ? tokens.danger(costText) : tokens.muted(costText);
     const costWidth = visibleWidth(costText);
     const headWidth = visibleWidth(head);
@@ -1615,9 +1626,11 @@ export class ContextView implements Component, Focusable {
         lines.push(paint(`${head}${inkSummary(preview)}${" ".repeat(gap)}${cost}`));
         return lines;
       }
-      if (headWidth + costWidth + 2 <= width) {
-        const gap = width - headWidth - costWidth - 1;
-        lines.push(paint(`${head}${" ".repeat(gap)}${cost}`));
+      // No room for a preview: the cost needs only its own cells.
+      const ownCost = costText.trimStart();
+      if (headWidth + ownCost.length + 2 <= width) {
+        const gap = width - headWidth - ownCost.length - 1;
+        lines.push(paint(`${head}${" ".repeat(gap)}${confirmed ? tokens.danger(ownCost) : tokens.muted(ownCost)}`));
         return lines;
       }
       const room = Math.max(8, width - headWidth - 2);
@@ -1756,15 +1769,22 @@ export class ContextView implements Component, Focusable {
       kinds.set(node.kind, { count: sum.count + 1, tokens: sum.tokens + node.tokens });
     }
     lines.push(canvasLine(` ${tokens.faint("by kind")}`, width));
+    const kindCost = columnWidth([...kinds.values()].map((sum) => formatTokenCost(sum.tokens)));
     for (const [kind, sum] of [...kinds].sort((left, right) => right[1].tokens - left[1].tokens)) {
-      lines.push(canvasLine(`   ${contextKindInk[kind](kind.padEnd(10))} ${tokens.muted(String(sum.count).padStart(4))}  ${tokens.muted(formatTokenCost(sum.tokens))}`, width));
+      lines.push(canvasLine(`   ${contextKindInk[kind](kind.padEnd(10))} ${tokens.muted(String(sum.count).padStart(4))}  ${tokens.muted(formatTokenCost(sum.tokens).padStart(kindCost))}`, width));
     }
     lines.push(canvasLine("", width));
     lines.push(canvasLine(` ${tokens.faint("largest")}`, width));
-    for (const node of [...section.nodes].sort((left, right) => right.tokens - left.tokens).slice(0, 5)) {
+    const largest = [...section.nodes].sort((left, right) => right.tokens - left.tokens).slice(0, 5);
+    const handleCells = handleColumn(largest.map((node) => node.handle));
+    const texts = largest.map((node) => {
       const shape = this.shapeOf(node);
-      const text = `${node.handle.padEnd(3)} ${shape.name === "" ? shape.summary : shape.name}`;
-      lines.push(canvasLine(`   ${contextKindInk[node.kind](truncateToWidth(text, Math.max(8, width - 20), "…"))}  ${tokens.muted(formatTokenCost(node.tokens))}`, width));
+      return truncateToWidth(`${node.handle.padEnd(handleCells)} ${shape.name === "" ? shape.summary : shape.name}`, Math.max(8, width - 20), "…");
+    });
+    const textCells = columnWidth(texts);
+    const costCells = columnWidth(largest.map((node) => formatTokenCost(node.tokens)));
+    for (const [index, node] of largest.entries()) {
+      lines.push(canvasLine(`   ${contextKindInk[node.kind](padColumn(texts[index] ?? "", textCells))}  ${tokens.muted(formatTokenCost(node.tokens).padStart(costCells))}`, width));
     }
     lines.push(canvasLine("", width));
     return lines;

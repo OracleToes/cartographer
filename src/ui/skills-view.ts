@@ -11,7 +11,7 @@ import { matchesKey, visibleWidth, wrapTextWithAnsi, type Component, type Focusa
 
 import type { Skill } from "../runtime/skills.js";
 import type { PanelText } from "./frame.js";
-import { canvasLine, selectedLine, tokens } from "./tokens.js";
+import { canvasLine, columnWidth, padColumn, selectedLine, tokens, truncateToWidth } from "./tokens.js";
 
 export interface SkillsViewData {
   skills: readonly Skill[];
@@ -200,6 +200,8 @@ export class SkillsView implements Component, Focusable {
         ...this.data.roots.map((root) => canvasLine(`   ${tokens.faint(root)}`, width)),
       ];
     }
+    // `on` and `off` stand in a column of their own, inside the pane however long a name is.
+    const column = Math.min(columnWidth(rows.map((row) => row.skill?.name ?? "")), Math.max(8, width - 10));
     const lines = rows.map((row, index) => {
       const selected = index === this.selectedIndex;
       const cursor = selected ? tokens.accent("▌") : " ";
@@ -210,8 +212,13 @@ export class SkillsView implements Component, Focusable {
       } else {
         const on = this.data.enabled.includes(row.skill.name);
         const ink = on || selected ? tokens.text : tokens.muted;
+        const name = truncateToWidth(row.skill.name, column, "…");
         const next = this.data.armed === row.skill.name ? tokens.warn(" · next message") : "";
-        text = `${cursor}  ${on ? tokens.agent("●") : tokens.faint("○")} ${on ? tokens.bold(ink(row.skill.name)) : ink(row.skill.name)}  ${on ? tokens.agent("on") : tokens.faint("off")}${next}`;
+        const draw = (shown: string): string => `${cursor}  ${on ? tokens.agent("●") : tokens.faint("○")} ${on ? tokens.bold(ink(shown)) : ink(shown)}`;
+        const state = `  ${on ? tokens.agent("on") : tokens.faint("off")}${next}`;
+        text = `${padColumn(draw(name), column + 5)}${state}`;
+        // What an armed skill says is worth more than its place in the column.
+        if (next !== "" && visibleWidth(text) > width) text = `${draw(row.skill.name)}${state}`;
       }
       return selected ? selectedLine(text, width, this.focused) : canvasLine(text, width);
     });
