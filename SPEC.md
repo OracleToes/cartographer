@@ -2015,7 +2015,7 @@ sent.
 
 **A run that fails** (the server is off, the key is refused, the model is gone)
 says why in the transcript, in the place where it failed, and the line stays
-there while the generation is open. It is for the person: it is not in Chat, and
+there until Carto closes or the context collapses. It is for the person: it is not in Chat, and
 the agent does not get it. A message that was queued behind the failed run is
 sent at once and starts the next run; nothing is sent again without a new
 message. When the context ran out, the collapse comes first and carries the
