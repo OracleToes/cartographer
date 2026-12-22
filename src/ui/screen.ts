@@ -31,7 +31,7 @@ export function focusSaid(data: string): boolean | undefined {
 const MOST_WAITING = 3;
 
 export class Screen extends TuiAltScreen {
-  /** The editor, or the shell, has the terminal: messages wait here, because pi-tui drops the ones it holds at a start. */
+  /** An editor has the terminal: messages wait here, because pi-tui drops the ones it holds at a start. */
   private away: Array<[message: string, durationMs?: number]> | undefined;
 
   constructor(terminal: Terminal, options: TuiAltScreenOptions) {
