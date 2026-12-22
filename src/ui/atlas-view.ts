@@ -25,7 +25,7 @@ import {
 import { handleOf } from "../domain/handles.js";
 import type { AtlasNode, CartoBrain } from "../domain/records.js";
 import { filterText, type PanelText } from "./frame.js";
-import { canvasLine, renderMarkdown, selectedLine, shortTime, tokens } from "./tokens.js";
+import { canvasLine, handleColumn, renderMarkdown, selectedLine, shortTime, tokens } from "./tokens.js";
 import { RecordControls } from "./record-controls.js";
 
 export class AtlasView implements Component, Focusable {
@@ -288,14 +288,15 @@ export class AtlasView implements Component, Focusable {
   private renderListRows(width: number): string[] {
     const filtered = this.getFilteredNodes();
     if (filtered.length === 0) return [canvasLine(` ${tokens.muted("No Atlas nodes.")}`, width)];
-    return filtered.map((node, idx) => this.renderRow(node, idx === this.selectedIndex, width));
+    const handles = filtered.map((node) => this.nodeHandle(node));
+    const column = handleColumn(handles);
+    return filtered.map((node, idx) => this.renderRow(node, handles[idx] ?? "", idx === this.selectedIndex, width, column));
   }
 
-  private renderRow(node: AtlasNode, selected: boolean, width: number): string {
-    const handle = this.nodeHandle(node);
+  private renderRow(node: AtlasNode, handle: string, selected: boolean, width: number, column: number): string {
     const stale = this.staleHandles.has(handle) ? ` ${tokens.warn("!")}` : "";
     const mark = node.mark === undefined ? "" : `${tokens.warn(`◆ ${node.mark.action}`)} `;
-    const head = `${selected ? tokens.accent("▌") : " "}${tokens.atlas(handle.padEnd(3))} ${mark}`;
+    const head = `${selected ? tokens.accent("▌") : " "}${tokens.atlas(handle.padEnd(column))} ${mark}`;
     const title = truncateToWidth(node.title, Math.max(1, width - visibleWidth(head) - visibleWidth(stale) - 1), "…");
     const row = `${head}${selected ? tokens.bold(tokens.text(title)) : tokens.text(title)}${stale}`;
     return selected ? selectedLine(row, width, this.focusedPane === "list") : canvasLine(row, width);
@@ -319,10 +320,12 @@ export class AtlasView implements Component, Focusable {
     const gone = tokens.danger("(gone)");
     if (node.links.length > 0) {
       put(`  ${tokens.faint("links")}`);
-      for (const link of node.links) {
-        const handle = this.brain?.handles.entries.find((entry) => entry.id === link && entry.kind === "atlas")?.handle;
+      const handles = node.links.map((link) => this.brain?.handles.entries.find((entry) => entry.id === link && entry.kind === "atlas")?.handle);
+      const column = handleColumn(handles.map((handle) => handle ?? ""));
+      for (const [index, link] of node.links.entries()) {
+        const handle = handles[index];
         const title = this.nodes.find((candidate) => candidate.id === link)?.title ?? "";
-        put(`  ${handle === undefined ? gone : `${tokens.atlas(handle.padEnd(3))} ${tokens.muted(title)}`}`);
+        put(`  ${handle === undefined ? gone : `${tokens.atlas(handle.padEnd(column))} ${tokens.muted(title)}`}`);
       }
       put("");
     }
