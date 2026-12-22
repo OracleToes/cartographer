@@ -3,7 +3,6 @@
  * it, and what a generation whose snapshot is off is sent. Offline: the faux
  * provider scripts every response, and each case owns its project.
  */
-import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
