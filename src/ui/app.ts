@@ -110,7 +110,7 @@ import { HelpPanel, keyText, type HelpExtra } from "./help-panel.js";
 import { JumpOverlay, JUMP_TARGETS } from "./jump.js";
 import { ModelPicker } from "./model-picker.js";
 import { Palette, SourceEditConfirmation, WipeConfirmation, ClearScratchConfirmation, selectTheme, type PaletteCommand } from "./palette.js";
-import { Sidebar, SIDEBAR_FROM, sidebarWidth, type BookKind, type SidebarCounts } from "./sidebar.js";
+import { Sidebar, sidebarShown as isSidebarShown, sidebarWidth, type BookKind, type SidebarCounts } from "./sidebar.js";
 import { NO_CHAT_RECORD, TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, isCard, orderTranscript, type CardEntry, type TranscriptEntry } from "./transcript.js";
 import { AtlasView } from "./atlas-view.js";
 import { LedgerView } from "./ledger-view.js";
@@ -119,7 +119,7 @@ import { ContextView, type ContextDialogueMessage, type ContextStateMessage, typ
 import { ArchiveView } from "./archive-view.js";
 import { TreeView } from "./tree-view.js";
 import { toast, tokens } from "./tokens.js";
-import { Column, edgeLine, panel, PaneScrollView, Row, sided, singlePanel, topEdge, type PanelText, type Viewport } from "./frame.js";
+import { Column, edgeLine, panel, PaneScrollView, Row, scrolling, sided, splitView, topEdge, type SplitOptions, type Viewport } from "./frame.js";
 import { contextResultRows, transcriptResultText, ephemeralHandleOf, lastNumbers, promptHandles, promptItemsOf, wireOrdered, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
 import type { HandleBase } from "../domain/item-handles.js";
 import { enablePromptPathCompletion } from "./prompt-completion.js";
@@ -544,24 +544,21 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const treeView = new TreeView();
   const archiveView = new ArchiveView();
 
-  // Each view has a list and a detail in scroll views of their own on a wide
-  // terminal, and one scroll view on a narrow one. The scrollbar is the panel's
-  // right border, so it takes the panel's colour.
+  // Each view has a list and a detail in scroll views of their own. On a narrow
+  // terminal only the Context view differs: it is one fold tree in one. The
+  // scrollbar is the panel's right border, so it takes the panel's colour.
   const atlasListScroll = new PaneScrollView(atlasView.listPane, { primary: false, overscroll: "contain", focused: lit(() => !atlasView.detailHasKeys()) });
   const atlasDetailScroll = new PaneScrollView(atlasView.detailPane, { primary: false, overscroll: "contain", focused: lit(() => atlasView.detailHasKeys()) });
-  const atlasNarrowScroll = new PaneScrollView(atlasView, { primary: false, overscroll: "contain", focused: lit(() => true) });
   atlasView.attachScrolls(atlasListScroll, atlasDetailScroll);
   atlasView.onFocus = () => tui.setFocus(atlasView);
 
   const ledgerListScroll = new PaneScrollView(ledgerView.listPane, { primary: false, overscroll: "contain", focused: lit(() => !ledgerView.detailHasKeys()) });
   const ledgerDetailScroll = new PaneScrollView(ledgerView.detailPane, { primary: false, overscroll: "contain", focused: lit(() => ledgerView.detailHasKeys()) });
-  const ledgerNarrowScroll = new PaneScrollView(ledgerView, { primary: false, overscroll: "contain", focused: lit(() => true) });
   ledgerView.attachScrolls(ledgerListScroll, ledgerDetailScroll);
   ledgerView.onFocus = () => tui.setFocus(ledgerView);
 
   const jobsListScroll = new PaneScrollView(jobsView.listPane, { primary: false, overscroll: "contain", focused: lit(() => !jobsView.isTyping()) });
   const jobsDetailScroll = new PaneScrollView(jobsView.detailPane, { primary: false, follow: "end", overscroll: "contain" });
-  const jobsNarrowScroll = new PaneScrollView(jobsView, { primary: false, overscroll: "contain", focused: lit(() => !jobsView.isTyping()) });
   jobsView.attachScrolls(jobsListScroll, jobsDetailScroll);
   jobsView.onFocus = () => tui.setFocus(jobsView);
   jobsView.onChange = () => tui.requestRender();
@@ -583,21 +580,17 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
   const treeListScroll = new PaneScrollView(treeView.listPane, { primary: false, overscroll: "contain", focused: lit(() => true) });
   const treeDetailScroll = new PaneScrollView(treeView.detailPane, { primary: false, overscroll: "contain" });
-  const treeNarrowScroll = new PaneScrollView(treeView, { primary: false, overscroll: "contain", focused: lit(() => true) });
   treeView.onFocus = () => tui.setFocus(treeView);
   treeView.onCursorLine = (line) => {
     followCursor(treeListScroll, line);
-    followCursor(treeNarrowScroll, line);
     treeDetailScroll.scrollToStart();
   };
   const skillsView = new SkillsView();
   const skillsListScroll = new PaneScrollView(skillsView.listPane, { primary: false, overscroll: "contain", focused: lit(() => true) });
   const skillsDetailScroll = new PaneScrollView(skillsView.detailPane, { primary: false, overscroll: "contain" });
-  const skillsNarrowScroll = new PaneScrollView(skillsView, { primary: false, overscroll: "contain", focused: lit(() => true) });
   skillsView.onFocus = () => tui.setFocus(skillsView);
   skillsView.onCursorLine = (line) => {
     followCursor(skillsListScroll, line);
-    followCursor(skillsNarrowScroll, line);
     skillsDetailScroll.scrollToStart();
   };
   /** The skill the person armed for a one-off call: the next message carries its page. */
@@ -1447,58 +1440,44 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   // work, and a terminal's rows are for the content.
   const rows = () => terminal.rows;
   const footer = new FooterView(() => footerHints());
-  /** A scrolling view takes the height of its content, up to the room there is; the panel's floor fills the rest. */
-  const scrolling = (component: Component) => ({ component, basis: "auto" as const, shrink: 1, minSize: 1 });
   const filling = { basis: 0, grow: 1, minSize: 3 };
   /** The sidebar's 28 cells would be most of a phone's screen, so there it waits for `^h`. */
-  const sidebarShown = (width: number): boolean => state.sidebarChoice ?? width >= SIDEBAR_FROM;
+  const sidebarShown = (width: number): boolean => isSidebarShown(width, state.sidebarChoice);
   /** The width the open view has, which decides whether it can be two panels. */
   const viewWidth = (viewport: Viewport): number => viewport.width - (sidebarShown(viewport.width) ? sidebarWidth : 0);
-  interface SplitView {
-    listText(): PanelText;
-    detailText(): PanelText;
-    /** Whether the detail has the keys; a view whose detail never takes them leaves this out. */
-    detailHasKeys?(): boolean;
-  }
-  /** A view as a list and a detail side by side, or as one panel on a narrow terminal. */
-  const splitView = (
-    view: SplitView,
-    scrolls: { list: ScrollView; detail: ScrollView; narrow: ScrollView },
-    listBasis: number,
-    { from = 72, holdsKeys = () => true }: { from?: number; holdsKeys?: () => boolean } = {},
+  const split = (
+    view: SplitOptions["view"] & { detailHasKeys?(): boolean },
+    list: PaneScrollView,
+    detail: PaneScrollView,
+    listWidth: number,
+    holdsKeys: () => boolean = () => true,
   ) => {
-    const inDetail = () => view.detailHasKeys?.() === true;
-    return new Column([
-      {
-        component: new Row([
-          { component: panel({ text: () => view.listText(), focused: lit(() => holdsKeys() && !inDetail()), body: [scrolling(scrolls.list)], rows }), basis: listBasis, minSize: 26, shrink: 1 },
-          { component: panel({ text: () => view.detailText(), focused: lit(() => holdsKeys() && inDetail()), body: [scrolling(scrolls.detail)], rows }), basis: 0, grow: 1, minSize: 30 },
-        ]),
-        ...filling,
-        visible: (viewport: Viewport) => viewWidth(viewport) >= from,
-      },
-      {
-        component: panel({ text: () => singlePanel(view), focused: lit(holdsKeys), body: [scrolling(scrolls.narrow)], rows }),
-        ...filling,
-        visible: (viewport: Viewport) => viewWidth(viewport) < from,
-      },
-    ]);
+    const lists = lit(() => holdsKeys() && view.detailHasKeys?.() !== true);
+    const details = lit(() => holdsKeys() && view.detailHasKeys?.() === true);
+    return splitView({ view, list, detail, listWidth, keysIn: () => (lists() ? "list" : details() ? "detail" : undefined), viewWidth, rows });
   };
+  /** The Context view needs more room than the others before its detail stands beside it. */
+  const CONTEXT_SPLIT_FROM = 92;
   const onView = (view: ViewMode) => () => state.view === view && state.layer === "context";
   const workPane = new Column([
     { component: panel({ text: () => transcript.panelText(), focused: transcriptLit, body: [scrolling(transcriptScroll)], rows }), ...filling, visible: onView("chat") },
     { component: editor, basis: "auto", minSize: 3, visible: onView("chat") },
     {
-      component: splitView(jobsView, { list: jobsListScroll, detail: jobsDetailScroll, narrow: jobsNarrowScroll }, 36, { holdsKeys: () => !jobsView.isTyping() }),
+      component: split(jobsView, jobsListScroll, jobsDetailScroll, 36, () => !jobsView.isTyping()),
       ...filling,
       visible: onView("jobs"),
     },
     { component: jobsView.inputPane, basis: 3, visible: () => onView("jobs")() && jobsView.isTyping() },
-    { component: splitView(atlasView, { list: atlasListScroll, detail: atlasDetailScroll, narrow: atlasNarrowScroll }, 42), ...filling, visible: onView("atlas") },
-    { component: splitView(ledgerView, { list: ledgerListScroll, detail: ledgerDetailScroll, narrow: ledgerNarrowScroll }, 46), ...filling, visible: onView("ledger") },
-    { component: splitView(treeView, { list: treeListScroll, detail: treeDetailScroll, narrow: treeNarrowScroll }, 54), ...filling, visible: onView("tree") },
-    { component: splitView(skillsView, { list: skillsListScroll, detail: skillsDetailScroll, narrow: skillsNarrowScroll }, 38), ...filling, visible: onView("skills") },
-    { component: splitView(contextView, { list: contextListScroll, detail: contextDetailScroll, narrow: contextScroll }, 58, { from: 92 }), ...filling, visible: onView("context") },
+    { component: split(atlasView, atlasListScroll, atlasDetailScroll, 42), ...filling, visible: onView("atlas") },
+    { component: split(ledgerView, ledgerListScroll, ledgerDetailScroll, 46), ...filling, visible: onView("ledger") },
+    { component: split(treeView, treeListScroll, treeDetailScroll, 54), ...filling, visible: onView("tree") },
+    { component: split(skillsView, skillsListScroll, skillsDetailScroll, 38), ...filling, visible: onView("skills") },
+    { component: split(contextView, contextListScroll, contextDetailScroll, 58), ...filling, visible: (viewport: Viewport) => onView("context")() && viewWidth(viewport) >= CONTEXT_SPLIT_FROM },
+    {
+      component: panel({ text: () => contextView.foldText(), focused: lit(() => true), body: [scrolling(contextScroll)], rows }),
+      ...filling,
+      visible: (viewport: Viewport) => onView("context")() && viewWidth(viewport) < CONTEXT_SPLIT_FROM,
+    },
     { component: panel({ text: () => archiveView.panelText(), focused: lit(() => true), body: [scrolling(archiveScroll)], rows }), ...filling, visible: () => state.layer === "archive" },
   ]);
   const panes = new Row([

@@ -1611,9 +1611,10 @@ open view, its detail, the message box, the context bar, an overlay) is one kind
 of thing: a true black panel with a thin rounded border. The border carries what
 the panel says about itself, so no view spends rows on a header: what it is and
 any filter at the top left, a figure or a state at the top right, something about
-to happen (such as an armed `!`) at the bottom left, and keys the footer does not
-list at the bottom right. When a border is too short for all of it, the title is
-cut first, and what is about to happen wins over the keys.
+to happen (such as an armed `!`) at the bottom left, and keys that work in it at the bottom
+right. When a top border is too short, the title is cut first and then the figure
+goes; in a bottom border what is about to happen is shown in full, and of the keys
+only as many as fit, each whole.
 
 **One border is lit: the panel that has the keys.** The right border is also the
 scrollbar: its thumb shows only when there is something to scroll. Only three
@@ -1635,9 +1636,10 @@ do.
 
 **The width decides the arrangement.** A terminal of 72 columns or more opens with
 the sidebar; a narrower one opens without it, and `ctrl+h` shows or hides it at any
-width. Atlas, Ledger, Jobs, the Tree and Skills are a list and a detail side by
-side when the view has 72 columns beside the sidebar, and one panel when it has
-less; the Context view needs 92. On a terminal under 26 rows the context bar gives
+width. Atlas, Ledger, Jobs, the Tree and Skills are a list and a detail: side by side
+when the view has 72 columns beside the sidebar, and the list above the detail when
+it has less. Keys, scrolling and the mouse are the same in both. The Context view
+has its detail beside the list from 92 columns, and is one fold tree below that. On a terminal under 26 rows the context bar gives
 up its box and takes two rows instead of three.
 
 **The Context view is the real prompt**, in the order the model sees it, with a
@@ -1860,7 +1862,8 @@ those earlier speeds are not used to estimate the current prefill ETA. When the
 server has not supplied a progress or speed figure, it is unknown, not zero or
 an invented live measurement. When supplied by the server, the status also shows
 the request's cached-token count; missing cache data remains unknown. On narrow
-terminals the bar may shorten its labels, and gives up its title before the speeds.
+terminals the bar may shorten its labels; its title and the cached-token count give
+way before the remaining time and the speeds do.
 
 The two prefill quantities are the point of the bar. Prefill is the slow half of
 a long context, and a bar that shows how far along the read is tells the person

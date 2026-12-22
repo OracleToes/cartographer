@@ -166,12 +166,14 @@ export class TokenBarView implements Component {
     const percent = `${Math.round(clamp01(used / window) * 100)}%`;
     const full = unknown ? "context" : `context ${percent}`;
     // The figures sit in the top edge, beside the title and the corners. On a
-    // phone's width the title gives way first: the two speeds are what the
-    // person watches, and the meter below already shows the share.
+    // narrow screen the title gives way first: the time left and the two speeds are
+    // what the person watches, and the meter below already shows the share.
     const roomBeside = (name: string): number => Math.max(0, width - (name === "" ? 6 : name.length + 9));
-    const title = [full, ...(unknown ? [] : [percent]), ""].find((name) => visibleWidth(base + rateValues) <= roomBeside(name)) ?? full;
+    const wanted = [...(prefillText.eta === "" ? [] : [base + prefillText.full + rateValues]), base + rateValues];
+    const title = wanted.flatMap((label) => [full, ...(unknown ? [] : [percent]), ""].filter((name) => visibleWidth(label) <= roomBeside(name)))[0] ?? full;
     const labelWidth = roomBeside(title);
     const candidates = [base + prefillText.full + cacheText + rates,
+      ...(prefillText.eta === "" ? [] : [base + prefillText.full + rates, base + prefillText.full + rateValues]),
       base + prefillText.compact + cacheText + rates, base + prefillText.compact + cacheText + rateValues,
       base + prefillText.full + rates, base + prefillText.compact + rates,
       base + prefillText.compact + rateValues, base + cacheText + rates, base + cacheText + rateValues,

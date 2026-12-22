@@ -5,7 +5,12 @@ What the builder expects could go wrong with the panels (`SPEC.md` §8, branch
 
 | What could break | How likely | Why |
 | --- | --- | --- |
-| The arrangement by width (sidebar from 72 columns, a split from 72 or 92 beside it) has no test. A split in too little room runs off the right edge; this happened during the build at 80 columns. | Medium, when someone changes a list's width | The rule lives in `src/ui/app.ts`, which only the PTY test runs, at 100 columns |
+| `src/ui/app.ts` wires the panels: which view is lit, the message box's click column, the divider above the completions. No test guards that wiring; only the panels themselves are tested. | Medium, when someone changes the wiring | Only the PTY test runs that file, and it reads words, not colours |
+| The model picker's click row has no test; its header is one row taller than the palette's. | Medium, when someone adds a row above its list | The row is a constant beside the drawing code |
+| On a short terminal a stacked list has few rows: about 6 at 80x24, about 3 at 48x16. | Certain at that size | The detail gets a little more than half |
+| At 100 columns the detail beside a list is 36 wide, so its border drops the date, and a Ledger record's status word. | Certain at that width; the mark in the list still shows the status | The title is kept before the figure |
+| After the window shrinks, the cursor's row can be off screen until the next key. | Medium; the same as before the panels | A list scrolls when the cursor moves, not when the room changes |
+| Dragging over a list or a detail pane does not select text; it does in the Chat of the transcript. | Certain; the same as before the panels | Those panes take the mouse press for focus |
 | Hues are close to each other on a 256-colour terminal, and borders may look like the faint text. | Medium on such a terminal | The palette was chosen in true colour, and pi-tui picks the nearest of 256 |
 | `■`, `□` or the rounded corners are two cells wide or missing in some fonts, so the bar or a corner looks wrong. | Low to medium, by font; higher with East Asian width settings | Drawn as one cell by pi-tui's own measure |
 | The transient notice relies on how pi-tui draws a flash (reverse video, then the text). A pi-tui update could show it plainly or in the wrong colours. | Low, at a pi-tui update | pi-tui has no style option for it |

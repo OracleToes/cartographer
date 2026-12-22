@@ -1426,7 +1426,7 @@ export class ContextView implements Component, Focusable {
       // a key that turns out to be the most expensive operation there is would be
       // worse than no key at all.
       ...(this.nowArmed ? { alert: tokens.danger("next mark applies now, rebuilding in place") } : {}),
-      keys: this.showReal ? tokens.warn("as the model receives it") : tokens.faint("as a person reads it"),
+      mode: this.showReal ? tokens.warn("as the model receives it") : tokens.faint("as a person reads it"),
     };
   }
 
@@ -1444,9 +1444,15 @@ export class ContextView implements Component, Focusable {
       title: `${node.handle === "" ? "" : `${tokens.bold(ink(node.handle))} `}${tokens.bold(tokens.text(node.label))}`,
       note: tokens.muted(formatTokenCost(node.tokens)),
       ...(node.real !== undefined && node.real !== node.body
-        ? { keys: tokens.faint(`${this.showReal ? "as the model receives it" : "as a person reads it"} · ⇥ swaps`) }
+        ? { mode: tokens.faint(`${this.showReal ? "as the model receives it" : "as a person reads it"} · ⇥ swaps`) }
         : {}),
     };
+  }
+
+  /** What the single panel says: the list's words, and the entry's own way of being read when it has two. */
+  foldText(): PanelText {
+    const { mode } = this.detailText();
+    return { ...this.listText(), ...(mode === undefined ? {} : { mode }) };
   }
 
   detailHasKeys(): boolean {
@@ -1568,7 +1574,7 @@ export class ContextView implements Component, Focusable {
     const cursor = selected ? (confirmed ? tokens.danger("▌") : tokens.accent("▌")) : " ";
     const glyph = inList ? "" : `${tokens.muted(open ? "▾" : "▸")} `;
     // Four cells: a three-character handle (`X12`, `F40`) still has its space.
-    const handle = ink(node.handle.padEnd(4));
+    const handle = ink(`${node.handle.padEnd(3)} `);
     const markText = node.marked === undefined ? "" : inList ? (node.marked.split(" ")[0] ?? "") : node.marked;
     const mark = markText === "" ? "" : `${tokens.warn(`◆ ${markText}`)} `;
     // One name column. The handle's prefix already says what kind of thing the
@@ -1757,7 +1763,7 @@ export class ContextView implements Component, Focusable {
     lines.push(canvasLine(` ${tokens.faint("largest")}`, width));
     for (const node of [...section.nodes].sort((left, right) => right.tokens - left.tokens).slice(0, 5)) {
       const shape = this.shapeOf(node);
-      const text = `${node.handle.padEnd(4)}${shape.name === "" ? shape.summary : shape.name}`;
+      const text = `${node.handle.padEnd(3)} ${shape.name === "" ? shape.summary : shape.name}`;
       lines.push(canvasLine(`   ${contextKindInk[node.kind](truncateToWidth(text, Math.max(8, width - 20), "…"))}  ${tokens.muted(formatTokenCost(node.tokens))}`, width));
     }
     lines.push(canvasLine("", width));

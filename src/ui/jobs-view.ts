@@ -348,11 +348,11 @@ export class JobsView implements Component, Focusable {
   /** What the detail's panel says: the job, its state, and the keys that act on it. */
   detailText(): PanelText {
     const job = this.selectedJob();
-    if (job === undefined) return { title: tokens.muted("output"), keys: tokens.faint("n start a job") };
+    if (job === undefined) return { title: tokens.muted("output"), keys: ["n new job"] };
     return {
       title: `${tokens.bold(tokens.accent(job.handle))} ${tokens.bold(tokens.text(job.label))}`,
       note: `${statusBadge(job)}${job.pid === undefined ? "" : tokens.faint(` · pid ${job.pid}`)}`,
-      keys: tokens.faint(job.status === "running" ? "i type into it · s SIGINT · d stop · n new job" : "d remove · n new job"),
+      keys: job.status === "running" ? ["^d/^u scroll", "i type into it", "s SIGINT", "d stop", "n new job"] : ["^d/^u scroll", "d remove", "n new job"],
     };
   }
 
@@ -430,16 +430,12 @@ export class JobsView implements Component, Focusable {
     return boxed([` ${prompt}${rendered}`], width, {
       title: start ? tokens.bold(tokens.accent("new job")) : `${tokens.bold(tokens.accent(`type into ${job?.handle ?? ""}`))} ${tokens.muted(job?.label ?? "")}`,
       note: start ? tokens.faint("in the project root") : "",
-      keys: tokens.faint(start ? "enter run · esc cancel" : "enter send line · esc done"),
+      keys: start ? ["enter run", "esc cancel"] : ["enter send line", "esc done"],
     }, true);
   }
 
-  /** One panel, for a narrow terminal: the jobs, then the selected one's output. */
+  /** The two panes as one column: a stand-alone frame. The app lays the panes out itself. */
   render(width: number): string[] {
-    return [
-      ...this.renderList(width),
-      canvasLine("", width),
-      ...this.renderDetail(width),
-    ];
+    return [...this.renderList(width), ...this.renderDetail(width)];
   }
 }

@@ -43,8 +43,10 @@ export interface PanelText {
   note?: string;
   /** Bottom left: something that is about to happen. It wins its room from the keys. */
   alert?: string;
-  /** Bottom right: the keys that work here. */
-  keys?: string;
+  /** Bottom right: the keys that work here, the most useful first; those that do not fit are left out whole, from the end. */
+  keys?: readonly string[];
+  /** Bottom right instead of keys: a way of looking that is on, with its own colour. */
+  mode?: string;
 }
 
 /** The filter a view is showing, or taking, as a part of its title. */
@@ -55,12 +57,6 @@ export function filterText(input: Input, filtering: boolean, focused: boolean): 
   const width = Math.min(24, Math.max(6, visibleWidth(query) + 2));
   return ` ${tokens.accent((input.render(width)[0] ?? `/${query}`).trimEnd())}`;
 }
-
-/** The two panels of a view that is a list and a detail, as one panel: a narrow terminal. */
-export const singlePanel = (view: { listText(): PanelText; detailText(): PanelText }): PanelText => {
-  const { keys } = view.detailText();
-  return { ...view.listText(), ...(keys === undefined ? {} : { keys }) };
-};
 
 const borderInk = (focused: boolean): ((text: string) => string) => (focused ? tokens.accent : tokens.rule);
 
@@ -93,8 +89,19 @@ export function edgeLine(side: "top" | "bottom" | "middle" | "rule", width: numb
 /** A panel's two edges. */
 export const topEdge = (text: PanelText, width: number, focused: boolean): string =>
   edgeLine("top", width, text.title, text.note ?? "", focused);
-export const bottomEdge = (text: PanelText, width: number, focused: boolean): string =>
-  edgeLine("bottom", width, text.alert ?? "", text.keys ?? "", focused);
+export function bottomEdge(text: PanelText, width: number, focused: boolean): string {
+  const alert = text.alert ?? "";
+  // What is about to happen is shown in full before any key is.
+  const room = width - 4 - (visibleWidth(alert) === 0 ? 0 : visibleWidth(alert) + 3) - 2;
+  let right = text.mode ?? "";
+  if (visibleWidth(right) > room) right = "";
+  if (right === "") {
+    const keys = [...(text.keys ?? [])];
+    while (keys.length > 0 && visibleWidth(keys.join(" · ")) > room) keys.pop();
+    right = keys.length === 0 ? "" : tokens.faint(keys.join(" · "));
+  }
+  return edgeLine("bottom", width, alert, right, focused);
+}
 
 /** One line inside a border. */
 export const sided = (line: string, width: number, focused: boolean): string => {
@@ -173,6 +180,56 @@ export function panel({ text, focused, body, rows }: PanelOptions): Column {
       minSize: 1,
     },
     { component: new Edge((width) => bottomEdge(text(), width, focused())), basis: 1 },
+  ]);
+}
+
+/** A view with this many columns shows its list and its detail side by side; one with fewer stacks them. */
+export const SIDE_BY_SIDE_FROM = 72;
+
+export interface SplitOptions {
+  view: { listText(): PanelText; detailText(): PanelText };
+  list: PaneScrollView;
+  detail: PaneScrollView;
+  /** The list's width beside the detail, when there is room for it. */
+  listWidth: number;
+  /** Which of the two has the keys; `undefined` when neither does. */
+  keysIn: () => "list" | "detail" | undefined;
+  /** The columns the view has, of the whole screen's. */
+  viewWidth: (viewport: Viewport) => number;
+  rows: () => number;
+}
+
+/** A scrolling view takes the height of its content, up to the room there is; the panel's floor fills the rest. */
+export const scrolling = (component: Component): StackEntry => ({ component, basis: "auto", shrink: 1, minSize: 1 });
+
+/**
+ * A view as a list and a detail: side by side, or the list above the detail in
+ * a narrow one. Both arrangements hold the same two scroll views, so the cursor
+ * is followed and the detail scrolls the same way at every width.
+ */
+export function splitView({ view, list, detail, listWidth, keysIn, viewWidth, rows }: SplitOptions): Column {
+  const listPanel = panel({ text: () => view.listText(), focused: () => keysIn() === "list", body: [scrolling(list)], rows });
+  const detailPanel = panel({ text: () => view.detailText(), focused: () => keysIn() === "detail", body: [scrolling(detail)], rows });
+  const filling = { basis: 0, grow: 1, minSize: 3 };
+  const beside = (viewport: Viewport): boolean => viewWidth(viewport) >= SIDE_BY_SIDE_FROM;
+  return new Column([
+    {
+      component: new Row([
+        { component: listPanel, basis: listWidth, minSize: 26, shrink: 1 },
+        { component: detailPanel, basis: 36, grow: 1, minSize: 36 },
+      ]),
+      ...filling,
+      visible: beside,
+    },
+    {
+      // pi-tui hands out what is left in rounds, so 1 to 2 comes to about 43 and 57 in a hundred.
+      component: new Column([
+        { component: listPanel, basis: 0, grow: 1, minSize: 3 },
+        { component: detailPanel, basis: 0, grow: 2, minSize: 3 },
+      ]),
+      ...filling,
+      visible: (viewport) => !beside(viewport),
+    },
   ]);
 }
 

@@ -133,7 +133,7 @@ export class Palette implements Component, Focusable {
     return boxed(
       [` ${this.input.render(inner).join("")}`, "", ...this.list.render(inner).map((row) => ` ${row}`)],
       width,
-      { title: tokens.bold(tokens.text("commands")), keys: tokens.faint("enter runs · esc closes") },
+      { title: tokens.bold(tokens.text("commands")), keys: ["enter runs", "esc closes"] },
       true,
     );
   }
@@ -149,7 +149,7 @@ function confirmation(question: string, lines: readonly string[], input: Input, 
   return boxed(
     ["", ...lines.flatMap((line) => wrapTextWithAnsi(line, inner)), "", input.render(inner).join(""), ...(invalid === undefined ? [] : [tokens.danger(invalid)]), ""].map((line) => ` ${line}`),
     width,
-    { title: tokens.bold(tokens.danger(question)), keys: tokens.faint("enter confirms · esc cancels") },
+    { title: tokens.bold(tokens.danger(question)), keys: ["enter confirms", "esc cancels"] },
     true,
   );
 }

@@ -24,7 +24,7 @@ import {
 import { handleOf } from "../domain/handles.js";
 import type { CartoBrain, LedgerEntry } from "../domain/records.js";
 import { filterText, type PanelText } from "./frame.js";
-import { canvasLine, raisedLine, renderMarkdown, selectedLine, shortTime, statusMark, tokens } from "./tokens.js";
+import { canvasLine, renderMarkdown, selectedLine, shortTime, statusMark, tokens } from "./tokens.js";
 import { RecordControls } from "./record-controls.js";
 
 export class LedgerView implements Component, Focusable {
@@ -41,9 +41,6 @@ export class LedgerView implements Component, Focusable {
   private selectedIndex = 0;
   private readonly filterInput = new Input({ prompt: "/" });
   private filtering = false;
-  private detailExpanded = true;
-  /** The record each line of the single panel belongs to, from the last render. */
-  private rowAt: number[] = [];
   private listScroll: ScrollView | undefined;
   private detailScroll: ScrollView | undefined;
 
@@ -170,10 +167,6 @@ export class LedgerView implements Component, Focusable {
         this.selectIndex(filtered.length - 1);
         return;
       }
-      if (matchesKey(data, "space")) {
-        this.detailExpanded = !this.detailExpanded;
-        return;
-      }
     } else {
       // Detail pane focused — drive the detail ScrollView directly.
       if (matchesKey(data, "h") || matchesKey(data, "left") || matchesKey(data, "escape")) {
@@ -237,21 +230,6 @@ export class LedgerView implements Component, Focusable {
     return undefined;
   }
 
-  /** The mouse over the single panel: a click selects the record it lands on. */
-  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.type === "wheel" && event.wheelDelta) {
-      this.selectIndex(this.selectedIndex + (event.wheelDelta > 0 ? 1 : -1));
-      return { handled: true, render: true };
-    }
-    if (event.type === "press") return { handled: true, focus: true };
-    if (event.type !== "click") return undefined;
-    const index = this.rowAt[event.y];
-    if (index === undefined) return undefined;
-    this.focusedPane = "list";
-    this.selectIndex(index);
-    return { handled: true, render: true };
-  }
-
   invalidate(): void {
     // Stateless.
   }
@@ -273,13 +251,14 @@ export class LedgerView implements Component, Focusable {
       title: `${tokens.bold(tokens.ledger("ledger"))} ${tokens.muted(String(filtered.length))}${filterText(this.filterInput, this.filtering, this.focused)}`,
       note: tokens.muted(`${open} open`),
       ...(this.controls.nowArmed ? { alert: tokens.danger("next mark applies now") } : {}),
+      keys: ["l read", "/ filter", "u withdraw a mark"],
     };
   }
 
   /** What the detail's panel says: the record, its status, when it was written, and the keys. */
   detailText(): PanelText {
     const entry = this.selectedEntry();
-    const keys = tokens.faint("l read here · h back · u withdraw a mark · / filter");
+    const keys = ["h back", "j/k scroll", "^d/^u half a page"];
     if (entry === undefined) return { title: tokens.muted("record"), keys };
     const status = statusMark(entry.status);
     return {
@@ -311,7 +290,7 @@ export class LedgerView implements Component, Focusable {
   /** Status first, as one mark in a column of its own: which records are open is what the list is read for. */
   private renderRow(entry: LedgerEntry, selected: boolean, width: number): string {
     const mark = entry.mark === undefined ? "" : `${tokens.warn(`◆ ${entry.mark.action}`)} `;
-    const head = `${selected ? tokens.accent("▌") : " "}${tokens.ledger(this.entryHandle(entry).padEnd(4))}${statusMark(entry.status).mark} ${mark}${tokens.muted(entry.kind)} `;
+    const head = `${selected ? tokens.accent("▌") : " "}${tokens.ledger(this.entryHandle(entry).padEnd(3))} ${statusMark(entry.status).mark} ${mark}${tokens.muted(entry.kind)} `;
     const text = truncateToWidth(entry.text.replace(/\s+/g, " "), Math.max(1, width - visibleWidth(head) - 1), "…");
     const ink = entry.status === "open" || selected ? tokens.text : tokens.muted;
     const row = `${head}${selected ? tokens.bold(ink(text)) : ink(text)}`;
@@ -339,21 +318,8 @@ export class LedgerView implements Component, Focusable {
     return lines;
   }
 
-  /** One panel, for a narrow terminal: the list, with the selected record under its row. */
+  /** The two panes as one column: a stand-alone frame. The app lays the panes out itself. */
   render(width: number): string[] {
-    const filtered = this.getFilteredEntries();
-    this.rowAt = [];
-    if (filtered.length === 0) return [canvasLine(` ${tokens.muted("The Ledger is empty. The agent opens goals, notes and questions with the ledger tool.")}`, width)];
-    const lines: string[] = [];
-    filtered.forEach((entry, idx) => {
-      const selected = idx === this.selectedIndex;
-      const from = lines.length;
-      lines.push(this.renderRow(entry, selected, width));
-      if (selected && this.detailExpanded) {
-        lines.push(raisedLine(` ${this.detailText().note ?? ""}`, width), ...this.renderDetail(entry, width));
-      }
-      for (let line = from; line < lines.length; line += 1) this.rowAt[line] = idx;
-    });
-    return lines;
+    return [...this.listPane.render(width), ...this.detailPane.render(width)];
   }
 }

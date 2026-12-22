@@ -25,7 +25,7 @@ import {
 import { handleOf } from "../domain/handles.js";
 import type { AtlasNode, CartoBrain } from "../domain/records.js";
 import { filterText, type PanelText } from "./frame.js";
-import { canvasLine, raisedLine, renderMarkdown, selectedLine, shortTime, tokens } from "./tokens.js";
+import { canvasLine, renderMarkdown, selectedLine, shortTime, tokens } from "./tokens.js";
 import { RecordControls } from "./record-controls.js";
 
 export class AtlasView implements Component, Focusable {
@@ -42,9 +42,6 @@ export class AtlasView implements Component, Focusable {
   private selectedIndex = 0;
   private readonly filterInput = new Input({ prompt: "/" });
   private filtering = false;
-  private detailExpanded = true;
-  /** The record each line of the single panel belongs to, from the last render. */
-  private rowAt: number[] = [];
   private staleHandles = new Set<string>();
   private listScroll: ScrollView | undefined;
   private detailScroll: ScrollView | undefined;
@@ -178,10 +175,6 @@ export class AtlasView implements Component, Focusable {
         this.selectIndex(filtered.length - 1);
         return;
       }
-      if (matchesKey(data, "space")) {
-        this.detailExpanded = !this.detailExpanded;
-        return;
-      }
     } else {
       // Detail pane focused — drive the detail ScrollView directly.
       if (matchesKey(data, "h") || matchesKey(data, "left") || matchesKey(data, "escape")) {
@@ -245,21 +238,6 @@ export class AtlasView implements Component, Focusable {
     return undefined;
   }
 
-  /** The mouse over the single panel: a click selects the record it lands on. */
-  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.type === "wheel" && event.wheelDelta) {
-      this.selectIndex(this.selectedIndex + (event.wheelDelta > 0 ? 1 : -1));
-      return { handled: true, render: true };
-    }
-    if (event.type === "press") return { handled: true, focus: true };
-    if (event.type !== "click") return undefined;
-    const index = this.rowAt[event.y];
-    if (index === undefined) return undefined;
-    this.focusedPane = "list";
-    this.selectIndex(index);
-    return { handled: true, render: true };
-  }
-
   invalidate(): void {
     // Stateless rendering from brain data.
   }
@@ -280,13 +258,14 @@ export class AtlasView implements Component, Focusable {
       title: `${tokens.bold(tokens.atlas("atlas"))} ${tokens.muted(String(this.getFilteredNodes().length))}${filterText(this.filterInput, this.filtering, this.focused)}`,
       ...(stale === 0 ? {} : { note: tokens.warn(`${stale} stale`) }),
       ...(this.controls.nowArmed ? { alert: tokens.danger("next mark applies now") } : {}),
+      keys: ["l read", "/ filter", "u withdraw a mark"],
     };
   }
 
   /** What the detail's panel says: the node, when it was written, and the keys. */
   detailText(): PanelText {
     const node = this.selectedNode();
-    const keys = tokens.faint("l read here · h back · u withdraw a mark · / filter");
+    const keys = ["h back", "j/k scroll", "^d/^u half a page"];
     if (node === undefined) return { title: tokens.muted("node"), keys };
     const handle = this.nodeHandle(node);
     return {
@@ -319,7 +298,7 @@ export class AtlasView implements Component, Focusable {
     const handle = this.nodeHandle(node);
     const stale = this.staleHandles.has(handle) ? ` ${tokens.warn("!")}` : "";
     const mark = node.mark === undefined ? "" : `${tokens.warn(`◆ ${node.mark.action}`)} `;
-    const head = `${selected ? tokens.accent("▌") : " "}${tokens.atlas(handle.padEnd(4))}${mark}`;
+    const head = `${selected ? tokens.accent("▌") : " "}${tokens.atlas(handle.padEnd(3))} ${mark}`;
     const title = truncateToWidth(node.title, Math.max(1, width - visibleWidth(head) - visibleWidth(stale) - 1), "…");
     const row = `${head}${selected ? tokens.bold(tokens.text(title)) : tokens.text(title)}${stale}`;
     return selected ? selectedLine(row, width, this.focusedPane === "list") : canvasLine(row, width);
@@ -346,7 +325,7 @@ export class AtlasView implements Component, Focusable {
       for (const link of node.links) {
         const handle = this.brain?.handles.entries.find((entry) => entry.id === link && entry.kind === "atlas")?.handle;
         const title = this.nodes.find((candidate) => candidate.id === link)?.title ?? "";
-        put(`  ${handle === undefined ? gone : `${tokens.atlas(handle.padEnd(4))}${tokens.muted(title)}`}`);
+        put(`  ${handle === undefined ? gone : `${tokens.atlas(handle.padEnd(3))} ${tokens.muted(title)}`}`);
       }
       put("");
     }
@@ -365,21 +344,8 @@ export class AtlasView implements Component, Focusable {
     return lines;
   }
 
-  /** One panel, for a narrow terminal: the list, with the selected record under its row. */
+  /** The two panes as one column: a stand-alone frame. The app lays the panes out itself. */
   render(width: number): string[] {
-    const filtered = this.getFilteredNodes();
-    this.rowAt = [];
-    if (filtered.length === 0) return [canvasLine(` ${tokens.muted("The Atlas is empty. The agent creates nodes with the atlas tool.")}`, width)];
-    const lines: string[] = [];
-    filtered.forEach((node, idx) => {
-      const selected = idx === this.selectedIndex;
-      const from = lines.length;
-      lines.push(this.renderRow(node, selected, width));
-      if (selected && this.detailExpanded) {
-        lines.push(raisedLine(` ${this.detailText().note ?? ""}`, width), ...this.renderDetail(node, width));
-      }
-      for (let line = from; line < lines.length; line += 1) this.rowAt[line] = idx;
-    });
-    return lines;
+    return [...this.listPane.render(width), ...this.detailPane.render(width)];
   }
 }

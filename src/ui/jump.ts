@@ -59,6 +59,6 @@ export class JumpOverlay implements Component, Focusable {
 
   render(width: number): string[] {
     const rows = this.targets.map((target) => ` ${tokens.accent(tokens.bold(target.key))}  ${tokens.text(target.label.padEnd(11))}${tokens.muted(target.description)}`);
-    return boxed(rows, width, { title: tokens.bold(tokens.text("jump")), keys: tokens.faint("one letter lands · esc stays") }, true);
+    return boxed(rows, width, { title: tokens.bold(tokens.text("jump")), keys: ["one letter lands", "esc stays"] }, true);
   }
 }

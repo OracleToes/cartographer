@@ -948,7 +948,7 @@ test("the context view is the prefill: head, body, tail, every entry folds and s
   view.handleInput("j"); // the system row (head's first entry)
   lines = view.render(90);
   view.handleInput("\t");
-  assert.ok(plain(view.listText().keys).includes("as the model receives it"), "tab swaps to the real view");
+  assert.ok(plain(view.listText().mode).includes("as the model receives it"), "tab swaps to the real view");
   view.handleInput("\t");
 
   // A mark is a mark, not a deletion (§4.1): `d` reports it and `!` arms it.
@@ -1187,6 +1187,14 @@ test("the Context view puts the largest entry first on `s`, and a row spends its
   assert.ok(!row.includes("1970") && !/A1 +atlas/.test(row), "no kind word and no timestamp in the row");
   records.handleInput("j");
   assert.equal(records.selectedEntry()?.handle, "A1");
+
+  // From the hundredth record on a handle fills the column; it still ends in a space.
+  const many = emptyBrain();
+  many.handles = { counters: { A: 100, L: 0, C: 0 }, entries: [{ kind: "atlas", id: "a1", handle: "A100", timestamp: 0 }] };
+  many.atlas.push({ id: "a1", title: "The hundredth", text: "The text.", links: [], attachments: [], createdAt: 0, updatedAt: 0 });
+  const late = new ContextView();
+  late.setData({ brain: many, systemPrompt: "", tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "" });
+  assert.match(late.render(100).map(plain).join("\n"), /A100 The hundredth/);
   assert.ok(plain(records.detailPane.render(80).join("\n")).includes("1970-01-01T00:00:00.000Z"), "the detail has the time the row left out");
 });
 
@@ -1241,23 +1249,6 @@ test("the two books are two panes: the list names the entry, l focuses its detai
     // h hands the keys back to the list.
     view.handleInput("h");
     assert.equal(view.detailHasKeys(), false, `${name}: the list takes the keys back`);
-
-    // A wheel over the view is handled, not dropped.
-    const wheel = view.handleMouse({
-      type: "wheel",
-      button: "wheel-down",
-      wheelDelta: 1,
-      x: 40,
-      y: 5,
-      screenX: 40,
-      screenY: 5,
-      width: 80,
-      height: 20,
-      shift: false,
-      alt: false,
-      ctrl: false,
-    });
-    assert.ok(wheel?.handled, `${name}: the wheel is handled`);
   }
 });
 
@@ -1440,6 +1431,9 @@ test("the context bar draws live prefill progress even when the window is unknow
   assert.match(line, /window unknown/);
   assert.match(line, /prefill 6,000\/10,000 50% ~20s/);
   const barWidth = 116;
+  // The time left is what the person waits for: the title, then the cache count, give way to it.
+  Object.assign(state.session.state, { contextWindow: 131_072, prefillTotal: 45_120, prefilledTokens: 23_000, prefillCached: 2_400, prefillRate: 192, decodeRate: 38.4, reportedCachedTokens: 2_400 });
+  for (const width of [80, 96, 100, 110, 150]) assert.match(plain(bar.render(width)[0]), /48% ~1m 55s.* P 192\.0 D 38\.4/, `at ${width}`);
   assert.equal(styled.split(barTokens.fill("■")).length - 1, Math.round(barWidth * 0.2), "the cached prefix uses the normal fill color");
   assert.equal(styled.split(barTokens.prefilled("■")).length - 1, Math.round(barWidth * 0.6) - Math.round(barWidth * 0.2), "only newly processed tokens are colored as prefill");
   assert.equal(styled.split(barTokens.pending("■")).length - 1, barWidth - Math.round(barWidth * 0.6));
@@ -2965,6 +2959,109 @@ test("the context bar has the rows the layout gives it, on a tall screen and on 
   }
 });
 
+/** A `TuiAltScreen` on a terminal that is not there: real layout, real mouse routing. */
+const screenOf = async (columns, rows, root) => {
+  const { stripTerminalSequences, TuiAltScreen } = await import("@earendil-works/pi-tui");
+  let input;
+  const terminal = {
+    columns, rows, kittyProtocolActive: false, start(onInput) { input = onInput; }, async drainInput() {},
+    ...Object.fromEntries(["stop", "write", "moveBy", "hideCursor", "showCursor", "clearLine", "clearFromCursor", "clearScreen", "setTitle", "setProgress", "setProgramStatus"].map((name) => [name, () => {}])),
+  };
+  const tui = new TuiAltScreen(terminal, false, undefined, { mouse: true });
+  tui.setLayoutRoot(root);
+  tui.start();
+  const styled = async () => {
+    tui.requestRender(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    return tui.getScreenLines();
+  };
+  return {
+    styled,
+    frame: async () => (await styled()).map((line) => stripTerminalSequences(line)),
+    /** Zero-based cell. */
+    click(x, y) { for (const end of ["M", "m"]) input(`\x1b[<0;${x + 1};${y + 1}${end}`); },
+    wheelDown(x, y) { input(`\x1b[<65;${x + 1};${y + 1}M`); },
+    stop: () => tui.stop(),
+  };
+};
+
+test("a book at any width: the cursor stays on screen, the lit panel has the keys, and a long record can be read", async () => {
+  // The breaks this names, all seen on an 80-column terminal: `j` walking the
+  // cursor off the screen while `a` still acts on it, a detail that takes the
+  // keys without being drawn, and panels running off the right edge.
+  const { PaneScrollView, SIDE_BY_SIDE_FROM, splitView } = await import("../dist/ui/frame.js");
+  const brain = emptyBrain();
+  const text = Array.from({ length: 70 }, (_, index) => `line ${index} of the text`).join("\n\n");
+  for (let index = 1; index <= 120; index += 1) {
+    brain.atlas.push({ id: `a${index}`, title: `node number ${index}`, text, links: [], attachments: [], createdAt: index, updatedAt: index });
+    brain.ledger.push({ id: `l${index}`, kind: "note", text: `node number ${index}\n\n${text}`, status: "open", answer: null, createdAt: index, updatedAt: index });
+    brain.handles.entries.push({ kind: "atlas", id: `a${index}`, handle: `A${index}`, timestamp: index }, { kind: "ledger", id: `l${index}`, handle: `L${index}`, timestamp: index });
+  }
+  for (const [letter, View] of [["A", AtlasView], ["L", LedgerView]]) {
+    for (const [width, height] of [[122, 38], [SIDE_BY_SIDE_FROM, 20], [SIDE_BY_SIDE_FROM - 1, 20], [48, 14]]) {
+      const at = `${letter} at ${width}x${height}`;
+      const view = new View();
+      const keysIn = () => (view.detailHasKeys() ? "detail" : "list");
+      const list = new PaneScrollView(view.listPane, { primary: false, focused: () => keysIn() === "list" });
+      const detail = new PaneScrollView(view.detailPane, { primary: false, focused: () => keysIn() === "detail" });
+      view.attachScrolls(list, detail);
+      view.setData(brain, []);
+      const screen = await screenOf(width, height, splitView({ view, list, detail, listWidth: 42, keysIn, viewWidth: (viewport) => viewport.width, rows: () => height }));
+      try {
+        let lines = await screen.frame();
+        const corners = lines.join("").match(/[╭╮╰╯]/g).length;
+        assert.equal(corners, 8, `${at}: two whole panels, none of them off the screen`);
+        assert.equal(lines[0].match(/╭/g).length, width >= SIDE_BY_SIDE_FROM ? 2 : 1, `${at}: side by side, or stacked`);
+
+        for (let press = 0; press < 104; press += 1) view.handleInput("j");
+        lines = await screen.frame();
+        const row = lines.findIndex((line) => new RegExp(`▌${letter}105 `).test(line));
+        assert.ok(row > 0, `${at}: the cursor's row is on screen`);
+        assert.ok(lines[row].includes(`${letter}105 `) && !/105[a-z●]/.test(lines[row]), `${at}: a long handle keeps its space`);
+
+        screen.click(8, row - 1);
+        assert.equal(view.selectedId(), `${letter.toLowerCase()}104`, `${at}: a click selects the row it is on`);
+
+        const corner = async (title) => {
+          const line = (await screen.styled()).find((candidate) => plain(candidate).includes(`╭─ ${title}`));
+          const from = line.slice(0, line.indexOf(title));
+          return from.slice(Math.max(0, from.lastIndexOf("╭") - 24)).includes(tokens.accent("╭─").split("╭")[0]);
+        };
+        const names = [letter === "A" ? "atlas" : "ledger", `${letter}104`];
+        assert.deepEqual([await corner(names[0]), await corner(names[1])], [true, false], `${at}: the list is lit`);
+        view.handleInput("l");
+        assert.deepEqual([await corner(names[0]), await corner(names[1])], [false, true], `${at}: then the detail`);
+
+        assert.ok(!(await screen.frame()).some((line) => line.includes("line 69 of")));
+        for (let press = 0; press < 60; press += 1) view.handleInput("\x04");
+        assert.ok((await screen.frame()).some((line) => line.includes("line 69 of")), `${at}: the end of a long record is reached with the keys`);
+        view.handleInput("g");
+        const below = (await screen.frame()).findLastIndex((line) => line.includes("line 0 of"));
+        assert.ok(below > 0);
+        screen.wheelDown(width - 6, below);
+        assert.ok(detail.scrollTop > 0, `${at}: and the wheel scrolls it`);
+      } finally {
+        screen.stop();
+      }
+    }
+  }
+});
+
+test("the sidebar waits for ^h on a phone, and the person's choice wins at any width", async () => {
+  const { sidebarShown } = await import("../dist/ui/sidebar.js");
+  assert.deepEqual([48, 71, 72, 150].map((width) => sidebarShown(width, undefined)), [false, false, true, true]);
+  assert.deepEqual([sidebarShown(48, true), sidebarShown(150, false)], [true, false]);
+});
+
+test("a border shows what is about to happen in full, then as many whole keys as fit", async () => {
+  const { bottomEdge } = await import("../dist/ui/frame.js");
+  const text = { title: "", alert: tokens.danger("next mark applies now"), keys: ["l read", "/ filter", "u withdraw a mark"] };
+  assert.match(plain(bottomEdge(text, 70, true)), /^╰─ next mark applies now ─+ l read · \/ filter · u withdraw a mark ─╯$/);
+  assert.match(plain(bottomEdge(text, 50, true)), /^╰─ next mark applies now ─+ l read · \/ filter ─╯$/);
+  assert.match(plain(bottomEdge(text, 28, true)), /^╰─ next mark applies now ─+╯$/);
+  for (let width = 1; width < 90; width += 1) assert.equal(visibleWidth(bottomEdge(text, width, true)), width);
+});
+
 test("a panel is a whole border around its content, painted to its foot, and a click lands on the row it meant", async () => {
   const { stripTerminalSequences, TuiAltScreen } = await import("@earendil-works/pi-tui");
   const { PaneScrollView, Row, panel } = await import("../dist/ui/frame.js");
@@ -2985,7 +3082,7 @@ test("a panel is a whole border around its content, painted to its foot, and a c
   };
   let lit = "left";
   const make = (name) => panel({
-    text: () => ({ title: name, note: "2 rows", alert: "soon", keys: "/ filter" }),
+    text: () => ({ title: name, note: "2 rows", alert: "soon", keys: ["/ filter"] }),
     focused: () => lit === name,
     body: [{ component: new PaneScrollView(child, { focused: () => lit === name }), basis: "auto", shrink: 1 }],
     rows: () => 8,

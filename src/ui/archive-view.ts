@@ -264,7 +264,7 @@ export class ArchiveView implements Component, Focusable {
       title: `${tokens.bold(tokens.warn("archive"))} ${tokens.muted("the person's, never the agent's")}${filterText(this.filterInput, this.filtering, this.focused)}`,
       note: tokens.muted(`${this.items.length}/${this.allItems.length} items`),
       ...(this.nowArmed ? { alert: tokens.danger("! armed: r restores now · delete still requires d twice") } : {}),
-      keys: tokens.faint("/ filter · enter full content"),
+      keys: ["/ filter", "enter full content"],
     };
   }
 

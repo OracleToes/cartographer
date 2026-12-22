@@ -732,12 +732,13 @@ export class TreeView implements Component, Focusable {
       title: `${tokens.bold(tokens.text("tree"))} ${tokens.muted(`${this.anchorLabel()} · depth ${this.projection?.depth ?? 1}`)}${filterText(this.filterInput, this.filtering, this.focused)}`,
       note: tokens.muted(`${folders} ${folders === 1 ? "dir" : "dirs"} · ${files} ${files === 1 ? "file" : "files"}`),
       ...(ways.length === 0 ? {} : { alert: ways.join(tokens.faint(" · ")) }),
+      keys: [...(paged ? ["[ ] page"] : []), "/ filter", "h/l fold", "f pinned only"],
     };
   }
 
   /** What the detail's panel says: the entry, or the note `t` opened over it. */
   detailText(): PanelText {
-    const keys = tokens.faint("h/l fold · t note · f pinned · [/] page · / filter");
+    const keys = ["t note"];
     const note = this.shownNote();
     const node = note === undefined ? undefined : this.data?.brain.atlas.find((candidate) => this.handleOfNode(candidate.id) === note.handle);
     if (note !== undefined && node !== undefined) {

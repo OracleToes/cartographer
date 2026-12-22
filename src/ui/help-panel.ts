@@ -95,7 +95,7 @@ export class HelpPanel implements Component, Focusable {
     return boxed(shown, width, {
       title: tokens.bold(tokens.text("shortcuts")),
       ...(room < body.length ? { note: tokens.muted(`${this.offset + 1}–${this.offset + room} of ${body.length}`) } : {}),
-      keys: tokens.faint("j/k scroll · f1 or esc closes"),
+      keys: ["j/k scroll", "f1 or esc closes"],
     }, true);
   }
 }

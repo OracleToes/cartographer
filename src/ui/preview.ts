@@ -23,7 +23,7 @@ import { TreeView } from "./tree-view.js";
 import { projectTreeView } from "../runtime/project-tree.js";
 import { HelpPanel, type HelpExtra } from "./help-panel.js";
 import { Palette } from "./palette.js";
-import { boxed, singlePanel, type PanelText } from "./frame.js";
+import { boxed, type PanelText } from "./frame.js";
 import { canvasLine, tokens, visibleWidth } from "./tokens.js";
 import { sidebarWidth } from "./sidebar.js";
 import { emptyBrain } from "../domain/records.js";
@@ -306,7 +306,7 @@ export function previewContext(width = 110): string {
   // The app mounts the list and the detail side by side when the screen is wide
   // enough, and the single pane when it is not; the frame does the same.
   const main = (mainWidth: number): string[] => {
-    if (width < 120) return boxed(view.render(mainWidth - 2), mainWidth, singlePanel(view), true);
+    if (width < 120) return boxed(view.render(mainWidth - 2), mainWidth, view.foldText(), true);
     return beside(view, 58, mainWidth);
   };
   const barState: ContextBarState = {

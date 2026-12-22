@@ -195,7 +195,7 @@ export class ModelPicker implements Component, Focusable {
     return boxed(
       [` ${this.statusLine(inner)}`, ` ${this.input.render(inner).join("")}`, "", ...this.list.render(inner).map((row) => ` ${row}`)],
       width,
-      { title: tokens.bold(tokens.text("model")), keys: tokens.faint("enter switches · ^r refreshes · esc closes") },
+      { title: tokens.bold(tokens.text("model")), keys: ["enter switches", "^r refreshes", "esc closes"] },
       true,
     );
   }

@@ -178,6 +178,7 @@ export class SkillsView implements Component, Focusable {
       title: tokens.bold(tokens.text("skills")),
       note: tokens.muted(`${this.data.skills.length} found · ${on} on`),
       ...(this.data.armed === undefined ? {} : { alert: tokens.warn(`next message carries ${this.data.armed}`) }),
+      keys: ["space on/off", "u use once", "h/l fold"],
     };
   }
 
@@ -185,7 +186,6 @@ export class SkillsView implements Component, Focusable {
     const skill = this.selectedSkill();
     return {
       title: skill === undefined ? tokens.muted("page") : tokens.bold(tokens.text(skill.name)),
-      keys: tokens.faint("space on/off · u use once · j/k move · h/l fold"),
     };
   }
 
@@ -232,7 +232,7 @@ export class SkillsView implements Component, Focusable {
     return lines.map((line) => canvasLine(`  ${line}`, width));
   }
 
-  /** One panel, for a narrow terminal: the skills, then the selected one's page. */
+  /** The two panes as one column: a stand-alone frame. The app lays the panes out itself. */
   render(width: number): string[] {
     return [...this.renderList(width), ...this.renderPage(width)];
   }

@@ -66,6 +66,9 @@ export const sidebarWidth = 28;
 /** A terminal at least this wide opens with the sidebar; `^h` shows or hides it at any width. */
 export const SIDEBAR_FROM = 72;
 
+/** Whether the sidebar is drawn: the person's own choice, or the terminal's width until they make one. */
+export const sidebarShown = (width: number, choice: boolean | undefined): boolean => choice ?? width >= SIDEBAR_FROM;
+
 /** The right-hand column the figures line up in. */
 const FIGURE_GUTTER = 9;
 

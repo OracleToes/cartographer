@@ -694,7 +694,7 @@ export class TranscriptView implements Component, Focusable {
   panelText(): PanelText {
     return {
       title: tokens.bold(tokens.text("transcript")),
-      ...(this.isSelecting() ? { keys: tokens.faint("j/k walk · enter opens · y copies · esc back to the prompt") } : {}),
+      ...(this.isSelecting() ? { keys: ["esc back to the prompt", "j/k walk", "enter opens", "y copies"] } : {}),
     };
   }
 
