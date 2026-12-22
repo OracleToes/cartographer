@@ -31,7 +31,7 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 
 | # | Way it could break | Likelihood | Source |
 |---|---|---|---|
-| 1 | The agent learns the ritual: every wait is sent twice, and it works on nothing between. The refusal then costs one request for each job and changes nothing | high | builder |
+| 1 | The agent learns the ritual: every wait is sent twice, and it works on nothing between. Seen on 2026-12-22 in VoidRoids (4 of 6 refusals). Since then a wait after other work is not refused (SPEC §7); one right after the start still is | medium | builder, session |
 | 2 | The agent goes round the refusal with a new command: `sleep 100; grep … out.txt` with `wait: 150` (seen in the session, before this change), or `tail -f`, or a `while` loop. A new command is never refused; it gets only the note, and only at 30 s held | high | builder |
 | 3 | The agent goes back to polling: reads at the default wait, again and again. `feature/job-wait` was built to stop that. The refusal's words forbid it; nothing enforces it | medium | builder |
 | 4 | The long command is the only work there is (a first build, one test run). The refusal costs one request and tells the agent to do work that does not exist; a small model may invent work (an edit nobody asked for) to obey | medium | builder |
@@ -54,3 +54,6 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 21 | The refusal is spent when its result never reaches the agent: the person interrupts the run at that moment, and the next wait on the job is made with no words seen | low | verifier |
 | 22 | No test sends the refusal through a live session: `restingOnJob` spends it first, and the `sleep` refusal is tested with a stand-in for `api.commit`. The path is the one the `already exited` answer takes | low | verifier |
 | 23 | A line with no newline (a prompt, `Password: `) that the agent has already read, then `{job, until: "Password"}`: the look does not count a partial line already read, the read does, so the call is refused once though it would return at once. Confirmed by the verifier | low | verifier |
+| 24 | Any other tool call counts as other work, also a pointless one (`ls`), or one that waits by another name (`while …; do sleep`, `tail -f`): the refusal is then not given | medium | builder |
+| 25 | A job started by the person in the `jobs` view, or before a collapse, is marked by the agent's next call: a wait on it is seldom refused | low | builder |
+| 26 | `tail`, `sort` and `wc` are found in the command's text. A quoted `| tail` is taken for one, and output held back in another way (`grep` or Python into a pipe, a script that uses `tail` inside) is not found; the line then says "it may be waiting for input" | medium | builder |

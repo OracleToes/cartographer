@@ -120,6 +120,8 @@ interface JobRecord {
    * job runs, and what it has printed, may be older than that file (§5.3).
    */
   editedSince: string | undefined;
+  /** The agent did something else after this job started (`noteOtherWork`): a wait on it is not refused. */
+  workedSince: boolean;
 }
 
 export interface JobTable {
@@ -577,15 +579,52 @@ export function createJobTable(options: JobTableOptions): JobTable {
   };
 }
 
+/** A new command that only passes the time. */
+const ONLY_SLEEPS = /^\s*sleep\s+[\d.]+[smh]?\s*(?:$|[;&])/;
+
+/**
+ * The agent is about to call a tool: the jobs that run now are marked, so that
+ * a later wait on one of them is not refused. A wait, a read of a job, a
+ * message to the person and a command that sleeps are not work.
+ */
+export function noteOtherWork(table: JobTable, tool: string, args: unknown): void {
+  if (table.entries.size === 0 || tool === "sleep" || tool === "chat") return;
+  if (tool === "bash") {
+    const { job, command } = (args ?? {}) as { job?: unknown; command?: unknown };
+    if (typeof job === "string" && job.trim() !== "") return;
+    if (typeof command !== "string" || ONLY_SLEEPS.test(command)) return;
+  }
+  for (const record of table.entries.values()) if (!record.pending) record.workedSince = true;
+}
+
+/** The programs that print nothing until their input ends. `tail -f` is no such one. */
+const HOLDS_BACK = /\|\s*(tail|sort|wc)\b(?![^|;&\n]*\s(?:-[a-zA-Z0-9]*[fF]|--follow))([^|;&\n]*)/g;
+
+/**
+ * The program this command's output goes through that holds it back to the end,
+ * and whether the command ends with it, so that its exit code is that
+ * program's. Read from the text: a quoted `| tail` is taken for one too.
+ */
+export function holdsOutputBack(command: string): { by: string; exitIsIts: boolean } | undefined {
+  const last = [...command.matchAll(HOLDS_BACK)].at(-1);
+  if (last === undefined) return undefined;
+  const ends = command.slice(last.index + last[0].length).trim() === "";
+  return { by: last[1]!, exitIsIts: ends && !/\bpipefail\b/.test(command) };
+}
+
+/** The command a job was started with; undefined when no job has the handle. */
+export const jobCommand = (table: JobTable, handle: string): string | undefined => table.entries.get(normalizeHandle(handle))?.command;
+
 /**
  * Whether a wait on this running job is refused: true the first time for each
  * job, false ever after, so the agent that has nothing else to do waits at its
- * second call and a refusal cannot loop (SPEC §7, §10). `bash` and `sleep`
- * share the one refusal for a job.
+ * second call and a refusal cannot loop (SPEC §7, §10). Never when the agent
+ * did other work since the job started: that is all the refusal asks for.
+ * `bash` and `sleep` share the one refusal for a job.
  */
 export function refuseJobWaitOnce(table: JobTable, handle: string): boolean {
   const normalized = normalizeHandle(handle);
-  if (table.waitsRefused.has(normalized)) return false;
+  if (table.waitsRefused.has(normalized) || table.entries.get(normalized)?.workedSince === true) return false;
   table.waitsRefused.add(normalized);
   return true;
 }
@@ -661,6 +700,7 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
     tree: child.pid === undefined ? undefined : createProcessTree(child.pid, tag),
     leftovers: 0,
     editedSince: undefined,
+    workedSince: false,
   };
   table.entries.set(handle, record);
   activeTables.add(table);

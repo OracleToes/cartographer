@@ -321,6 +321,31 @@ test("the live footer reminds of a running job at the configured interval", asyn
   }
 });
 
+test("a live agent that did other work since the job started waits for it at the first call", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  const step = (id, name, args) => factory(() => fauxAssistantMessage([fauxToolCall(name, args, { id })], { stopReason: "toolUse" }));
+  faux.setResponses([
+    step("start-1", "bash", { command: "sleep 30" }),
+    step("wait-1", "bash", { job: "J1", until: "exit", wait: 0.3 }),
+    step("start-2", "bash", { command: "sleep 30" }),
+    step("work", "bash", { command: "true" }),
+    step("wait-2", "bash", { job: "J2", until: "exit", wait: 0.3 }),
+    step("rest", "sleep", {}),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref, bashTimeoutSeconds: 0.2 });
+  try {
+    assert.equal((await (await submitInput(session, "build it")).wait(BACKGROUND_CONTEXT)).status, "done");
+    const said = (id) => joinText(captured.at(-1).find((message) => message.role === "toolResult" && message.toolCallId === id).content);
+    assert.match(said("wait-1"), /Not waiting: J1 /, "nothing was done since J1 started, and J1's own call is not work");
+    assert.match(said("wait-2"), /still running as J2 .*It did not exit within the 0\.3 s wait/);
+  } finally {
+    await stopAllJobs(session.jobs);
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
 test("a command still inside its own call is no job: a sibling's footer does not list it, and none says it went", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, captured, factory, ref } = fauxSetup();

@@ -744,7 +744,8 @@ It takes three forms:
   and `gone items:`, the handles that went away (a result the person omitted
   included). While a job runs, the footer adds one line each time its running
   time passes a mark (every 5 minutes; `jobReminderMinutes` in the global
-  config): `J12 "<label>" running 15 min`. Nothing stops a job on its own, and
+  config): `J12 "<label>" running 17 min`, with the whole minutes it has run and not the
+  mark. Nothing stops a job on its own, and
   nothing wakes a resting agent for it. The footer also names the agent's own output once, on a line
   `your output: X7 reasoning · X8 text · X9 call read → R3`: every `X` above
   what an earlier footer or block already named, each call with the handle of
@@ -1488,7 +1489,8 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   and held the turn 30 seconds or more gets one more line after its status
   line: `(this call held your turn for <n> s. Send a long command with no
   `wait` and no `until`: …)`; not when the person's message ended the wait. And a long wait
-  that only reads a running job is refused once for that job: a call with
+  that only reads a running job is refused once for that job, when the agent did nothing
+  else since the job started: a call with
   `job`, no `command`, a wait longer than the default, and either an `until`
   whose text is not already in the unread output, or no unread output, answers `Not waiting: J<n> keeps running without you,
   and the state names it when it exits. First do work that does not need its
@@ -1497,7 +1499,11 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   again.` It is a plain result, not an error; nothing is read and the job is
   not touched. The next wait on that job is made, by `bash` or by `sleep`
   (§10), which share the one refusal, so it cannot loop and an agent with
-  nothing else to do loses one call. Not refused: a new command with any
+  nothing else to do loses one call. Any tool call made since the job started counts as
+  other work, except a call into a job, `sleep`, `chat` and a command that begins with
+  `sleep`: an agent that has done the other work is not asked to do it (2026-12-22: Qwen4 was
+  refused six times in an hour, four of them after other work, and took it that waits were
+  not allowed). Not refused: a new command with any
   wait (the note is its only cost), a read at the default wait, a read with
   unread output and no `until`, or with an `until` whose text that output
   already holds (both return at once), a line typed into a job, a read of an exited job. The refusals are held in the job table, in
@@ -1534,7 +1540,13 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   new command printed nothing since it started, or a job printed nothing since
   the line the agent typed), that line adds `no output yet` (or `no output
   since your input`, when the job printed before) and that it may be waiting for input:
-  type into it, or `^D` closes its input. A process still running at the wait is never
+  type into it, or `^D` closes its input. When the job's command pipes its output through
+  `tail` (not `tail -f`), `sort` or `wc`, the line says instead that nothing shows until the
+  end, that `until` cannot see a text before then, and, for a new command that ends in that
+  pipe, whose exit code it will be; so does a wait that ended without its text, and a read
+  that found nothing. The exit of such a job is `exited (<code>) (the exit code of `tail`, not
+  of the command before it)`. The description says not to pipe a long command through `tail`.
+  A process still running at the wait is never
   killed: it is spawned into the job table and stays there as its `J`; one
   that exits within the wait is removed at once and leaves no job. A job that
   does not exist is an error that lists the jobs. An empty `command` reads an
@@ -2020,7 +2032,7 @@ else the agent can wait for is a job that ends when it is true (such as
   needs a longest time); a `job` handle that names no job (the error lists the
   jobs there are).
 - *Work first, so no rest the first time:* the first rest asked on a running
-  job answers `Not resting: J<n> keeps running without you, and the state
+  job, when the agent did nothing else since it started (§7), answers `Not resting: J<n> keeps running without you, and the state
   names it when it exits. First do work that does not need its result. Do not
   read J<n> again and again, and do not start a command to pass the time. If
   nothing else can go on until J<n> ends, call sleep again.` It is a plain

@@ -62,9 +62,10 @@ export interface StateSnapshot {
    * Each running job's last reminder mark: whole minutes run, rounded down to
    * the reminder interval, when at least one interval has passed. Apart from
    * `jobs`, so a new mark is one reminder line and not a changed job.
-   * Optional: a snapshot from before reminders has none.
+   * `ran` is the whole minutes run when it was taken, which the line says; it
+   * is no part of the comparison. Optional: a snapshot from before reminders has none.
    */
-  jobMarks?: Array<{ handle: string; label: string; minutes: number }>;
+  jobMarks?: Array<{ handle: string; label: string; minutes: number; ran?: number }>;
   /** `author` is already the person's name or "you". */
   marks: Array<{ handle: string; action: string; author: string }>;
   /** `held` marks the person's pin on a Chat record or an Atlas node, which the line says the agent cannot retire (§3.2). */
@@ -103,7 +104,7 @@ export function parseSnapshot(value: unknown): StateSnapshot | undefined {
     listOf(v.jobs, (i) => isStr(i.handle) && isStr(i.label) && (i.status === "running" || i.status === "exited") &&
       (i.exitCode === null || Number.isFinite(i.exitCode)) && (i.exitSignal === null || isStr(i.exitSignal)) && Number.isFinite(i.unreadLines) &&
       (i.predatesEdit === undefined || i.predatesEdit === true)) &&
-    (v.jobMarks === undefined || listOf(v.jobMarks, (i) => isStr(i.handle) && isStr(i.label) && Number.isFinite(i.minutes))) &&
+    (v.jobMarks === undefined || listOf(v.jobMarks, (i) => isStr(i.handle) && isStr(i.label) && Number.isFinite(i.minutes) && (i.ran === undefined || Number.isFinite(i.ran)))) &&
     listOf(v.marks, (i) => isStr(i.handle) && isStr(i.action) && isStr(i.author)) &&
     listOf(v.pins, (i) => isStr(i.handle) && isStr(i.author)) &&
     listOf(v.writes, (i) => isStr(i.handle) && isStr(i.word)) &&
@@ -174,7 +175,8 @@ function jobMarksOf(input: StateBlockInput): NonNullable<StateSnapshot["jobMarks
   return (input.jobs ?? []).flatMap((job) => {
     if (job.status !== "running" || job.runningMs === undefined) return [];
     const marks = Math.floor(job.runningMs / intervalMs);
-    return marks < 1 ? [] : [{ handle: job.handle, label: job.label, minutes: Math.round(marks * interval * 1000) / 1000 }];
+    const minutes = Math.round(marks * interval * 1000) / 1000;
+    return marks < 1 ? [] : [{ handle: job.handle, label: job.label, minutes, ran: Math.max(minutes, Math.floor(job.runningMs / 60_000)) }];
   });
 }
 
@@ -183,7 +185,7 @@ function diffJobMarks(prev: StateSnapshot["jobMarks"], next: StateSnapshot["jobM
   const before = new Map((prev ?? []).map((mark) => [mark.handle, mark.minutes]));
   return (next ?? []).flatMap((mark) => {
     const old = before.get(mark.handle);
-    return old !== undefined && old >= mark.minutes ? [] : [`${mark.handle} "${mark.label}" running ${mark.minutes} min`];
+    return old !== undefined && old >= mark.minutes ? [] : [`${mark.handle} "${mark.label}" running ${mark.ran ?? mark.minutes} min`];
   });
 }
 
