@@ -211,7 +211,7 @@ export class WipeConfirmation implements Component, Focusable {
       `Project: ${tokens.bold(this.project)}`,
       "Deletes all .brain data: Brain, archive, history, project settings and",
       "the scratch folder .scratch/carto. Project files and global config stay.",
-      "A fresh session opens. Close other Carto instances for this project first.",
+      "A fresh session opens.",
       "Cannot be undone. Type WIPE and press enter; esc cancels.",
     ], this.input, this.invalid ? "Type WIPE exactly, or press esc to cancel." : undefined, width);
   }
