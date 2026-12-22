@@ -54,7 +54,7 @@ import { TreeReadTask } from "./tree-read-task.js";
 import { createTools, refusingRepeatedParameters, type ToolSession } from "./tools.js";
 import type { BrainStore } from "./brain-store.js";
 import type { ModelTelemetry } from "./model-telemetry.js";
-import { createJobTable, formatExit, jobWaitRefusal, refuseJobWaitOnce, runCommand, summarizeJobs, typeIntoJob, watchJob, type JobTable } from "./jobs.js";
+import { createJobTable, formatExit, holdsOutputBack, jobStart, jobWaitRefusal, noteOtherWork, refuseJobWaitOnce, runCommand, summarizeJobs, typeIntoJob, watchJob, type JobTable } from "./jobs.js";
 import { enabledSkills } from "./skills.js";
 import { HandleNumbering, resultStamp, isItemPart, STAMP_DETAILS_KEY, EMPTY_BASE } from "../domain/item-handles.js";
 import type { EntryId } from "@earendil-works/pi-durable";
@@ -701,7 +701,7 @@ export function bashTool(
   const scratchDir = scratch?.on === true ? scratch.scratchDir : undefined;
   return defineTool({
     name: "bash",
-    description: `Runs a shell command in the project root, or works with a running job. Without \`job\`, \`command\` starts a new process and the call returns when it exits, or after ${limit} seconds. A process still running then is not killed: it becomes job J<n> and keeps running, across turns and collapses. With \`job\` (such as "J3"), \`command\` is typed into that job's stdin as one line and the call returns when new output settles; with no \`command\`, the call only returns the job's new output. A call that waits holds your whole turn. So let a long command (a build, a test run, a simulation) become a job, and go on with work that does not need its result: the state names the job when it exits, and you read it then. When nothing else can go on until it ends, give \`wait\` (up to ${maxWait} seconds), or \`until\`: the call then returns when the output contains that text, or, with \`until: "exit"\`, when the process ends. A long wait that only reads a running job is refused once for that job; the same call again waits. Do not start a command only to pass the time, and do not read a job again and again. Exactly \`^C\` as \`command\` interrupts the job (a \`^C\` right after your last \`^C\` sends SIGTERM, then SIGKILL); exactly \`^D\` closes its stdin. A command's input stays open, so one that reads input when given no file (such as \`rg pattern\` with no path) waits. The result is the output you have not seen, then one status line: \`exited (<code>)\`, or \`still running as J<n>\`, which is not a failure. An exited job leaves at the next collapse (at the one after if its output is unread) unless its J is in \`collapse\` \`keep\`. Long output is cut to its end and the full output is spilled to a file whose path is reported. It can also search, read and change project files: one script can make a change across several files. \`edit\` is safer for an exact change in one file, and only \`read\` shows an image. Not sandboxed in read only mode, where what stops a command that writes is you. When this project has a scratch folder, \`TMPDIR\` is set to it (see \`scratch:\` in the state). Its contents survive restarts; only a wipe or the person's clear removes them, and the file tools may write there even in read-only mode.`,
+    description: `Runs a shell command in the project root, or works with a running job. Without \`job\`, \`command\` starts a new process and the call returns when it exits, or after ${limit} seconds. A process still running then is not killed: it becomes job J<n> and keeps running, across turns and collapses. With \`job\` (such as "J3"), \`command\` is typed into that job's stdin as one line and the call returns when new output settles; with no \`command\`, the call only returns the job's new output. A call that waits holds your whole turn. So let a long command (a build, a test run, a simulation) become a job, and go on with work that does not need its result: the state names the job when it exits, and you read it then. When nothing else can go on until it ends, give \`wait\` (up to ${maxWait} seconds), or \`until\`: the call then returns when the output contains that text, or, with \`until: "exit"\`, when the process ends. A long wait that only reads a running job is refused once if you did nothing else since it started; the same call again waits. Do not start a command only to pass the time, and do not read a job again and again. Do not pipe a long command through \`tail\`: it shows nothing until the end, \`until\` cannot see a text, and the exit code is \`tail\`'s; long output is cut to its end anyway. Exactly \`^C\` as \`command\` interrupts the job (a \`^C\` right after your last \`^C\` sends SIGTERM, then SIGKILL); exactly \`^D\` closes its stdin. A command's input stays open, so one that reads input when given no file (such as \`rg pattern\` with no path) waits. The result is the output you have not seen, then one status line: \`exited (<code>)\`, or \`still running as J<n>\`, which is not a failure. An exited job leaves at the next collapse (at the one after if its output is unread) unless its J is in \`collapse\` \`keep\`. Long output is cut to its end and the full output is spilled to a file whose path is reported. It can also search, read and change project files: one script can make a change across several files. \`edit\` is safer for an exact change in one file, and only \`read\` shows an image. Not sandboxed in read only mode, where what stops a command that writes is you. When this project has a scratch folder, \`TMPDIR\` is set to it (see \`scratch:\` in the state). Its contents survive restarts; only a wipe or the person's clear removes them, and the file tools may write there even in read-only mode.`,
     parameters: obj({
       command: opt(str({ description: "Shell command to run. With `job`: the line to type into the job (`^C` interrupts; `^D` closes stdin); leave it out to only read the job's new output." })),
       job: opt(str({ description: 'A job\'s handle, such as "J3": type `command` into it, or read its new output.' })),
@@ -720,7 +720,8 @@ export function bashTool(
       const waitSeconds = Math.min(asked, maxWait);
       const waitMs = waitSeconds * 1000;
       // A long wait that only reads a running job holds the turn for a result
-      // that comes anyway: refused once for each job, before anything is read
+      // that comes anyway: refused once for each job, when the agent did
+      // nothing else since it started, before anything is read
       // (§7). Typing into a job is not a wait for it, and a read that has
       // unread output and no `until` returns at once.
       if (!fresh && command === "" && waitSeconds > limit) {
@@ -767,11 +768,29 @@ export function bashTool(
         : result.until === "exited" ? (untilExit ? "" : `; ${quoted} did not appear in the output`)
         : untilExit ? ` It did not exit within the ${formatSeconds(waitSeconds)} wait.`
         : ` ${quoted} did not appear within the ${formatSeconds(waitSeconds)} wait.`;
+      // Its output is held back by the command itself: silence says nothing about it, and no text can be waited
+      // for. A pipe that is not the command's end may be over: it is named only while the job printed nothing.
+      const started = fresh ? { command, printed: result.silent !== "since start" } : jobStart(jobs, job);
+      const held = started === undefined ? undefined : holdsOutputBack(started.command);
+      const says = held !== undefined && result.status === "running" && result.until !== "seen"
+        && (held.ends ? fresh || until !== undefined || result.output.trim() === "" : started?.printed === false);
+      const heldBack = !says ? undefined : [
+        held.ends
+          ? `${started?.printed === true ? "The end of it" : "Its output"} goes through \`${held.by}\`, which prints nothing until its input ends: what goes through it shows only at the end, and \`until\` cannot see a text in it.`
+          : `A part of it goes through \`${held.by}\`: that part shows nothing until it ends, and \`until\` cannot see a text in it.`,
+        ...(!fresh || held.exit === undefined ? [] : [held.exit === "command" ? `An exit code of 0 will be \`${held.by}\`'s, and says nothing about the command before it.` : `\`$?\` after it is \`${held.by}\`'s exit code, not the command's.`]),
+        ...(fresh && held.by === "tail" ? ["Leave `tail` out of a long command: long output is cut to its end here anyway."] : []),
+      ].join(" ");
+      // The status line shows only the number, and 0 from `tail` reads as success. Another code is seldom
+      // `tail`'s: a build before the pipe failed, or `timeout` ended it.
+      const exitNote = fresh || result.status !== "exited" || result.exitCode !== 0 || held?.exit === undefined ? ""
+        : held.exit === "command" ? ` (the exit code of \`${held.by}\`, not of the command before it)`
+        : ` (\`$?\` after the pipe was the exit code of \`${held.by}\`, not of the command before it)`;
       const status = refused !== undefined
         ? refused
         : result.status === "exited"
-          ? `exited (${formatExit(result.exitCode, result.exitSignal)})${untilNote}`
-          : `still running as ${result.handle} (not an error: it keeps running${result.silent === false ? "" : `; no output ${result.silent === "since start" ? "yet" : "since your input"}: it may be waiting for input — type into it, or ^D closes its input`}).${untilNote} Send more with job ${result.handle}; an empty command reads new output; ^C interrupts.${fresh && refused === undefined ? ` Go on with work that does not need its result: the state names ${result.handle} when it exits.` : ""}`;
+          ? `exited (${formatExit(result.exitCode, result.exitSignal)})${exitNote}${untilNote}`
+          : `still running as ${result.handle} (not an error: it keeps running${result.silent === false || heldBack !== undefined ? "" : `; no output ${result.silent === "since start" ? "yet" : "since your input"}: it may be waiting for input — type into it, or ^D closes its input`}).${untilNote}${heldBack === undefined ? "" : ` ${heldBack}`} Send more with job ${result.handle}; an empty command reads new output; ^C interrupts.${fresh && refused === undefined ? ` Go on with work that does not need its result: the state names ${result.handle} when it exits.` : ""}`;
       // A new command that asked for a long wait and held the turn that long: say what it cost, once it is known.
       const heldSeconds = (Date.now() - startedAt) / 1000;
       const heldNote = fresh && refused === undefined && !cutShort && waitSeconds > limit && heldSeconds >= heldNoteSeconds
@@ -1142,6 +1161,11 @@ export function createCartoExtension(given: CartoExtensionOptions) {
         },
       }),
       hook(ToolTask, {
+        // Before the call and not after it: the job a command becomes is then not yet there to be marked.
+        beforeTool: (call) => {
+          noteOtherWork(jobs, call.name, call.arguments);
+          return undefined;
+        },
         /**
          * The round's footer: on the result of the LAST call in call order, so
          * one per round. Calls run in parallel, so siblings may still be

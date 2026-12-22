@@ -6,8 +6,8 @@ What is true now (SPEC §7 "Work first", §10 "A rest on a job", the §7 `bash` 
 - The `bash` description says that a call that waits holds the whole turn, to let a long command become a job, and to go on with work that does not need its result. `wait` and `until` are for when nothing else can go on. "Wait this way" is gone.
 - The status line of a new command that became a job ends `Go on with work that does not need its result: the state names J<n> when it exits.` A job read does not repeat it.
 - A new command that asked for more than the default wait and held the turn 30 s or more (`BASH_HELD_NOTE_SECONDS`) gets one line after its status line: `(this call held your turn for <n> s. Send a long command with no `wait`: …)`. Not when the person's message ended the wait.
-- A long wait that only reads a running job (`job`, no `command`, a wait over the default, and an `until` whose text is not already in the unread output, or no unread output) is refused once for that job: `Not waiting: J<n> keeps running without you, …, send this call again.` A plain result; nothing is read.
-- `sleep` with `job` on a running job is refused once for that job: `Not resting: J<n> keeps running without you, …, call sleep again.` A plain result; no rest and no receipt.
+- A long wait that only reads a running job (`job`, no `command`, a wait over the default, and an `until` whose text is not already in the unread output, or no unread output) is refused once for that job, when the agent did nothing else since it started: `Not waiting: J<n> keeps running without you, …, send this call again.` A plain result; nothing is read.
+- `sleep` with `job` on a running job is refused once for that job, on the same condition: `Not resting: J<n> keeps running without you, …, call sleep again.` A plain result; no rest and no receipt.
 - `bash` and `sleep` share the one refusal for a job (`JobTable.waitsRefused`, `refuseJobWaitOnce`). The next wait on that job is made.
 - A new command with a long wait is not refused. `feature/job-wait` (docs/job-wait-breaks.md) added the long wait because an agent that cannot wait polls; many builds finish inside their wait, and a refusal before the start would cost a call each time.
 
@@ -31,7 +31,7 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 
 | # | Way it could break | Likelihood | Source |
 |---|---|---|---|
-| 1 | The agent learns the ritual: every wait is sent twice, and it works on nothing between. The refusal then costs one request for each job and changes nothing | high | builder |
+| 1 | The agent learns the ritual: every wait is sent twice, and it works on nothing between. Seen on 2026-12-22 in VoidRoids (4 of 6 refusals). Since then a wait after other work is not refused (SPEC §7); one right after the start still is | medium | builder, session |
 | 2 | The agent goes round the refusal with a new command: `sleep 100; grep … out.txt` with `wait: 150` (seen in the session, before this change), or `tail -f`, or a `while` loop. A new command is never refused; it gets only the note, and only at 30 s held | high | builder |
 | 3 | The agent goes back to polling: reads at the default wait, again and again. `feature/job-wait` was built to stop that. The refusal's words forbid it; nothing enforces it | medium | builder |
 | 4 | The long command is the only work there is (a first build, one test run). The refusal costs one request and tells the agent to do work that does not exist; a small model may invent work (an edit nobody asked for) to obey | medium | builder |
@@ -54,3 +54,11 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 21 | The refusal is spent when its result never reaches the agent: the person interrupts the run at that moment, and the next wait on the job is made with no words seen | low | verifier |
 | 22 | No test sends the refusal through a live session: `restingOnJob` spends it first, and the `sleep` refusal is tested with a stand-in for `api.commit`. The path is the one the `already exited` answer takes | low | verifier |
 | 23 | A line with no newline (a prompt, `Password: `) that the agent has already read, then `{job, until: "Password"}`: the look does not count a partial line already read, the read does, so the call is refused once though it would return at once. Confirmed by the verifier | low | verifier |
+| 24 | Any other tool call counts as other work, also a pointless one (`ls`), or one that waits by another name (`while …; do sleep`, `tail -f`): the refusal is then not given | medium | builder |
+| 25 | A job started by the person in the `jobs` view, or before a collapse, is marked by the agent's next call: a wait on it is seldom refused | low | builder |
+| 26 | A pipe into `tail`, `sort` or `wc` is found in the command's text. Output held back in another way (`grep` or Python into a pipe, a script that uses `tail` inside, `ssh h "… \| tail"`, `R=$(… \| tail)`, a comment with an apostrophe before the pipe) is not found; the line then says "it may be waiting for input" | medium | builder |
+| 27 | `cmd \| tail` without `2>&1`, where the errors print live after a silent start: the line said that `until` cannot see a text "in it", and the agent may take that for the errors too | low | verifier |
+| 28 | The state line, `woke:` and "already exited" still show a bare `exited(0)` for a failed `… \| tail`; the next `bash` read says whose code it is. A command that ends within its first wait says nothing about it either | medium | verifier |
+| 29 | Two jobs started in one message are each refused once. A line typed into another job (a REPL) is real work and does not count | low | verifier |
+| 30 | `make \| tail -5 && echo OK \|\| echo FAILED` always prints OK: `&&` tests the exit code of `tail`. Only the general sentence in the description warns of it | medium | verifier |
+| 31 | A server in the background, then `… \| tail -3`: the pipe is over while the job runs on, and a missed `until` still names it | low | verifier |

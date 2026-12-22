@@ -20,6 +20,8 @@ import {
   onJobsChange,
   runCommand,
   sendJob,
+  holdsOutputBack,
+  noteOtherWork,
   snapshotJobs,
   startJob,
   stopAllJobs,
@@ -720,6 +722,111 @@ test("bash: a long wait that only reads a running job is refused once for that j
   }
 });
 
+test("bash and sleep: a wait on a job is not refused when the agent did other work since the job started", async () => {
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(0.05, jobs, undefined, undefined, 0.3);
+    const wait = async (handle) => (await bash(tool, { job: handle, wait: 0.1 })).text;
+    // Neither a wait, nor a read, nor a word to the person, nor a command that only sleeps is work.
+    await bash(tool, { command: "sleep 30" });
+    for (const [name, args] of [["sleep", {}], ["chat", { message: "waiting" }], ["bash", { job: "J1" }], ["bash", { job: "J1", command: "yes" }], ["bash", { command: "sleep 60; cat out.txt" }], ["bash", { command: "sleep $N\ntail -3 out.txt" }], ["bash", {}]]) noteOtherWork(jobs, name, args);
+    assert.match(await wait("J1"), /^Not waiting: J1 /);
+    for (const [name, args] of [["read", { path: "a" }], ["ledger", {}], ["edit", { path: "a" }], ["bash", { command: "rg sleep src" }]]) {
+      const handle = /still running as (J\d+)/.exec((await bash(tool, { command: "sleep 30" })).text)[1];
+      noteOtherWork(jobs, name, args);
+      assert.match(await wait(handle), /^still running as J/, `after ${name} the wait is made`);
+      assert.ok(!jobs.waitsRefused.has(handle), "and the refusal is not spent");
+    }
+    // A command still inside its own call is no job yet: a call made beside it is not work done since it became one.
+    const beside = bash(tool, { command: "sleep 30" });
+    noteOtherWork(jobs, "read", { path: "a" });
+    const besideHandle = /still running as (J\d+)/.exec((await beside).text)[1];
+    assert.match(await wait(besideHandle), /^Not waiting: /);
+    // Work done before a job started says nothing about it.
+    await bash(tool, { command: "sleep 30" });
+    const { call } = sleepOn(jobs);
+    assert.equal((await call({ seconds: 60, job: "J7" })).ended, false);
+    noteOtherWork(jobs, "read", { path: "a" });
+    await bash(tool, { command: "sleep 30" });
+    noteOtherWork(jobs, "read", { path: "a" });
+    assert.equal((await call({ seconds: 60, job: "J8" })).ended, true);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bash: a job whose output goes through `tail` says that nothing shows before the end, and whose exit code it has", async () => {
+  // VoidRoids, 2026-12-22: `… 2>&1 | tail -15`, then `until: "done"` for 8 minutes, then ten calls to see whether the program was dead.
+  for (const [command, held] of [
+    ["cargo test 2>&1 | tail -20", { by: "tail", ends: true, exit: "command" }],
+    ["cargo test |& tail -20 2>&1", { by: "tail", ends: true, exit: "command" }],
+    ["a | tail -26 && b | sort", { by: "sort", ends: true, exit: "command" }],
+    ["a | tail -3 && rm -f b", { by: "tail", ends: false }],
+    ["a | tail -5; echo EXIT $?", { by: "tail", ends: false, exit: "$?" }],
+    ["a | tail -5\necho \"exit: $?\"", { by: "tail", ends: false, exit: "$?" }],
+    ["a | tail -5; echo ${PIPESTATUS[0]}", { by: "tail", ends: false }],
+    ["a | tail -5 > out.txt", { by: "tail", ends: true, exit: "command" }],
+    ["set -o pipefail; a | sort -f", { by: "sort", ends: true }],
+    ["python3 - <<'EOF' 2>&1 | tail -15\nprint('x')\nEOF", { by: "tail", ends: true, exit: "command" }],
+    ["timeout 60 bash -c 'make 2>&1 | tail -20'", { by: "tail", ends: true, exit: "command" }],
+    ["make | tail -5 2>/dev/null; echo \"EXIT $?\"", { by: "tail", ends: false, exit: "$?" }],
+  ]) assert.deepEqual(holdsOutputBack(command), held, command);
+  for (const command of ["cargo test", "tail -20 log", "npm test > log 2>&1 || tail -50 log", "make | tail -f", "make | tail -n 5 --follow", "make | tail -n +2", "make | tailspin", "a | grep b",
+    "N=$(ls | wc -l); for i in 1 2; do echo $i; done", "node -e 'x(\"use a | tail\")'", "echo \"a | tail\"", "awk '{ print | sort }' f", "ls | wc -l > n; npm run dev", "cat > f <<'EOF'\na | tail\nEOF\nnode f"]) assert.equal(holdsOutputBack(command), undefined, command);
+
+  const root = tempDir();
+  const jobs = createJobTable({ root });
+  try {
+    const tool = bashTool(0.3, jobs, undefined, undefined, 5);
+    const go = join(root, "go");
+    const started = (await bash(tool, { command: `(echo done; until test -f ${go}; do sleep 0.05; done; exit 3) | tail -5` })).text;
+    assert.match(started, /^still running as J1 \(not an error: it keeps running\)\. Its output goes through `tail`, which prints nothing until its input ends: what goes through it shows only at the end, and `until` cannot see a text in it\. An exit code of 0 will be `tail`'s, and says nothing about the command before it\. Leave `tail` out of a long command: /);
+    assert.doesNotMatch(started, /waiting for input/, "the silence is explained");
+    jobs.waitsRefused.add("J1");
+    const missed = (await bash(tool, { job: "J1", until: "done", wait: 0.4 })).text;
+    assert.match(missed, /"done" did not appear within the 0\.4 s wait\. Its output goes through `tail`/);
+    assert.match((await bash(tool, { job: "J1" })).text, /Its output goes through `tail`/, "a read that finds nothing says why");
+    writeFileSync(go, "");
+    const ended = (await bash(tool, { job: "J1", until: "exit" })).text;
+    assert.match(ended, /^done\nexited \(0\) \(the exit code of `tail`, not of the command before it\)$/);
+    // A job that holds nothing back says none of this, nor one that has shown something: a missed `until` may still come.
+    assert.doesNotMatch((await bash(tool, { command: "sleep 30" })).text, /goes through/);
+    const showing = (await bash(tool, { command: "echo built | tail -3 && sleep 30" })).text;
+    assert.match(showing, /^built\nstill running as J3 /);
+    assert.doesNotMatch(showing, /goes through/);
+    jobs.waitsRefused.add("J3");
+    assert.doesNotMatch((await bash(tool, { job: "J3", until: "ready", wait: 0.4 })).text, /goes through/);
+    // A pipe in the middle may be over, also when it printed nothing: only a part is spoken of.
+    assert.match((await bash(tool, { command: "true | tail -3; sleep 30" })).text, /\. A part of it goes through `tail`: that part shows nothing until it ends/);
+    // At the command's end it holds back what is still to come, whatever was printed before it.
+    const header = (await bash(tool, { command: "echo === build ===; sleep 30 | tail -15" })).text;
+    assert.match(header, /^=== build ===\nstill running as J5 .*The end of it goes through `tail`/);
+    jobs.waitsRefused.add("J5");
+    assert.match((await bash(tool, { job: "J5", until: "done", wait: 0.4 })).text, /"done" did not appear within the 0\.4 s wait\. The end of it goes through `tail`/);
+    // Errors that print live do not hide it either.
+    const warn = join(root, "warn");
+    const live = (await bash(tool, { command: `(until test -f ${warn}; do sleep 0.05; done; echo careful >&2; sleep 30) | tail -3` })).text.match(/J\d+/)[0];
+    writeFileSync(warn, "");
+    await eventually(() => summarizeJobs(jobs).find((job) => job.handle === live).unreadLines === 1, "the error line");
+    jobs.waitsRefused.add(live);
+    assert.match((await bash(tool, { job: live, until: "done", wait: 0.4 })).text, /careful\n.*"done" did not appear .* The end of it goes through `tail`/);
+    // The advice is for `tail`: `sort` is there for its result.
+    assert.doesNotMatch((await bash(tool, { command: "sleep 30 | sort" })).text, /Leave/);
+    // A failure is not `tail`'s: the pipe was never reached, or something around it ended.
+    const failed = (await bash(tool, { command: "(sleep 0.6; exit 101) && echo tests | tail -3" })).text.match(/J\d+/)[0];
+    jobs.waitsRefused.add(failed);
+    assert.match((await bash(tool, { job: failed, until: "exit" })).text, /exited \(101\)$/);
+    // A signal is no exit code of `tail`.
+    const cut = (await bash(tool, { command: "sleep 30 | tail -3" })).text.match(/J\d+/)[0];
+    assert.match((await bash(tool, { job: cut, command: "^C", until: "exit" })).text, /exited \(signal SIGINT\)$/);
+  } finally {
+    await stopAllJobs(jobs);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("bash: what is not a wait for a job is not refused: a plain read, a read with output to give, a typed line, an exited job", async () => {
   const root = tempDir();
   const jobs = createJobTable({ root });
@@ -793,10 +900,11 @@ test("bash and sleep say in their descriptions that a job is not waited for whil
   const description = bashTool(10, jobs).description;
   assert.match(description, /A call that waits holds your whole turn\. So let a long command \(a build, a test run, a simulation\) become a job, and go on with work that does not need its result: the state names the job when it exits/);
   assert.match(description, /When nothing else can go on until it ends, give `wait` \(up to 600 seconds\), or `until`/);
-  assert.match(description, /refused once for that job; the same call again waits/);
+  assert.match(description, /refused once if you did nothing else since it started; the same call again waits/);
+  assert.match(description, /Do not pipe a long command through `tail`: it shows nothing until the end/);
   assert.doesNotMatch(description, /Wait this way/, "the words that made waiting the way to work are gone");
   const sleep = createTools({ root: ".", brain: {}, jobs, session: { person: "OracleToes", pending: [], collapseRequested: null, generation: "test", readOnly: false } }).find((item) => item.name === "sleep");
-  assert.match(sleep.description, /A rest does no work: while a job runs, first do the work that does not need its result\. When nothing else can go on until the job ends, pass `job` with `seconds` as the longest rest \(refused once for each job; the same call again rests\)/);
+  assert.match(sleep.description, /A rest does no work: while a job runs, first do the work that does not need its result\. When nothing else can go on until the job ends, pass `job` with `seconds` as the longest rest \(refused once if you did nothing else since it started; the same call again rests\)/);
 });
 
 test("sleep on a job: the first rest on a running job is refused and the turn goes on; the same call again rests; bash and sleep share the one refusal", async () => {
@@ -1216,7 +1324,7 @@ test("the footer reminds once at each mark of a running job's time, by the confi
     assert.deepEqual(reminders(out.text), [], "a mark is said once");
     // A footer that skipped a mark says only the latest.
     out = footer(minutes(21), (last = out.snapshot));
-    assert.deepEqual(reminders(out.text), ['J1 "sleep 30" running 20 min']);
+    assert.deepEqual(reminders(out.text), ['J1 "sleep 30" running 21 min'], "the time it has run, not the mark it passed");
     assert.deepEqual(diffSnapshots(out.snapshot, out.snapshot), [], "kept state is never said again");
 
     // The interval comes from the config.
