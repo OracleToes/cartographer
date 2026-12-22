@@ -155,6 +155,14 @@ test("jobs runtime shares input and output, handles aborts, and stops the proces
     const afterAbort = await sendJob(table, { handle: "J1", input: "still-here", waitMs: SOON });
     assert.match(afterAbort.output, /echo:still-here/);
 
+    // Output that arrives during the wait is returned once it was quiet for 150 ms after it, with or without `until`.
+    for (const until of [undefined, "echo:burst"]) {
+      let first;
+      const typed = await typeIntoJob(table, { handle: "J1", command: "burst", waitMs: SOON, onLine: () => { first ??= performance.now(); }, ...(until === undefined ? {} : { until }) });
+      assert.match(typed.output, /echo:burst/);
+      assert.ok(performance.now() - first > 140, `the call returned ${performance.now() - first} ms after the first output (until: ${until})`);
+    }
+
     const stopped = await stopJob(table, "J1");
     assert.equal(stopped.status, "exited");
     assert.equal(summarizeJobs(table).length, 0);
