@@ -101,6 +101,8 @@ export interface ToolSession {
   runFailures?: Array<{ readonly after: number; readonly text: string }>;
   /** A run failed and no collapse follows it: what waits behind it is sent (`releaseQueuedInputs`). */
   onRunFailed?: () => void;
+  /** The agent said something with `chat`: a host that prints lines prints it now, not when the run ends. */
+  onChat?: () => Promise<void>;
 }
 
 /**
@@ -807,6 +809,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         const id = `chat:${api.callId}`;
         await brain.apply({ kind: "chat.record", record: { id, author: "agent", text: args.text, createdAt: api.now(), updatedAt: api.now() } }, api.now());
         pendingWrite(session, { kind: "chat", action: "record", id });
+        await session.onChat?.();
         return textOutput(`Said to ${them}.`);
       },
     }),
