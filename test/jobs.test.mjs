@@ -906,7 +906,7 @@ test("bash: ^C interrupts; ^C after ^C escalates to SIGTERM and then SIGKILL, ou
     // still running at its end is what they prove. `end` for calls that end it, `answer` for calls that it
     // answers: they return at the exit, or once its output settles, so their long limit costs nothing.
     const stay = (command, job) => bash(bashTool(0.05, jobs), { command, ...(job === undefined ? {} : { job }) });
-    const end = (command, job) => bash(bashTool(LONG, jobs), { command, job, until: "exit" });
+    const end = (command, job) => within(bash(bashTool(LONG, jobs), { command, job, until: "exit" }), SOON, `the end of ${job}`);
     const answer = (command, job) => bash(bashTool(LONG, jobs), { command, job });
     // A process prints "ready" once its trap or handler is in place; a ^C before that would end it.
     const started = async (command, job) => {
@@ -1097,17 +1097,17 @@ for (const ending of ["a signal", "process.exit"]) {
 test("bash: a call cut off by an abort leaves its output unread, and the command a job", async () => {
   const root = tempDir();
   const jobs = createJobTable({ root });
-  const touched = join(root, "touched");
-  /** The abort comes while the call waits: a moment after `ready`, so that the output before it is in, or at once, before the output can settle. */
-  const aborted = async (args, ready) => {
+  /** The abort comes while the call waits: once `text` has come out, or at once, before the output can settle. */
+  const aborted = async (args, text) => {
     const controller = new AbortController();
-    const call = bashTool(10, jobs).execute(args, { diagnostic: () => {} }, { abortSignal: controller.signal });
-    if (ready !== undefined) await eventually(ready, "the command's output").finally(() => new Promise((r) => setTimeout(r, 100)));
+    let live = "";
+    const call = bashTool(10, jobs).execute(args, { diagnostic: () => {}, output: (chunk) => { live += chunk; } }, { abortSignal: controller.signal });
+    if (text !== undefined) await eventually(() => live.includes(text), "the command's output");
     controller.abort();
     return call;
   };
   try {
-    await aborted({ command: `echo before-abort; touch ${touched}; sleep 30` }, () => existsSync(touched));
+    await aborted({ command: "echo before-abort; sleep 30" }, "before-abort");
     assert.deepEqual(summarizeJobs(jobs).map((job) => [job.handle, job.status, job.unreadLines]), [["J1", "running", 1]], "the job is there, its output unread");
     // The same inside a call into the job.
     await bash(bashTool(10, jobs), { command: "", job: "J1" });
