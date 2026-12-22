@@ -1,7 +1,7 @@
 import "./agent-reminder.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -383,10 +383,13 @@ test("bash: `until` on a job waits past quiet output for its text, says when it 
   const root = tempDir();
   const jobs = createJobTable({ root });
   try {
-    // 0.2 s for the first output: a shell started while the whole suite runs can take over 50 ms to print.
+    // The start waits for its first line, not a fixed time: on a busy machine a shell can take over 0.2 s to print.
+    // The file lets the rest out, so none of it can come with the first line.
+    const go = join(root, "go");
     const tool = bashTool(0.2, jobs, undefined, undefined, 3);
-    assert.match((await bash(tool, { command: "echo one; sleep 0.4; echo two; sleep 0.4; echo server ready; sleep 30" })).text, /^one\n/);
+    assert.match((await bash(tool, { command: `echo one; until test -f ${go}; do sleep 0.05; done; echo two; sleep 0.4; echo server ready; sleep 30`, until: "one" })).text, /^one\n/);
     waitRefusedBefore(jobs, "J1", "J2");
+    writeFileSync(go, "");
     // Without `until` this read returns at `two`: the first output that goes quiet.
     const ready = await within(bash(tool, { job: "J1", until: "ready" }), 2500, "until ready");
     assert.match(ready.text, /^two\nserver ready\nstill running as J1 \(not an error: it keeps running\)\. The output contains "ready"\. Send more/);
@@ -397,7 +400,9 @@ test("bash: `until` on a job waits past quiet output for its text, says when it 
     assert.match(noExit.text, /It did not exit within the 0\.2 s wait\./);
     assert.equal(summarizeJobs(jobs)[0].status, "running", "a wait that passes kills nothing");
     // `until: "exit"` on a job returns when it ends, with its last output.
-    assert.match((await bash(tool, { command: "echo a; sleep 0.3; echo b" })).text, RUNNING("J2"));
+    const end = join(root, "end");
+    assert.match((await bash(tool, { command: `echo a; until test -f ${end}; do sleep 0.05; done; echo b`, until: "a" })).text, /^a\nstill running as J2 /);
+    writeFileSync(end, "");
     const ended = await within(bash(tool, { job: "J2", until: "exit" }), 2500, "until exit");
     assert.equal(ended.text, "b\nexited (0)");
   } finally {
@@ -653,13 +658,16 @@ test("bash: a long wait that only reads a running job is refused once for that j
   const jobs = createJobTable({ root });
   try {
     const tool = bashTool(0.2, jobs, undefined, undefined, 3);
-    const started = await bash(tool, { command: "echo one; sleep 0.6; echo two; sleep 30" });
+    // The file, not a time, lets `two` out, so it cannot be there before the refusal is seen.
+    const go = join(root, "go");
+    const started = await bash(tool, { command: `echo one; until test -f ${go}; do sleep 0.05; done; echo two; sleep 30`, until: "one" });
     assert.match(started.text, /^one\n/);
     // A new command that became a job: the status line sends the agent on, and says how it learns of the exit.
     assert.ok(started.text.endsWith(`^C interrupts.${GO_ON("J1")}`), started.text);
     // The agent waits for the job instead (Qwen4, 2026-12-21: `{job, wait: 400}` right after "couldn't we be doing something while we wait?").
     const refusal = "Not waiting: J1 keeps running without you, and the state names it when it exits. First do work that does not need its result. Do not read J1 again and again, and do not start a command to pass the time. If nothing else can go on until J1 ends, send this call again.";
-    const refused = await within(bash(tool, { job: " j1 ", until: "two" }), 150, "a refusal does not wait");
+    const refused = await within(bash(tool, { job: " j1 ", until: "two" }), 1500, "a refusal does not wait");
+    writeFileSync(go, "");
     assert.deepEqual(refused, { text: refusal, isError: false, diagnostics: [] }, "a plain result, not an error");
     assert.equal(summarizeJobs(jobs)[0].status, "running", "the job is not touched");
     assert.deepEqual(watchersOf(jobs, "J1"), [0, 0], "and the look for the text leaves no watch on it");
@@ -713,13 +721,22 @@ test("bash: a new command whose long wait held the turn says what it cost; a sho
   try {
     // Default 0.05 s, longest 3 s; the note comes at 0.3 s held (30 s outside the tests).
     const tool = bashTool(0.05, jobs, undefined, undefined, 3, 0.3);
-    const held = await bash(tool, { command: "sleep 0.4; echo done", wait: 2 });
-    assert.match(held.text, /^done\nexited \(0\)\n\(this call held your turn for 0 s\. Send a long command with no `wait` and no `until`: after 0\.05 s it becomes a job, you go on with work that does not need its result, and the state names the job when it exits\)$/);
-    // It asked for a long wait and came back soon: the wait cost nothing.
-    assert.equal((await bash(tool, { command: "echo quick", wait: 2 })).text, "quick\nexited (0)");
+    // The seconds it names are the ones this call took, however slow the machine: not the wait asked for, not milliseconds.
+    const timed = async (args) => {
+      const from = Date.now();
+      const { text } = await bash(tool, args);
+      const said = Number(/held your turn for (\d+) s\./.exec(text)?.[1]);
+      const took = (Date.now() - from) / 1000;
+      assert.ok(said <= Math.ceil(took) && said >= Math.floor(took) - 1, `said ${said} s, took ${took} s`);
+      return { text };
+    };
+    const held = await timed({ command: "sleep 0.4; echo done", wait: 3 });
+    assert.match(held.text, /^done\nexited \(0\)\n\(this call held your turn for \d+ s\. Send a long command with no `wait` and no `until`: after 0\.05 s it becomes a job, you go on with work that does not need its result, and the state names the job when it exits\)$/);
+    // It asked for a long wait and came back soon: the wait cost nothing. Soon is under 2 s here, so a slow shell is still soon.
+    assert.equal((await bash(bashTool(0.05, jobs, undefined, undefined, 3, 2), { command: "echo quick", wait: 3 })).text, "quick\nexited (0)");
     // Still running at a long wait: the note follows the status line.
-    const still = await bash(tool, { command: "sleep 30", wait: 0.35 });
-    assert.match(still.text, /^still running as J\d+ .*\n\(this call held your turn for 0 s\. /);
+    const still = await timed({ command: "sleep 30", wait: 0.35 });
+    assert.match(still.text, /^still running as J\d+ .*\n\(this call held your turn for \d+ s\. /);
     // A wait on a job is the refusal's business, not the note's.
     const handle = still.text.match(/still running as (J\d+)/)[1];
     waitRefusedBefore(jobs, handle);
@@ -1063,13 +1080,14 @@ for (const ending of ["a signal", "process.exit"]) {
 test("bash: a call cut off by an abort leaves its output unread, and the command a job", async () => {
   const root = tempDir();
   const jobs = createJobTable({ root });
-  const aborted = async (args) => {
+  const printed = join(root, "printed");
+  const aborted = async (args, ready = () => true) => {
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 100);
+    void eventually(ready, "the command's output").finally(() => setTimeout(() => controller.abort(), 100));
     return bashTool(10, jobs).execute(args, { diagnostic: () => {} }, { abortSignal: controller.signal });
   };
   try {
-    await aborted({ command: "echo before-abort; sleep 30" });
+    await aborted({ command: `echo before-abort; touch ${printed}; sleep 30` }, () => existsSync(printed));
     assert.deepEqual(summarizeJobs(jobs).map((job) => [job.handle, job.status, job.unreadLines]), [["J1", "running", 1]], "the job is there, its output unread");
     // The same inside a call into the job.
     await bash(bashTool(10, jobs), { command: "", job: "J1" });

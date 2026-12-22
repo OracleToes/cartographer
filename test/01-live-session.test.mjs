@@ -1,4 +1,5 @@
 import "./agent-reminder.mjs";
+import { browser, keepWith } from "./tree-help.mjs";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -443,21 +444,20 @@ test("read with an Atlas handle returns the node; an unknown or deleted handle s
     assert.doesNotMatch(read.description, /Atlas/, "a full head's tool words are as they were");
     const indexed = createTools({ root, brain, session: { ...session, atlasMode: "index" } }).find((tool) => tool.name === "read");
     assert.match(indexed.description, /An Atlas handle \(such as A3\) returns that node's full text\.$/);
-    // `pin` and `collapse` name the A handle only for an index head too. Breaks
+    // `collapse` names the A handle only for an index head too. Breaks
     // caught: the words leaking into a full head's tools (its bytes must stay as
     // they were), and an index head whose `keep` never says it takes a node, so
     // the agent's pin is removed at its first collapse.
     const words = (mode) => {
       const tools = createTools({ root, brain, session: { ...session, ...(mode === undefined ? {} : { atlasMode: mode }) } });
-      const pin = tools.find((tool) => tool.name === "pin");
       const collapse = tools.find((tool) => tool.name === "collapse");
       const atlas = tools.find((tool) => tool.name === "atlas");
-      return { pin: pin.description, collapse: collapse.description, keep: JSON.stringify(collapse.parameters), atlas: atlas.description };
+      return { collapse: collapse.description, keep: JSON.stringify(collapse.parameters), atlas: atlas.description };
     };
     const full = words(undefined);
     const index = words("index");
     assert.deepEqual(words("full"), full);
-    for (const text of [full.pin, full.collapse, full.keep]) assert.doesNotMatch(text, /Atlas node|or A for/, "a full head's tool words are as they were");
+    for (const text of [full.collapse, full.keep]) assert.doesNotMatch(text, /Atlas node|or A for/, "a full head's tool words are as they were");
     // `atlas` tells an index head what the index shows of a node and that
     // `text` replaces it all. Breaks caught: a first line that says nothing
     // (the index is then a list of titles), and a rewrite from the index
@@ -465,9 +465,7 @@ test("read with an Atlas handle returns the node; an unknown or deleted handle s
     const ATLAS_WORDS = " The index in your context shows a node's title and the first line of its text: make that line say what the node holds. `text` on an update replaces the whole text, so `read` the node first; `append` keeps what is there.";
     assert.doesNotMatch(full.atlas, /index/, "a full head's `atlas` words are as they were");
     assert.equal(index.atlas, full.atlas + ATLAS_WORDS);
-    const PIN_WORDS = " An A handle pins an Atlas node: after the next collapse the head holds its whole text, not an index entry. Pin the node that holds your rules and the plan step you are building.";
     const KEEP_WORDS = ", or A for an Atlas node the head must hold whole";
-    assert.equal(index.pin, full.pin + PIN_WORDS);
     assert.equal(index.collapse.replace(KEEP_WORDS, ""), full.collapse);
     assert.equal(index.keep.replace(KEEP_WORDS, ""), full.keep);
     assert.notEqual(index.collapse, full.collapse);
@@ -553,34 +551,7 @@ test("a call whose argument repeats a parameter is refused and writes nothing; f
   } finally { await cleanup(); }
 });
 
-test("the tree is addressable: a directory handle anchors it, a file handle does not", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
-  const tools = createTools({ root, brain, session });
-  const api = { callId: "call-t", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
-  const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
-  try {
-    // Which handle is the directory, and which the file, is the tree's business:
-    // ask it, rather than hard-coding a number the rendering decides (§5.4).
-    await assert.rejects(byName.tree.execute({ handle: "D1" }, api, {}), /unknown handle/, "before any tree call a handle is unknown");
-    await byName.tree.execute({}, api, {});
-    const table = await brain.treeHandles(root);
-    const dirHandle = await table.handleOfPath(join(root, "src"));
-    const fileHandle = await table.handleOfPath(join(root, "src", "verify-me.ts"));
-    assert.ok(dirHandle !== undefined && fileHandle !== undefined, "the tree handed out both kinds");
-
-    const moved = await byName.tree.execute({ handle: dirHandle }, api, {});
-    assert.equal(moved.control?.terminate, undefined, "and it does not end the turn");
-    assert.match(moved.output[0].text, /^tree: src \(depth 2\)/);
-    assert.ok(session.tree.anchor.endsWith("src"), "the tree anchored where the directory is");
-
-    await assert.rejects(byName.tree.execute({ handle: fileHandle }, api, {}), /not a directory/);
-  } finally {
-    await cleanup();
-  }
-});
-
-test("pin by path on a symlinked root: one pin per file, the person's pin is theirs, walls speak, replies echo the path", async () => {
+test("`keep` by path on a symlinked root: one pin per file, the person's pin is theirs, walls speak", async () => {
   const { root: real, brain, cleanup } = await fixture();
   writeFileSync(join(real, "src", "b.ts"), "export const b = 2;\n");
   const holder = mkdtempSync(join(tmpdir(), "carto-alias-"));
@@ -588,64 +559,34 @@ test("pin by path on a symlinked root: one pin per file, the person's pin is the
   symlinkSync(real, alias);
   const session = { pending: [], tree: { anchor: alias, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
   const tools = Object.fromEntries(createTools({ root: alias, brain, session }).map((tool) => [tool.name, tool]));
-  const api = { callId: "call-pin", now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: alias }) };
-  const textOf = (result) => result.output.map((part) => part.text).join("");
+  const keep = keepWith(tools);
   try {
     // The person pins under the root as given (the Tree view's form).
     await brain.apply({ kind: "file.pin", path: join(alias, "src", "verify-me.ts"), pinned: "user" }, 1);
-    await assert.rejects(tools.pin.execute({ action: "unpin", handle: "src/verify-me.ts" }, api, {}), /theirs to remove/);
-    await assert.rejects(tools.pin.execute({ action: "pin", handle: "src/verify-me.ts" }, api, {}), /theirs to remove/);
-    assert.equal((await brain.read()).files.length, 1, "no duplicate, and the person's pin stands");
+    await keep();
+    await keep("src/verify-me.ts");
+    assert.deepEqual((await brain.read()).files.map((file) => file.pinned), ["user"], "no duplicate, and the person's pin stands");
     // The agent's own pin: by path, then by handle, is one pin under the root as given.
-    const pinned = await tools.pin.execute({ action: "pin", handle: "src/b.ts" }, api, {});
-    assert.match(textOf(pinned), /^src\/b\.ts \(F\d+\) is pinned/, "the reply echoes the path as typed, with its handle");
-    await tools.tree.execute({ anchor: "src", depth: 1 }, api, {});
+    await keep("src/b.ts");
+    await browser({ root: alias, brain, session }).execute({ anchor: "src", depth: 1 });
     const handle = await (await brain.treeHandles(alias)).handleOfPath(join(alias, "src", "b.ts"));
-    await tools.pin.execute({ action: "pin", handle }, api, {});
+    await keep(handle);
     const files = (await brain.read()).files;
     assert.deepEqual(files.map((f) => f.path).sort(), [join(alias, "src", "b.ts"), join(alias, "src", "verify-me.ts")].sort());
-    assert.match(textOf(await tools.pin.execute({ action: "unpin", handle: "src/b.ts" }, api, {})), /^src\/b\.ts \(F\d+\) is unpinned/);
+    await keep();
     assert.equal((await brain.read()).files.length, 1);
-    // A pin stored under the real directory (another form of the same file) is found and removed by path.
+    // A pin stored under the real directory (another form of the same file) is the same pin.
     await brain.apply({ kind: "file.pin", path: join(real, "src", "b.ts"), pinned: "agent" }, 2);
-    await tools.pin.execute({ action: "unpin", handle: "src/b.ts" }, api, {});
+    await keep("src/b.ts");
+    assert.equal((await brain.read()).files.length, 2, "no second pin for the real form");
+    await keep();
     assert.equal((await brain.read()).files.length, 1, "the real-form pin was the one removed");
-    await assert.rejects(tools.pin.execute({ action: "pin", handle: ".brain/brain.sqlite" }, api, {}), /`\.brain` is the Brain's own storage/);
-    await assert.rejects(tools.pin.execute({ action: "pin", handle: "../outside.txt" }, api, {}), /outside the project root/);
+    await assert.rejects(keep(".brain/brain.sqlite"), /`\.brain` is the Brain's own storage/);
+    await assert.rejects(keep("../outside.txt"), /outside the project root/);
   } finally { rmSync(holder, { recursive: true, force: true }); await cleanup(); }
 });
 
-test("the tree result's footer carries no tree lines, and the tool is not an ender", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("tree", { depth: 2 }, { id: "footer-tree" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("tree", { depth: 2 }, { id: "footer-tree-2" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "footer-sleep" })], { stopReason: "toolUse" })),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref });
-  try {
-    await (await submitInput(session, "look")).wait(BACKGROUND_CONTEXT);
-    await waitForRunEnd(session);
-    assert.equal(captured.length, 3, "two tree rounds and the sleep happened in one run");
-    const { splitFooter } = await import("../dist/domain/state-footer.js");
-    for (const [index, id] of [[1, "footer-tree"], [2, "footer-tree-2"]]) {
-      const text = captured[index].find((m) => m.toolCallId === id).content.map((part) => part.text).join("");
-      const { body, footer } = splitFooter(text);
-      assert.match(body, /^R\d+ \[tree\] — answers call X\d+\ntree: \. \(depth 2\)/, "the stamp, then the tree");
-      assert.ok(footer !== undefined, "the footer is on the tree result");
-      assert.doesNotMatch(footer, /src\/|\bF\d|\bD\d|depth/, "no tree lines (the own-output line names the call, not its page)");
-    }
-    // the second footer is a delta against the first: a repeated tree is no change
-    const second = captured[2].find((m) => m.toolCallId === "footer-tree-2").content.map((part) => part.text).join("");
-    assert.doesNotMatch(splitFooter(second).footer, /baseline reset/);
-  } finally {
-    await closeLiveSession(session);
-    await cleanup();
-  }
-});
-
-test("a real file named like a handle is read by its bare name, before and after a tree call; handles are case and zero insensitive", async () => {
+test("a real file named like a handle is read by its bare name, before and after a browse; handles are case and zero insensitive", async () => {
   const { root, brain, cleanup } = await fixture();
   writeFileSync(join(root, "F3"), "I am a file called F3\n");
   const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
@@ -654,7 +595,7 @@ test("a real file named like a handle is read by its bare name, before and after
   const textOf = (result) => result.output.map((part) => part.text).join("");
   try {
     assert.match(textOf(await tools.read.execute({ path: "F3" }, api, {})), /called F3/, "no handle F3 yet: the file");
-    const tree = textOf(await tools.tree.execute({ anchor: "src", depth: 1 }, api, {}));
+    const tree = textOf(await browser({ root, brain, session }).execute({ anchor: "src", depth: 1 }));
     const handle = /verify-me\.ts.*\b(F\d+)\b/.exec(tree)[1];
     const number = handle.slice(1);
     assert.notEqual(handle, "F3", "the file named F3 took F1, so F3 is still free");
@@ -663,58 +604,6 @@ test("a real file named like a handle is read by its bare name, before and after
     assert.match(textOf(await tools.read.execute({ path: `F00${number}` }, api, {})), /answer = 42/);
     await assert.rejects(tools.read.execute({ path: "F9" }, api, {}), /unknown handle.*\.\/F9/s);
   } finally { await cleanup(); }
-});
-
-test("tree arguments left out mean the root, depth 2 and the first page, whatever the last call or the person's view left", async () => {
-  const { root, brain, cleanup } = await fixture();
-  mkdirSync(join(root, "src", "deep"), { recursive: true });
-  writeFileSync(join(root, "src", "deep", "leaf.ts"), "x");
-  const session = { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false };
-  const tools = Object.fromEntries(createTools({ root, brain, session }).map((tool) => [tool.name, tool]));
-  const api = { callId: "call-defaults", now: Date.now, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
-  const textOf = (result) => result.output.map((part) => part.text).join("");
-  try {
-    assert.match(textOf(await tools.tree.execute({ anchor: "src", depth: 4 }, api, {})), /^tree: src \(depth 4\)/);
-    const bare = textOf(await tools.tree.execute({}, api, {}));
-    assert.match(bare, /^tree: \. \(depth 2\)/, "root, depth 2");
-    assert.doesNotMatch(bare, /leaf\.ts/, "not the depth 4 of the call before");
-    // The person pages their Tree view: it writes the shared session offset.
-    session.tree = { ...session.tree, offset: 1, limit: 1 };
-    const afterPaging = textOf(await tools.tree.execute({}, api, {}));
-    assert.doesNotMatch(afterPaging, /\(page 2-/, "the person's page does not leak");
-    assert.match(afterPaging, /page 1-1 of|src\//, "the agent's page is the first");
-    assert.equal(session.tree.offset, 0, "the session still follows the last call, for the Tree view");
-    assert.equal(session.tree.limit, 1, "the configured page size is kept");
-  } finally { await cleanup(); }
-});
-
-test("a D handle works after a reopen and across a collapse", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const second = fauxSetup();
-  second.faux.setResponses([
-    second.factory(() => fauxAssistantMessage([fauxToolCall("tree", {}, { id: "root-tree" })], { stopReason: "toolUse" })),
-    second.factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "root-sleep" })], { stopReason: "toolUse" })),
-    second.factory(() => fauxAssistantMessage([fauxToolCall("tree", { handle: "D1" }, { id: "reopened-d" })], { stopReason: "toolUse" })),
-    second.factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "reopened-sleep" })], { stopReason: "toolUse" })),
-  ]);
-  const opts = { root, brain, models: second.models, model: second.ref };
-  let again = await openLiveSession(opts);
-  try {
-    await (await submitInput(again, "root")).wait(BACKGROUND_CONTEXT);
-    await waitForRunEnd(again);
-    await closeLiveSession(again);
-    again = await openLiveSession(opts);
-    await (await submitInput(again, "go into the first directory")).wait(BACKGROUND_CONTEXT);
-    await waitForRunEnd(again);
-    const result = second.captured.at(-1).find((m) => m.toolCallId === "reopened-d");
-    assert.notEqual(result.isError, true, JSON.stringify(result.content));
-    assert.match(JSON.stringify(result.content), /tree: src \(depth 2\)/, "D1 anchored through the rehydrated map");
-    again = (await collapseLiveSession(again, opts, "map test")).session;
-    assert.equal(await (await brain.treeHandles(root)).pathOfHandle("D1").then((found) => found.state), "active", "the collapse kept the table");
-  } finally {
-    await closeLiveSession(again).catch(() => undefined);
-    await cleanup();
-  }
 });
 
 test("no product tool carries a bound its own description does not state", async () => {
@@ -860,7 +749,7 @@ test("a timed rest is durable: it sleeps in the store, survives a reopen, and th
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", { seconds: 10 }, { id: "call-rest" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "call-after-rest" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("read", { path: "src/verify-me.ts" }, { id: "call-after-rest" })], { stopReason: "toolUse" })),
     factory(() => { notifyContinuation(); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-done" })], { stopReason: "toolUse" }); }),
   ]);
   let session = await openLiveSession({ root, brain, models, model: ref, now: clockNow, setTimer });
@@ -894,11 +783,11 @@ test("a timed rest is durable: it sleeps in the store, survives a reopen, and th
     await session.harness.waitForTask(sleeping[0].record.id, BACKGROUND_CONTEXT);
     await continued;
     await waitForRunEnd(session);
-    assert.equal(captured.length, 3, "the rest ended and the tree call continued by itself");
+    assert.equal(captured.length, 3, "the rest ended and the run went on by itself");
     assert.match(blockOf(captured[1]).content, /<carto-state>/, "starting from the state block, as any turn does");
     assert.doesNotMatch(JSON.stringify(captured[1]), /woke:/, "a rest without a job says nothing about why it ended: its time passed");
     const wakeTree = captured[2].find((m) => m.role === "toolResult" && m.toolCallId === "call-after-rest");
-    assert.match(JSON.stringify(wakeTree.content), /tree: src \(depth 1\)/, "the wake's tree call is a result the agent reads");
+    assert.match(JSON.stringify(wakeTree.content), /answer = 42/, "the wake's read is a result the agent reads");
     assert.doesNotMatch(blockOf(captured[2]).content, /tree: /, "and no state block carries a tree");
   } finally {
     await closeLiveSession(session);
@@ -1518,31 +1407,6 @@ test("a render failure never stops a run from starting: resume, a person's messa
   } finally {
     brain.read = realRead;
     await closeLiveSession(session).catch(() => undefined);
-    await cleanup();
-  }
-});
-
-test("tree and chat in one round: the round continues with the tree as a result", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([
-      fauxToolCall("chat", { text: "noting while looking" }, { id: "call-chat-tree" }),
-      fauxToolCall("tree", { anchor: "src", depth: 1 }, { id: "call-tree" }),
-    ], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-done" })], { stopReason: "toolUse" })),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref });
-  try {
-    const submission = await submitInput(session, "look around");
-    assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
-    await waitForRunEnd(session);
-    assert.equal(captured.length, 2, "the run went on to the next request by itself");
-    const result = captured[1].find((m) => m.role === "toolResult" && m.toolCallId === "call-tree");
-    assert.match(JSON.stringify(result.content), /tree: src \(depth 1\)/, "the tree is the call's result");
-    assert.doesNotMatch(blockOf(captured[1]).content, /tree: /, "not the block's");
-  } finally {
-    await closeLiveSession(session);
     await cleanup();
   }
 });

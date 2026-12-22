@@ -1327,7 +1327,7 @@ export async function applyEphemeralActionNow(
  * A `read` of an Atlas node quotes a Brain record, not a file: a pin on the
  * quotation would be read again at the collapse as a file named `A3`, found
  * missing, and called stale. With `root` given, the person's pin goes on the
- * node instead, as the agent's does (`pin` in tools.ts), and a second press
+ * node instead, as `collapse`'s `keep` does (tools.ts), and a second press
  * takes it off; the result names the node.
  */
 export async function togglePersonEphemeralPin(

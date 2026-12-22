@@ -124,8 +124,7 @@ test("a pinned result keeps its S handle in the head after a collapse, with its 
   const { models, captured, ref } = setup([
     round(call("bash", { command: "echo KEEP_ME" }, "b1")),
     round(call("bash", { command: "echo throwaway" }, "b2")),
-    round(call("pin", { action: "pin", handle: "S1" }, "p1")),
-    round(call("sleep", {}, "end")),
+    round(call("collapse", { message: "m", next: "n", keep: ["S1"], archive: [] }, "p1")),
     round(call("bash", { command: "echo fresh" }, "n1")),
     round(call("sleep", {}, "end2")),
   ]);
@@ -144,11 +143,11 @@ test("a pinned result keeps its S handle in the head after a collapse, with its 
     const head = readFileSync(generationPaths(root, session.generation).markdown, "utf8");
     assert.match(head, /^S1 \[toolResult\] .*KEEP_ME/m, "the head names it S1, not X");
     assert.doesNotMatch(head, /answers call/);
-    assert.deepEqual(session.state.handleBase, { X: 4, R: 2, S: 2 }, `the base moved above everything the first generation used (from ${JSON.stringify(used)})`);
+    assert.deepEqual(session.state.handleBase, { X: 3, R: 1, S: 2 }, `the base moved above everything the first generation used (from ${JSON.stringify(used)})`);
     assert.deepEqual([...session.state.headEphemera.keys()], ["S1"]);
     await run(session, "again");
     const fresh = results(captured.at(-1)).find((m) => m.toolCallId === "n1");
-    assert.match(textOf(fresh), /^S3 \[bash\] — answers call X5\n/, "numbers continue after the collapse: S1, S2 and X1..X4 are never given twice");
+    assert.match(textOf(fresh), /^S3 \[bash\] — answers call X4\n/, "numbers continue after the collapse: S1, S2 and X1..X3 are never given twice");
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
@@ -189,24 +188,20 @@ test("the request prefix is byte-stable across rounds: every request extends the
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
-test("mark on an X, R or S handle says ephemeral items leave at a collapse and mark is for Brain records", async () => {
+test("`archive` or `delete` of an X, R or S says ephemeral items leave at a collapse and the lists are for Brain records", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, captured, ref } = setup([
     round(call("bash", { command: "echo x" }, "b1")),
-    round(call("mark", { handle: "S1", action: "delete" }, "m1"), call("mark", { handle: "r2", action: "archive" }, "m2"), call("mark", { handle: "X1", action: "none" }, "m3")),
+    round(call("collapse", { message: "m", next: "n", keep: [], archive: ["S1", "r2"], delete: ["X1"] }, "m1")),
     round(call("sleep", {}, "end")),
   ]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
   try {
     await run(session, "go");
-    for (const [id, handle] of [["m1", "S1"], ["m2", "R2"], ["m3", "X1"]]) {
-      const reply = results(captured[2]).find((m) => m.toolCallId === id);
-      assert.equal(reply.isError, true);
-      const text = textOf(reply);
-      assert.match(text, new RegExp(`${handle} is an ephemeral item`));
-      assert.match(text, /leaves the context at a collapse/);
-      assert.match(text, /`mark` is for Brain records/);
-    }
+    const reply = results(captured[2]).find((m) => m.toolCallId === "m1");
+    assert.equal(reply.isError, true);
+    for (const named of ["archive S1: S1", "archive r2: R2", "delete X1: X1"]) assert.ok(textOf(reply).includes(`${named} is an ephemeral item: it leaves the context at this collapse`), named);
+    assert.match(textOf(reply), /are for Brain records/);
     assert.equal((await brain.read()).ephemera.length, 0, "nothing was marked or pinned");
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });

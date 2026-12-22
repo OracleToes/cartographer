@@ -39,6 +39,8 @@ const textOf = (message) => typeof message.content === "string" ? message.conten
 const results = (messages) => messages.filter((m) => m.role === "toolResult");
 const footerOf = (message) => { const t = textOf(message); const i = t.indexOf(STATE_FOOTER_OPEN); return i < 0 ? undefined : t.slice(i); };
 const call = (name, args, id) => fauxToolCall(name, args, { id });
+/** The person marks the fixture's node while the run goes on. */
+const personMarks = (brain) => brain.apply({ kind: "mark.set", target: "atlas", id: "n1", action: "archive", author: "user" }, 2);
 const round = (...calls) => () => fauxAssistantMessage(calls, { stopReason: "toolUse" });
 const run = async (session, text) => { const s = await submitInput(session, text); await s.wait(BACKGROUND_CONTEXT); await waitForRunEnd(session); };
 
@@ -47,7 +49,7 @@ test("footer: one per round on the last call, byte-stable across requests and re
   const handle = handleOf((await brain.read()).handles, "atlas", "n1");
   const { models, captured, ref } = setup([
     round(call("bash", { command: "sleep 0.5; echo slow" }, "a1"), call("chat", { text: "two" }, "a2")),
-    round(call("mark", { handle, action: "archive" }, "b1")),
+    async () => { await personMarks(brain); return round(call("chat", { text: "three" }, "b1"))(); },
     round(call("sleep", {}, "c1")),
   ]);
   let session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
@@ -120,7 +122,7 @@ test("footer: the first footer after a block reports what changed since that blo
   const { root, brain, cleanup } = await fixture();
   const handle = handleOf((await brain.read()).handles, "atlas", "n1");
   const { models, captured, ref } = setup([
-    round(call("mark", { handle, action: "archive" }, "m1")),
+    async () => { await personMarks(brain); return round(call("chat", { text: "one" }, "m1"))(); },
     round(call("sleep", {}, "s1")),
   ]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
@@ -422,17 +424,16 @@ test("footer: a single-call round names its own result as before", async () => {
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
-test("footer: after a reordered parallel round, pinning S1 pins call a's output, the call that finished last", async () => {
+test("footer: after a reordered parallel round, `keep` of S1 pins call a's output, the call that finished last", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, captured, ref } = setup([
     round(call("bash", { command: "sleep 0.6; echo OUT_A" }, "a"), call("bash", { command: "echo OUT_B" }, "b"), call("bash", { command: "echo OUT_C" }, "c")),
-    round(call("pin", { action: "pin", handle: "S1" }, "p1")),
-    round(call("sleep", {}, "end")),
+    round(call("collapse", { message: "m", next: "n", keep: ["S1"], archive: [] }, "p1")),
   ]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
   try {
     await run(session, "go");
-    assert.equal(captured.length, 3);
+    assert.equal(captured.length, 2);
     const pinned = (await brain.read()).ephemera.filter((item) => item.pinned);
     assert.equal(pinned.length, 1);
     assert.match(pinned[0].text, /OUT_A/, "S1 is a's result");
@@ -440,49 +441,23 @@ test("footer: after a reordered parallel round, pinning S1 pins call a's output,
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
-test("footer: a tree call that moves a pinned file off the page gives no pin line, in its footer or the next", async () => {
-  const { root, brain, cleanup } = await fixture();
-  mkdirSync(join(root, "a")); mkdirSync(join(root, "b"));
-  writeFileSync(join(root, "a", "x.ts"), "x\n"); writeFileSync(join(root, "b", "y.ts"), "y\n");
-  const { models, captured, ref } = setup([
-    round(call("tree", { anchor: "a", depth: 1 }, "t1")),
-    round(call("pin", { action: "pin", handle: "F1" }, "p1")),
-    // The tree call is earlier in call order than a faster last call, and renumbers F1 to another file.
-    round(call("tree", { anchor: "b", depth: 1 }, "t2"), call("chat", { text: "hi" }, "c1")),
-    round(call("chat", { text: "again" }, "c2")),
-    round(call("sleep", {}, "end")),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
-  try {
-    await run(session, "go");
-    const at = (n, id) => footerOf(results(captured[n]).find((m) => m.toolCallId === id));
-    const own = at(3, "c1"), next = at(4, "c2");
-    assert.ok(own && next, "both footers exist");
-    assert.doesNotMatch(own, /pin/i, "the round's footer: a relabel is not a pin change");
-    assert.doesNotMatch(next, /pin/i, "and neither is the next");
-  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
-});
-
-test("footer: a file pin is named by its project-relative path, and that path unpins it", async () => {
+test("footer: a file the person pins during a run is named by its project-relative path, and so is the unpin", async () => {
   const { root, brain, cleanup } = await fixture();
   mkdirSync(join(root, "a"));
   writeFileSync(join(root, "a", "x.ts"), "x\n");
+  const pin = (pinned) => brain.apply({ kind: "file.pin", path: join(root, "a", "x.ts"), pinned }, 2);
   const { models, captured, ref } = setup([
-    round(call("pin", { action: "pin", handle: "a/x.ts" }, "p1")),
-    round(call("pin", { action: "unpin", handle: "a/x.ts" }, "p2")),
-    round(call("pin", { action: "pin", handle: "a/nope.ts" }, "p3")),
+    async () => { await pin("user"); return round(call("chat", { text: "one" }, "p1"))(); },
+    async () => { await pin(null); return round(call("chat", { text: "two" }, "p2"))(); },
     round(call("sleep", {}, "end")),
   ]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
   try {
     await run(session, "go");
     const at = (n, id) => results(captured[n]).find((m) => m.toolCallId === id);
-    assert.match(textOf(at(1, "p1")), /is pinned/, "a path pins with no tree call");
-    assert.match(footerOf(at(1, "p1")), /pin: a\/x\.ts · placed by you/, "relative, not absolute");
+    assert.match(footerOf(at(1, "p1")), /pin: a\/x\.ts · placed by OracleToes/, "relative, not absolute");
     assert.doesNotMatch(footerOf(at(1, "p1")), new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-    assert.match(textOf(at(2, "p2")), /is unpinned/);
     assert.match(footerOf(at(2, "p2")), /pin removed: a\/x\.ts/);
-    assert.equal(at(3, "p3").isError, true, "a path with no file is still an unknown handle");
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 

@@ -1,10 +1,9 @@
 /**
  * The Tree view (§6.3): the project as the harness uses it.
  *
- * The `tree` tool returns the tree at the anchor and depth the agent sets. This
- * is the same tree, opened up: every file and directory (with the project handle the agent knows it by, if it has one), the
+ * The tree at the anchor and depth the person sets, opened up: every file and directory (with the project handle the agent knows it by, if it has one), the
  * Atlas nodes attached to each file, the pinned files the head is holding, and
- * what the agent can actually reach by the tool that moves it.
+ * what the agent can do with an entry.
  *
  * Posting gives the shape (one pane, a header that states what the keys do), and
  * broot gives the tree itself: branches drawn down from the anchor rather than
@@ -22,7 +21,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 
 import {
   fuzzyFilter,
@@ -38,17 +37,12 @@ import {
 import { handleOf } from "../domain/handles.js";
 import type { CartoBrain } from "../domain/records.js";
 import { liveStaleMarks } from "../runtime/carto-extension.js";
-import { assignShownHandles, formatTreeSize, projectTreeView, type TreeEntry, type TreeProjection } from "../runtime/project-tree.js";
+import { assignShownHandles, formatTreeSize, projectTreeView, type TreeEntry, type TreeMove, type TreePlace, type TreeProjection } from "../runtime/project-tree.js";
 import type { ProjectHandles } from "../runtime/tree-handles.js";
 import { padLine, tokens } from "./tokens.js";
 
-/** Where the agent is looking, and how much it can see: the `tree` tool's own arguments. */
-export interface TreeAnchor {
-  anchor: string;
-  depth: number;
-  limit?: number;
-  offset?: number;
-}
+/** Where the view looks: a directory, how many levels below it, and the page. */
+export type TreeAnchor = TreePlace;
 
 export interface TreeViewData {
   /** The project root, so the header can name the anchor the way the agent thinks of it. */
@@ -125,8 +119,8 @@ function gitStatuses(root: string, paths: readonly string[]): Map<string, string
 export class TreeView implements Component, Focusable {
   focused = false;
   onBack?: () => void;
-  /** Switch the view to a different scanned-entry offset. The agent's next `tree` call does not inherit it. */
-  onPage?: (offset: number) => void;
+  /** Ask for another page, depth or anchor. The host keeps the place (`moveTree`) and refreshes the view. */
+  onMove?: (move: TreeMove) => void;
   /** Fired on `p` over a row: pin or unpin it. `directory` is true for a folder, which cannot be pinned. */
   onTogglePin?: (path: string, directory: boolean) => void;
   /**
@@ -184,7 +178,7 @@ export class TreeView implements Component, Focusable {
   /**
    * The refresh the running app makes. The entries this view shows (not those
    * inside a folded directory, not those a filter hides) get their project
-   * handles as the agent's `tree` gives them (shared code): a new entry takes
+   * handles from the project's table: a new entry takes
    * the next number in display order, a known one keeps its own, and a
    * completely-listed directory retires what is gone.
    * The data and its handles land together. It never throws: if the table
@@ -412,7 +406,7 @@ export class TreeView implements Component, Focusable {
   /**
    * Pin or unpin the file under the cursor, the act `p` performs (§3.2). The
    * person may pin or unpin any file; the callback gets the entry's absolute
-   * path, the same key the agent's `pin` writes, so one file is one pin. A
+   * path, the same key `collapse`'s `keep` writes, so one file is one pin. A
    * directory holds no bytes the head could carry, so it names nothing here.
    */
   pinSelected(): void {
@@ -478,10 +472,14 @@ export class TreeView implements Component, Focusable {
       const page = this.projection?.page;
       if (page !== undefined) {
         const offset = data === "[" ? Math.max(0, page.offset - page.limit) : page.end;
-        if (offset !== page.offset && (data === "[" || page.end < page.total)) this.onPage?.(offset);
+        if (offset !== page.offset && (data === "[" || page.end < page.total)) this.onMove?.({ offset });
       }
       return;
     }
+    if (data === "+" || data === "=") { this.changeDepth(1); return; }
+    if (data === "-") { this.changeDepth(-1); return; }
+    if (data === ">") { this.anchorAtSelected(); return; }
+    if (data === "<") { this.anchorUp(); return; }
     // `h`/`l` fold and unfold rather than navigate: in a tree, the hierarchy is
     // the thing you are moving through, and broot's folds are what keep it small.
     if (matchesKey(data, "h") || matchesKey(data, "left")) {
@@ -506,6 +504,27 @@ export class TreeView implements Component, Focusable {
       this.detailNote = undefined;
       return;
     }
+  }
+
+  /** Show more or fewer levels below the anchor. Every file is reachable by depth and paging, so every file can be pinned. */
+  changeDepth(by: 1 | -1): void {
+    this.onMove?.({ depthBy: by });
+  }
+
+  /** Start the tree at the selected directory, or at the directory that holds the selected file. */
+  anchorAtSelected(): void {
+    const selected = this.selectedRow();
+    if (selected === undefined) return;
+    this.selectedIndex = 0;
+    this.detailNote = undefined;
+    this.onMove?.({ anchor: selected.entry.directory ? selected.entry.path : dirname(selected.entry.path) });
+  }
+
+  /** Start the tree one directory up, never above the project root. */
+  anchorUp(): void {
+    this.selectedIndex = 0;
+    this.detailNote = undefined;
+    this.onMove?.({ up: true });
   }
 
   /** Fold the selected directory, or unfold it. On a file, on a fold, the parent closes. */
@@ -654,14 +673,11 @@ export class TreeView implements Component, Focusable {
     if (entry.contextOnly) {
       usable.push("ancestor shown for context; no handle on this page");
     } else if (entry.directory) {
-      usable.push(`\`tree ${name(entry.path, handle)}\` anchors a tree result here`);
+      usable.push("`>` starts the tree here");
     } else {
       usable.push(`\`read ${name(entry.path, handle)}\``);
-      // Widening from one file to what holds it is the move the tree makes natural.
-      const parentPath = resolve(entry.path, "..");
-      usable.push(`\`tree ${name(parentPath, this.handles.get(parentPath))}\` shows its directory`);
+      usable.push("`collapse` `keep` holds it", "`p` pins or unpins it as you");
     }
-    usable.push("`pin` keeps it", "`p` pins or unpins it as you");
     lines.push(padLine(` ${tokens.faint(usable.join(" · "))}`, width));
     return lines;
   }
@@ -705,10 +721,10 @@ export class TreeView implements Component, Focusable {
     }
     const page = this.projection?.page;
     const paging = page !== undefined && (page.offset > 0 || page.end < page.total) ? ` ${tokens.warn(`· ${page.end === page.offset ? "empty" : `${page.offset + 1}–${page.end}`}/${page.total} scanned`)}` : "";
-    const partial = this.projection?.entry.incomplete ? ` ${tokens.warn("· partial (>= sizes; entries may be omitted)")}` : "";
+    const partial = this.projection?.entry.incomplete ? ` ${tokens.warn("· partial (>= sizes)")}` : "";
     const pinnedOnly = this.showPinnedOnly ? ` ${tokens.pin("· pinned only")}` : "";
     const left = ` ${name} ${tokens.faint("·")} ${anchor} ${figure}${paging}${partial}${filter}${pinnedOnly}`;
-    const right = `${tokens.faint("p pin · [/] page · j/k move · h/l fold · t note · f pinned · / filter ")}`;
+    const right = `${tokens.faint("p pin · +/- depth · </> anchor · [/] page · j/k move · h/l fold · t note · f pinned · / filter ")}`;
     const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right));
     lines.push(tokens.panel(padLine(`${left}${" ".repeat(gap)}${right}`, width)));
     lines.push(padLine("", width));

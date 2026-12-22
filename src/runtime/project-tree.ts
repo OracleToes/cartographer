@@ -2,8 +2,8 @@
  * The project tree (§6.3).
  *
  * Anchored at a directory inside the project root, to a depth, rendered as the
- * `tree` tool's result and in the person's Tree view: files, directories, sizes, and which files an Atlas node
- * links to — a map of what the agent understands, not a listing. The agent
+ * person's Tree view: files, directories, sizes, and which files an Atlas node
+ * links to — a map of what the agent understands, not a listing. The person
  * moves the anchor and the depth; the anchor stays inside the project.
  *
  * Sizes aggregate the scanned subtree (lstat, symlinks are leaves). `.brain` and
@@ -15,12 +15,11 @@
  * directories are pruned, not merely hidden. Depth and an entry budget bound
  * the walk; incomplete aggregates and omitted listings are marked explicitly.
  *
- * The `tree` tool returns the rendered page as its result and records the
- * anchor and depth it used in session state so the person's Tree view follows
- * the agent; the state carries no tree.
+ * The agent has no tree tool: it lists files with `bash` and names them by
+ * path, or by the handle a file tool or a pin shows it.
  */
 import { lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { handleOf } from "../domain/handles.js";
 import type { ProjectHandles } from "./tree-handles.js";
@@ -258,15 +257,13 @@ export function completeListings(scanned: TreeEntry, depth: number): Array<{ dir
 }
 
 export interface ShownHandleOptions {
-  /** Assign only these paths (what a view actually shows). The agent's `tree` leaves this out and assigns everything its result shows. */
+  /** Assign only these paths (what a view actually shows). Left out: every entry of the projection. */
   only?: ReadonlySet<string>;
 }
 
 /**
  * Give the entries a projection shows their project handles, in display order,
- * and retire what a completely-listed directory no longer holds. The agent's
- * `tree` and the person's Tree view both go through this, so a browse and a
- * `tree` call number the same paths the same way.
+ * and retire what a completely-listed directory no longer holds.
  *
  * A path new to the table gets a number only if it is on the disk now: a scan
  * can be a second old, and a file that was deleted and retired must not be
@@ -432,7 +429,37 @@ export function projectTreeView(root: string, anchor: string, depth: number, bra
   };
 }
 
-/** The `tree` as the tool renders it: anchor (absolute), depth, lines, and the handles shown on them. */
+/** Where the person's Tree view is: a directory, how many levels below it, and the page. */
+export interface TreePlace { anchor: string; depth: number; limit?: number; offset?: number }
+/** One step of that place: levels more or less, a directory to start at, one directory up, or a page. */
+export type TreeMove = { depthBy: 1 | -1 } | { anchor: string } | { up: true } | { offset: number };
+
+/** The place, or, when its directory is gone, the nearest one above it that is there: a clean build must not strand the view. */
+export function standingPlace(root: string, place: TreePlace): TreePlace {
+  const top = resolve(root);
+  const isDirectory = (path: string): boolean => {
+    try { return lstatSync(path).isDirectory(); } catch { return false; }
+  };
+  const asked = resolve(top, place.anchor);
+  let anchor = asked;
+  while (anchor !== top && anchor !== dirname(anchor) && !isDirectory(anchor)) anchor = dirname(anchor);
+  return anchor === asked ? place : { ...place, anchor, offset: 0 };
+}
+
+/** The place after one move. It counts from the place asked for last, not from what is drawn, so quick key presses add up. */
+export function moveTree(root: string, place: TreePlace, move: TreeMove): TreePlace {
+  const top = resolve(root);
+  const from = standingPlace(top, place);
+  if ("offset" in move) return { ...from, offset: move.offset };
+  if ("depthBy" in move) return { ...from, depth: Math.min(TREE_MAX_DEPTH, Math.max(1, from.depth + move.depthBy)), offset: 0 };
+  if ("anchor" in move) return standingPlace(top, { ...from, anchor: move.anchor, offset: 0 });
+  const here = resolve(top, from.anchor);
+  // The directory shown is gone: the nearest one above it is already the step up.
+  if (from !== place) return from;
+  return here === top ? from : standingPlace(top, { ...from, anchor: dirname(here), offset: 0 });
+}
+
+/** The tree as text, which is how the tests read a scan: anchor (absolute), depth, lines, and the handles shown on them. */
 export function projectTreeBlock(
   root: string,
   anchor: string,
@@ -456,7 +483,7 @@ export function renderTreeBlock(
   const lines = renderTreeLines(entry, projection.depth, projection.attached, handles);
   const { page } = projection;
   if (page.offset > 0 || page.end < page.total) {
-    const next = page.end < page.total ? `; next: tree offset ${page.end}` : "";
+    const next = page.end < page.total ? `; next: offset ${page.end}` : "";
     const shown = page.end === page.offset ? `empty at offset ${page.offset}` : `${page.offset + 1}-${page.end}`;
     lines.push(`  (page ${shown} of ${page.total} scanned entries; ${page.offset} before, ${page.total - page.end} after${next})`);
   }
