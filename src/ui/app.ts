@@ -74,7 +74,7 @@ import {
   type LiveSessionOptions,
 } from "../runtime/live-session.js";
 import type { ModelRef } from "../runtime/config.js";
-import { advertisesCapacity, formatModelRef, indexModels, listIndexedModels, resolveIndexedModel } from "../runtime/model-catalog.js";
+import { advertisesCapacity, findModel, formatModelRef, indexModels, listIndexedModels, refreshErrorLine, resolveIndexedModel } from "../runtime/model-catalog.js";
 import { applyCapacityRefresh } from "../runtime/headless.js";
 import { createTools } from "../runtime/tools.js";
 import type { AtlasMode } from "../domain/projection.js";
@@ -2400,12 +2400,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       showModelPicker();
       return;
     }
-    let resolved = resolveIndexedModel(options.models, query, state.model.provider);
-    if (resolved === undefined) {
-      await indexModels(options.models, { refresh: true, active: state.model });
-      if (shutdownRequested) return;
-      resolved = resolveIndexedModel(options.models, query, state.model.provider);
+    if (resolveIndexedModel(options.models, query, state.model.provider) === undefined) {
+      pushStatus(`looking for ${query} …`);
+      tui.requestRender();
     }
+    const { model: resolved } = await findModel(options.models, query, state.model);
+    if (shutdownRequested) return;
     if (resolved !== undefined) {
       await switchModel(resolved);
       return;
@@ -3831,12 +3831,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
       void indexModels(options.models, { refresh: true, active: state.model }).then((result) => {
         if (shutdownRequested || activeModelPicker !== picker) return;
-        const firstError = result.errors[0];
+        const failed = refreshErrorLine(result.errors);
         picker.setModels(result.models, {
           activeLabel: modelLabel(),
           running: state.running,
           loading: false,
-          ...(firstError === undefined ? {} : { error: `${firstError.provider}: ${firstError.message}` }),
+          ...(failed === undefined ? {} : { error: failed }),
         });
         tui.requestRender();
       });

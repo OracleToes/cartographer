@@ -9,7 +9,8 @@
  * until the server speaks.
  *
  * No keys: llama-swap is keyless (main's documented approach, rewritten
- * fresh). Other providers are not wired in this build and say so plainly.
+ * fresh). `localProviders` names more servers of the same kind, for example
+ * one on another computer. Any other provider is refused plainly.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -31,12 +32,37 @@ export const MAX_BASH_TIMEOUT_SECONDS = 2_147_483_647 / 1000;
  */
 export const DEFAULT_ATLAS_MODE: AtlasMode = "index";
 
+/** One more llama-swap or llama.cpp server, known by the name it has in `localProviders`. */
+export interface LocalProviderConfig {
+  /** The OpenAI-compatible base URL, e.g. "http://desktop:8888/v1". */
+  endpoint: string;
+  /** The window pin for this server's models. Unset or 0: the server's advertised capacity. The top-level `contextWindow` is not used. */
+  contextWindow?: number;
+  /** Exact model IDs of this server explicitly configured for image input. */
+  visionModels?: string[];
+}
+
+/** Provider names with a meaning of their own; `localProviders` cannot use them. */
+const RESERVED_PROVIDER_NAMES: readonly string[] = ["llama-swap", "anthropic"];
+const PROVIDER_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
+
+/**
+ * True for a llama-swap or llama.cpp server: `llama-swap` itself or a name
+ * from `localProviders`. Anthropic is the only other kind of provider, so
+ * the name alone decides and no caller needs the config.
+ */
+export function isLocalProvider(provider: string): boolean {
+  return provider !== "anthropic";
+}
+
 export interface GlobalConfig {
   version: 1;
   /** "provider/modelId", e.g. "llama-swap/ByteShape". Model ids may themselves contain "/". */
   model: string;
   /** The OpenAI-compatible base URL of the llama-swap server, e.g. "http://localhost:8888/v1". */
   llamaSwapEndpoint?: string;
+  /** More local servers by name. A model on one is "name/modelId". */
+  localProviders?: Record<string, LocalProviderConfig>;
   /** The pinned context window: it always wins (it can raise the server's advertised capacity). Unset: the server's advertised capacity is used. */
   contextWindow?: number;
   /**
@@ -90,6 +116,11 @@ export function parseModelRef(spec: string): ModelRef {
     throw new ConfigError(`A model must look like "provider/modelId" (e.g. "llama-swap/ByteShape"); got "${spec}".`);
   }
   return { provider: trimmed.slice(0, slash), modelId: trimmed.slice(slash + 1) };
+}
+
+/** True when `model` is on a server from `localProviders` (or on a name that is not configured). */
+function onNamedProvider(provider: string): boolean {
+  return !RESERVED_PROVIDER_NAMES.includes(provider);
 }
 
 /** The config key that `--context-window` pins for a run that starts on `model`. */
@@ -169,21 +200,60 @@ export function atlasModeOf(config: Pick<GlobalConfig, "atlasMode">): AtlasMode 
   return config.atlasMode ?? DEFAULT_ATLAS_MODE;
 }
 
-function parseEndpoint(value: unknown, where: string): string | undefined {
+function parseEndpoint(value: unknown, where: string, key = "llamaSwapEndpoint"): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string") {
-    throw new ConfigError(`${where}: llamaSwapEndpoint must be a string URL; got ${typeof value}.`);
+    throw new ConfigError(`${where}: ${key} must be a string URL; got ${typeof value}.`);
   }
   let url: URL;
   try {
     url = new URL(value);
   } catch {
-    throw new ConfigError(`${where}: llamaSwapEndpoint is not a valid URL: "${value}".`);
+    throw new ConfigError(`${where}: ${key} is not a valid URL: "${value}".`);
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new ConfigError(`${where}: llamaSwapEndpoint must be http(s); got "${url.protocol}".`);
+    throw new ConfigError(`${where}: ${key} must be http(s); got "${url.protocol}".`);
   }
   return value.replace(/\/+$/, "");
+}
+
+function parseVisionModels(value: unknown, where: string, key = "visionModels"): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((id) => typeof id !== "string" || id.trim() === "" || id !== id.trim())) {
+    throw new ConfigError(`${where}: ${key} must be an array of exact, non-empty llama-swap model IDs.`);
+  }
+  return value as string[];
+}
+
+function parseLocalProviders(value: unknown, where: string): Record<string, LocalProviderConfig> | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ConfigError(`${where}: localProviders must be an object of name to { "endpoint": URL }.`);
+  }
+  const providers: Record<string, LocalProviderConfig> = {};
+  for (const [name, entry] of Object.entries(value)) {
+    if (!PROVIDER_NAME_PATTERN.test(name)) {
+      throw new ConfigError(`${where}: localProviders name "${name}" must be lower-case letters, digits, "-" and "_", and start with a letter or digit.`);
+    }
+    if (RESERVED_PROVIDER_NAMES.includes(name)) {
+      throw new ConfigError(`${where}: localProviders cannot use the name "${name}"; it is a provider of its own.`);
+    }
+    const key = `localProviders.${name}`;
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new ConfigError(`${where}: ${key} must be an object with an endpoint.`);
+    }
+    const record = entry as Record<string, unknown>;
+    const endpoint = parseEndpoint(record.endpoint, where, `${key}.endpoint`);
+    if (endpoint === undefined) throw new ConfigError(`${where}: ${key} needs an endpoint, e.g. "http://localhost:8888/v1".`);
+    const contextWindow = parseContextWindow(record.contextWindow, where, `${key}.contextWindow`);
+    const visionModels = parseVisionModels(record.visionModels, where, `${key}.visionModels`);
+    providers[name] = {
+      endpoint,
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(visionModels === undefined ? {} : { visionModels }),
+    };
+  }
+  return providers;
 }
 
 function parseUserName(value: unknown, where: string): string | undefined {
@@ -210,6 +280,7 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
   }
   parseModelRef(record.model); // validates shape
   const llamaSwapEndpoint = parseEndpoint(record.llamaSwapEndpoint, where);
+  const localProviders = parseLocalProviders(record.localProviders, where);
   const contextWindow = parseContextWindow(record.contextWindow, where);
   const anthropicContextWindow = parseContextWindow(record.anthropicContextWindow, where, "anthropicContextWindow");
   const collapseWarningPercent = parseCollapseWarningPercent(record.collapseWarningPercent, where);
@@ -219,14 +290,12 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
   const bashMaxWaitSeconds = parseBashMaxWaitSeconds(record.bashMaxWaitSeconds, where);
   const jobReminderMinutes = parseJobReminderMinutes(record.jobReminderMinutes, where);
   const atlasMode = parseAtlasMode(record.atlasMode, where);
-  const visionModels = record.visionModels;
-  if (visionModels !== undefined && (!Array.isArray(visionModels) || visionModels.some((id) => typeof id !== "string" || id.trim() === "" || id !== id.trim()))) {
-    throw new ConfigError(`${where}: visionModels must be an array of exact, non-empty llama-swap model IDs.`);
-  }
+  const visionModels = parseVisionModels(record.visionModels, where);
   return {
     version: 1,
     model: record.model,
     ...(llamaSwapEndpoint === undefined ? {} : { llamaSwapEndpoint }),
+    ...(localProviders === undefined ? {} : { localProviders }),
     ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(anthropicContextWindow === undefined ? {} : { anthropicContextWindow }),
     ...(collapseWarningPercent === undefined ? {} : { collapseWarningPercent }),
@@ -236,7 +305,7 @@ export function parseConfig(input: unknown, where = "config.json"): GlobalConfig
     ...(bashMaxWaitSeconds === undefined ? {} : { bashMaxWaitSeconds }),
     ...(jobReminderMinutes === undefined ? {} : { jobReminderMinutes }),
     ...(atlasMode === undefined ? {} : { atlasMode }),
-    ...(visionModels === undefined ? {} : { visionModels: visionModels as string[] }),
+    ...(visionModels === undefined ? {} : { visionModels }),
   };
 }
 
@@ -255,12 +324,17 @@ export interface LoadOptions {
   home?: string;
   /** "provider/modelId"; creates the file when missing, applied in memory otherwise. */
   modelOverride?: string;
-  /** Applies in memory; written to disk only when the file is being created. */
+  /**
+   * Applies in memory; written to disk only when the file is being created.
+   * It is the endpoint of the provider of the model the run starts on when
+   * that is a name for `localProviders`, `llamaSwapEndpoint` otherwise.
+   */
   llamaSwapEndpointOverride?: string;
   /**
    * Applies in memory; written to disk only when the file is being created.
    * It pins the provider of the model the run starts on: `anthropicContextWindow`
-   * for an `anthropic/` model, `contextWindow` otherwise.
+   * for an `anthropic/` model, the server's own `contextWindow` for a model of
+   * a `localProviders` server, the top-level `contextWindow` otherwise.
    */
   contextWindowOverride?: number;
   /** Applies in memory; written to disk only when the file is being created. Overrides `collapseWarningPercent`. */
@@ -268,6 +342,33 @@ export interface LoadOptions {
   /** Applies in memory; written to disk only when the file is being created. Overrides `userName`. */
   userNameOverride?: string;
   environment?: NodeJS.ProcessEnv;
+}
+
+/** The error for a model whose provider this configuration does not know. */
+export function unknownProvider(provider: string, config: Pick<GlobalConfig, "localProviders">): ConfigError {
+  const names = Object.keys(config.localProviders ?? {});
+  return new ConfigError(
+    `No provider named "${provider}" is configured. Use "llama-swap/<modelId>", "anthropic/<modelId>"` +
+      `${names.length === 0 ? "" : `, or one of localProviders (${names.join(", ")})`}. ` +
+      `To add a local server under this name, put it in localProviders in the global config, or give its address with --endpoint (see --help).`,
+  );
+}
+
+/** `localProviders` with the command line's endpoint and window on one server; a name without an endpoint is left unknown. */
+function withProviderOverrides(
+  providers: Record<string, LocalProviderConfig> | undefined,
+  name: string,
+  endpoint: string | undefined,
+  contextWindow: number | undefined,
+): Record<string, LocalProviderConfig> | undefined {
+  const current = providers !== undefined && Object.hasOwn(providers, name) ? providers[name] : undefined;
+  const address = endpoint ?? current?.endpoint;
+  if (address === undefined) return providers;
+  // The same rules as the file: a name from the command line is checked too.
+  return parseLocalProviders(
+    { ...providers, [name]: { ...current, endpoint: address, ...(contextWindow === undefined ? {} : { contextWindow }) } },
+    "command line",
+  );
 }
 
 /**
@@ -292,14 +393,27 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
           `Create it with: carto --model llama-swap/ByteShape --endpoint http://localhost:8888/v1 --context-window 75000`,
       );
     }
+    const { provider } = parseModelRef(options.modelOverride);
+    if (onNamedProvider(provider) && options.llamaSwapEndpointOverride === undefined) throw unknownProvider(provider, {});
     const config = parseConfig(
       {
         version: 1,
         model: options.modelOverride,
-        ...(options.llamaSwapEndpointOverride === undefined ? {} : { llamaSwapEndpoint: options.llamaSwapEndpointOverride }),
-        ...(options.contextWindowOverride === undefined
-          ? {}
-          : { [windowPinKey(options.modelOverride)]: options.contextWindowOverride }),
+        ...(onNamedProvider(provider)
+          ? {
+              localProviders: {
+                [provider]: {
+                  endpoint: options.llamaSwapEndpointOverride,
+                  ...(options.contextWindowOverride === undefined ? {} : { contextWindow: options.contextWindowOverride }),
+                },
+              },
+            }
+          : {
+              ...(options.llamaSwapEndpointOverride === undefined ? {} : { llamaSwapEndpoint: options.llamaSwapEndpointOverride }),
+              ...(options.contextWindowOverride === undefined
+                ? {}
+                : { [windowPinKey(options.modelOverride)]: options.contextWindowOverride }),
+            }),
         ...(options.collapseWarningPercentOverride === undefined ? {} : { collapseWarningPercent: options.collapseWarningPercentOverride }),
         ...(options.userNameOverride === undefined ? {} : { userName: options.userNameOverride }),
       },
@@ -330,12 +444,16 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
       : parseCollapseWarningPercent(options.collapseWarningPercentOverride, "--collapse-warning");
   const userName = options.userNameOverride === undefined ? undefined : parseUserName(options.userNameOverride, "--user");
   const merged: GlobalConfig = { version: 1, model };
-  const llamaSwapEndpoint = endpoint ?? config.llamaSwapEndpoint;
-  const pinKey = windowPinKey(model);
+  const { provider } = parseModelRef(model);
+  const named = onNamedProvider(provider);
+  const llamaSwapEndpoint = named ? config.llamaSwapEndpoint : endpoint ?? config.llamaSwapEndpoint;
+  const localProviders = named ? withProviderOverrides(config.localProviders, provider, endpoint, contextWindow) : config.localProviders;
+  const pinKey = named ? undefined : windowPinKey(model);
   const effectiveWindow = pinKey === "contextWindow" ? contextWindow ?? config.contextWindow : config.contextWindow;
   const effectiveAnthropicWindow = pinKey === "anthropicContextWindow" ? contextWindow ?? config.anthropicContextWindow : config.anthropicContextWindow;
   const effectiveCollapseWarning = collapseWarningPercent ?? config.collapseWarningPercent;
   if (llamaSwapEndpoint !== undefined) merged.llamaSwapEndpoint = llamaSwapEndpoint;
+  if (localProviders !== undefined) merged.localProviders = localProviders;
   if (effectiveWindow !== undefined) merged.contextWindow = effectiveWindow;
   if (effectiveAnthropicWindow !== undefined) merged.anthropicContextWindow = effectiveAnthropicWindow;
   if (effectiveCollapseWarning !== undefined) merged.collapseWarningPercent = effectiveCollapseWarning;
@@ -352,7 +470,8 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
 
 /**
  * Update only `model` in an existing global config file, preserving all other
- * fields on disk. No-op if the config file does not exist.
+ * fields on disk. No-op if the config file does not exist. Refused for a local
+ * server the file has no address for.
  */
 export async function updateConfigModel(
   model: string,
@@ -376,6 +495,16 @@ export async function updateConfigModel(
   }
   const current = parseConfig(parsed, path);
   if (current.model === trimmed) return false;
+  // A server given with --endpoint is known to this run only. Saved as the
+  // model of a file that does not name it, it would stop the next start.
+  const { provider } = parseModelRef(trimmed);
+  if (onNamedProvider(provider) && !Object.hasOwn(current.localProviders ?? {}, provider)) {
+    throw new ConfigError(`${trimmed} is for this run only. To keep it, add "${provider}" to localProviders in ${path}.`);
+  }
+  // The same for llama-swap, unless the file is on llama-swap without an address already.
+  if (provider === "llama-swap" && current.llamaSwapEndpoint === undefined && parseModelRef(current.model).provider !== provider) {
+    throw new ConfigError(`${trimmed} is for this run only. To keep it, add llamaSwapEndpoint to ${path}.`);
+  }
   await saveTo(path, { ...current, model: trimmed });
   return true;
 }

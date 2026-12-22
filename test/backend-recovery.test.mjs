@@ -103,6 +103,21 @@ test("no unload for an answer, an overflow, a model of another provider, and a f
 
 const ENGINE_DIED = "the engine stopped unexpectedly (process exited; status unavailable); the next request restarts it";
 
+// Breaks caught: a server from localProviders left out of the recovery; an
+// unload that hangs on one computer holding the requests to another.
+test("a named local server is unloaded at its own address, and only its own requests wait", async () => {
+  const { models, fetches } = fakeModels([failed("503 the engine stopped unexpectedly"), { stopReason: "stop" }]);
+  const unloads = [];
+  const recovered = withBackendRecovery(models, { fetchImpl: (url) => { unloads.push(url); return new Promise(() => undefined); } });
+  const request = async () => new Response("{}");
+  recovered.stream({ provider: "desktop", id: "Qwen", baseUrl: "http://desktop:8888/v1" }, {}, { fetch: request });
+  await settle();
+  assert.deepEqual(unloads, ["http://desktop:8888/api/models/unload/Qwen"]);
+  recovered.stream(SWAP, {}, { fetch: request });
+  const answered = await Promise.race([fetches[1](SWAP.baseUrl, {}).then(() => true), settle().then(settle).then(() => false)]);
+  assert.equal(answered, true, "a request to another server must not wait for this unload");
+});
+
 test("an engine death reported inside a stream is a server failure, and is marked so pi retries it", () => {
   assert.equal(backendFailed(failed(ENGINE_DIED)), true);
   assert.equal(backendFailed(failed("the engine restarted while this request was running; it was not completed")), true);

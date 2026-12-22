@@ -1148,7 +1148,8 @@ either of two signals: the server's `/v1/models` listing entry advertising
 `architecture.input_modalities` containing `"image"` (the OpenAI-compatible
 field; a top-level `input_modalities` also counts), or the model's exact ID
 (not `llama-swap/` prefix) listed in `visionModels` in `~/.carto/config.json`,
-for example `"visionModels": ["my-vision-model"]`. Either signal alone enables
+for example `"visionModels": ["my-vision-model"]`. A server in `localProviders`
+(§11.2) has a `visionModels` list of its own. Either signal alone enables
 image input; the allowlist keeps working for servers that advertise nothing.
 Models with neither signal are treated as text-only; this is not proof they
 lack vision. The person is responsible for selecting a vision-capable model and
@@ -2113,7 +2114,22 @@ unloaded as above.
 Carto does not unload for a context overflow (a collapse answers that), for an
 error pi does not retry, or for an answer that says to wait: a 429, a rate
 limit, a server that says it is starting. A failed unload is ignored. A model
-of another provider is never touched.
+of Anthropic is never touched. Every local server (§11.2) is treated this way,
+each at its own address; a request to one never waits for an unload on another.
+
+### 11.2 More than one local server
+
+`llamaSwapEndpoint` is the server named `llama-swap`. `localProviders` in the
+config names more servers of the same kind, each with its own `endpoint` and
+optional `contextWindow` and `visionModels`. A model on one is `name/modelId`.
+The names `llama-swap` and `anthropic` are not allowed there. The top-level
+`contextWindow` and `visionModels` do not apply to a named server.
+
+A run registers every server, so the person can switch between them. A server
+that does not list its models within 5 seconds is reported and skipped: a
+computer that is asleep must not hold the start of a run or the model picker.
+`--endpoint` and `--context-window` apply to the server of the model that the
+run starts on, for that run only, unless the config is being created.
 
 ## 12. Dependencies
 

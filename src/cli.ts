@@ -32,8 +32,10 @@ function usage(): string {
     "                              file when it is missing; applies in memory otherwise.",
     "                              Providers: llama-swap (keyless, needs --endpoint) and",
     "                              anthropic (e.g. anthropic/claude-sonnet-5-5; reads the key",
-    "                              from ANTHROPIC_API_KEY, never from the config file).",
-    "  --endpoint <url>            The llama-swap OpenAI-compatible base URL,",
+    "                              from ANTHROPIC_API_KEY, never from the config file),",
+    "                              and every name in localProviders, e.g. desktop/ByteShape.",
+    "  --endpoint <url>            The OpenAI-compatible base URL of the local server that --model",
+    "                              names (llama-swap or a localProviders name),",
     "                              e.g. http://localhost:8888/v1.",
     "  --context-window <n>        Pin the context window (integer ≥ 0), and it always wins — it",
     "                              can raise the server's number. Without it, the advertised",
@@ -54,6 +56,9 @@ function usage(): string {
     "  config: atlasMode            \"index\" (default): each Atlas node as title, first line and size;",
     "                              the agent reads a node by its handle. \"full\": every node whole",
     "                              in the head.",
+    "  config: localProviders       More llama-swap or llama.cpp servers by name, all in the model",
+    "                              picker: {\"desktop\": {\"endpoint\": \"http://desktop:8888/v1\"}}.",
+    "                              Each may have its own contextWindow and visionModels.",
     "  config: visionModels         Array of exact llama-swap model IDs that support images.",
     "  config: anthropicContextWindow  The window pin for anthropic models. Unset: contextWindow",
     "                              is the pin. 0: no pin.",
@@ -148,13 +153,13 @@ try {
     process.stderr.write(`carto: wrote ${configPath} (model ${config.model})\n`);
   }
 
-  const { configuredModels } = await import("./runtime/llama-swap-model.js");
+  const { configuredModels, localServers } = await import("./runtime/llama-swap-model.js");
   let activeModel: ModelRef = model;
   const models = configuredModels(config, model, {
-    activeModelId: () => (activeModel.provider === "llama-swap" ? activeModel.modelId : undefined),
+    activeModelId: (provider) => (activeModel.provider === provider ? activeModel.modelId : undefined),
   });
-  // Only llama-swap advertises capacity at run time; a run can switch to it later, so the endpoint decides.
-  const refreshCapacity = config.llamaSwapEndpoint === undefined ? undefined : true;
+  // Only a local server advertises capacity at run time; a run can switch to one later, so the config decides.
+  const refreshCapacity = localServers(config).length === 0 ? undefined : true;
   const onModelChange = async (next: ModelRef): Promise<void> => {
     activeModel = { ...next };
     await updateConfigModel(`${next.provider}/${next.modelId}`, dirname(configPath));

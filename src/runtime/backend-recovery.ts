@@ -19,7 +19,7 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 
-import { LLAMA_SWAP_PROVIDER_ID } from "./llama-swap-model.js";
+import { isLocalProvider } from "./config.js";
 
 /** How long an unload may take before the next request goes on without it. */
 export const UNLOAD_TIMEOUT_MS = 15_000;
@@ -63,7 +63,7 @@ export const SERVER_FAILURE_PREFIX = "llama-swap server error: ";
  * the server's own words after the prefix. Any other message is left alone.
  */
 export function markServerFailure(message: Pick<AssistantMessage, "provider" | "stopReason" | "errorMessage">): void {
-  if (message.provider !== LLAMA_SWAP_PROVIDER_ID || !backendFailed(message)) return;
+  if (!isLocalProvider(message.provider) || !backendFailed(message)) return;
   if (isRetryableAssistantError(message as AssistantMessage)) return;
   message.errorMessage = `${SERVER_FAILURE_PREFIX}${message.errorMessage ?? ""}`;
 }
@@ -84,15 +84,16 @@ export interface BackendRecoveryDeps {
 
 /**
  * A shallow copy of the registry whose two streaming calls watch llama-swap
- * models. After a backend failure the model is unloaded; every later request
- * of this copy waits for an unload still under way before it is sent. A failed
+ * models, on every local server. After a backend failure the model is unloaded;
+ * every later request of this copy to the same server waits for an unload still
+ * under way before it is sent. A request to another server does not wait. A failed
  * unload (llama-swap gone, a bare llama-server with no such route) is ignored:
  * the request goes on as it would have.
  */
 export function withBackendRecovery(models: Models, deps: BackendRecoveryDeps = {}): Models {
   const send = deps.fetchImpl ?? globalThis.fetch;
   const timeoutMs = deps.timeoutMs ?? UNLOAD_TIMEOUT_MS;
-  let unloading: Promise<void> = Promise.resolve();
+  const unloading = new Map<string, Promise<void>>();
 
   const unload = (baseUrl: string, modelId: string, error: string): void => {
     deps.onUnload?.(modelId, error);
@@ -104,7 +105,7 @@ export function withBackendRecovery(models: Models, deps: BackendRecoveryDeps = 
         // Nothing to unload from, or it took too long: the retry is still pi's.
       }
     })();
-    unloading = unloading.then(() => sent);
+    unloading.set(baseUrl, (unloading.get(baseUrl) ?? Promise.resolve()).then(() => sent));
   };
 
   const recovered = Object.create(models) as Models;
@@ -112,7 +113,7 @@ export function withBackendRecovery(models: Models, deps: BackendRecoveryDeps = 
     const inner = models[name].bind(models);
     Object.defineProperty(recovered, name, {
       value: (model: { provider?: string; id?: string; baseUrl?: string }, context: unknown, options: { fetch?: typeof fetch } = {}) => {
-        if (model.provider !== LLAMA_SWAP_PROVIDER_ID || model.id === undefined || model.baseUrl === undefined) {
+        if (model.provider === undefined || !isLocalProvider(model.provider) || model.id === undefined || model.baseUrl === undefined) {
           return inner(model as never, context as never, options as never);
         }
         const { id, baseUrl } = model;
@@ -120,7 +121,7 @@ export function withBackendRecovery(models: Models, deps: BackendRecoveryDeps = 
         const stream = inner(model as never, context as never, {
           ...options,
           fetch: (async (url, init) => {
-            await unloading;
+            await unloading.get(baseUrl);
             return next(url, init);
           }) as typeof fetch,
         } as never);
