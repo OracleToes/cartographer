@@ -48,7 +48,8 @@ description: Use before you tell the person that a fix, feature or task is done,
 - Go on with work that does not need the result: the state names the job when
   it exits. Then read it with `bash` and `job` set to that handle.
 - When nothing else can go on, call `bash` with `job` and `until: "exit"`: the
-  call waits for the end. Do not read the job again and again.
+  call waits for the end. If it answers `Not waiting`, do other work first, or
+  send the same call again if there is none. Do not read the job again and again.
 - For a test run, ignore the "may be waiting for input" hint. Do not type into
   it and do not send `^D`.
 

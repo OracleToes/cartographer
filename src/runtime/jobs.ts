@@ -639,17 +639,18 @@ const INTO_HEAD = /(?<!\|)\|&?\s*(?:\/\S*\/)?head\b((?:>&|[^|;&\n)])*)(?!\|(?!\|
 /** Programs that only look something up or pass text on: whoever cuts their output with `head` wanted a few lines of it. */
 const LOOKS_UP = new Set([
   "rg", "grep", "egrep", "fgrep", "ls", "sed", "cat", "bat", "zcat", "find", "fd", "git", "awk", "head", "tail", "sort", "uniq", "cut", "tr", "column", "nl", "tree",
-  "echo", "printf", "ps", "pgrep", "wc", "jq", "diff", "du", "df", "file", "stat", "which", "strings", "curl", "journalctl",
+  "echo", "printf", "ps", "pgrep", "wc", "jq", "diff", "du", "df", "file", "stat", "which", "strings", "curl", "journalctl", "tee", "xxd",
 ]);
 
 /** Words before the program itself: a shell word, a wrapper, its options and its time. */
-const BEFORE_PROGRAM = /^(?:\w+=.*|_|do|then|else|!|time|nice|sudo|command|env|timeout|stdbuf|xargs|-.*|\d+[smh]?)$/;
+const BEFORE_PROGRAM = /^(?:\w+=.*|do|then|else|!|time|nice|sudo|command|env|timeout|stdbuf|xargs|-.*|\d+[smh]?)$/;
 
 /** Whether the pipeline this text ends in runs something other than a look-up, in any of its parts. */
 const runsSomething = (before: string): boolean => {
-  const pipeline = before.split(/;|\n|&&|\|\||[({]|(?<![>|])&(?!>)/).at(-1) ?? "";
+  const pipeline = before.split(/;|\n|&&|\|\||\(|\{(?=\s)|(?<![>|])&(?!>)/).at(-1) ?? "";
   return pipeline.split(/\|&?/).some((part) => {
-    const program = part.trim().split(/\s+/).find((word) => !BEFORE_PROGRAM.test(word)) ?? "";
+    // ` _ ` stands for quoted text: a value after `NAME=`, else the path of a program.
+    const program = part.replace(/\w+= _ /g, "").trim().split(/\s+/).find((word) => !BEFORE_PROGRAM.test(word)) ?? "";
     return program !== "" && !LOOKS_UP.has(program.slice(program.lastIndexOf("/") + 1));
   });
 };
@@ -667,7 +668,7 @@ export function mayBeCutByHead(command: string, lines: number): number | undefin
   const limits = [...text.matchAll(INTO_HEAD)].flatMap((pipe): number[] => {
     // A result that goes to a file is not in the output.
     if (!runsSomething(text.slice(0, pipe.index)) || /(?<!2)>(?!&)/.test(pipe[1]!)) return [];
-    const args = pipe[1]!.replace(/2>\s*(?:&1|\/dev\/null)/g, "").trim();
+    const args = pipe[1]!.replace(/\s#.*$/, "").replace(/2>\s*(?:&1|\/dev\/null)|\s-q(?=\s|$)/g, "").trim();
     // Only a plain number of lines can be compared: not bytes, all but the last lines, or a variable.
     const count = /^(?:-n\s*|--lines[=\s]\s*|-)(\d+)$/.exec(args);
     return args === "" ? [10] : count === null ? [] : [Number(count[1])];

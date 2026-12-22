@@ -20,5 +20,5 @@ to attach Atlas nodes to files; more on what a result proves in `proof-before-do
 | 9 | The agent still types a harmless word (`true`) into a running job to read it: ten times in the log. The word reaches the program | medium | builder |
 | 10 | Nothing enforces any of the prompt words. Whether they change what Carto reports is not measured | — | builder |
 | 11 | Lines from another part of the command are counted: `bash t.sh \| head -20; seq 30` gets the note though `head` cut nothing, and a job can get it again on a later read | medium, low harm | verifier |
-| 12 | A look-up not in the list (`npm ls`, `cargo tree`, `tar tf`) or in a loop or a group (`for …; done \| head`) gets the note | medium, low harm | verifier |
+| 12 | A look-up not in the list (`npm ls`, `cargo tree`, `tar tf`), one sent through a formatter (`cat f.json \| python3 -m json.tool \| head`) or one in a loop or a group (`for …; done \| head`) gets the note | medium, low harm | verifier |
 | 13 | `OUT=$(cargo test \| head -30); echo "$OUT"` gets no note | low | verifier |
