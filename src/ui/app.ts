@@ -40,7 +40,6 @@ import { archivedEphemeralText, editArchivedEphemeral as validateArchivedEphemer
 import {
   Editor,
   ProcessTerminal,
-  TuiAltScreen,
   type Component,
   type OverlayHandle,
   type ScrollView, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
@@ -118,6 +117,7 @@ import { LedgerView } from "./ledger-view.js";
 import { JobsView } from "./jobs-view.js";
 import { ContextView, type ContextDialogueMessage, type ContextStateMessage, type ContextToolItem, type ContextWorkItem } from "./context-view.js";
 import { ArchiveView } from "./archive-view.js";
+import { Screen } from "./screen.js";
 import { connectTree, keepFromDeleting, treeCommands, type TreeHost } from "./tree-actions.js";
 import { TreeView } from "./tree-view.js";
 import { toast, tokens } from "./tokens.js";
@@ -435,7 +435,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   const terminal = new ProcessTerminal();
   const clipboardOptions = { write: (data: string): void => terminal.write(data) };
-  const tui: TuiAltScreen = new TuiAltScreen(terminal, undefined, undefined, {
+  const tui: Screen = new Screen(terminal, {
     copySelection: createSelectionCopier(clipboardOptions, () => tui),
     searchMatchStyle: tokens.searchMatch,
     searchCurrentMatchStyle: tokens.searchCurrentMatch,

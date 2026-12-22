@@ -1638,6 +1638,13 @@ left to show the terminal's own background. Text runs on a three-step ramp (body
 dim, faint) and a saturated colour always means something. None of this changes
 what a view shows or what a key does.
 
+**No border is lit while the keys go elsewhere.** When the terminal reports that its
+window, or its pane in tmux, has lost the focus, the lit border takes the colour of the
+others, the selected row takes its quieter tint, and the text cursor becomes a line under
+its character. It is the same in every view and in an open popup. No text moves or loses
+its colour, so the screen can still be read. When the focus comes back, or a key is pressed, all of it is lit
+again. A terminal that does not report the focus stays lit. (Owner request, 2026-12-22.)
+
 From top to bottom the screen is one header row, the sidebar and the open view,
 the context bar, and the footer. The header names the project, the mode, the
 model, its window and whether the agent is working; on a narrow terminal the

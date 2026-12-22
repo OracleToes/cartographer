@@ -27,7 +27,7 @@ import {
   type StackEntry,
 } from "@earendil-works/pi-tui";
 
-import { canvasLine, tokens, truncateToWidth, visibleWidth } from "./tokens.js";
+import { canvasLine, hasTerminalFocus, tokens, truncateToWidth, visibleWidth } from "./tokens.js";
 
 /** What a stack entry's `visible` is handed. */
 export interface Viewport {
@@ -58,7 +58,8 @@ export function filterText(input: Input, filtering: boolean, focused: boolean): 
   return ` ${tokens.accent((input.render(width)[0] ?? `/${query}`).trimEnd())}`;
 }
 
-const borderInk = (focused: boolean): ((text: string) => string) => (focused ? tokens.accent : tokens.rule);
+/** The panel that has the keys is lit, while the terminal itself has them. */
+const borderInk = (focused: boolean): ((text: string) => string) => (focused && hasTerminalFocus() ? tokens.accent : tokens.rule);
 
 /** The title keeps at least this many cells before the note beside it is dropped. */
 const MIN_TITLE = 16;
@@ -131,7 +132,7 @@ class Rows implements Component {
 
   render(width: number): string[] {
     const rows = Math.max(1, this.rows());
-    const focused = this.focused();
+    const focused = this.focused() && hasTerminalFocus();
     const key = `${width}x${rows}${focused}`;
     if (key !== this.key) {
       this.lines = new Array<string>(rows).fill(this.draw(width, focused));
@@ -294,7 +295,7 @@ export class PaneScrollView extends ScrollView {
       scrollbarTrackStyle: (glyph) => cell(borderInk(focused())(glyph)),
       scrollbarThumbStyle: (glyph) => {
         if (!scrollState.scrollable) return cell(borderInk(focused())("│"));
-        return cell(glyph === "█" || focused() ? tokens.accent("┃") : tokens.muted("┃"));
+        return cell(glyph === "█" || (focused() && hasTerminalFocus()) ? tokens.accent("┃") : tokens.muted("┃"));
       },
     });
     this.scrollState = scrollState;
