@@ -847,7 +847,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       handles,
       stateMessages,
       // A pinned file is named by its project handle from the table (§5.4), else by its path.
-      treeHandles: Object.fromEntries(await pinnedFileHandles(brain, options.root, brainState.files)),
+      treeHandles: Object.fromEntries(await pinnedFileHandles(brain, options.root, brainState.files).catch(() => [])),
     });
     if (sidebar.setContextSections(contextView.promptSections())) tui.requestRender();
   };
