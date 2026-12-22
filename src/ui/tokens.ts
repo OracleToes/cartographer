@@ -24,6 +24,7 @@ import {
   getTerminalColorMode,
   Markdown,
   parseColor,
+  stripTerminalSequences,
   styleText,
   truncateToWidth,
   visibleWidth,
@@ -294,3 +295,11 @@ export function shortTime(at: number): string {
   const two = (value: number): string => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }
+
+/** Text from a file, safe to draw: no escape sequence or control character of it reaches the terminal, and none can reorder a line. */
+export const drawable = (text: string): string =>
+  stripTerminalSequences(text.replace(/\r\n?/g, "\n").replaceAll("\t", "    "))
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
+
+/** A name on one row, whatever characters it holds. */
+export const drawableName = (name: string): string => drawable(name).replaceAll("\n", "⏎");

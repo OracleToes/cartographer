@@ -222,8 +222,12 @@ export class ProjectFiles {
           const ignored = rules.ignored || isIgnored(rules.chain, childPath, child.name, child.isDirectory());
           if (ignored && !this.ignoredShown) { hidden += 1; continue; }
           let facts;
-          // Deleted since the folder was read: it is not an entry any more.
-          try { facts = lstatSync(childPath); } catch { continue; }
+          try { facts = lstatSync(childPath); } catch {
+            // Deleted since the folder was read: it is not an entry any more. But a name that is not
+            // UTF-8 cannot be asked for either, and that file is there: it is shown, and can only be looked at.
+            if (child.name.includes("\ufffd")) entries.push({ name: child.name, path: childPath, directory: false, link: false, size: 0, mtimeMs: 0, ignored });
+            continue;
+          }
           const isFolder = facts.isDirectory();
           entries.push({ name: child.name, path: childPath, directory: isFolder, link: facts.isSymbolicLink(), size: isFolder ? 0 : facts.size, mtimeMs: facts.mtimeMs, ignored });
         }
@@ -477,7 +481,8 @@ export function trashProgram(env: NodeJS.ProcessEnv = process.env): string | und
   return undefined;
 }
 
-const isThere = (path: string): Promise<boolean> => lstat(path).then(() => true, () => false);
+/** Whether something is on the disk under this path; a link counts, wherever it points. */
+export const isThere = (path: string): Promise<boolean> => lstat(path).then(() => true, () => false);
 
 /** Move a file or a folder to the trash. Throws when it is still there afterwards; it is never deleted instead. */
 export async function moveToTrash(root: string, path: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {

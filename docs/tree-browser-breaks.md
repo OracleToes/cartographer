@@ -8,12 +8,12 @@ builder's estimates. None of these was tried, unless the row says so.
 
 | # | Way it could break | Likelihood | Source |
 |---|---|---|---|
-| 1 | A held `d` whose repeats come more than 150 ms apart (a keyboard set very slow, a bad line that holds keys back) counts as two presses. Until 2026-12-22 every held `d` did, in tmux; now the second press waits to see that no other follows | very low | builder |
+| 1 | A held `d` counts as two presses when its first repeat comes more than 0.7 s after the press, and it is let go within 150 ms of that repeat (a keyboard set very slow). The same when the line or the machine stalls for that long between the two | very low | builder, verifier |
 | 2 | A pinned file is deleted in the Tree and its pin stays in the Brain, naming a file that is gone | medium | builder |
 | 3 | A folder on a slow or hung network filesystem: each folder is opened and read with synchronous calls, so one slow call blocks the screen however short the slices are | low on a local disk, high on a hung mount | builder |
 | 4 | Search uses what the last walk found. A file made a few seconds ago can be missing until the next walk ends | medium, short-lived | builder |
 | 5 | A folder is deleted while an agent's job is writing in it: the trash takes part of it, or the job makes the folder again | low | builder |
-| 6 | The folder changes between the two presses of `d`: the count in the question is then old, and the delete takes what is there now | low | builder |
+| 6 | A folder changes after it was counted for the question: the count is then a moment old, and the delete takes what is there now. The same for the whole-project figures in the sidebar and the header, which are up to about 30 s old | low | builder, verifier |
 | 7 | A folder that holds a `.git` further down is deleted whole. The question says so once the walk has reached it; before that it says "and everything in it" | low | builder |
 | 8 | A delete for good that fails halfway (a folder without write permission inside) leaves part of the folder gone; the status line gives the error | low | builder |
 | 9 | `gio trash` waits (a slow mount, a session bus that does not answer): the status says nothing until it ends or its time limit stops it | low | builder |
@@ -28,3 +28,6 @@ builder's estimates. None of these was tried, unless the row says so.
 | 18 | On a phone's width the footer has no room for every key; `f1` lists them | medium, seen at 50 columns | builder |
 | 19 | An editor that returns at once and keeps its window open (`code` without `--wait`): Carto reads the text again before the person has saved | medium with such an editor | builder |
 | 20 | No test covers the lines of `src/ui/app.ts` that start the walk, ask git and put the editor's result back. They were seen working in the real app only | open gap | builder |
+| 21 | A file whose name is not valid UTF-8 is listed, and can be neither read, pinned nor deleted from the Tree by itself; deleting its folder takes it | low | verifier |
+| 22 | A person who presses `dd` quickly, as in vim, sees nothing deleted. The panel says "one moment, then d" | medium, seen | verifier |
+| 23 | U+2028 and U+200F in a file's text reach the terminal | very low | verifier |

@@ -21,7 +21,6 @@ import { lstatSync } from "node:fs";
 import {
   Input,
   matchesKey,
-  stripTerminalSequences,
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
@@ -50,7 +49,7 @@ import {
 } from "../runtime/project-files.js";
 import type { ProjectHandles } from "../runtime/tree-handles.js";
 import { filterText, type PanelText } from "./frame.js";
-import { canvasLine, handleColumn, selectedLine, shortTime, tokens } from "./tokens.js";
+import { canvasLine, drawable, drawableName, handleColumn, selectedLine, shortTime, tokens } from "./tokens.js";
 import { browseRows, firstScreen, matchRows, MORE, type Openings, type TreeRow } from "./tree-rows.js";
 
 export interface TreeViewData {
@@ -69,6 +68,10 @@ interface PendingDelete {
   permanent: boolean;
   /** Why the trash did not take it. */
   why?: string;
+  /** `new` does not take an answer yet; `answered` waits to see that the key is not held. */
+  stage: "new" | "ready" | "answered";
+  /** The project was walked since the question was put, so its figures are of now. */
+  counted: boolean;
 }
 
 /** The most matches drawn: the best ones. A longer word finds the rest. */
@@ -79,14 +82,6 @@ const ROOM = 24;
 const PAINT_ALL = 600;
 
 const plural = (count: number, one: string): string => `${count.toLocaleString("en")} ${one}${count === 1 ? "" : "s"}`;
-
-/** Text from a file, safe to draw: no escape sequence or control character of it reaches the terminal, and none can reorder a line. */
-const drawable = (text: string): string =>
-  stripTerminalSequences(text.replace(/\r\n?/g, "\n").replaceAll("\t", "    "))
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
-
-/** A name on one row, whatever characters it holds. */
-const drawableName = (name: string): string => drawable(name).replaceAll("\n", "⏎");
 
 class Opened implements Openings {
   readonly open = new Set<string>();
@@ -159,10 +154,11 @@ export class TreeView implements Component, Focusable {
   private textBusy = false;
   private painted: { content: FileText; width: number; lines: string[] } | undefined;
   private pending: PendingDelete | undefined;
-  /** How long `d` must be quiet, before the second press and after it, for that press to delete. A held key is never quiet. */
+  /** How long a question must stand, with no `d` pressed, before a `d` answers it: longer than a held key takes to repeat. */
+  readMs = 700;
+  /** How long no other `d` may follow the answer. A held key goes on, and an answer does not. */
   quietMs = 150;
   private lastDelete = Number.NEGATIVE_INFINITY;
-  private confirming: ReturnType<typeof setTimeout> | undefined;
   /** The note `t` opened in the detail. */
   private detailNote: string | undefined;
 
@@ -251,6 +247,7 @@ export class TreeView implements Component, Focusable {
   /** The walk of the project got further, or finished. */
   walked(): void {
     if (this.files === undefined) return;
+    if (this.pending !== undefined && this.files.complete && !this.files.walking) this.pending.counted = true;
     if (this.isMatching()) this.match();
     this.rebuild();
     if (this.onBest) this.goTo(this.matches[0]?.path);
@@ -501,40 +498,55 @@ export class TreeView implements Component, Focusable {
   /**
    * `d`: the first press asks, the second one over the same entry deletes.
    *
-   * Few terminals tell a held key from one pressed again, so the second press
-   * acts only when no other `d` follows it at once: a held key goes on, and
-   * then none of its repeats counts.
+   * Few terminals tell a held key from one pressed again. So a `d` answers only
+   * a question that has stood a moment, and only when no other `d` follows it:
+   * one long press, and presses in a row, then ask and never delete.
    */
   deleteSelected(): void {
-    const now = performance.now();
-    const held = now - this.lastDelete < this.quietMs;
-    this.lastDelete = now;
-    clearTimeout(this.confirming);
     const row = this.selectedRow();
     if (row === undefined || row.more !== undefined) return;
     const pending = this.pending;
     if (pending === undefined || pending.path !== row.key) {
-      this.pending = { path: row.key, permanent: !this.hasTrash() };
       this.detailNote = undefined;
-      this.detailScroll?.scrollToStart();
-      // The registry took the key, so nothing else draws: a question nobody sees is no question.
-      this.onChange?.();
-      return;
+      this.ask({ path: row.key, permanent: !this.hasTrash(), stage: "new", counted: false });
+      return this.countAgain();
     }
-    if (held) return;
-    this.confirming = setTimeout(() => {
-      // Another key, a click or a refresh may have taken the question back.
+    if (performance.now() - this.lastDelete < this.readMs) return this.ask({ ...pending, stage: "new" });
+    this.lastDelete = performance.now();
+    pending.stage = "answered";
+    this.onChange?.();
+    setTimeout(() => {
+      // Another key, a click or a refresh may have taken the question back, or another `d` put it again.
       if (this.pending !== pending) return;
       this.pending = undefined;
       this.onDelete?.(pending.path, pending.permanent);
-    }, this.quietMs);
+    }, this.quietMs).unref();
+  }
+
+  /** Put the question, and say so when it can be answered. */
+  private ask(question: PendingDelete): void {
+    this.pending = question;
+    this.lastDelete = performance.now();
+    this.detailScroll?.scrollToStart();
+    setTimeout(() => {
+      if (this.pending !== question) return;
+      question.stage = "ready";
+      this.onChange?.();
+    }, this.readMs).unref();
+    // The registry took the key, so nothing else draws: a question nobody sees is no question.
+    this.onChange?.();
   }
 
   /** The trash did not take it: ask again, for a delete that cannot be undone. */
   askForGood(path: string, why: string): void {
     if (this.selectedKey !== path) return;
-    this.pending = { path, permanent: true, why };
-    this.detailScroll?.scrollToStart();
+    this.ask({ path, permanent: true, why, stage: "new", counted: false });
+    this.countAgain();
+  }
+
+  /** The figures may be from before the agent's last work: walk again for the question about a folder. */
+  private countAgain(): void {
+    if (this.selectedEntry()?.directory === true && this.files?.complete === true) this.onWalk?.();
   }
 
   /** Any key but `d` takes the question back. */
@@ -914,7 +926,7 @@ export class TreeView implements Component, Focusable {
     ].filter((part) => part !== "");
     const alert = this.pending === undefined
       ? ways.join(tokens.faint(" · "))
-      : this.pending.permanent ? tokens.danger("d again: delete for good") : tokens.warn("d again: move to the trash");
+      : (this.pending.permanent ? tokens.danger : tokens.warn)(`${{ new: "one moment, then d", ready: "d again", answered: "d" }[this.pending.stage]}: ${this.pending.permanent ? "delete for good" : "move to the trash"}`);
     return {
       title: `${tokens.bold(tokens.text("tree"))} ${tokens.muted(drawableName(this.shown(this.isMatching() ? this.root : this.start)))}${filterText(this.filterInput, this.filtering, this.focused)}`,
       note: tokens.muted(note),
@@ -966,12 +978,12 @@ export class TreeView implements Component, Focusable {
   }
 
   /** The question the first `d` asks, in full. */
-  private askLines({ path, permanent, why }: PendingDelete): string[] {
+  private askLines({ path, permanent, why, counted }: PendingDelete): string[] {
     const entry = this.selectedEntry();
     const total = this.files?.total(path);
     // The figures leave out what is not listed, but the delete takes it.
-    const unlisted = [total?.hidden ? "what git ignores there" : "", total?.walled === true ? "a repository's `.git`" : ""].filter((part) => part !== "");
-    const holds = entry?.directory !== true ? "" : total === undefined || total.partial ? " and everything in it" : ` and the ${[`${plural(total.files, "file")} in it`, ...unlisted].join(", and ")}`;
+    const unlisted = [total?.hidden ? "what git ignores there" : "", total?.walled === true ? "a `.git` or a `.brain`" : ""].filter((part) => part !== "");
+    const holds = entry?.directory !== true ? "" : total === undefined || total.partial || !counted ? " and everything in it" : ` and the ${[`${plural(total.files, "file")} in it`, ...unlisted].join(", and ")}`;
     const what = `${drawableName(this.shown(path))}${holds}`;
     return [
       ...(why === undefined ? [] : [tokens.warn(`The trash did not take it: ${drawableName(why)}. Nothing was deleted.`)]),

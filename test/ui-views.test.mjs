@@ -407,6 +407,8 @@ test("notifications flash transiently instead of accumulating in the transcript"
   clock += 3_001;
   notify("that entry is not a Brain record");
   assert.equal(flashes.length, 3, "different or later notifications can still be shown");
+  notify("pinned a\x1b]52;c;aGk=\x07b\u009bc\nd");
+  assert.equal(flashes.at(-1).text, "pinned abc⏎d", "a file's name cannot reach the terminal as a command");
   assert.equal(transcript.toPlainText(), "you: hello");
 });
 

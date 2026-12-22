@@ -2855,7 +2855,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       brief: "edit source",
       group: "the record",
       label: "edit selected source file",
-      hint: "confirmation required",
+      hint: "asks first, but not in the Tree",
       key: "ctrl+g",
       run: () => { const path = selectedSourcePath(); if (path !== undefined) { if (inView("tree")) void openInEditor(path); else editSource(path); } },
       available: () => !state.overlayOpen && selectedSourcePath() !== undefined,

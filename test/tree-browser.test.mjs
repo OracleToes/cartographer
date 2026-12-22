@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { isKeyRelease, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 
 import { emptyBrain } from "../dist/domain/records.js";
 import { openBrain } from "../dist/runtime/brain-store.js";
@@ -29,7 +29,7 @@ const until = async (what, holds) => {
   assert.fail(`never happened: ${what}`);
 };
 
-/** Longer than the rig's `quietMs`. */
+/** Longer than the rig's `readMs` and `quietMs`. */
 const quiet = () => new Promise((next) => setTimeout(next, 30));
 
 /** The Tree wired as `app.ts` wires it, over a project of these files. */
@@ -53,6 +53,7 @@ async function rig(t, paths, { gio, gitignore, room = 24 } = {}) {
   const files = new ProjectFiles(root);
   const view = new TreeView();
   view.setRoom(room);
+  view.readMs = 20;
   view.quietMs = 20;
   const said = [];
   const edited = [];
@@ -76,7 +77,8 @@ async function rig(t, paths, { gio, gitignore, room = 24 } = {}) {
   const press = (...keys) => {
     for (const key of keys) {
       keepFromDeleting(view, key);
-      if (!registry.dispatch(key)) view.handleInput(key);
+      // As pi-tui does: a component is not told that a key was let go.
+      if (!registry.dispatch(key) && !isKeyRelease(key)) view.handleInput(key);
     }
   };
   await refresh();
@@ -246,27 +248,37 @@ test("a folder shown whole retires the handle of a file that is gone; a cut fold
   assert.deepEqual(await r.numbered(["src/f29", "top"]), []);
 });
 
-test("one `d` deletes nothing; another key, a moved cursor or a held key does not make it two", async (t) => {
+test("one `d` deletes nothing, and another key, a click or a file that went away takes the question back", async (t) => {
   const r = await rig(t, ["a.txt", "b.txt"], { gio: "works" });
-  let drawn = 0;
-  r.view.onChange = () => { drawn += 1; };
+  const all = () => existsSync(join(r.root, "a.txt")) && existsSync(join(r.root, "b.txt"));
+  const drawn = [];
+  r.view.onChange = () => { drawn.push(r.alert()); };
   r.press("d");
-  assert.equal(drawn, 1, "the question is drawn: the registry took the key, so the view must ask for it");
-  assert.match(r.alert(), /d again: move to the trash/);
+  assert.equal(drawn.length, 1, "the question is drawn: the registry took the key, so the view must ask for it");
+  assert.match(r.alert(), /one moment, then d: move to the trash/);
   assert.match(r.detail(), /Press d again to move a\.txt to the trash/);
-  for (const other of ["j", "k", "y", "t", "\x1b[B"]) {
-    r.press("g", "d", other, "d");
-    assert.equal(r.view.waitsToDelete(), true, `after ${JSON.stringify(other)} the next d only asks`);
+  await quiet();
+  assert.match(drawn.at(-1), /^d again: move to the trash/, "and drawn again when it can be answered");
+  // Pressed as slowly as a person does, so that nothing but the key between them stops the second `d`.
+  for (const other of ["j", "k", "y", "t", "p", "e", "i", "\x1b[B"]) {
+    r.press("g", "d");
+    await quiet();
+    r.press(other);
+    assert.equal(r.view.waitsToDelete(), false, `${JSON.stringify(other)} says no`);
+    await quiet();
+    r.press("d");
+    await quiet();
+    assert.ok(all(), `after ${JSON.stringify(other)} the next d only asks`);
     r.press("x");
   }
   r.press("d", ESC);
   assert.deepEqual([r.view.waitsToDelete(), r.left], [false, 0], "esc says no, and stays");
-  r.press("d", "\x1b[100;1:2u");
-  assert.equal(r.view.waitsToDelete(), true, "a held key repeats, and is not a second press");
+  // A click on the same row.
+  r.press("g", "d");
   r.lines();
-  // A click on the same row, and a refresh that takes the file away under the question.
   r.view.handleMouse({ type: "click", x: 5, y: 0 });
-  assert.equal(r.view.waitsToDelete(), false);
+  assert.deepEqual([r.at(), r.view.waitsToDelete()], ["a.txt", false]);
+  // A refresh that takes the file away under the question.
   r.press("d");
   rmSync(join(r.root, "a.txt"));
   await r.refresh();
@@ -274,23 +286,53 @@ test("one `d` deletes nothing; another key, a moved cursor or a held key does no
   assert.ok(existsSync(join(r.root, "b.txt")));
 });
 
-test("a held `d` deletes nothing in a terminal that does not tell a repeat from a press, whatever the trash says", async (t) => {
+test("letting go of a key is not a press of it, where the terminal tells", async (t) => {
+  const r = await rig(t, ["a.txt", "b.txt"]);
+  r.press("d");
+  await quiet();
+  r.press("\x1b[100;1:3u");
+  await quiet();
+  assert.ok(existsSync(join(r.root, "a.txt")), "one long press deletes nothing");
+  assert.equal(r.view.waitsToDelete(), true);
+  // The key before it is let go after `d` is down.
+  r.press("\x1b[107;1:3u");
+  assert.equal(r.view.waitsToDelete(), true);
+  await r.acted(() => r.press("d", "\x1b[100;1:3u"));
+  assert.ok(!existsSync(join(r.root, "a.txt")), "two normal presses delete");
+  await r.acted(() => r.press("p"));
+  r.press("\x1b[112;1:3u");
+  await quiet();
+  assert.equal((await r.brain.read()).files.filter((file) => file.pinned === "user").length, 1, "one press pins, and does not unpin");
+});
+
+test("a held `d`, and presses of `d` in a row, delete nothing in a terminal that does not tell a repeat from a press", async (t) => {
   const r = await rig(t, ["a.txt", "b.txt"]);
   const all = () => existsSync(join(r.root, "a.txt")) && existsSync(join(r.root, "b.txt"));
-  assert.equal(new TreeView().quietMs, 150, "longer than the time between two repeats");
-  // The first repeat comes late, the others close together, but not so close that a press could not act between them.
-  r.view.quietMs = 100;
+  const { readMs, quietMs } = new TreeView();
+  assert.ok(readMs >= 700 && quietMs >= 150, "longer than the first wait of a held key, and than the time between its repeats");
   const wait = (ms) => new Promise((next) => setTimeout(next, ms));
+  // One press held for exactly one repeat, then presses that go on: each puts the question again.
+  r.view.readMs = 100;
   r.press("d");
-  await wait(130);
+  for (let press = 0; press < 5; press += 1) {
+    await wait(40);
+    r.press("d");
+  }
+  await wait(40);
+  assert.ok(all());
+  assert.equal(r.view.waitsToDelete(), true, "the question stays");
+  // A first repeat that comes later than the question waits: the others follow it at once.
+  r.view.readMs = 20;
+  r.view.quietMs = 100;
+  r.press("x", "d");
+  await wait(50);
   for (let repeat = 0; repeat < 10; repeat += 1) {
     r.press("d");
     await wait(10);
   }
   await wait(130);
   assert.ok(all());
-  assert.equal(r.view.waitsToDelete(), true, "the question stays");
-  // Another key inside the wait takes the second press back.
+  // Another key after the answer still takes it back.
   r.press("d", ESC);
   await wait(130);
   r.view.quietMs = 20;
@@ -303,7 +345,13 @@ test("the second `d` moves a file or a folder to the trash, and the cursor takes
   const r = await rig(t, ["dir/in/side.txt", "dir/two.txt", "a.txt", "b.txt"], { gio: "works" });
   await r.table.assign([join(r.root, "a.txt")], "file");
   r.press("g", "d");
-  assert.match(r.detail(), /move dir and the 2 files in it to the trash/);
+  assert.match(r.detail(), /move dir and everything in it to the trash/, "the figures are not of now yet");
+  await until("the folder is counted", () => /move dir and the 2 files in it to the trash/.test(r.detail()));
+  // Files that came since the last walk are counted for the question.
+  r.press("x");
+  writeFileSync(join(r.root, "dir/new.txt"), "");
+  r.press("d");
+  await until("the new file is counted", () => /move dir and the 3 files in it to the trash/.test(r.detail()));
   await quiet();
   await r.acted(() => r.press("d"));
   assert.ok(!existsSync(join(r.root, "dir")) && existsSync(join(r.taken, "dir/in/side.txt")));
@@ -322,13 +370,13 @@ test("the second `d` moves a file or a folder to the trash, and the cursor takes
 test("the question about a folder names what the tree does not list and the delete takes", async (t) => {
   const r = await rig(t, ["pkg/a.ts", "pkg/out/b.js", "pkg/sub/.git/config"], { gitignore: "out/\n" });
   r.press("g", "d");
-  assert.match(r.detail(200), /delete pkg and the 1 file in it, and what git ignores there, and a repository's `\.git` for good/);
+  await until("the folder is counted", () => /delete pkg and the 1 file in it, and what git ignores there, and a `\.git` or a `\.brain` for good/.test(r.detail(200)));
 });
 
 test("without a trash the question says the delete is final before the second press", async (t) => {
   const r = await rig(t, ["a.txt", "b.txt"]);
   r.press("d");
-  assert.match(r.alert(), /d again: delete for good/);
+  assert.match(r.alert(), /then d: delete for good/);
   assert.match(r.detail(), /for good\. This machine has no trash\. It cannot\s+be undone/);
   assert.ok(existsSync(join(r.root, "a.txt")));
   await quiet();
@@ -345,7 +393,10 @@ test("a trash that refuses deletes nothing and asks again; only a new press dele
   r.press("j", "k");
   assert.equal(r.view.waitsToDelete(), false, "the cursor moved: the question is gone");
   await r.acted(r.twice);
+  // The question changed under the finger: a press that was meant for the first one does not answer it.
+  r.press("d");
   await quiet();
+  assert.ok(existsSync(join(r.root, "a.txt")));
   await r.acted(() => r.press("d"));
   assert.ok(!existsSync(join(r.root, "a.txt")) && existsSync(join(r.root, "b.txt")));
 
@@ -354,6 +405,25 @@ test("a trash that refuses deletes nothing and asks again; only a new press dele
   await slow.acted(async () => { await slow.twice(); await quiet(); slow.press("j"); });
   assert.equal(slow.view.waitsToDelete(), false);
   assert.ok(existsSync(join(slow.root, "a.txt")) && existsSync(join(slow.root, "b.txt")));
+});
+
+test("a name that holds terminal commands is drawn without them, in the list, the detail and the question", async (t) => {
+  const r = await rig(t, ["a\x1b[31m\x1b]52;c;aGk=\x07b\u009bc\nd.txt"]);
+  r.press("d");
+  const raw = [...r.view.listPane.render(100), ...r.view.detailPane.render(100)].join("\n");
+  assert.ok(!raw.includes("\x1b[31m") && !raw.includes("\x1b]52") && !/[\x07\u009b]/.test(raw));
+  assert.match(stripTerminalSequences(raw), /abc⏎d\.txt/);
+});
+
+test("a file that went away is not said to be in the trash, and a name that is not UTF-8 is shown", async (t) => {
+  const r = await rig(t, ["a.txt"], { gio: "works" });
+  writeFileSync(Buffer.concat([Buffer.from(`${r.root}/caf`), Buffer.from([0xe9])]), "");
+  r.press("d");
+  await quiet();
+  rmSync(join(r.root, "a.txt"));
+  await r.acted(() => r.press("d"));
+  assert.match(r.said.at(-1), /nothing deleted: no file is found under the name a\.txt/);
+  assert.ok(r.lines().some((line) => line.includes("caf\ufffd")), "it is listed, so a question about its folder counts it");
 });
 
 test("the detail shows the file's text without what could move the cursor or colour the screen, and reads it again when it changes", async (t) => {

@@ -58,7 +58,7 @@ import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Compo
 import type { CartoBrain, Mark, PinnedEphemeral } from "../domain/records.js";
 import { parseProjection } from "./context-view.js";
 import type { PanelText } from "./frame.js";
-import { canvasLine, padLine, raisedLine, renderMarkdown, statusLine, statusWarnLine, tokens } from "./tokens.js";
+import { canvasLine, drawableName, padLine, raisedLine, renderMarkdown, statusLine, statusWarnLine, tokens } from "./tokens.js";
 import { RecordControls, type RecordAction } from "./record-controls.js";
 
 /**
@@ -180,7 +180,8 @@ export function createStatusNotifier(flash: (message: string, durationMs: number
     const at = now();
     if (last?.message === message && at - last.at >= 0 && at - last.at < duration) return;
     last = { message, at };
-    flash(message, duration);
+    // It may name a file, and a file's name can hold anything.
+    flash(drawableName(message), duration);
   };
 }
 

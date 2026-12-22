@@ -10,7 +10,7 @@ of a project can be reached. Read, delete, open in the editor, pin and unpin.
 
 Agreed:
 
-1. Delete moves to the trash and takes a second press. Where there is no trash, it says that
+1. Delete moves to the trash and takes a second press, a moment after the first (SPEC §6.3). Where there is no trash, it says that
    the delete is permanent before the second press.
 2. `e` opens the editor at once in the Tree, without typing `EDIT`.
 3. Browsing gives no handle. A file gets its `F` number when it is pinned or the agent uses

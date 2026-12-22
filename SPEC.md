@@ -1289,13 +1289,17 @@ the cursor on the best one. The best 500 are shown, and the header says how many
 characters and escape sequences in a file are never sent to the terminal.
 
 **Deleting.** The first `d` changes nothing on the disk: it asks, and says what will
-happen. The second `d` deletes, when no other `d` comes within 150 ms before or after it: a
-held key repeats, and few terminals say so. Any other key, a moved cursor or a held key does not.
+happen. The second `d` deletes. It counts only when the question has stood for 0.7 s with no
+`d` pressed, and no other `d` follows within 150 ms: a held key repeats, and few
+terminals say so. The panel says when the question can be answered. A `d` that comes too
+early puts the question again, so one long press and quick presses in a row delete
+nothing. Any other key, a click in the list or a moved cursor takes the question back.
 The entry goes to the trash through `gio trash`. When there is no trash, the
 question says that the delete is for good. When the trash refuses, nothing is
-deleted, and the person is asked again, this time about a delete for good. For a
-folder the question says how many files are in it, and whether it holds ignored entries or
-a repository's `.git`, which the tree does not list. The project itself, `.brain`,
+deleted, and the person is asked again, this time about a delete for good. A folder is
+counted again when the question is put: until that is done it says "everything in it",
+then how many files are in it, and whether it holds ignored entries, a `.git` or a
+`.brain`, which the tree does not list. The project itself, `.brain`,
 `.git`, and anything outside the project, also through a link, cannot be deleted
 here. Of a symbolic link the link is deleted, not its target. The deleted entry's
 handle is retired. (Owner decision, 2026-12-22.)

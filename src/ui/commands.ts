@@ -18,7 +18,7 @@
  * has no keypress of its own). A command's `label` is written as a verb phrase
  * so a footer reads like a sentence when skimmed.
  */
-import { isKeyRepeat, matchesKey, type KeyId } from "@earendil-works/pi-tui";
+import { isKeyRelease, isKeyRepeat, matchesKey, type KeyId } from "@earendil-works/pi-tui";
 
 export interface Command {
   /** Stable id, used by the palette and by tests; never shown. */
@@ -114,6 +114,9 @@ export class Registry {
 
   /** Match a keystroke. Returns true when a command consumed it. */
   dispatch(data: string): boolean {
+    // A terminal with the Kitty protocol also tells when a key is let go. pi-tui
+    // drops that for a component, but this runs before it: it is not a press.
+    if (isKeyRelease(data)) return false;
     for (const command of this.commands) {
       if (command.key === undefined) continue;
       if (!matchesKey(data, command.key)) continue;

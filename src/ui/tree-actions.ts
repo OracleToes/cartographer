@@ -7,10 +7,10 @@
  */
 import { relative, resolve } from "node:path";
 
-import { matchesKey } from "@earendil-works/pi-tui";
+import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
 
 import type { BrainStore } from "../runtime/brain-store.js";
-import { deleteForGood, moveToTrash, trashProgram } from "../runtime/project-files.js";
+import { deleteForGood, isThere, moveToTrash, trashProgram } from "../runtime/project-files.js";
 import { assertPinnableFile } from "../runtime/workspace.js";
 import type { Command } from "./commands.js";
 import type { TreeView } from "./tree-view.js";
@@ -64,7 +64,7 @@ export function treeCommands(view: TreeView, host: TreeHost): Command[] {
       brief: "delete",
       group: "the workspace",
       label: "delete the file or folder under the cursor",
-      hint: "the second press does it: to the trash, or for good where there is no trash",
+      hint: "press it again a moment later: to the trash, or for good where there is no trash",
       key: "d",
       once: true,
       run: () => view.deleteSelected(),
@@ -107,7 +107,7 @@ export function treeCommands(view: TreeView, host: TreeHost): Command[] {
  */
 export function keepFromDeleting(view: TreeView, data: string): void {
   const mouse = data.startsWith("\x1b[<");
-  if (view.waitsToDelete() && !mouse && !matchesKey(data, "d") && !matchesKey(data, "escape")) view.disarm();
+  if (view.waitsToDelete() && !mouse && !isKeyRelease(data) && !matchesKey(data, "d") && !matchesKey(data, "escape")) view.disarm();
 }
 
 /** Give the view its acts. */
@@ -140,6 +140,11 @@ export function connectTree(view: TreeView, host: TreeHost): void {
 
   /** The second `d`. A trash that refuses deletes nothing: the view asks again, for a delete that is final. */
   const remove = async (path: string, permanent: boolean): Promise<void> => {
+    if (!(await isThere(path))) {
+      host.notice(`nothing deleted: no file is found under the name ${shown(path)}`);
+      return;
+    }
+    host.notice(`${permanent ? "deleting" : "moving to the trash"}: ${shown(path)}`);
     if (permanent) await deleteForGood(host.root, path);
     else {
       try {
