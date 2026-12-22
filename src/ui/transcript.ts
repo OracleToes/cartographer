@@ -875,29 +875,28 @@ export class TranscriptView implements Component, Focusable {
         this.cacheWidth = -1;
         return { handled: true, render: true };
       }
-      return { handled: true };
+      return undefined;
     }
     const cardRange = this.rangeAt(event.y);
     if (cardRange === undefined) return undefined;
 
-    if (event.type === "press") return { handled: true };
+    // A press is not handled: pi-tui starts a text selection from it, and a press that does not move comes back as a click.
     if (event.type === "click") {
       if (cardRange.kind === "turn") {
         // A folded turn card is one object: a click anywhere on it opens it.
         // Once open it is a container of cards, so only its header folds it again.
         const turn = Number(cardRange.id.slice("turn:".length));
         const folded = (this.turnViews.get(turn) ?? "folded") === "folded";
-        if (folded || event.y === cardRange.header) {
-          this.toggleTurn(turn);
-          this.cacheWidth = -1;
-        }
+        // A click that does nothing is not handled, so a double click selects a word there.
+        if (!folded && event.y !== cardRange.header) return undefined;
+        this.toggleTurn(turn);
+        this.cacheWidth = -1;
         return { handled: true, render: true };
       }
       if (cardRange.kind === "chat") {
-        if (event.y === cardRange.header) {
-          this.chatFolds.set(cardRange.id, this.chatFolds.get(cardRange.id) !== true);
-          this.cacheWidth = -1;
-        }
+        if (event.y !== cardRange.header) return undefined;
+        this.chatFolds.set(cardRange.id, this.chatFolds.get(cardRange.id) !== true);
+        this.cacheWidth = -1;
         return { handled: true, render: true };
       }
       const card = this.cardById(cardRange.id);
@@ -912,7 +911,7 @@ export class TranscriptView implements Component, Focusable {
       } else {
         // A short preview already shows everything: there is no full view to
         // expand to, and a body tap must not collapse it.
-        return { handled: true };
+        return undefined;
       }
       this.cacheWidth = -1;
       return { handled: true, render: true };

@@ -439,7 +439,7 @@ test("TranscriptView mouse click folds and unfolds cards", () => {
     alt: false,
     ctrl: false,
   });
-  assert.ok(pressRes?.handled);
+  assert.equal(pressRes, undefined, "a press is left to pi-tui, which starts a text selection from it");
 
   const clickRes = transcript.handleMouse({
     type: "click",

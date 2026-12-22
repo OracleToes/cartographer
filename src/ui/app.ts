@@ -453,8 +453,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
 
   const terminal = new ProcessTerminal();
+  const clipboardOptions = { write: (data: string): void => terminal.write(data) };
   const tui = new TuiAltScreen(terminal, undefined, undefined, {
-    copySelection: createSelectionCopier(),
+    copySelection: createSelectionCopier(clipboardOptions),
     searchMatchStyle: tokens.searchMatch,
     searchCurrentMatchStyle: tokens.searchCurrentMatch,
     searchNavigationButtonStyle: (text, hovered) =>
@@ -2142,7 +2143,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   skillsView.onUse = (name) => armSkill(name);
   const copyTranscript = async () => {
     const text = transcript.toPlainText();
-    const result = await copyWithFallback(text, "transcript");
+    const result = await copyWithFallback(text, "transcript", clipboardOptions);
     pushStatus(`transcript: ${result.where}; ${describeFallback(result)} (${text.split("\n").length} lines)`);
     return result;
   };
@@ -2183,7 +2184,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
     lines.push("", "## archive", formatArchiveSummary(archiveState));
     const text = lines.join("\n");
-    const result = await copyWithFallback(text, "session");
+    const result = await copyWithFallback(text, "session", clipboardOptions);
     pushStatus(`session: ${result.where}; ${describeFallback(result)} (${text.split("\n").length} lines)`);
     return result;
   };
@@ -2771,7 +2772,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   const copySelected = async (text: string) => {
     try {
-      const result = await copyWithFallback(text, "selection");
+      const result = await copyWithFallback(text, "selection", clipboardOptions);
       pushStatus(`selection — ${result.where}; ${describeFallback(result)}`);
     } catch (error) {
       pushStatus(`selection copy failed: ${errorText(error)}`);

@@ -138,7 +138,6 @@ export class SkillsView implements Component, Focusable {
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "wheel") return undefined; // the scroll view owns the wheel
-    if (event.type === "press") return { handled: true, focus: true };
     if (event.type !== "click") return undefined;
     const hit = this.hits.find((candidate) => candidate.line === event.y);
     if (hit === undefined) return undefined;
@@ -154,7 +153,8 @@ export class SkillsView implements Component, Focusable {
     handleMouse: (event) => {
       if (event.type === "press") {
         this.onFocus?.();
-        return { handled: true };
+        // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+        return undefined;
       }
       return this.handleMouse(event);
     },
@@ -165,9 +165,8 @@ export class SkillsView implements Component, Focusable {
     invalidate: () => {},
     render: (width) => this.renderPage(width),
     handleMouse: (event) => {
-      if (event.type !== "press") return undefined;
-      this.onFocus?.();
-      return { handled: true };
+      if (event.type === "press") this.onFocus?.();
+      return undefined;
     },
   };
 

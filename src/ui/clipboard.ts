@@ -2,8 +2,10 @@
  * Every copy path shares this backend, including pi-tui's mouse selection.
  * Native clipboard tools can reach a local display; inside tmux we also load
  * the tmux paste buffer and ask tmux to forward it to the attached terminal.
- * A successful tmux command cannot verify the terminal's clipboard, so its
- * status must distinguish the buffer from the forwarding request.
+ * Without tmux, over SSH or where no native tool works, the text goes to the
+ * terminal itself as OSC 52, so it lands where the person sits and not on the
+ * machine Carto runs on. Neither way is confirmed by the terminal, so the
+ * status says what was sent and not that it arrived.
  */
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -24,6 +26,8 @@ export interface ClipboardOutcome {
   native?: string;
   /** `forward` means tmux accepted -w, not that the terminal accepted OSC 52. */
   tmux?: "forward" | "buffer";
+  /** The text was written to the terminal as OSC 52; no terminal says whether it took it. */
+  terminal?: true;
   error?: string;
 }
 
@@ -31,6 +35,8 @@ export interface ClipboardOutcome {
 export interface ClipboardOptions {
   env?: NodeJS.ProcessEnv;
   run?: (command: string, args: string[], text: string) => void;
+  /** Writes to the terminal Carto is drawn on; without it OSC 52 is not used. */
+  write?: (data: string) => void;
 }
 
 const runProgram = (command: string, args: string[], text: string): void => {
@@ -68,7 +74,12 @@ export function writeClipboard(text: string, options: ClipboardOptions = {}): Cl
       break;
     } catch { /* Try the next platform tool. */ }
   }
-  if (outcome.native === undefined && outcome.tmux === undefined && outcome.error === undefined) {
+  const remote = Boolean(env.SSH_CONNECTION || env.SSH_TTY);
+  if (options.write !== undefined && !env.TMUX && text.length > 0 && (remote || outcome.native === undefined)) {
+    options.write(`\x1b]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`);
+    outcome.terminal = true;
+  }
+  if (outcome.native === undefined && outcome.terminal === undefined && outcome.tmux === undefined && outcome.error === undefined) {
     outcome.error = "no clipboard tool available";
   }
   return outcome;
@@ -78,6 +89,7 @@ export function writeClipboard(text: string, options: ClipboardOptions = {}): Cl
 export function describeClipboard(result: ClipboardOutcome): string {
   const parts: string[] = [];
   if (result.native !== undefined) parts.push(`system clipboard via ${result.native}`);
+  if (result.terminal === true) parts.push("sent to your terminal's clipboard (not verified)");
   if (result.tmux === "forward") parts.push("tmux buffer saved; terminal clipboard forwarding requested (not verified)");
   if (result.tmux === "buffer") parts.push("tmux buffer saved; terminal clipboard not forwarded (tmux -w unavailable)");
   if (result.error !== undefined) parts.push(result.error);
@@ -112,11 +124,34 @@ export function describeFallback(result: Pick<CopyOutcome, "fallbackPath" | "fal
   return result.fallbackPath === undefined ? `fallback unavailable (${result.fallbackError ?? "unknown error"})` : `saved to ${result.fallbackPath}`;
 }
 
+/** The bar beside an open block, with the margin before it: drawn, and no part of the text. */
+const SPINE = /^ *▌ ?/;
+
+/**
+ * What a mouse selection copies: the text without the margin and the bar the
+ * view draws beside it. Lines keep their indentation relative to each other,
+ * so selected code is still code. The first line may start in the middle of
+ * the margin, one cell after the bar.
+ */
+export function selectionText(raw: string): string {
+  const drawn = raw.split("\n");
+  const barred = drawn.map((line) => SPINE.test(line));
+  const lines = drawn.map((line) => line.replace(SPINE, ""));
+  const indent = (line: string): number => line.length - line.trimStart().length;
+  const whole = lines.filter((line, index) => line.trim() !== "" && (index > 0 || barred[0] === true));
+  const common = whole.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...whole.map(indent));
+  return lines
+    .map((line, index) => line.slice(Math.min(indent(line), index === 0 && barred[0] !== true ? common + 1 : common)))
+    .join("\n");
+}
+
 /** pi-tui uses true for a confirmed native copy; a message can describe a tmux-only result honestly. */
 export function createSelectionCopier(options: ClipboardOptions = {}): (text: string) => Promise<true | string> {
-  return async (text: string) => {
+  return async (selected: string) => {
+    const text = selectionText(selected);
+    if (text.trim() === "") return "nothing but space selected";
     const clipboard = writeClipboard(text, options);
-    if (clipboard.native !== undefined) return true;
+    if (clipboard.native !== undefined && clipboard.terminal === undefined) return true;
     try {
       const path = await saveFallback(text, "selection");
       return `${describeClipboard(clipboard)}; saved to ${path}`;

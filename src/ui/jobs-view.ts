@@ -116,7 +116,7 @@ export class JobsView implements Component, Focusable {
       handleMouse: (event: TuiMouseEvent) => {
         if (event.type === "press") {
           this.onFocus?.();
-          return { handled: true };
+          return undefined;
         }
         return undefined;
       },
@@ -318,7 +318,8 @@ export class JobsView implements Component, Focusable {
   private handleListMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "press") {
       this.onFocus?.();
-      return { handled: true };
+      // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+      return undefined;
     }
     if (event.type === "click") {
       const handle = this.rowHandles[event.y];
