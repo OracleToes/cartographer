@@ -403,7 +403,7 @@ async function fileToolPath(root: string, path: string, brain: BrainStore): Prom
 
 /** Wrap the package environment at the actual filesystem operations, after Pi
  * has normalized paths and selected read-path variants. Shell is unaffected. */
-function fileToolApi<T extends ToolExecutionApi>(api: T, root: string, scope: PathScope): T {
+function fileToolApi<T extends ToolExecutionApi>(api: T, root: string, scope: PathScope, readOnly = false): T {
   const env = api.env;
   if (env === undefined) return api;
   const operations = new Set(["exists", "openBinaryReader", "fileInfo", "readTextFile", "writeFile"]);
@@ -421,6 +421,8 @@ function fileToolApi<T extends ToolExecutionApi>(api: T, root: string, scope: Pa
       if (typeof key === "string" && operations.has(key)) {
         return (path: string, ...args: unknown[]) => {
           assertFileScope(root, path, scope);
+          // The package may have found the file under another spelling, so the write itself is judged.
+          if (readOnly && key === "writeFile" && !scratchWriteAllowed(root, path)) refuseWhenReadOnly(true);
           return Reflect.apply(value, target, [path, ...args]);
         };
       }
@@ -492,7 +494,7 @@ function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readO
     description: `${base.description ?? ""} Name the file by its handle (F, stable for the project) or a path; strict scope stays in the project, relaxed scope permits outside paths (must already exist; use \`create\` for a new file). All replacements match the current file and apply all-or-nothing. Errors in read only mode, except in the scratch folder.`,
     async execute(args, api, context) {
       const scope = session.pathScope ?? "strict";
-      const scoped = fileToolApi(api, root, scope);
+      const scoped = fileToolApi(api, root, scope, readOnly());
       const path = await fileToolPath(root, pathOf(args), brain);
       if (!readOnly()) return withHandleNote(written(await base.execute({ ...args, path }, scoped, context), path), await handleOfPathArg(root, brain, scope, path));
       const absolute = resolveToolFile(root, path, scope);
@@ -515,7 +517,7 @@ function createFile(envRoot: string, session: ToolSession, brain: BrainStore, re
       "Create a new file at a path that is free. Never overwrites an existing path; parent directories are made as needed. The reply notes the new file's handle. Errors in read only mode, except in the scratch folder.",
     async execute(args, api, context) {
       const path = pathOf(args);
-      const scoped = fileToolApi(api, envRoot, "strict");
+      const scoped = fileToolApi(api, envRoot, "strict", readOnly());
       const env = scoped.env;
       if (env === undefined) throw new Error("create needs the project environment");
       const absolute = getOrThrow(await env.absolutePath(path, context));

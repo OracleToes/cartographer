@@ -829,6 +829,27 @@ test("the scratch folder is writable in read only mode and nothing outside it is
   } finally { await cleanup(); }
 });
 
+test("read only mode refuses a write the package would make under another spelling of the project's name", async () => {
+  const base = mkdtempSync(join(tmpdir(), "carto-sibling-"));
+  const root = join(base, "it's");
+  const sibling = join(base, "it\u2019s");
+  const brain = await openBrain(":memory:");
+  try {
+    for (const each of [root, sibling]) mkdirSync(join(each, ".scratch", "carto"), { recursive: true });
+    writeFileSync(join(sibling, ".scratch", "carto", "n.txt"), "before\n");
+    const tools = Object.fromEntries(
+      createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: true, pathScope: "relaxed" } })
+        .map((tool) => [tool.name, tool]),
+    );
+    const api = { callId: "call-sibling", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
+    await assert.rejects(tools.edit.execute({ path: ".scratch/carto/n.txt", edits: [{ oldText: "before", newText: "after" }] }, api, {}), /read only mode/);
+    assert.equal(readFileSync(join(sibling, ".scratch", "carto", "n.txt"), "utf8"), "before\n");
+  } finally {
+    await brain.close();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test("file tools and saved reads take a path as written, then its other spellings", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { resolveReadReference, resolveToolFile } = await import("../dist/runtime/workspace.js");
@@ -866,6 +887,11 @@ test("file tools and saved reads take a path as written, then its other spelling
       assert.equal(handleIn(read), handleIn(await tools.read.execute({ path: real }, api, {})));
       assert.equal(resolveReadReference(root, typed, "strict"), join(root, real));
     }
+
+    // A saved read stops at the same walls as a live one, whichever spelling names the file.
+    writeFileSync(join(root, ".brain", "secret"), "secret");
+    for (const path of [".brain/secret", "@.brain/secret"]) assert.throws(() => resolveReadReference(root, path, "relaxed"), /\.brain/);
+    assert.throws(() => resolveReadReference(root, "../elsewhere.txt", "strict"), /outside the project root/);
 
     // Where both names exist, the one as written wins.
     writeFileSync(join(root, "plain\u00a0name.txt"), "exact\n");
