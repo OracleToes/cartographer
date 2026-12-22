@@ -33,10 +33,11 @@ async function rig(t, more = 0) {
   const drawn = async (act = none) => {
     written = "";
     act();
-    await new Promise((done) => setTimeout(done, 40));
+    // Until the frame is drawn, not only for a time: on a loaded machine the time is over first.
+    do await new Promise((done) => setTimeout(done, 40)); while (tui.renderRequested || tui.renderTimer);
     return written;
   };
-  return { tui, field, press: (data) => drawn(() => input(data)), first: await drawn(() => tui.requestRender(true)) };
+  return { tui, field, drawn, press: (data) => drawn(() => input(data)), first: await drawn(() => tui.requestRender(true)) };
 }
 
 test("without the keys the panel, its selected row and the cursor are quiet, and no text moves", async (t) => {
@@ -95,4 +96,15 @@ test("a key pressed here ends a lost report; the mouse, a paste, a reply or a ke
   tui.stop();
   tui.start();
   assert.equal(hasTerminalFocus(), true);
+});
+
+test("a message that comes while an editor has the terminal is shown on the way back, the newest ones only", async (t) => {
+  const { tui, drawn } = await rig(t);
+  const messages = ["first", "second", "third", "Editor closed"];
+  tui.stop();
+  for (const text of messages) tui.flash(text, 5_000);
+  const back = plain(await drawn(() => { tui.start(); tui.requestRender(true); }));
+  for (const text of ["second", "third", "Editor closed"]) assert.ok(back.includes(text), text);
+  assert.ok(!back.includes("first"));
+  assert.ok(plain(await drawn(() => tui.flash("later", 5_000))).includes("later"), "and a message after that is shown at once");
 });

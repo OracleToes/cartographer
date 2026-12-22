@@ -1296,13 +1296,16 @@ early puts the question again, so one long press and quick presses in a row dele
 nothing. Any other key, a click in the list or a moved cursor takes the question back.
 The entry goes to the trash through `gio trash`. When there is no trash, the
 question says that the delete is for good. When the trash refuses, nothing is
-deleted, and the person is asked again, this time about a delete for good. A folder is
+deleted, and the person is asked again, this time about a delete for good; that question
+must stand for 2.5 s before a `d` answers it. An entry that is on its way to the trash is
+not deleted a second time. A folder is
 counted again when the question is put: until that is done it says "everything in it",
 then how many files are in it, and whether it holds ignored entries, a `.git` or a
 `.brain`, which the tree does not list. The project itself, `.brain`,
 `.git`, and anything outside the project, also through a link, cannot be deleted
 here. Of a symbolic link the link is deleted, not its target. The deleted entry's
-handle is retired. (Owner decision, 2026-12-22.)
+handle is retired, and its pins are removed, the person's and the agent's: with a folder,
+the pins of every file in it. A second status line says so, or why a pin stays. (Owner decision, 2026-12-22.)
 
 **Handles.** The tree reads the project's handle table (§5.4) and shows a handle on an
 entry that has one. Only a pin assigns one. A folder shown whole retires the

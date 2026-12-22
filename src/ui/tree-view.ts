@@ -156,6 +156,8 @@ export class TreeView implements Component, Focusable {
   private pending: PendingDelete | undefined;
   /** How long a question must stand, with no `d` pressed, before a `d` answers it: longer than a held key takes to repeat. */
   readMs = 700;
+  /** The same for a question that took the place of another: the trash refused, and the same key now deletes for good. */
+  readAgainMs = 2_500;
   /** How long no other `d` may follow the answer. A held key goes on, and an answer does not. */
   quietMs = 150;
   private lastDelete = Number.NEGATIVE_INFINITY;
@@ -511,7 +513,7 @@ export class TreeView implements Component, Focusable {
       this.ask({ path: row.key, permanent: !this.hasTrash(), stage: "new", counted: false });
       return this.countAgain();
     }
-    if (performance.now() - this.lastDelete < this.readMs) return this.ask({ ...pending, stage: "new" });
+    if (performance.now() - this.lastDelete < this.waitFor(pending)) return this.ask({ ...pending, stage: "new" });
     this.lastDelete = performance.now();
     pending.stage = "answered";
     this.onChange?.();
@@ -523,6 +525,8 @@ export class TreeView implements Component, Focusable {
     }, this.quietMs).unref();
   }
 
+  private waitFor(question: PendingDelete): number { return question.why === undefined ? this.readMs : this.readAgainMs; }
+
   /** Put the question, and say so when it can be answered. */
   private ask(question: PendingDelete): void {
     this.pending = question;
@@ -532,7 +536,7 @@ export class TreeView implements Component, Focusable {
       if (this.pending !== question) return;
       question.stage = "ready";
       this.onChange?.();
-    }, this.readMs).unref();
+    }, this.waitFor(question)).unref();
     // The registry took the key, so nothing else draws: a question nobody sees is no question.
     this.onChange?.();
   }

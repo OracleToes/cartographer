@@ -24,8 +24,10 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { TUI } from "@earendil-works/pi-tui";
+
+import { isThere } from "../runtime/project-files.js";
 
 /** Restart after the editor, including a redraw even if a render was queued while stopped. */
 export function resumeAfterEditor(tui: Pick<TUI, "start" | "requestRender">): void {
@@ -145,6 +147,9 @@ export async function composeInEditor(
 export async function editSourceFile(file: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: true } | { ok: false; error: string }> {
   const editor = editorCommand(env);
   if (editor === undefined) return { ok: false, error: "no editor is configured" };
+  // An editor given a name that is not there makes a new file of it: a name that is not
+  // UTF-8 comes here changed, and the edit would land beside the file that was meant.
+  if (!(await isThere(file))) return { ok: false, error: file.includes("\ufffd") ? `the name of ${basename(file)} is not valid UTF-8, so it cannot be opened here` : `there is no file ${file}` };
   try {
     const status = await new Promise<number>((resolve, reject) => {
       const child = spawn(editor.command, [...editor.args, file], { stdio: "inherit" });

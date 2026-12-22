@@ -27,7 +27,13 @@ export function focusSaid(data: string): boolean | undefined {
   return undefined;
 }
 
+/** An agent can go on for an hour while the editor is open: only the newest messages are shown on the way back. */
+const MOST_WAITING = 3;
+
 export class Screen extends TuiAltScreen {
+  /** An editor has the terminal: messages wait here, because pi-tui drops the ones it holds at a start. */
+  private away: Array<[message: string, durationMs?: number]> | undefined;
+
   constructor(terminal: Terminal, options: TuiAltScreenOptions) {
     super(terminal, undefined, undefined, options);
     // Heard at the terminal: pi-tui's own listener is the first, and it keeps the reports.
@@ -44,6 +50,19 @@ export class Screen extends TuiAltScreen {
   override start(): void {
     setTerminalFocus(true);
     super.start();
+    const waited = this.away ?? [];
+    this.away = undefined;
+    for (const message of waited) super.flash(...message);
+  }
+
+  override stop(...options: Parameters<TuiAltScreen["stop"]>): void {
+    this.away ??= [];
+    super.stop(...options);
+  }
+
+  override flash(...message: [message: string, durationMs?: number]): void {
+    if (this.away === undefined) super.flash(...message);
+    else if (this.away.push(message) > MOST_WAITING) this.away.shift();
   }
 
   private turn(focused: boolean | undefined): void {
