@@ -39,16 +39,20 @@ const style = (hex: string, extra: Omit<TextStyle, "fg"> = {}) => {
   return (text: string): string => styleText(text, { fg: color, ...extra }, mode());
 };
 
-const background = (hex: string, extra: Omit<TextStyle, "bg"> = {}) => {
-  const color = parseColor(hex);
-  return (text: string): string => styleText(text, { bg: color, ...extra }, mode());
-};
+/**
+ * The colour a fill is painted in. A 256-colour terminal has no dark teal: the
+ * nearest one to the selected row is a full green that its text cannot be read
+ * on, and the nearest to a header band is black. There these fills are greys.
+ */
+const fillColor = (hex: string) => parseColor((mode() === "256color" ? greyFills[hex] : undefined) ?? hex);
+
+const background = (hex: string, extra: Omit<TextStyle, "bg"> = {}) =>
+  (text: string): string => styleText(text, { bg: fillColor(hex), ...extra }, mode());
 
 /** Foreground and background in one pass; the badge and the selected row both need it. */
 const both = (fgHex: string, bgHex: string, extra: Omit<TextStyle, "fg" | "bg"> = {}) => {
   const fg = parseColor(fgHex);
-  const bg = parseColor(bgHex);
-  return (text: string): string => styleText(text, { fg, bg, ...extra }, mode());
+  return (text: string): string => styleText(text, { fg, bg: fillColor(bgHex), ...extra }, mode());
 };
 
 /**
@@ -69,7 +73,7 @@ export const selectedLine = (line: string, width: number, focused = true): strin
 
 /** A line filled to the width in any one colour. */
 export const fillLine = (line: string, width: number, hex: string): string => {
-  const bg = backgroundAnsi(parseColor(hex), mode());
+  const bg = backgroundAnsi(fillColor(hex), mode());
   // `ESC[0m` clears the background as well: the editor's cursor ends with one,
   // and without re-arming the rest of its row would fall back to the terminal's colour.
   const padded = padLine(line, width)
@@ -124,7 +128,7 @@ const palette = {
   /** Reasoning: the agent at work, never addressing the person. */
   reasoning: "#a889c3", // lifted from the plum
   /** Non-chat model text: visible, quieter than either voice. */
-  output: "#7b9dab",
+  output: "#9bb3bb",
   /** The machinery: calls and their results. */
   tool: "#c2965d",
 
@@ -140,6 +144,13 @@ const palette = {
   ledger: "#c8c281",
   chat: "#83c174",
 } as const;
+
+/** What the dark fills become on a 256-colour terminal; see `fillColor`. */
+const greyFills: Readonly<Record<string, string>> = {
+  [palette.raised]: "#121212",
+  [palette.selection]: "#303030",
+  [palette.selectionQuiet]: "#1c1c1c",
+};
 
 export const tokens = {
   /** Person-facing accent: keys, the `you` prefix, a focused border. */

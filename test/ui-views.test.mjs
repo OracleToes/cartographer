@@ -3096,6 +3096,20 @@ test("after a click on a row, the list keys go on from that row", async () => {
   }
 });
 
+test("on a 256-colour terminal the selected row is a dark grey, not the full green nearest to its tint", async () => {
+  const { setCapabilityOverrides } = await import("@earendil-works/pi-tui");
+  const { raisedLine, selectedLine } = await import("../dist/ui/tokens.js");
+  const fills = () => [selectedLine("x", 3), selectedLine("x", 3, false), raisedLine("x", 3), tokens.selectedBg("x")].map((line) => line.match(/48;([\d;]+)m/)[1]);
+  try {
+    setCapabilityOverrides({ trueColor: false });
+    assert.deepEqual(fills(), ["5;236", "5;234", "5;233", "5;236"]);
+    setCapabilityOverrides({ trueColor: true });
+    assert.equal(fills()[0], "2;6;50;46", "in true colour it keeps its own tint");
+  } finally {
+    setCapabilityOverrides({});
+  }
+});
+
 test("the sidebar waits for ^h on a phone, and the person's choice wins at any width", async () => {
   const { sidebarShown } = await import("../dist/ui/sidebar.js");
   assert.deepEqual([48, 71, 72, 150].map((width) => sidebarShown(width, undefined)), [false, false, true, true]);
