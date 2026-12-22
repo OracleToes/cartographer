@@ -1050,6 +1050,8 @@ written back as stale at the next collapse, stored on the entry like a pin.
 Staleness is a gentle signal: it blocks nothing, deletes nothing, and asks for
 nothing. Its whole effect is that the agent is told its note about that file may
 no longer be true.
+Only an attachment does this, so the prompt's look step and the `atlas`
+description ask the agent to attach a node to the files it describes.
 
 **At collapse, a pinned read result is made true.** The file is read again, and
 the result becomes what the file now holds. A pinned slice stays a slice: a read
@@ -1364,6 +1366,15 @@ from step 1. It never skips a step of the loop, not even to be more efficient.
 The loop is for work the person asks for: the prompt says a question is not
 work, so the agent answers it in `chat` and changes nothing unless asked, and
 that line comes after the no-skipping line so it is the last word on the loop.
+The record step asks for evidence beside each claim: what is done, how the agent
+knows (the command and what it printed), what it did not check, and what might
+break; an untested cause is called a guess. A record outlives the run it came
+from, and a later generation reads it as a fact. The tidy step asks the agent to
+correct in `chat` what it said wrongly there, and to archive the wrong record,
+because a Chat record stays in the head until someone archives it. Before the
+agent says the work is done, it reads what the person asked for again, in the
+person's own words and not in its notes, and names each point it did not check
+or did not meet.
 The record step also asks the agent to commit what the step changed when the
 project is a git repository. The prompt asks
 the agent to split the work into steps it can build and check one at a time, and
@@ -1565,10 +1576,20 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   `tail -f`, `tail -n +2`, a pipe in quotes (but for `sh -c '…'`), in `$(…)` or in the body of a here-document, and one whose
   result goes to a file while the command goes on. When such a job exits with 0, the line adds whose code it is: `exited (0) (the exit code of `tail`, not of the command before it)`.
   The description says not to pipe a long command through `tail`.
+  When a pipe in the command ends in `head`, and the call returns at least as many lines
+  as that `head` lets through, the result says so on a line before the output:
+  `(`head` may have cut this at <n> lines: something you do not see here can still be
+  there)`. With several, it names the smallest that can have cut. Not counted: `head -c`,
+  `head -n -5`, a `head` whose output goes to a file or into another pipe, and the
+  exceptions for `tail` above, and a pipeline that starts with a search or a listing (`rg`,
+  `ls`, `git`, …), where a few lines were wanted. The cut leaves no trace of its own (VoidRoids, 2026-12-22:
+  ten passed test files hid the one that failed, and "it passes now" was reported twice).
+  The description says not to pipe a build or a test run through `head`.
   A process still running at the wait is never
   killed: it is spawned into the job table and stays there as its `J`; one
   that exits within the wait is removed at once and leaves no job. A job that
-  does not exist is an error that lists the jobs. An empty `command` reads an
+  does not exist is an error that lists the jobs; with a `command` that is not `^C` or `^D`, it adds that
+  nothing was run and that a new command leaves `job` out. An empty `command` reads an
   exited job like a running one: its unread output, then its exit. Typing a
   line into an exited job is an error that lists the jobs; its unread output
   comes with it. Output beyond the result's bounds
@@ -1612,7 +1633,8 @@ Cartographer ships these skills in `skills/`:
 - `lean-reading` teaches a small model to find code with `rg -n` and read only
   the line range it needs, instead of pinning or keeping whole large files.
 - `proof-before-done` teaches a small model to run the build and tests, and quote
-  the result, before it tells the person that work is done.
+  the result, before it tells the person that work is done, and says what a
+  result proves and what it does not.
 - `cli-tools` names the command-line tools to use in `bash` for searching, for
   one change in many files, for data files, timing and Rust tests, each with an
   example and the plain tool to use when it is not installed.

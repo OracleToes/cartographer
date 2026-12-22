@@ -1,0 +1,21 @@
+# Evidence with claims: possible breaks (unfixed)
+
+Branch `feature/evidence-with-claims` (2026-12-22). Why: in VoidRoids, Carto reported that a failing test "passes
+now". `| head` had cut the failure off; the sentence stayed in Chat after a later run showed the failure, and it was
+reported again at the end of WP-7 from a run that leaves that test out. Changes: a note on a result that `head` can
+have cut; an error that says how to start a new command when `job` is made up; prompt words that ask for evidence
+beside a claim, for the request to be read again before "done", and for a wrong Chat record to be archived; a reason
+to attach Atlas nodes to files; more on what a result proves in `proof-before-done`.
+
+| # | Way it could break | Likelihood | Source |
+|---|---|---|---|
+| 1 | A search cut by `head` (`rg … \| head`) says nothing, so "there is no other use" can still be wrong. On purpose: with searches the note would have come on 196 of 695 logged commands | medium | builder |
+| 2 | The note is about line counts. Exactly N lines of real output get it too, and with several pipes a `head` that cut less than the smallest limit's worth is not seen | medium, low harm | builder |
+| 3 | The exit code after `a \| head` is `head`'s, and nothing says so, as it does for `tail` | medium | builder |
+| 4 | Ledger records grow longer with commands and output | medium | builder |
+| 5 | The agent reads the whole plan again before every step's report, not only at the end of the work | low–medium | builder |
+| 6 | Archiving a Chat record from the middle of Chat moves every later Chat record in the head, so the server reads them again once | low, by design of the head order | builder |
+| 7 | A node attached to a file that changes all the time is always marked stale, and the mark stops meaning anything | medium | builder |
+| 8 | Existing nodes with no attachment stay without one until the agent rewrites them | high | builder |
+| 9 | The agent still types a harmless word (`true`) into a running job to read it: ten times in the log. The word reaches the program | medium | builder |
+| 10 | Nothing enforces any of the prompt words. Whether they change what Carto reports is not measured | — | builder |

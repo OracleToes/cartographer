@@ -814,7 +814,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     defineTool({
       name: "atlas",
       description:
-        'Create or update an Atlas node: either lasting project understanding or a plan. A new node needs `title` and `text`, for example: {"title":"Parser design","text":"The parser checks input."}. Pass `handle` to update a node in place: give only what changes, and everything left out stays as it is, links and attachments too. `append` adds a line to the end of the text, for example: {"handle":"A3","append":"Step 2 is done."}. `links` or `attachments`, when given, is the complete new set; an empty list clears it. Nodes need not connect to anything.' +
+        'Create or update an Atlas node: either lasting project understanding or a plan. A new node needs `title` and `text`, for example: {"title":"Parser design","text":"The parser checks input."}. Pass `handle` to update a node in place: give only what changes, and everything left out stays as it is, links and attachments too. Attach a node to the files it describes: when one of them changes, the state says that the node may be out of date. `append` adds a line to the end of the text, for example: {"handle":"A3","append":"Step 2 is done."}. `links` or `attachments`, when given, is the complete new set; an empty list clears it. Nodes need not connect to anything.' +
         (session.atlasMode === "index"
           ? " The index in your context shows a node's title and the first line of its text: make that line say what the node holds. `text` on an update replaces the whole text, so `read` the node first; `append` keeps what is there."
           : ""),
@@ -962,7 +962,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       parameters: obj({
         message: str({
           minLength: 1,
-          description: `Brief Chat message to ${them} explaining why you are collapsing and what comes next (at least 1 character).`,
+          description: `Brief Chat message to ${them} explaining why you are collapsing and what comes next (at least 1 character). After a report with \`chat\`, one short line: do not repeat the report.`,
         }),
         next: str({
           minLength: 1,
@@ -972,7 +972,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           description: `Handles the next step needs held through the collapse: F (or a project path), X, R, S${atlasKeepWords}. Exactly these stay pinned by you; your other pins are removed. A J keeps an exited job through this collapse. May be empty.`,
         }),
         archive: arr(str(), {
-          description: "Handles of finished or stale Brain records (A, L, C) to archive at this collapse; not a Chat record the person pinned. May be empty.",
+          description: "Handles of finished or stale Brain records (A, L, C) to archive at this collapse, your own old reports in Chat too; not a Chat record the person pinned. May be empty.",
         }),
         delete: opt(arr(str(), {
           description: "Handles of Brain records (A, L, C) to delete for good at this collapse, such as a wrong note. They are not in the archive afterwards. Leave out when there is none.",

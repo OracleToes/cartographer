@@ -9,25 +9,42 @@ description: Use before you tell the person that a fix, feature or task is done,
 
 ## Procedure
 
-1. Find the build and test commands in the README or the project files.
-2. Run the build with `bash`.
-3. Run the test files for the code you changed.
-4. Before you say done, run the full suite once, if that is the project's
+1. Read the request again where the person wrote it: the message or the plan
+   file. Your notes can leave a part out. List each thing it asks for.
+2. Find the build and test commands in the request, the README or the project
+   files. Use the whole command: `cargo test --lib` does not run the files in
+   `tests/`, so it proves nothing about them.
+3. Run the build with `bash`.
+4. Run the test files for the code you changed.
+5. Before you say done, run the full suite once, if that is the project's
    normal test command.
-5. Find the result line and the exit status. Example:
+6. Find the result line and the exit status. Example:
    `test result: ok. 42 passed; 0 failed` and `exited (0)`.
-6. UI or game: only if the README or scripts name a screenshot command, run it
+7. UI or game: only if the README or scripts name a screenshot command, run it
    and `read` the image file. Otherwise, or if `read` refuses the image, tell
    the person you could not look at it.
-7. Tell the person in `chat`. Quote the result line and the exit status.
+8. Tell the person in `chat`. Go through your list: each thing is met, not met,
+   or not checked. Quote the result line and the exit status.
+
+## What a result proves
+
+- A result proves only what ran. To say that one test passes, find its name in
+  the output.
+- An old note is not a result. "It passes now" in Chat or the Ledger can be
+  wrong: run it again.
+- When your result differs from the reference picture or the plan, your result
+  is wrong until you have found the reason. Do not call it "by design".
+- A test that takes its expected value from the code it tests proves only that
+  the code agrees with itself. Take the value from the plan or the picture.
+- A cause you have not tested is a guess. Say "probably", and what would prove it.
 
 ## Long runs
 
 - `still running as J<n>` means the run is not finished, not failed. Do not
   start it again while it runs.
-- To see less output, run `bash -o pipefail -c '<test command> 2>&1 | tail -n 40'`.
-  Without `pipefail`, `exited` shows the exit status of `tail`, not of the
-  tests: then trust the pass/fail counts.
+- Do not send a test run through `head` or `tail`. `head` can cut the failure
+  off, and `tail` hides the exit status. Long output is cut to its end anyway,
+  and a cut result names a file with the full output: search it for `FAILED`.
 - Read the job with `bash`, `job` set to that handle and an empty `command`.
   Leave `wait` out: the call waits the longest, and returns early on output or exit.
 - If a read returns partial output with `still running`, read again until `exited`.

@@ -627,12 +627,48 @@ export interface HeldOutput {
   readonly exit?: "command" | "$?";
 }
 
+/** The command without the parts that only look like a pipe, or whose pipe does not carry its output. */
+const withoutQuoted = (command: string): string => command
+  .replace(HERE_DOCUMENT, "$3")
+  .replace(SHELL_COMMAND, (_all, single?: string, double?: string) => single ?? double ?? "")
+  .replace(NOT_ITS_PIPE, (part) => part.startsWith("\"") && part.includes("$?") ? " $? " : " _ ");
+
+/** A pipe into `head`, with its arguments; one whose output goes on into another pipe is not matched. */
+const INTO_HEAD = /(?<!\|)\|&?\s*head\b((?:>&|[^|;&\n)])*)(?!\|(?!\|)|[^|;&\n)])/g;
+
+/** Programs that only look something up: whoever cuts their output with `head` wanted a few lines of it. */
+const LOOKS_UP = new Set(["rg", "grep", "ls", "sed", "cat", "find", "fd", "git", "awk", "tail", "sort", "nl", "tree", "echo", "printf", "ps", "pgrep", "wc", "jq", "diff"]);
+
+/** The program that starts the pipeline this text ends in. */
+const pipelineStart = (before: string): string => {
+  const words = (before.split(/;|\n|&&|\|\||[({]/).at(-1) ?? "").trim().split(/\s+/);
+  const program = words.find((word) => !/^(?:\w+=.*|do|then|else|time|nice|!)$/.test(word)) ?? "";
+  return program.slice(program.lastIndexOf("/") + 1);
+};
+
+/**
+ * The fewest lines a `head` in this command lets through, when the output is
+ * long enough for that `head` to have cut it; undefined when none can have.
+ * What was cut is gone without a trace: ten lines of passed tests read as a
+ * suite that passed. A pipeline that starts with a search or a listing is not
+ * counted: that is most of them, and a note on each would not be read.
+ */
+export function mayBeCutByHead(command: string, lines: number): number | undefined {
+  const text = withoutQuoted(command);
+  const limits = [...text.matchAll(INTO_HEAD)].flatMap((pipe): number[] => {
+    if (LOOKS_UP.has(pipelineStart(text.slice(0, pipe.index)))) return [];
+    const args = pipe[1]!;
+    // Bytes, all but the last lines, or a result that goes to a file: nothing to compare with.
+    if (/\s(?:-[a-zA-Z]*c|--bytes)|\s(?:-n\s*|--lines[=\s]\s*)-\d/.test(args) || /(?<!2)>(?!&)/.test(args)) return [];
+    const count = /\s(?:-[qvz]*n\s*|--lines[=\s]\s*|-)(\d+)/.exec(args);
+    return [count === null ? 10 : Number(count[1])];
+  }).filter((limit) => limit > 0 && limit <= lines);
+  return limits.length === 0 ? undefined : Math.min(...limits);
+}
+
 /** Whether this command's output, or a part of it, goes through a program that holds it back. Read from the text. */
 export function holdsOutputBack(command: string): HeldOutput | undefined {
-  const text = command
-    .replace(HERE_DOCUMENT, "$3")
-    .replace(SHELL_COMMAND, (_all, single?: string, double?: string) => single ?? double ?? "")
-    .replace(NOT_ITS_PIPE, (part) => part.startsWith("\"") && part.includes("$?") ? " $? " : " _ ");
+  const text = withoutQuoted(command);
   const pipes = [...text.matchAll(HOLDS_BACK)].map((pipe) => ({ by: pipe[1]!, args: pipe[2]!, rest: text.slice(pipe.index + pipe[0].length) }))
     // Its result goes to a file and the command goes on: what follows is not held back.
     .filter((pipe) => pipe.rest.trim() === "" || !/(?<!2)>(?!&)/.test(pipe.args));
