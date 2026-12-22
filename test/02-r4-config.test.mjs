@@ -711,20 +711,23 @@ test("a wipe keeps headless open and the next message reaches a genuinely fresh 
   } finally { await brain.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("headless waits for consecutive tool rounds and prints their chat", async () => {
+// Break caught: chat is printed only when the run ends, minutes after it was said (VESSEL, 2026-12-22).
+test("headless waits for consecutive tool rounds and prints their chat when it is said", async () => {
   const { root, brain, cleanup } = await headlessFixture();
   const { faux, models, ref } = fauxFor();
   faux.setResponses([
     () => fauxAssistantMessage([fauxToolCall("bash", { command: "echo 1" }, { id: "round-1" })], { stopReason: "toolUse" }),
     () => fauxAssistantMessage([fauxToolCall("bash", { command: "echo 2" }, { id: "round-2" })], { stopReason: "toolUse" }),
     () => fauxAssistantMessage([fauxToolCall("chat", { text: "rounds checked" }, { id: "round-chat" })], { stopReason: "toolUse" }),
-    () => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "round-stop" })], { stopReason: "toolUse" }),
+    () => { duringRun = out.text(); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "round-stop" })], { stopReason: "toolUse" }); },
   ]);
+  let duringRun = "";
   const out = captureStream();
   try {
     const code = await runHeadless({ root, brain, models, model: ref, input: inputFrom(["look", "/quit"]), output: out.stream, now: FIXED_NOW });
     assert.equal(code, 0);
-    assert.match(out.text(), /carto: rounds checked/);
+    assert.match(duringRun, /carto: rounds checked/, "said while the run goes on");
+    assert.equal(out.text().split("carto: rounds checked").length, 2, "and once");
     assert.match(out.text(), /carto · faux-test\/faux-model/);
   } finally {
     await cleanup();

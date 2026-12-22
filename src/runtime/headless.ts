@@ -194,14 +194,15 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       if (capacityRefreshFlight === work) capacityRefreshFlight = undefined;
     }
   };
-  const bindResponseRefresh = (target: LiveSession) => {
+  const bindSession = (target: LiveSession) => {
+    // A run can last for many minutes: whoever reads the output hears the agent when it speaks.
+    target.state.onChat = () => printVisibleChat().catch(() => undefined);
     target.state.onResponse = () => {
       if (options.refreshCapacity === true && target === session && target.state.contextWindow <= 0) {
         void refreshWindow().catch(() => undefined);
       }
     };
   };
-  bindResponseRefresh(session);
   const seenChat = new Set<string>(
     (await brain.read()).chat
       .filter((record) => record.author === "agent" || record.author === "system")
@@ -212,6 +213,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       writeLine(output, `${item.author === "system" ? "system" : "carto"}: ${item.text}`);
     }
   };
+  bindSession(session);
 
   writeLine(output, `carto · ${options.model.provider}/${options.model.modelId} · ${options.root}`);
   writeLine(output, HELP);
@@ -294,7 +296,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     await previous?.stop().catch(() => undefined);
     if (closing) return;
     const mine = session;
-    bindResponseRefresh(mine);
+    bindSession(mine);
     // A failed session runs nothing more, also when the agent was working on its own and no line waits for it.
     void mine.harness.closed.then((end) => {
       if (end.kind === "failed" && mine === session && !closing) fail(new SessionFailed(end.error));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -86,11 +86,12 @@ const project = async (answer, scenario) => {
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const children = [];
-  const run = async (line) => {
+  const run = async (line, { readerLeaves = false } = {}) => {
     const child = spawn(process.execPath, ["bin/carto.mjs", "--headless", "--root", root], {
-      cwd: process.cwd(), env: { ...process.env, CARTO_HOME: home }, stdio: ["pipe", "ignore", "pipe"],
+      cwd: process.cwd(), env: { ...process.env, CARTO_HOME: home }, stdio: ["pipe", readerLeaves ? "pipe" : "ignore", "pipe"],
     });
     children.push(child);
+    if (readerLeaves) child.stdout.once("data", () => { child.stdout.destroy(); child.stdin.end(); });
     let errors = "";
     child.stderr.on("data", (part) => { errors += part; });
     if (line !== undefined) child.stdin.write(`${line}\n`);
@@ -107,7 +108,7 @@ const project = async (answer, scenario) => {
   });
   try {
     await saveGlobalConfig({ version: 1, model: "llama-swap/Swift", llamaSwapEndpoint: `http://127.0.0.1:${server.address().port}/v1` }, home);
-    await scenario(run, context, terminal);
+    await scenario(run, context, terminal, root);
   } finally {
     for (const child of children) child.kill("SIGKILL");
     server.closeAllConnections();
@@ -159,6 +160,20 @@ describe("a failed session", { concurrency: true }, () => {
       const { missing, output } = await terminal();
       if (missing) return t.skip("python3 is needed for the POSIX PTY test");
       assert.match(output, /LEFT WITH 1/);
+    });
+  });
+
+  // Break caught: the first message the agent sends after the reader left ends Carto in the middle of the run.
+  test("a run goes on when whoever read the output has gone", { timeout: 20_000 }, async () => {
+    let round = 0;
+    const calls = [["chat", { text: "nobody hears this" }], ["bash", { command: "echo done > went-on.txt" }], ["sleep", {}]];
+    await project((res) => {
+      const [name, args] = calls[Math.min(round++, calls.length - 1)];
+      res.end(`${frame({ delta: { role: "assistant", tool_calls: [{ index: 0, id: `c${round}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] } })}${frame({ delta: {}, finish_reason: "tool_calls" })}data: [DONE]\n\n`);
+    }, async (run, _context, _terminal, root) => {
+      const { code, errors } = await run("hello", { readerLeaves: true });
+      assert.equal(code, 0, errors);
+      assert.equal(readFileSync(join(root, "went-on.txt"), "utf8"), "done\n");
     });
   });
 

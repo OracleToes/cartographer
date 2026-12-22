@@ -222,6 +222,10 @@ try {
   });
   let code: number;
   if (headless) {
+    // Whoever read the output has gone. The agent's work does not depend on it, so it goes on.
+    for (const stream of [process.stdout, process.stderr]) {
+      stream.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE") throw error; });
+    }
     code = await (await import("./runtime/headless.js")).runHeadless({
       ...common(), input: process.stdin, output: process.stdout, error: process.stderr, resetProjectBrain,
     });
