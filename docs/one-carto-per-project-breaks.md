@@ -10,5 +10,5 @@ was discussed and put off; a second Carto that connects to the first would start
 | 2 | A person who only wants to look at a project that is being worked on cannot open it | medium, by design for now | builder |
 | 3 | A Carto stopped with ctrl+z, or one that hangs, keeps the project until it is ended | low | builder |
 | 4 | File locks do not work on some network folders: then a second one is not refused, or the first cannot start | low | builder |
-| 5 | Between a wipe and the new lock another Carto can take the project; the one that wiped then ends with the refusal | very low | builder |
+| 5 | In the moment between a wipe deleting `.brain` and the new lock, a Carto that starts can take the project; the one that wiped then ends with the refusal. Never both | very low | builder |
 | 6 | `.brain` copied or renamed while Carto runs: the copy has a lock of its own | very low | builder |

@@ -1178,7 +1178,7 @@ error says that Carto is already open there, names the process and since when,
 and the exit code is 1. The first one is not disturbed. A Carto that is just
 closing gets a second to finish. When Carto ends in any way, a crash included,
 the project is free at once. After a wipe the project still belongs to the Carto
-that wiped it. The reason: a store has one writer, and a second Carto takes over
+that wiped it, and one that tried to start meanwhile is refused. The reason: a store has one writer, and a second Carto takes over
 the unfinished run, answers it too, and makes the first one fail.
 
 ### Wiping a project session
@@ -1187,8 +1187,7 @@ The person may permanently wipe all Cartographer state for this project using th
 workspace palette or `/wipe`, or `/wipe` in headless mode. The workspace asks
 them to type `WIPE`; headless asks for `/wipe confirm` as the next nonempty
 line. Cancelling or an unarmed confirmation does nothing. The warning names
-`.brain` and the scratch folder `.scratch/carto/`, the scope of deletion, and asks
-the person to close any other Cartographer instances on the same project first. The
+`.brain` and the scratch folder `.scratch/carto/` and the scope of deletion. The
 live run, jobs, generation store and Brain are closed before the host removes the
 project's entire `.brain` directory,
 including the Brain, archive, all generations, project settings and the project's

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { saveGlobalConfig } from "../dist/runtime/config.js";
+import { lockProject } from "../dist/runtime/project-lock.js";
 
 // Breaks caught: a second Carto opens on the project and takes over the run (VESSEL, 2026-12-22); a wipe drops the
 // lock with `.brain`; a killed Carto leaves the project locked; `/quit` does not end
@@ -55,6 +56,30 @@ test("a second Carto on a project is refused and names the first, also after a w
   } finally {
     for (const child of children) child.kill("SIGKILL");
     rmSync(home, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Break caught: a Carto that waits for the lock while the first one wipes gets the deleted file's lock, and both are open.
+test("a Carto that starts during a wipe is refused too", { timeout: 20_000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "carto-one-wipe-"));
+  const lock = lockProject(root, false);
+  const code = `import { lockProject } from ${JSON.stringify(new URL("../dist/runtime/project-lock.js", import.meta.url).href)};
+    console.log("waiting"); try { lockProject(${JSON.stringify(root)}, true); console.log("opened"); } catch (error) { console.log(error.message); }`;
+  const second = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    let output = "";
+    const ended = new Promise((resolve) => { second.on("close", resolve); });
+    await new Promise((resolve) => { second.stdout.on("data", (part) => { output += part; if (output.includes("waiting")) resolve(); }); });
+    // It waits up to a second for the lock; the wipe comes inside that second.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    rmSync(join(root, ".brain"), { recursive: true });
+    lock.renew();
+    await ended;
+    assert.match(output, new RegExp(`^waiting\\nCarto is already open on this project \\(process ${process.pid}, open since `));
+  } finally {
+    second.kill("SIGKILL");
+    lock.release();
     rmSync(root, { recursive: true, force: true });
   }
 });
