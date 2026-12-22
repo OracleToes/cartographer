@@ -14,5 +14,5 @@ builder's estimates.
 | 5 | Carto starts, or returns from an editor that closed by itself, in a pane that is not in use: it stays lit until the person comes back and leaves again | certain in tmux 3.8, seen | tmux sends no report when a program begins to ask for them, and nothing else tells |
 | 6 | The underline is hard to see on an empty cell in some fonts | low | Taste; the border and the row change as well |
 | 7 | The highlighted row in pi-tui's own lists (the palette, the model picker, the prompt's path completion) keeps its colour; the border and the cursor change | certain, seen | pi-tui's list has one style for it |
-| 8 | A focus report split across a slow line arrives as an escape and text | very low, read | pi-tui's reading of its input |
+| 8 | A focus report split across a slow line arrives as an escape and text | very low, seen when split on purpose | pi-tui's reading of its input |
 | 9 | No test covers that `app.ts` uses `Screen`; the declared type of `tui` stops the build when it does not | open gap | `app.ts` has no test that starts it |

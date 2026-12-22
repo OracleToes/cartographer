@@ -49,7 +49,7 @@ test("without the keys the panel, its selected row and the cursor are quiet, and
   assert.equal(hasTerminalFocus(), false);
   // Every row holds a border, so every row is drawn again: none may keep the old colour.
   assert.ok(away.includes(QUIET) && !away.includes(LIT), "no part of the border stays lit");
-  assert.ok(away.includes("\x1b[4m") && !away.includes("\x1b[7m"), "the cursor is a line under its character");
+  assert.ok(/\x1b\[4m.\x1b\[24m/.test(away) && !away.includes("\x1b[7m"), "the cursor is a line under its character");
   assert.ok(chosen(away, false) && !chosen(away, true), "the selected row has its quieter tint");
   setTerminalFocus(false);
   assert.equal(plain(away), plain(first), "the same text in the same places");
