@@ -23,6 +23,7 @@ import {
   Harness,
   InboxDoc,
   LiveDoc,
+  type ContextView,
   type Conversation,
   type EntryId,
   type HarnessOptions,
@@ -81,6 +82,7 @@ import { handleOf } from "../domain/handles.js";
 import { atlasNodeQuoted } from "./tools.js";
 import { HandleNumbering, STAMP_DETAILS_KEY, baseOf, resultStamp, stripStampParts } from "../domain/item-handles.js";
 import { promptItemsOf } from "../ui/prompt-handles.js";
+import { sharedContext } from "./session-view.js";
 import { readProjectSettings, writeProjectSettings, type ProjectSettings } from "./workspace.js";
 import { skillPageMessage, type Skill } from "./skills.js";
 import { ensureBrainDirectory, type ScratchDecision } from "./paths.js";
@@ -444,7 +446,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     }
     // The latest response is durable in Pi's context. Rehydrate its reported
     // usage on reopen instead of resetting the bar to an unrelated estimate.
-    const prior = (await conversation.context(BACKGROUND_CONTEXT)).messages;
+    const prior = (await sharedContext(conversation)).messages;
     const usageEstimate = estimateContextTokens(prior);
     if (usageEstimate.lastUsageIndex !== null) {
       const message = prior[usageEstimate.lastUsageIndex];
@@ -464,7 +466,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     // `onYield` continuation cannot attach data) ends the walk with no
     // baseline: the next footer says "baseline reset" once, which is honest.
     // Re-gathering would not be equivalent: it describes now, not the block.
-    const view = await conversation.context(BACKGROUND_CONTEXT);
+    const view = await sharedContext(conversation);
     for (let index = view.entries.length - 1; index >= 0; index -= 1) {
       const entry = view.entries[index];
       const message = entry?.model?.[0];
@@ -476,7 +478,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         break;
       }
     }
-    state.readContextMessages = async () => (await conversation.context(BACKGROUND_CONTEXT)).messages;
+    state.readContextMessages = async () => (await sharedContext(conversation)).messages;
     // A rest on a job (§10): the job table tells the store, and the store wakes the rest.
     const signalTo = harness;
     const restWatch = createRestWatch(jobs, (taskId, end) => signalTo.signal(taskId as TaskId, JobWake, JOB_WAKE_KEY, end, BACKGROUND_CONTEXT));
@@ -1619,8 +1621,19 @@ export async function restoreEphemeral(session: LiveSession, item: ArchivedItem)
   }
 }
 
-export async function sessionTranscript(session: LiveSession) {
-  const view = await session.conversation.context(BACKGROUND_CONTEXT);
+/** The landed entries as the model receives them. The same array, read-only, until an entry is committed. */
+export async function sessionTranscript(session: LiveSession): Promise<ReturnType<typeof transcriptOf>> {
+  const view = await sharedContext(session.conversation);
+  const known = transcripts.get(view);
+  if (known !== undefined) return known;
+  const entries = transcriptOf(session, view);
+  transcripts.set(view, entries);
+  return entries;
+}
+
+const transcripts = new WeakMap<ContextView, ReturnType<typeof transcriptOf>>();
+
+function transcriptOf(session: LiveSession, view: ContextView) {
   // The raw entries remain on disk after an apply-now edit. Views must show
   // the contributions Pi actually sends, not the superseded raw messages.
   const removed = removedPartKeys(view.entries, session.generation);
