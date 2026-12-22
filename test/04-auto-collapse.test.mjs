@@ -4,7 +4,6 @@
  * the bound on repeating it, and the person's messages surviving it. Offline:
  * the faux provider scripts every response, and each case owns its project.
  */
-import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
