@@ -10,9 +10,12 @@
  *
  * Nothing here is decoration. The page is true black, so on an OLED screen an
  * empty cell is an unlit one, and regions are told apart by thin borders rather
- * than by fills. The only fills are a header band and the selected row. Every
- * hue has close to the same lightness and strength (OKLCH), so none of them
- * shouts and a saturated colour always means something.
+ * than by fills. The only fills are a header band and the selected row.
+ *
+ * The colours come from the person's own drawing, `RGBerries`: cream text,
+ * blue-grey labels, and the deep teal of its outline as every border. Four of
+ * its colours are too dark to read as text on black, so the palette keeps their
+ * hue and raises their lightness; those say `lifted` below.
  *
  * Colours are hex, converted once at first use (after the terminal is up).
  */
@@ -97,45 +100,45 @@ const palette = {
   /** Every pane, margin and overlay: unlit. */
   background: "#000000",
   /** A header band inside a pane: an entry's first line in the transcript and the context. */
-  raised: "#0e0e13",
+  raised: "#010f0a",
   /** A small chip on the page or on a band. */
-  chip: "#1c1c26",
+  chip: "#0a2f44",
   /** The selected row's tint. */
-  selection: "#292040",
+  selection: "#06322e",
   /** The selected row in a pane that does not have the keys. */
-  selectionQuiet: "#1a1726",
+  selectionQuiet: "#032014",
   /** Borders and rules. */
-  rule: "#31313f",
+  rule: "#0c4e47",
 
   /** Body text. */
-  text: "#dddde5",
+  text: "#d7dbc7",
   /** Secondary text: labels, hints, counts. */
-  textDim: "#9797a5",
+  textDim: "#7b9dab",
   /** Tertiary: placeholders, key hints, what is history. */
-  textFaint: "#6d6d7e",
+  textFaint: "#617799",
 
   /** The person. */
-  you: "#7bd0f9",
+  you: "#3395a9",
   /** The agent's deliberate voice — Chat, and nothing else. */
-  agent: "#7ce0a2",
+  agent: "#83c174",
   /** Reasoning: the agent at work, never addressing the person. */
-  reasoning: "#d59cc8",
+  reasoning: "#a889c3", // lifted from the plum
   /** Non-chat model text: visible, quieter than either voice. */
-  output: "#a9a9b8",
+  output: "#7b9dab",
   /** The machinery: calls and their results. */
-  tool: "#f5ab77",
+  tool: "#c2965d",
 
   /** A pin, and the warning tone: the same gold, because both mean "look here". */
-  gold: "#f2cd64",
+  gold: "#e7b63b", // lifted from the amber
   /** Errors, refusals, a failed call. */
-  red: "#fd7277",
+  red: "#e46e3d", // lifted from the rust
   /** Focus, keys, and the primary accent. */
-  focus: "#b794fc",
+  focus: "#50b69c",
 
   /** Each book of the Brain has one hue, used wherever that book appears. */
-  atlas: "#86a9f7",
-  ledger: "#6ed9d2",
-  chat: "#7ce0a2",
+  atlas: "#7f9edd", // lifted from the periwinkle
+  ledger: "#c8c281",
+  chat: "#83c174",
 } as const;
 
 export const tokens = {
@@ -178,7 +181,7 @@ export const tokens = {
   handleBadge: both(palette.text, palette.chip, { bold: true }),
 
   /** Search highlights for TuiAltScreen's built-in viewport search. */
-  searchMatch: both(palette.text, "#3a3210"),
+  searchMatch: both(palette.text, "#4b540a"),
   searchCurrentMatch: both(palette.background, palette.gold, { bold: true }),
 
   bold: (text: string) => styleText(text, { bold: true }, mode()),
