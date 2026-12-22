@@ -20,6 +20,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { atlasModeOf, bashWaitLimits, DEFAULT_ATLAS_MODE, loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
 import { advertisedCapacityOf, advertisedVisionOf, catalogModel, configuredModels, modelsForConfig, UNKNOWN_MAX_TOKENS } from "../dist/runtime/llama-swap-model.js";
+import { findModel, refreshErrorLine } from "../dist/runtime/model-catalog.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
 import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
 import { openLiveSession, closeLiveSession, submitInput, applyRecordActionNow } from "../dist/runtime/live-session.js";
@@ -496,6 +497,11 @@ test("named servers survive a model change, and the command line's endpoint and 
     assert.equal(loaded.model, "laptop/Small");
     assert.deepEqual(loaded.localProviders, namedConfig.localProviders);
 
+    // Break caught: a server given with --endpoint for one run saved as the
+    // default model, so that the next plain start finds no such provider.
+    await assert.rejects(updateConfigModel("elsewhere/Big", home), /"elsewhere" is not in localProviders .* for this run only/);
+    assert.equal((await loadGlobalConfig({ home })).config.model, "laptop/Small");
+
     const onDesktop = (await loadGlobalConfig({ home, modelOverride: "desktop/Qwen", llamaSwapEndpointOverride: "http://10.0.0.2:1/v1", contextWindowOverride: 9_000 })).config;
     assert.deepEqual(onDesktop.localProviders.desktop, { endpoint: "http://10.0.0.2:1/v1", visionModels: ["Qwen"], contextWindow: 9_000 });
     assert.deepEqual(onDesktop.localProviders.laptop, namedConfig.localProviders.laptop);
@@ -533,7 +539,7 @@ test("every local server is listed under its own name, address, window and visio
 
 // Break caught: a computer that is asleep holds the start of a run and the
 // model picker until the system gives up on the connection, minutes later.
-test("a server that never answers is given up on, and the others are still listed", async () => {
+test("a server that never answers is given up on, and the others are still listed", { timeout: 3_000 }, async () => {
   const fetchImpl = (url, { signal }) => url.includes("//laptop")
     ? new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))
     : Promise.resolve({ ok: true, json: async () => ({ data: [{ id: "Qwen" }] }) });
@@ -546,6 +552,34 @@ test("a server that never answers is given up on, and the others are still liste
     assert.match(String(errors.get("laptop").cause ?? errors.get("laptop")), /laptop did not answer within 0\.02 s/);
     assert.equal(models.getModel("desktop", "Qwen").id, "Qwen");
   } finally { clearInterval(alive); }
+});
+
+// Breaks caught: a typed /model that asks every server, so one that is asleep
+// holds up a switch to another; a server that is off reported as a typo.
+test("a typed model asks only the server it is on, and a failure names the server or the choices", async () => {
+  let asked = [];
+  const fetchImpl = async (url) => {
+    const host = new URL(url).hostname;
+    if (!url.includes("/props")) asked.push(host);
+    if (host === "laptop") throw new TypeError("fetch failed", { cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }) });
+    return { ok: true, json: async () => ({ data: [{ id: "Qwen" }, { id: "Both" }, { id: `only-${host}` }] }) };
+  };
+  const active = { provider: "anthropic", modelId: "claude-sonnet-5-5" };
+  const models = configuredModels(namedConfig, active, { environment: noCredential, fetchImpl });
+  const find = async (spec, options) => { asked = []; return findModel(models, spec, active, options); };
+
+  assert.deepEqual(await find("desktop/Qwen"), { model: { provider: "desktop", modelId: "Qwen" } });
+  assert.deepEqual(asked, ["desktop"]);
+  assert.deepEqual(await find("desktop/Qwen"), { model: { provider: "desktop", modelId: "Qwen" } });
+  assert.deepEqual(asked, [], "a known model needs no list");
+  await find("desktop/Qwen", { refreshKnown: true });
+  assert.deepEqual(asked, ["desktop"]);
+  assert.deepEqual(await find("only-localhost"), { model: { provider: "llama-swap", modelId: "only-localhost" } });
+  assert.deepEqual(asked.sort(), ["desktop", "laptop", "localhost"], "a bare id can be on any server");
+
+  assert.match((await find("laptop/Small")).problem, /unknown model "laptop\/Small" \(laptop: laptop gave no model list at http:\/\/laptop:9000\/v1\/models \(ECONNREFUSED\)\)/);
+  assert.match((await find("Both")).problem, /"Both" is on more than one server: .*desktop\/Both/);
+  assert.equal(refreshErrorLine([{ provider: "a", message: "x" }, { provider: "b", message: "y" }]), "no model list from a, b");
 });
 
 test("the Anthropic pin is its own setting; contextWindow is the pin only when it is unset", () => {
@@ -915,6 +949,11 @@ test("applyCapacityRefresh follows the provider catalog: lowers the window, prin
     assert.match(out.text(), /context window 100,000 → 65,536 \(advertised by the server\)/);
     await applyCapacityRefresh(session, async () => undefined, stubModels, "faux-test", "faux-model", out.stream);
     assert.equal(out.text().match(/context window/g).length, 1, "no repeat line while nothing changes");
+    // Break caught: a slow server's answer arrives after a switch, and its
+    // window is written onto the model of another server.
+    const late = async () => { session.state.activeModel = { provider: "desktop", modelId: "Qwen" }; catalog = { contextWindow: 1_000 }; };
+    await applyCapacityRefresh(session, late, stubModels, "faux-test", "faux-model", out.stream);
+    assert.equal(session.state.contextWindow, 65_536, "the answer was about the model before the switch");
   } finally {
     await closeLiveSession(session);
     await cleanup();

@@ -52,7 +52,7 @@ import {
 } from "./live-session.js";
 import { clearScratch } from "./paths.js";
 import type { ModelRef } from "./config.js";
-import { advertisesCapacity, formatModelRef, indexModels, resolveIndexedModel } from "./model-catalog.js";
+import { advertisesCapacity, findModel, formatModelRef, indexModels } from "./model-catalog.js";
 import { createJobTable, formatExit, stopAllJobs, summarizeJobs } from "./jobs.js";
 import { scanSkills, skillRoots, toggledSkills } from "./skills.js";
 
@@ -120,6 +120,10 @@ export async function applyCapacityRefresh(
   output: Writable,
 ): Promise<void> {
   await refresh();
+  // The person may have switched models while a slow server was asked: its
+  // answer is about the model that was active then, not the one that is now.
+  const active = session.state.activeModel;
+  if (active.provider !== providerId || active.modelId !== modelId) return;
   const next = models.getModel(providerId, modelId)?.contextWindow;
   if (next === undefined || next === session.state.contextWindow) return;
   const from = session.state.contextWindow > 0 ? session.state.contextWindow.toLocaleString() : "unknown";
@@ -456,8 +460,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       }
       if (line === "/model" || line.startsWith("/model ")) {
         const argument = line.slice("/model".length).trim();
-        const indexed = await indexModels(options.models, { refresh: true, active: activeModel });
         if (argument === "") {
+          const indexed = await indexModels(options.models, { refresh: true, active: activeModel });
           if (indexed.errors.length > 0) {
             for (const err of indexed.errors) writeLine(error, `(model refresh ${err.provider}: ${err.message})`);
           }
@@ -468,9 +472,9 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
           }
           continue;
         }
-        const resolved = resolveIndexedModel(options.models, argument, activeModel.provider);
+        const { model: resolved, problem } = await findModel(options.models, argument, activeModel, { refreshKnown: true });
         if (resolved === undefined) {
-          writeLine(error, `(unknown model "${argument}"; run /model to list indexed models)`);
+          writeLine(error, `(${problem}; run /model to list indexed models)`);
           continue;
         }
         try {

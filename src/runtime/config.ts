@@ -470,7 +470,8 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
 
 /**
  * Update only `model` in an existing global config file, preserving all other
- * fields on disk. No-op if the config file does not exist.
+ * fields on disk. No-op if the config file does not exist. Refused for a named
+ * server the file does not have.
  */
 export async function updateConfigModel(
   model: string,
@@ -494,6 +495,12 @@ export async function updateConfigModel(
   }
   const current = parseConfig(parsed, path);
   if (current.model === trimmed) return false;
+  // A server given with --endpoint is known to this run only. Saved as the
+  // model of a file that does not name it, it would stop the next start.
+  const { provider } = parseModelRef(trimmed);
+  if (onNamedProvider(provider) && !Object.hasOwn(current.localProviders ?? {}, provider)) {
+    throw new ConfigError(`"${provider}" is not in localProviders in ${path}, so ${trimmed} is for this run only. Add the server there to keep it.`);
+  }
   await saveTo(path, { ...current, model: trimmed });
   return true;
 }

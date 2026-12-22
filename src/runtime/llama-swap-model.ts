@@ -278,15 +278,17 @@ function localProvider(server: LocalServer, baselineId: string | undefined, deps
       // catalog stands (pi's retain-on-failure design, not a swallow).
       const deadline = AbortSignal.timeout(listTimeoutMs);
       const signal = context.signal === undefined ? deadline : AbortSignal.any([context.signal, deadline]);
-      const late = (error: unknown): never => {
-        if (!deadline.aborted) throw error;
-        throw new Error(`${provider} did not answer within ${listTimeoutMs / 1000} s at ${base}/models`);
+      const failed = (error: unknown): never => {
+        if (context.signal?.aborted === true) throw error;
+        if (deadline.aborted) throw new Error(`${provider} did not answer within ${listTimeoutMs / 1000} s at ${base}/models`);
+        const cause = error instanceof Error ? (error.cause as { code?: unknown } | undefined)?.code ?? error.message : String(error);
+        throw new Error(`${provider} gave no model list at ${base}/models (${String(cause)})`, { cause: error });
       };
-      const response = await fetchImpl(`${base}/models`, { signal }).catch(late);
+      const response = await fetchImpl(`${base}/models`, { signal }).catch(failed);
       if (!response.ok) {
         throw new Error(`${provider} answered ${response.status ?? "an error"} at ${base}/models`);
       }
-      const body: unknown = await response.json().catch(late);
+      const body: unknown = await response.json().catch(failed);
       const data = typeof body === "object" && body !== null ? (body as Record<string, unknown>).data : undefined;
       if (!Array.isArray(data)) {
         throw new Error(`${provider} /models did not return a data array`);

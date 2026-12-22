@@ -63,16 +63,16 @@ export function listIndexedModels(models: Models, active?: ModelRef): IndexedMod
 }
 
 /**
- * Optionally refresh every registered provider in `models`, then return the
- * indexed list along with any per-provider refresh errors.
+ * Optionally refresh every registered provider in `models` (or only
+ * `providers`), then return the indexed list along with any per-provider refresh errors.
  */
 export async function indexModels(
   models: Models,
-  options: { refresh?: boolean; force?: boolean; active?: ModelRef; signal?: AbortSignal } = {},
+  options: { refresh?: boolean; force?: boolean; providers?: string[]; active?: ModelRef; signal?: AbortSignal } = {},
 ): Promise<IndexedModelsResult> {
   const errors: ProviderIndexError[] = [];
   if (options.refresh === true) {
-    const providers = models.getProviders().map((provider) => provider.id);
+    const providers = options.providers ?? models.getProviders().map((provider) => provider.id);
     if (providers.length > 0) {
       try {
         const result = await models.refresh({
@@ -145,4 +145,39 @@ export function resolveIndexedModel(
   }
 
   return undefined;
+}
+
+/** One line for the servers whose models could not be listed; undefined when all could. */
+export function refreshErrorLine(errors: readonly ProviderIndexError[]): string | undefined {
+  if (errors.length === 0) return undefined;
+  if (errors.length === 1) return `${errors[0]!.provider}: ${errors[0]!.message}`;
+  return `no model list from ${errors.map((error) => error.provider).join(", ")}`;
+}
+
+/**
+ * The model a person typed. Only the server that matters is asked for its list:
+ * the one the model is known to be on, or the one its name starts with. All are
+ * asked only when neither is known, so a computer that is asleep does not hold
+ * up a switch to another one. A known model is returned without asking, unless
+ * `refreshKnown`. With no match, `problem` says why.
+ */
+export async function findModel(
+  models: Models,
+  spec: string,
+  active: ModelRef,
+  options: { refreshKnown?: boolean } = {},
+): Promise<{ model: ModelRef; problem?: undefined } | { model?: undefined; problem: string }> {
+  const known = resolveIndexedModel(models, spec, active.provider);
+  if (known !== undefined && options.refreshKnown !== true) return { model: known };
+  const prefix = spec.trim().split("/", 1)[0]!.toLowerCase();
+  const target = known?.provider ?? models.getProviders().find((provider) => provider.id === prefix)?.id;
+  const { errors } = await indexModels(models, { refresh: true, active, ...(target === undefined ? {} : { providers: [target] }) });
+  const model = resolveIndexedModel(models, spec, active.provider);
+  if (model !== undefined) return { model };
+  const same = models.getModels().filter((candidate) => candidate.id.toLowerCase() === spec.trim().toLowerCase());
+  if (same.length > 1) {
+    return { problem: `"${spec}" is on more than one server: ${same.map((candidate) => `${candidate.provider}/${candidate.id}`).join(", ")}` };
+  }
+  const unlisted = refreshErrorLine(errors);
+  return { problem: `unknown model "${spec}"${unlisted === undefined ? "" : ` (${unlisted})`}` };
 }
