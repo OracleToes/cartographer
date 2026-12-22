@@ -15,7 +15,7 @@
  * person selects with the mouse is cut from the content.
  *
  * pi-tui paints only the cells a component renders, so below a short list the
- * terminal would show through; `PanelFloor` paints the rest of the panel.
+ * terminal would show through; a panel's floor (`Rows`) paints the rest.
  */
 import {
   HStack,

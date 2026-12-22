@@ -120,15 +120,15 @@ export function previewTranscript(width = 110): string {
   };
 
   // The bands, in the order the app stacks them: header, the panes (sidebar
-  // beside the working area, prompt in it), key bar, context bar.
+  // beside the working area, prompt in it), context bar, key bar.
   const rows = workspace(header, sidebar.render(sidebarWidth), (mainWidth) => [
     ...boxed(transcript.render(mainWidth - 2), mainWidth, transcript.panelText(), false),
     ...boxed([` ${tokens.faint("type to work · ⏎ sends · ⇧⇥ changes how it lands")}`], mainWidth, { title: tokens.bold(tokens.accent("message")), note: tokens.muted("steer") }, true),
   ], width);
   return [
     ...rows,
-    frame(footer.render(width), width),
     frame(new TokenBarView(barState).render(width), width),
+    frame(footer.render(width), width),
   ].join("\n");
 }
 
@@ -230,7 +230,7 @@ export function previewArchive(width = 110): string {
     { key: "!", label: "apply now" },
     { key: "^t", label: "context layer" },
   ]);
-  return [...rows, frame(footer.render(width), width), frame(new TokenBarView(barState).render(width), width)].join("\n");
+  return [...rows, frame(new TokenBarView(barState).render(width), width), frame(footer.render(width), width)].join("\n");
 }
 
 /** The context, over a small but complete Brain: all three sections, real handles. */
@@ -314,7 +314,7 @@ export function previewContext(width = 110): string {
     parts: { system: 7_200, transcript: 3_400, toolWork: 2_600 },
   };
   const rows = workspace(header, sidebar.render(sidebarWidth), main, width);
-  return [...rows, frame(footer.render(width), width), frame(new TokenBarView(barState).render(width), width)].join("\n");
+  return [...rows, frame(new TokenBarView(barState).render(width), width), frame(footer.render(width), width)].join("\n");
 }
 
 /**
@@ -417,7 +417,7 @@ export function previewTree(width = 110): string {
     parts: { system: 7_200, transcript: 3_400, toolWork: 2_600 },
   };
   rmSync(root, { recursive: true, force: true });
-  return [...rows, frame(footer.render(width), width), frame(new TokenBarView(barState).render(width), width)].join("\n");
+  return [...rows, frame(new TokenBarView(barState).render(width), width), frame(footer.render(width), width)].join("\n");
 }
 
 export function previewHelp(width = 88): string {

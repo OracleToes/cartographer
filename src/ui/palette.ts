@@ -11,6 +11,7 @@ import {
   Input,
   matchesKey,
   SelectList,
+  wrapTextWithAnsi,
   type Component,
   type Focusable,
   type SelectItem,
@@ -138,11 +139,15 @@ export class Palette implements Component, Focusable {
   }
 }
 
-/** A question that waits for a typed word, in a panel whose title is the question. */
+/**
+ * A question that waits for a typed word, in a panel whose title is the
+ * question. What is lost or kept is wrapped, never cut: the end of the sentence
+ * can be the part that says what stays.
+ */
 function confirmation(question: string, lines: readonly string[], input: Input, invalid: string | undefined, width: number): string[] {
   const inner = Math.max(1, width - 4);
   return boxed(
-    ["", ...lines, "", input.render(inner).join(""), ...(invalid === undefined ? [] : [tokens.danger(invalid)]), ""].map((line) => ` ${line}`),
+    ["", ...lines.flatMap((line) => wrapTextWithAnsi(line, inner)), "", input.render(inner).join(""), ...(invalid === undefined ? [] : [tokens.danger(invalid)]), ""].map((line) => ` ${line}`),
     width,
     { title: tokens.bold(tokens.danger(question)), keys: tokens.faint("enter confirms · esc cancels") },
     true,
@@ -238,7 +243,8 @@ export class ClearScratchConfirmation implements Component, Focusable {
     return confirmation("Clear the agent's scratch folder?", [
       `Project: ${tokens.bold(this.project)}`,
       "Deletes everything in .scratch/carto — the agent's probes, captured",
-      "output and spill files — and recreates the folder empty. Project files stay.",
+      "output and spill files — and recreates the folder empty.",
+      "Project files stay.",
       "Type CLEAR and press enter; esc cancels.",
     ], this.input, this.invalid ? "Type CLEAR exactly, or press esc to cancel." : undefined, width);
   }

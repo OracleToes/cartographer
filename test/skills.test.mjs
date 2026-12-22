@@ -198,8 +198,10 @@ test("the skills view groups by repository, toggles, arms and folds", async () =
     view.setData({ skills, enabled: ["beta"], armed: "alpha", roots });
     const plain = (lines) => lines.map((line) => line.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
     const drawn = plain(view.render(100));
-    assert.match(drawn, /SKILLS · 3 found · 1 on · next message carries alpha/);
-    assert.match(drawn, /▾ on their own\s+● beta\s+on\s+mine\s+○ gamma\s+off/);
+    const border = view.listText();
+    assert.match(plain([border.note]), /3 found · 1 on/);
+    assert.match(plain([border.alert]), /next message carries alpha/);
+    assert.match(drawn, /▾ on their own\s+▌\s+● beta\s+on\s+○ gamma\s+off/);
     assert.match(drawn, /▾ owner\/repo\s+○ alpha\s+off · next message/);
     // The view opens on the first skill, not on its heading.
     assert.equal(view.selectedSkill()?.name, "beta");

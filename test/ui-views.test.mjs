@@ -138,7 +138,7 @@ test("Sidebar renders the transcript, the context, the tree, and both books with
   assert.ok(rendered.includes("ledger"));
   assert.ok(rendered.includes("1.3k"), "the context's figure is the compact token count");
   assert.ok(rendered.includes("2/6"), "the tree's figure is folders/files");
-  assert.ok(rendered.includes("WORKSPACE") && rendered.includes("BRAIN"), "rows are grouped under quiet headings");
+  assert.ok(/─ workspace ─/.test(rendered) && /─ brain ─/.test(rendered), "rows are grouped in named panels");
   assert.ok(rendered.includes("layer"), "the archive layer toggle sits in the pane, apart from the books");
 
   // Check that every line has the exact requested visible width
@@ -194,16 +194,16 @@ test("sidebar's ordered prompt strip supports hover, click, grouping, and short 
   assert.equal(sidebar.setContextSections(sections), false);
   let lines = sidebar.render(28);
   const strip = lines.flatMap((line, row) => plain(line).includes("███") ? [row] : []);
-  assert.equal(strip.length, 7);
+  assert.equal(strip.length, 10);
   assert.equal(lines.length, height);
-  assert.equal(strip.at(-1), height - 2, "one row separates the strip from the bottom");
-  assert.equal(plain(lines.at(-1)).trim(), "", "the bottom row is padding");
+  assert.equal(strip.at(-1), height - 2, "the strip runs to the panel's foot");
+  assert.match(plain(lines.at(-1)), /^╰─+╯$/, "the bottom row is the border");
   assert.ok(lines[strip[0]].includes(tokens.muted("███")), "head is first");
-  assert.ok(lines[strip[3]].includes(tokens.person("███")), "body follows head");
+  assert.ok(lines[strip[5]].includes(tokens.person("███")), "body follows head");
   assert.ok(lines[strip.at(-1)].includes(tokens.warn("███")), "tail is last");
   assert.ok(lines.every((line) => visibleWidth(line) === 28));
   const mouse = (type, y, x = 4) => ({ type, button: "left", x, y, screenX: x + 2, screenY: y + 3, width: 28, height, shift: false, alt: false, ctrl: false });
-  const tooltip = () => sidebar.render(28).slice(strip[0]).map((line) => plain(line).slice(8).trim()).join(" ");
+  const tooltip = () => sidebar.render(28).slice(strip[0]).map((line) => plain(line).slice(6, -1).trim()).join(" ");
   assert.ok(sidebar.handleMouse(mouse("move", strip[0]))?.render);
   let text = tooltip();
   assert.match(text, /head · H · ~100 tok · system prompt/);
@@ -212,9 +212,9 @@ test("sidebar's ordered prompt strip supports hover, click, grouping, and short 
   assert.doesNotMatch(tooltip(), /system prompt/);
   assert.ok(sidebar.handleMouse(mouse("click", strip.at(-1)))?.handled, "click fallback does not switch views");
   assert.match(tooltip(), /tail · B · ~100 tok · state block/);
-  assert.equal(sidebar.pointerMoved(6, height - 1 + 3), true, "padding is outside the hover target");
+  assert.equal(sidebar.pointerMoved(6, height - 1 + 3), true, "the border is outside the hover target");
 
-  height = 17;
+  height = 19;
   sidebar.setContextSections([
     { title: "head", nodes: [node("system", "H", "system", 1), node("tool", "Y1", "tool", 1)] },
     { title: "body", nodes: [node("person", "C1", "you", 1), node("reasoning", "X1", "thinking", 1)] },
@@ -223,15 +223,21 @@ test("sidebar's ordered prompt strip supports hover, click, grouping, and short 
   lines = sidebar.render(28);
   const grouped = lines.findIndex((line) => plain(line).includes("███"));
   sidebar.handleMouse(mouse("move", grouped));
-  text = sidebar.render(28).slice(grouped).map((line) => plain(line).slice(8).trim()).join(" ");
+  text = sidebar.render(28).slice(grouped).map((line) => plain(line).slice(6, -1).trim()).join(" ");
   assert.match(text, /2 entries/);
   assert.match(text, /~2 tok/);
   assert.match(text, /system, tool/);
-  assert.equal(plain(lines.at(-1)).trim(), "", "compact layouts keep the bottom padding too");
-  height = 16;
+  assert.match(plain(lines.at(-1)), /^╰─+╯$/, "compact layouts keep the bottom border too");
+  height = 18;
   lines = sidebar.render(28);
   assert.ok(!plain(lines.join("\n")).includes("███"), "navigation takes priority on short screens");
-  assert.ok(plain(lines.join("\n")).includes("transcript"));
+  for (height of [18, 12, 10]) {
+    lines = sidebar.render(28);
+    assert.equal(lines.length, height, `the panels end where the pane does at ${height} rows`);
+    for (const name of ["transcript", "jobs", "context", "skills", "atlas", "ledger", "tree"]) {
+      assert.ok(plain(lines.join("\n")).includes(name), `${name} is there at ${height} rows`);
+    }
+  }
 });
 
 test("the context view follows reordered frozen projection regions", () => {
@@ -528,7 +534,7 @@ test("folded turn cards are one row each and stack with no row between them; any
   const second = rows.findIndex((row) => /▸ read/.test(row));
   assert.ok(first >= 0 && second > first, "both folded cards render");
   assert.equal(second - first, 1, "consecutive folded turns stack with no row between them");
-  assert.match(rows[first], /1 result · 1 line$/, "the results count sits at the row's right edge");
+  assert.match(rows[first], /1 result · 1 line $/, "the results count sits one cell short of the panel's border");
 
   transcript.handleMouse({ type: "click", x: 0, y: first });
   assert.match(plain(transcript.render(80).join("\n")), /echo hi/, "a click on the row opens the card");
@@ -784,7 +790,7 @@ test("the context view shows kept blocks and deltas in the body where they sit, 
   const alone = make(undefined);
   assert.deepEqual(alone.promptSections().map((section) => section.title), ["head", "body", "tail"], "a stand-alone frame keeps its one block as a tail");
   // The header total counts exactly the kept texts: adding a delta adds its tokens, and a block is not counted twice.
-  const total = (view) => Number(plain(view.render(120).join("\n")).match(/~([\d,]+) tok/)?.[1].replace(/,/g, ""));
+  const total = (view) => Number(plain(view.listText().note).match(/~([\d,]+) tok/)?.[1].replace(/,/g, ""));
   const onlyBlock = make([{ id: 2, entry: 2, order: -2, text: block }]);
   assert.equal(total(kept) - total(onlyBlock), estimateTokens(delta));
   assert.equal(total(onlyBlock), total(alone), "one kept block weighs what the stand-alone tail did");
@@ -815,7 +821,7 @@ test("the context view shows a result's footer as its own row under the result, 
   assert.equal(body[1].label, "state footer · current");
   assert.equal(body[1].body, footer);
   assert.equal(body[1].tokens, estimateTokens(footer));
-  const total = (view) => Number(plain(view.render(120).join("\n")).match(/~([\d,]+) tok/)?.[1].replace(/,/g, ""));
+  const total = (view) => Number(plain(view.listText().note).match(/~([\d,]+) tok/)?.[1].replace(/,/g, ""));
   const without = build(plainContent, undefined);
   assert.deepEqual(without.promptSections()[1].nodes.map((node) => node.kind), ["result"], "no cartoFooter, no footer row");
   assert.equal(total(withFooter) - total(without), estimateTokens(footer), "the footer is counted once in the header");
@@ -942,8 +948,7 @@ test("the context view is the prefill: head, body, tail, every entry folds and s
   view.handleInput("j"); // the system row (head's first entry)
   lines = view.render(90);
   view.handleInput("\t");
-  shown = plain(view.render(90).join("\n"));
-  assert.ok(shown.includes("as the model receives it"), "tab swaps to the real view");
+  assert.ok(plain(view.listText().keys).includes("as the model receives it"), "tab swaps to the real view");
   view.handleInput("\t");
 
   // A mark is a mark, not a deletion (§4.1): `d` reports it and `!` arms it.
@@ -1050,7 +1055,7 @@ test("the Context view is two panes on a wide screen: the list stays one line a 
   assert.ok(shown().includes("line 0 of the big file") && shown().includes("line 119 of the big file"), "the detail is the entry in full");
 
   view.handleInput("\r");
-  assert.ok(shown().includes("[FOCUSED]"), "enter gives the detail the keys, and it says so");
+  assert.equal(view.detailHasKeys(), true, "enter gives the detail the keys, and its panel is the lit one");
   detail.calls.length = 0;
   view.handleInput("j");
   view.handleInput("\x04");
@@ -1067,7 +1072,7 @@ test("the Context view is two panes on a wide screen: the list stays one line a 
   assert.equal(view.holdsEscape(), true);
   view.handleInput("\x1b");
   assert.equal(backs, 0);
-  assert.ok(!shown().includes("[FOCUSED]"));
+  assert.equal(view.detailHasKeys(), false);
   assert.equal(view.holdsEscape(), false);
   view.handleInput("\x1b");
   assert.equal(backs, 1, "the second esc leaves");
@@ -1128,7 +1133,7 @@ test("the Context view filters by every word typed, keeps the prompt's order, an
   assert.equal(view.selectedEntry()?.label, "bash", "the cursor is on the first entry that is left");
 
   let lines = view.render(100).map(plain);
-  assert.match(lines[0], /\/bash · 9 of 44/, "the header names the filter and what it leaves");
+  assert.match(plain(view.listText().title), /\/bash 9 of 44/, "the border names the filter and what it leaves");
   const handles = lines.map((row) => /\b(X\d+) +bash\b/.exec(row)?.[1]).filter((handle) => handle !== undefined);
   assert.deepEqual(handles, ["X2", "X4", "X6", "X8", "X10", "X12", "X14", "X16", "X18"], "the entries left are in the prompt's order");
   assert.ok(!lines.some((row) => /\bX\d+ +read\b/.test(row)), "an entry without the word is not drawn");
@@ -1147,7 +1152,7 @@ test("the Context view filters by every word typed, keeps the prompt's order, an
   view.handleInput("/");
   for (const letter of "read file-14") view.handleInput(letter);
   view.handleInput("\r");
-  assert.match(plain(view.render(100)[0]), /1 of 44/, "an entry must hold every word");
+  assert.match(plain(view.listText().title), / 1 of 44/, "an entry must hold every word");
 });
 
 test("the Context view puts the largest entry first on `s`, and a row spends its cells on what tells entries apart", () => {
@@ -1160,8 +1165,8 @@ test("the Context view puts the largest entry first on `s`, and a row spends its
 
   view.handleInput("s");
   lines = view.render(100).map(plain);
-  assert.match(lines[0], /largest first/, "the header says the order is not the prompt's");
-  assert.match(lines[2], /\bR5\b/, "the 120-line result is the first row");
+  assert.match(plain(view.listText().title), /largest first/, "the border says the order is not the prompt's");
+  assert.match(lines[0], /\bR5\b/, "the 120-line result is the first row");
   assert.ok(!lines.some((row) => row.includes("HEAD")), "the size order has no sections");
   assert.equal(view.selectedEntry()?.handle, "H", "the cursor stays on its entry");
   assert.equal(view.promptSections()[1].nodes[0].kind, "state", "the prompt's own order is untouched");
@@ -1189,8 +1194,8 @@ test("the two books are two panes: the list names the entry, l focuses its detai
   // Atlas and Ledger share the two-pane shape (§2.1): a list on the left, the
   // selected entry's detail on the right, and one keystroke between them. The
   // break this names is a pane switch that moves focus without showing it —
-  // the detail must say [FOCUSED] when it has the keys, and stop saying it
-  // when the list takes them back.
+  // the detail's panel is the lit one while it has the keys, and stops being
+  // it when the list takes them back.
   const atlas = new AtlasView();
   const atlasBrain = emptyBrain();
   atlasBrain.atlas.push({
@@ -1231,11 +1236,11 @@ test("the two books are two panes: the list names the entry, l focuses its detai
     view.handleInput("k");
     lines = view.render(100);
     for (const line of lines) assert.equal(visibleWidth(line), 100, `${name}: still exact after the pane switch`);
-    assert.ok(plain(lines.join("\n")).includes("[FOCUSED]"), `${name}: the focused detail says so`);
+    assert.equal(view.detailHasKeys(), true, `${name}: the detail is the lit panel`);
 
     // h hands the keys back to the list.
     view.handleInput("h");
-    assert.ok(!plain(view.render(100).join("\n")).includes("[FOCUSED]"), `${name}: the list takes the keys back`);
+    assert.equal(view.detailHasKeys(), false, `${name}: the list takes the keys back`);
 
     // A wheel over the view is handled, not dropped.
     const wheel = view.handleMouse({
@@ -1378,10 +1383,9 @@ test("the context bar spans the bottom, reports the server's window, and greys w
   };
   const bar = new TokenBarView(state);
   const lines = bar.render(60);
-  assert.equal(lines.length, 2, "status and track have separate rows");
-  assert.equal(visibleWidth(lines[1]), 60, "the track spans the whole width");
-  assert.match(plain(lines[1]), /^[█░]{60}$/, "every track column is used");
-  assert.doesNotMatch(plain(lines[0]), /[█░▓]/, "the status does not share the track");
+  assert.equal(lines.length, 3, "a border with the figures, the track, and a border");
+  assert.match(plain(lines[1]), /^│ ■{56} │$/, "every track column is used");
+  assert.doesNotMatch(plain(lines[0]), /■/, "the status does not share the track");
   assert.equal(visibleWidth(lines[0]), 60, "it spans the whole width");
   assert.match(plain(lines[0]), /8,000 \/ 32,768/);
 
@@ -1393,7 +1397,7 @@ test("the context bar spans the bottom, reports the server's window, and greys w
   assert.match(reading, /8,000 \/ 32,768/);
   assert.match(reading, /prefill 6,000\/16,000/);
   assert.match(reading, /P 100\.0 D 20\.0 tok\/s/);
-  assert.match(plain(track), /▓/);
+  assert.ok(track.includes(barTokens.prefilled("■")) && track.includes(barTokens.pending("■")));
   state.session.state.prefilledTokens = 9000;
   assert.match(plain(bar.render(130)[0]), /prefill 9,000\/16,000/);
   state.session.state.prefillTotal = undefined;
@@ -1412,7 +1416,8 @@ test("the context bar spans the bottom, reports the server's window, and greys w
   state.session.state.serverLost = true;
   bar.invalidate();
   assert.match(plain(bar.render(60)[0]), /8,000 \/ 32,768/);
-  assert.ok(bar.render(60)[1].includes(tokens.faint("█")), "the lost server's fill is greyed too");
+  assert.ok(bar.render(60)[1].includes(tokens.faint("■")), "the lost server's fill is greyed too");
+  assert.ok(!bar.render(60)[1].includes(barTokens.fill("■")));
 });
 
 test("the context bar draws live prefill progress even when the window is unknown, with uncached % and ETA", () => {
@@ -1434,10 +1439,10 @@ test("the context bar draws live prefill progress even when the window is unknow
   const line = plain(status);
   assert.match(line, /window unknown/);
   assert.match(line, /prefill 6,000\/10,000 50% ~20s/);
-  const barWidth = 120;
-  assert.equal(styled.split(barTokens.fill("█")).length - 1, Math.round(barWidth * 0.2), "the cached prefix uses the normal fill color");
-  assert.equal(styled.split(barTokens.prefilled("▓")).length - 1, Math.round(barWidth * 0.6) - Math.round(barWidth * 0.2), "only newly processed tokens are colored as prefill");
-  assert.equal(styled.split(barTokens.pending("▓")).length - 1, barWidth - Math.round(barWidth * 0.6));
+  const barWidth = 116;
+  assert.equal(styled.split(barTokens.fill("■")).length - 1, Math.round(barWidth * 0.2), "the cached prefix uses the normal fill color");
+  assert.equal(styled.split(barTokens.prefilled("■")).length - 1, Math.round(barWidth * 0.6) - Math.round(barWidth * 0.2), "only newly processed tokens are colored as prefill");
+  assert.equal(styled.split(barTokens.pending("■")).length - 1, barWidth - Math.round(barWidth * 0.6));
 });
 
 test("context occupancy has one color regardless of content type", () => {
@@ -1445,23 +1450,28 @@ test("context occupancy has one color regardless of content type", () => {
   const state = { session: { state: session }, parts: { system: 2_000, transcript: 3_000, toolWork: 1_000 } };
   const bar = new TokenBarView(state);
   const idle = bar.render(120)[1];
-  assert.ok(idle.includes(barTokens.fill("█")));
-  assert.ok(!idle.includes(tokens.tool("█")) && !idle.includes(tokens.person("█")), "content types do not color the fill");
+  assert.ok(idle.includes(barTokens.fill("■")));
+  assert.ok(!idle.includes(tokens.tool("■")) && !idle.includes(tokens.person("■")), "content types do not color the fill");
   state.parts = { system: 4_000, transcript: 1_000, toolWork: 1_000 };
   assert.equal(bar.render(120)[1], idle, "reclassifying context does not change the fill");
+
+  // Before the server has measured anything the figure is Carto's estimate, and must not look like a measurement.
+  session.lastReportedInput = undefined;
+  assert.match(plain(bar.render(120)[1]), /^│ □+■+ │$/, "an estimate is hollow");
 });
 
 test("prefill changes only the uncached tail without resizing or moving the rest of the bar", () => {
   const session = { contextWindow: 10_000, lastReportedInput: 8_000, requestActive: true };
   const bar = new TokenBarView({ session: { state: session }, parts: { system: 0, transcript: 0, toolWork: 0 } });
   const cells = (line) => plain(line
-    .replaceAll(barTokens.fill("█"), "F")
-    .replaceAll(barTokens.prefilled("▓"), "C")
-    .replaceAll(barTokens.pending("▓"), "P")).match(/^[FCP░]*/)[0];
+    .replaceAll(barTokens.fill("■"), "F")
+    .replaceAll(barTokens.prefilled("■"), "C")
+    .replaceAll(barTokens.pending("■"), "P")
+    .replaceAll(barTokens.track("■"), "T")).match(/[FCPT]+/)[0];
   for (const width of [60, 100, 130]) {
     session.prefillActive = false;
     const idle = cells(bar.render(width)[1]);
-    assert.equal(idle.length, width, "the track uses every available column");
+    assert.equal(idle.length, width - 4, "the track uses every column inside its border");
     Object.assign(session, { prefillActive: true, prefillTotal: 6_000, prefillCached: 1_000, prefilledTokens: 1_000, prefillRate: 10 });
     const start = cells(bar.render(width)[1]);
     const cached = Math.round(idle.length * 0.1);
@@ -1533,8 +1543,8 @@ test("the context bar highlights only live prefill ETA and the current phase's s
   line = bar.render(100)[0];
   assert.ok(line.includes(tokens.faint("D 42.0")), "lost server remains faint");
   const narrow = bar.render(20);
-  assert.ok(narrow.every((row) => visibleWidth(row) === 20), "both narrow rows fit");
-  assert.match(plain(narrow[1]), /^[█░▓]{20}$/, "narrow track still uses the whole row");
+  assert.ok(narrow.every((row) => visibleWidth(row) === 20), "every narrow row fits");
+  assert.match(plain(narrow[1]), /^│ ■{16} │$/, "narrow track still uses the whole row");
 
   const currentId = telemetry.start();
   telemetry.event(currentId, { prompt_progress: { total: 3000, processed: 200, time_ms: 1000 } });
@@ -1717,20 +1727,20 @@ test("the drawn workspace is exact to its width, and the archive is a layer over
       assert.equal(visibleWidth(line), width, `${name}: every line is the frame's width — "${plain(line)}"`);
     }
     const lines = frame.split("\n").map(plain);
-    assert.match(lines.at(-2), /\/ 32,768/, `${name}: status has its own row`);
-    assert.match(lines.at(-1), new RegExp(`^[█░▓]{${width}}$`), `${name}: track fills its own row`);
+    assert.match(lines.at(-4), /\/ 32,768/, `${name}: the figures are in the bar's border`);
+    assert.match(lines.at(-3), new RegExp(`^│ [■□]{${width - 4}} │$`), `${name}: track fills its own row`);
   }
 
   const shown = plain(transcript);
   assert.ok(shown.includes("cartographer"), "the header names the project");
-  assert.ok(shown.includes("WORKSPACE") && shown.includes("BRAIN") && shown.includes("layer"), "the sidebar's groups and its layer");
+  assert.ok(shown.includes("workspace") && shown.includes("brain") && shown.includes("layer"), "the sidebar's groups and its layer");
   assert.ok(shown.includes("you") && shown.includes("carto"), "the two voices");
   assert.ok(shown.includes("thinking") && shown.includes("read"), "the agent's work is cards, named by their tool");
   assert.ok(/\/ 32,768/.test(shown), "the context bar closes the frame");
 
   // The archive is the same UI over the other layer (§3.3), not a separate screen.
   const layer = plain(archive);
-  assert.ok(layer.includes("ARCHIVE"), "the layer says what it is");
+  assert.ok(/─ archive the person's/.test(layer), "the layer says what it is");
   assert.ok(layer.includes("restore") || layer.includes("delete for good"), "the person's keys are the footer's");
 });
 
@@ -1846,7 +1856,7 @@ test("archive filtering, bounded pages, full content and selection survive refre
   view.handleInput("\r");
   assert.equal(view.selectedItem().id, "item-42");
   assert.equal(view.isFiltering(), false);
-  assert.match(plain(view.render(80).join("\n")), /filter: needle-42/);
+  assert.match(plain(view.panelText().title), /\/needle-42/);
 });
 
 test("archive mouse selection and delete confirmation are cancelled by other actions", () => {
@@ -1948,7 +1958,7 @@ test("every marked Brain record is indicated in Context and in its book", () => 
       ledger.setData(brain);
       for (const [book, handle] of [[atlas, "A1"], [ledger, "L1"]]) {
         for (const width of [40, 100]) {
-          const row = book.render(width).map(plain).find((line) => line.includes(`[${handle}]`) && line.includes("◆"));
+          const row = book.render(width).map(plain).find((line) => new RegExp(`\\b${handle}\\b`).test(line) && line.includes("◆"));
           assert.ok(row?.includes(action), `${handle}: ${action} visible at width ${width}`);
         }
       }
@@ -2314,7 +2324,7 @@ test("tree retains annotations in narrow rows and pinned filtering sees folded d
  */
 const paneOf = async (view, viewport, width = 120) => {
   const { PaneScrollView } = await import("../dist/ui/frame.js");
-  const scroll = new PaneScrollView(view, { primary: false, overscroll: "contain" });
+  const scroll = new PaneScrollView(view.listPane, { primary: false, overscroll: "contain" });
   view.onCursorLine = (line) => {
     const height = scroll.viewportHeight;
     if (height <= 0) return;
@@ -2359,7 +2369,7 @@ test("the wheel scrolls the tree pane past its cursor, and a key brings the curs
   frame();
   const cursor = plain(scroll.render(120).join("\n")).split("\n").findIndex((line) => line.includes("▌"));
   assert.ok(cursor >= scroll.scrollTop && cursor < scroll.scrollTop + 10, `cursor line ${cursor} is inside the pane at ${scroll.scrollTop}`);
-  assert.equal(scroll.scrollTop, 2, "the pane moved back to the cursor, with a row of context above it");
+  assert.equal(scroll.scrollTop, 0, "the pane moved back to the cursor, with a row of context above it");
   view.handleInput("G");
   frame();
   frame();
@@ -2407,7 +2417,6 @@ test("the tree pins the file under the cursor with p, and a directory or a filte
   view.handleInput("j");
   view.handleInput("p");
   assert.deepEqual(asked[1], [join(root, "src", "a.ts"), false], "a file is named by the absolute path the tree shows");
-  assert.match(plain(view.render(110).join("\n")), /p pin/, "the header names the key");
 
   // While `/` takes text, p is a letter of the filter.
   view.handleInput("/");
@@ -2461,10 +2470,10 @@ test("Atlas and Ledger mark, withdraw and apply now from the list and from the d
     view.handleInput("u");
     assert.deepEqual(heard, [["mark", "n1", "archive", false], ["mark", "n1", "delete", false], ["withdraw", "n1"]], `${name}: the list's keys`);
 
-    // `!` arms the next mark only, says so in the header, and is spent by it.
+    // `!` arms the next mark only, says so in the border, and is spent by it.
     heard.length = 0;
     view.handleInput("!");
-    assert.match(plain(view.render(100).join("\n")), /applies NOW/, `${name}: the header says the next mark is immediate`);
+    assert.match(plain(view.listText().alert), /applies now/, `${name}: the border says the next mark is immediate`);
     view.handleInput("a");
     view.handleInput("a");
     assert.deepEqual(heard, [["mark", "n1", "archive", true], ["mark", "n1", "archive", false]], `${name}: arming is spent by one mark`);
@@ -2742,7 +2751,7 @@ test("the token count includes a head that was rendered from the Brain when no f
   const count = (projectionText) => {
     const view = new ContextView();
     view.setData({ brain: frozenBrain(), person: "OracleToes", systemPrompt: "s", ...(projectionText === undefined ? {} : { projectionText }), tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "" });
-    return Number(/~([\d,]+) tokens/.exec(plain(view.render(100)[0]))[1].replace(/,/g, ""));
+    return Number(/~([\d,]+) tokens/.exec(plain(view.listText().note))[1].replace(/,/g, ""));
   };
   assert.ok(count(undefined) > count(""), "the fallback head is counted");
 });
@@ -2788,14 +2797,14 @@ test("every entry in the context view shows its estimated token cost, folded and
 
 test("every transcript and context entry header sits on a slightly different background colour from its body", async () => {
   const { setCapabilityOverrides } = await import("@earendil-works/pi-tui");
-  const { canvasLine, surfaceLine } = await import("../dist/ui/tokens.js");
+  const { canvasLine, raisedLine } = await import("../dist/ui/tokens.js");
   setCapabilityOverrides({ trueColor: true });
   try {
     const leadingBg = (line) => {
       const match = line.match(/^\x1b\[48;[0-9;]+m/);
       return match?.[0] ?? "";
     };
-    const headerBg = leadingBg(surfaceLine("", 10));
+    const headerBg = leadingBg(raisedLine("", 10));
     const bodyBg = leadingBg(canvasLine("", 10));
     assert.ok(headerBg.length > 0 && bodyBg.length > 0, "both surfaces emit a background ANSI escape");
     assert.notEqual(headerBg, bodyBg, "header and body backgrounds are distinct colours");
@@ -2824,7 +2833,7 @@ test("every transcript and context entry header sits on a slightly different bac
     // Folded landed cards still paint their header row with the header background.
     const foldedTranscript = transcript.render(90);
     for (const headerNeedle of ["▌ you C2", "▌ carto C1", "X1", "X2", "X3", "X4", "⏸ you"]) {
-      assert.equal(leadingBg(findLine(foldedTranscript, headerNeedle)), headerBg, `folded transcript header "${headerNeedle}" uses surface background`);
+      assert.equal(leadingBg(findLine(foldedTranscript, headerNeedle)), headerBg, `folded transcript header "${headerNeedle}" uses the raised background`);
     }
 
     // First toggle folds the open live card; second toggle opens every card so every entry has header + body.
@@ -2834,7 +2843,7 @@ test("every transcript and context entry header sits on a slightly different bac
     const transcriptLines = transcript.render(90);
     for (const line of transcriptLines) assert.equal(visibleWidth(line), 90, "transcript line exact width");
     for (const headerNeedle of ["▌ you C2", "▌ carto C1", "X1", "X2", "X3", "X4", "⏸ you"]) {
-      assert.equal(leadingBg(findLine(transcriptLines, headerNeedle)), headerBg, `transcript header "${headerNeedle}" uses surface background`);
+      assert.equal(leadingBg(findLine(transcriptLines, headerNeedle)), headerBg, `transcript header "${headerNeedle}" uses the raised background`);
     }
     for (const bodyNeedle of [
       "person body line",
@@ -2870,8 +2879,11 @@ test("every transcript and context entry header sits on a slightly different bac
       }
       const headerRows = lines.filter((line) => /^\s*[▌ ] [▸▾] /.test(plain(line)));
       assert.ok(headerRows.length >= 6, `context (${state}): every entry has a header row`);
-      for (const row of headerRows) {
-        assert.equal(leadingBg(row), headerBg, `context (${state}): entry header "${plain(row).trim()}" uses surface background`);
+      const cursor = headerRows.filter((row) => plain(row).startsWith("▌"));
+      assert.equal(cursor.length, 1, `context (${state}): one row has the cursor`);
+      assert.ok(![headerBg, bodyBg].includes(leadingBg(cursor[0])), `context (${state}): the cursor's row has a tint of its own`);
+      for (const row of headerRows.filter((candidate) => candidate !== cursor[0])) {
+        assert.equal(leadingBg(row), headerBg, `context (${state}): entry header "${plain(row).trim()}" uses the raised background`);
       }
     };
 
@@ -2887,15 +2899,9 @@ test("every transcript and context entry header sits on a slightly different bac
   }
 });
 
-test("the frame paints every cell: fills are solid, resets re-arm the surface, and the chrome is exact to its width", async () => {
-  const { Fill, margin } = await import("../dist/ui/frame.js");
+test("the frame paints every cell: resets re-arm the surface, and the chrome is exact to its width", async () => {
   const { fillLine } = await import("../dist/ui/tokens.js");
   const { HeaderView, FooterView } = await import("../dist/ui/chrome.js");
-
-  const fill = new Fill("#06080b", () => 7);
-  const lines = fill.render(12);
-  assert.equal(lines.length, 7, "as tall as the screen; the layout clips it to its room");
-  for (const line of lines) assert.equal(visibleWidth(line), 12);
 
   // The editor's cursor ends in a full reset; without re-arming, the rest of the row would be the terminal's.
   const withCursor = fillLine("ab\x1b[7mc\x1b[0mdef", 10, "#131a23");
@@ -2903,29 +2909,25 @@ test("the frame paints every cell: fills are solid, resets re-arm the surface, a
   assert.ok(bg.startsWith("\x1b[48"), "the row begins on the surface");
   assert.ok(withCursor.includes(`\x1b[0m${bg}`), "a full reset is followed by the surface again");
 
-  assert.ok(margin.wide({ width: 120, height: 40 }) && !margin.narrow({ width: 120, height: 40 }));
-  assert.ok(margin.narrow({ width: 80, height: 40 }) && !margin.wide({ width: 80, height: 40 }));
-  assert.ok(!margin.wide({ width: 50, height: 40 }) && !margin.narrow({ width: 50, height: 40 }), "no margin on a very small terminal");
-  assert.ok(margin.edge({ width: 80, height: 24 }) && !margin.gap({ width: 80, height: 24 }), "the breathing rows wait for rows to spare");
-
   const header = new HeaderView({
     project: "a-very-long-project-name-that-must-be-cut-to-fit-the-zone-it-has",
     modelLabel: "llama-swap/model",
     session: { generation: "gen-7b21ee", state: { contextWindow: 32_768, readOnly: true, paused: false } },
-    view: "chat",
-    layer: "context",
     running: true,
-    windowUnknown: false,
   });
   for (const width of [40, 70, 120]) {
     const [line] = header.render(width);
     assert.equal(visibleWidth(line), width, `header at ${width}`);
     assert.ok(line.startsWith("\x1b[48"), "the header is painted from its first cell");
   }
-  const footer = new FooterView(() => [{ key: "^x", label: "stop" }, { key: "^p", label: "palette" }]);
-  const [keys] = footer.render(60);
-  assert.equal(visibleWidth(keys), 60);
-  assert.ok(plain(keys).startsWith(" ^x"), "the key bar is inset one cell");
+  // The keys that work everywhere keep their place; of the others only whole ones are shown.
+  const footer = new FooterView(() => [{ key: "^x", label: "stop" }, { key: "^r", label: "resume" }, { key: "^p", label: "palette", always: true }]);
+  for (const [width, shown] of [[60, " ^x stop  ^r resume"], [33, " ^x stop  ^r resume"], [32, " ^x stop"], [16, ""]]) {
+    const keys = plain(footer.render(width)[0]);
+    assert.equal(visibleWidth(keys), width);
+    assert.equal(keys.slice(0, -"^p palette ".length).trimEnd(), shown, `the left keys at ${width}`);
+    assert.ok(keys.endsWith("^p palette "), `the right key at ${width}`);
+  }
 });
 
 test("the frame's stacks are laid out once per frame: a long pane is not re-rendered at every level of nesting", async () => {
@@ -2948,44 +2950,97 @@ test("the frame's stacks are laid out once per frame: a long pane is not re-rend
   assert.equal(frame.lines.length, 24);
 });
 
-test("the footer layout leaves two separate visible rows for status and the full track", async () => {
-  const { Column } = await import("../dist/ui/frame.js");
-  const { renderLayoutFrame } = await import("../node_modules/@earendil-works/pi-tui/dist/layout.js");
-  const bar = new TokenBarView({ session: { state: { contextWindow: 1000, lastReportedInput: 500 } }, parts: { system: 0, transcript: 0, toolWork: 0 } });
-  const filler = { render: (width) => ["work".padEnd(width)] };
-  const footer = { render: (width) => ["keys".padEnd(width)] };
-  const layout = new Column([
-    { component: filler, basis: 0, grow: 1 },
-    { component: new Column([{ component: footer, basis: 1 }, { component: bar, basis: 2 }]), basis: 3 },
-  ]);
-  for (const [width, height] of [[80, 24], [36, 12]]) {
-    const rows = renderLayoutFrame(layout, width, height, () => {}).lines.map(plain);
-    assert.match(rows.at(-3), /^keys/);
-    assert.match(rows.at(-2), /500 \/ 1,000/);
-    assert.match(rows.at(-1), new RegExp(`^[█░]{${width}}$`));
+test("the context bar has the rows the layout gives it, on a tall screen and on a short one", async () => {
+  // The break this names: the app reserves `barRows` rows and the bar draws its
+  // own number; when the two differ the track or the key row is cut off.
+  const { barRows } = await import("../dist/ui/context-bar.js");
+  for (const [width, height, rows] of [[80, 40, 3], [80, 26, 3], [80, 24, 2], [36, 12, 2]]) {
+    const bar = new TokenBarView({ session: { state: { contextWindow: 1000, lastReportedInput: 500 } }, parts: { system: 0, transcript: 0, toolWork: 0 } }, () => height);
+    const lines = bar.render(width).map(plain);
+    assert.equal(barRows(height), rows);
+    assert.equal(lines.length, rows, `${height} rows`);
+    assert.match(lines[0], /500 \/ 1,000/);
+    assert.match(lines[1], new RegExp(`^[│ ] ■{${width - 4}} [│ ]$`));
   }
 });
 
-test("a pane's margin, floor and seam are one box, and a click lands on the row it meant", async () => {
-  const { Inset } = await import("../dist/ui/frame.js");
+test("a panel is a whole border around its content, painted to its foot, and a click lands on the row it meant", async () => {
+  const { stripTerminalSequences, TuiAltScreen } = await import("@earendil-works/pi-tui");
+  const { PaneScrollView, Row, panel } = await import("../dist/ui/frame.js");
   const clicks = [];
   const child = {
     invalidate() {},
     render: (width) => ["row".padEnd(width, "."), "two".padEnd(width, ".")],
     handleMouse(event) {
-      clicks.push([event.x, event.y, event.width]);
+      if (event.type === "click") clicks.push([event.x, event.y, event.width]);
       return { handled: true };
     },
   };
-  const inset = new Inset(child, 2, 1, "#171f2a", "#06080b", () => 5);
-  const lines = inset.render(20);
-  assert.equal(lines.length, 5, "the floor runs to the foot of the screen");
-  for (const line of lines) assert.equal(visibleWidth(line), 20, "every row is the box's width");
-  assert.ok(plain(lines[0]).startsWith("  row"), "the margin is before the pane");
-  assert.ok(!inset.handleMouse({ type: "click", button: "left", x: 1, y: 0, screenX: 1, screenY: 0, width: 20, height: 5, shift: false, alt: false, ctrl: false }), "a click in the margin is nobody's");
-  assert.ok(!inset.handleMouse({ type: "click", button: "left", x: 19, y: 0, screenX: 19, screenY: 0, width: 20, height: 5, shift: false, alt: false, ctrl: false }), "nor one on the seam");
-  inset.handleMouse({ type: "click", button: "left", x: 5, y: 1, screenX: 5, screenY: 1, width: 20, height: 5, shift: false, alt: false, ctrl: false });
-  assert.deepEqual(clicks, [[3, 1, 17]], "the pane sees the click as its own, shifted by the margin");
+  let input;
+  const nothing = () => {};
+  const terminal = {
+    columns: 40, rows: 8, kittyProtocolActive: false, start(onInput) { input = onInput; }, async drainInput() {},
+    ...Object.fromEntries(["stop", "write", "moveBy", "hideCursor", "showCursor", "clearLine", "clearFromCursor", "clearScreen", "setTitle", "setProgress", "setProgramStatus"].map((name) => [name, nothing])),
+  };
+  let lit = "left";
+  const make = (name) => panel({
+    text: () => ({ title: name, note: "2 rows", alert: "soon", keys: "/ filter" }),
+    focused: () => lit === name,
+    body: [{ component: new PaneScrollView(child, { focused: () => lit === name }), basis: "auto", shrink: 1 }],
+    rows: () => 8,
+  });
+  const tui = new TuiAltScreen(terminal, false, undefined, { mouse: true });
+  tui.setLayoutRoot(new Row([{ component: make("left"), basis: 20 }, { component: make("right"), basis: 20 }]));
+  const frame = async () => {
+    tui.requestRender(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    return tui.getScreenLines();
+  };
+  try {
+    tui.start();
+    const styled = await frame();
+    const lines = styled.map(stripTerminalSequences);
+    assert.equal(lines.length, 8);
+    assert.equal(lines[0], "╭─ left ── 2 rows ─╮╭─ right ─ 2 rows ─╮");
+    assert.equal(lines[1], `│${"row".padEnd(18, ".")}│`.repeat(2));
+    for (const line of lines.slice(3, 7)) assert.equal(line, `│${" ".repeat(18)}││${" ".repeat(18)}│`, "the border runs to the foot of the panel");
+    assert.equal(lines[7].length, 40);
+    assert.match(lines[7], /^╰─ soon .*╯╰─ soon .*╯$/, "what is about to happen wins its room from the keys");
+
+    // One panel is lit: the one with the keys.
+    const sides = (line) => [...line.matchAll(/\x1b\[38;([0-9;]+)m│/g)].map((match) => match[1]);
+    const [on, , off] = sides(styled[4]);
+    assert.notEqual(on, off);
+    assert.deepEqual(sides(styled[4]), [on, on, off, off], "both sides of the left panel are lit, and no others");
+    lit = "right";
+    assert.deepEqual(sides((await frame())[4]), [off, off, on, on], "the light moves with the keys");
+
+    // Screen cells are counted from 1. Cell 26, row 3 is the right panel's second row, five cells in.
+    for (const end of ["M", "m"]) input(`\x1b[<0;26;3${end}`);
+    assert.deepEqual(clicks, [[4, 1, 18]], "the content sees the click as its own, without the border");
+  } finally {
+    tui.stop();
+  }
+});
+
+test("a panel's border keeps to its width: a long title is cut before the figure, and the figure goes last", async () => {
+  const { edgeLine } = await import("../dist/ui/frame.js");
+  const title = tokens.accent("a title that is far too long for a narrow panel");
+  for (let width = 1; width <= 90; width += 1) {
+    assert.equal(visibleWidth(edgeLine("top", width, title, tokens.muted("12 items"), true)), width, `at ${width}`);
+  }
+  assert.match(plain(edgeLine("top", 40, title, "12 items", false)), /^╭─ a title .*… ─ 12 items ─╮$/);
+  assert.match(plain(edgeLine("top", 24, title, "12 items", false)), /^╭─ a title .*… ─╮$/);
+  assert.equal(plain(edgeLine("bottom", 12, tokens.faint(""), "", false)), "╰──────────╯", "an empty styled text leaves no gap");
+});
+
+test("the footer lists a key once, for the command it runs, and the cursor's own keys first", () => {
+  const ran = [];
+  const command = (id, key) => ({ id, group: "g", label: id, key, available: () => true, run: () => { ran.push(id); } });
+  const registry = new Registry([command("edit-record", "ctrl+g"), command("edit-copy", "ctrl+g"), command("pin", "p")]);
+  assert.deepEqual(registry.footer().map((entry) => entry.id), ["pin", "edit-record"]);
+  registry.dispatch("\x07");
+  assert.deepEqual(ran, ["edit-record"], "the one listed is the one that runs");
 });
 
 test("HelpPanel clamps its scroll offset to the last row instead of scrolling into empty space", async () => {
@@ -3119,9 +3174,9 @@ test("Palette runs the selected command by mouse or filtered keyboard input", as
   assert.match(plain(lines.join("\n")), /open Atlas/);
   assert.match(plain(lines.join("\n")), /collapse now/);
 
-  // Mouse click on the second item (4 header rows + index 1 = y 5) runs it.
-  palette.handleMouse({ type: "press", button: "left", x: 6, y: 5, screenX: 6, screenY: 5, width: 64, height: 10, shift: false, alt: false, ctrl: false });
-  palette.handleMouse({ type: "click", button: "left", x: 6, y: 5, screenX: 6, screenY: 5, width: 64, height: 10, shift: false, alt: false, ctrl: false });
+  // Mouse click on the second item (3 header rows + index 1 = y 4) runs it.
+  palette.handleMouse({ type: "press", button: "left", x: 6, y: 4, screenX: 6, screenY: 4, width: 64, height: 10, shift: false, alt: false, ctrl: false });
+  palette.handleMouse({ type: "click", button: "left", x: 6, y: 4, screenX: 6, screenY: 4, width: 64, height: 10, shift: false, alt: false, ctrl: false });
   assert.deepEqual(ran, ["b"]);
   assert.equal(closed, 1);
 
@@ -3213,10 +3268,10 @@ test("TranscriptView renders agent Chat blocks with pi-tui Markdown and exact wi
   assert.match(transcript.toPlainText(), /^system: Automatic context collapse/m);
 });
 
-test("PaneScrollView renders a dynamic-size scrollbar when overflowing and stays blank when content fits", async () => {
+test("PaneScrollView renders a dynamic-size scrollbar when overflowing and is a plain border when content fits", async () => {
   const { stripTerminalSequences, TuiAltScreen } = await import("@earendil-works/pi-tui");
   const { Column, PaneScrollView } = await import("../dist/ui/frame.js");
-  const { rawPalette, canvasLine } = await import("../dist/ui/tokens.js");
+  const { canvasLine } = await import("../dist/ui/tokens.js");
 
   const terminal = {
     columns: 40,
@@ -3245,7 +3300,7 @@ test("PaneScrollView renders a dynamic-size scrollbar when overflowing and stays
     },
   };
 
-  const scroll = new PaneScrollView(doc, { primary: true, backgroundHex: rawPalette.surface });
+  const scroll = new PaneScrollView(doc, { primary: true });
   const tui = new TuiAltScreen(terminal, false, undefined, { mouse: false });
   tui.setLayoutRoot(new Column([{ component: scroll, basis: 0, grow: 1, minSize: 1 }]));
 
@@ -3258,11 +3313,11 @@ test("PaneScrollView renders a dynamic-size scrollbar when overflowing and stays
   try {
     tui.start();
 
-    // 1. Content fits (5 lines in 10 rows): gutter is blank, no scrollbar glyphs.
+    // 1. Content fits (5 lines in 10 rows): the column is the panel's border, with no thumb.
     const shortFrame = await renderFrame();
     assert.equal(scroll.isScrollable, false);
     const shortGutter = shortFrame.map((line) => line.at(-1) ?? "");
-    assert.ok(shortGutter.every((ch) => ch !== "┃" && ch !== "│" && ch !== "█"), "no scrollbar when content fits");
+    assert.ok(shortGutter.every((ch) => ch === "│"), "no thumb when content fits");
 
     // 2. Content is 2x viewport (20 lines in 10 rows): proportional thumb is ~5 rows at top.
     lineCount = 20;
@@ -3291,11 +3346,10 @@ test("PaneScrollView renders a dynamic-size scrollbar when overflowing and stays
     assert.equal(bottomGutter[0], "│", "track sits at top when scrolled to end");
     assert.equal(bottomGutter[9], "┃", "thumb reaches bottom when scrolled to end");
 
-    // 5. Hover/active state swaps thumb glyph to solid block.
+    // 5. The thumb lights up under the pointer.
     scroll.setScrollbarActive(true);
-    const activeFrame = await renderFrame();
-    const activeGutter = activeFrame.map((line) => line.at(-1) ?? "");
-    assert.equal(activeGutter.filter((ch) => ch === "█").length, 2, "active/hovered scrollbar highlights thumb");
+    await renderFrame();
+    assert.equal(tui.getScreenLines().filter((line) => line.includes(tokens.accent("┃"))).length, 2, "the active thumb is lit");
   } finally {
     tui.stop();
   }

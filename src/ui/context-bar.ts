@@ -163,9 +163,14 @@ export class TokenBarView implements Component {
     const base = `${qualifier}${shown}`;
     // Keep both speeds visible where possible, shortening progress and then
     // dropping the shared unit before dropping the rates altogether.
-    const title = unknown ? "context" : `context ${Math.round(clamp01(used / window) * 100)}%`;
-    // The figures sit in the top edge, beside the title and the corners.
-    const labelWidth = Math.max(0, width - title.length - 9);
+    const percent = `${Math.round(clamp01(used / window) * 100)}%`;
+    const full = unknown ? "context" : `context ${percent}`;
+    // The figures sit in the top edge, beside the title and the corners. On a
+    // phone's width the title gives way first: the two speeds are what the
+    // person watches, and the meter below already shows the share.
+    const roomBeside = (name: string): number => Math.max(0, width - (name === "" ? 6 : name.length + 9));
+    const title = [full, ...(unknown ? [] : [percent]), ""].find((name) => visibleWidth(base + rateValues) <= roomBeside(name)) ?? full;
+    const labelWidth = roomBeside(title);
     const candidates = [base + prefillText.full + cacheText + rates,
       base + prefillText.compact + cacheText + rates, base + prefillText.compact + cacheText + rateValues,
       base + prefillText.full + rates, base + prefillText.compact + rates,
