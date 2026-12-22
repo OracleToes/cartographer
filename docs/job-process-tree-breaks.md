@@ -12,7 +12,7 @@ Jobs are signalled through their whole process tree plus an env tag (`CARTO_JOB=
 | 6 | A runaway that holds a terminal (expect, `ssh -t`, a runner wrapped in `script`, a REPL in a pty) survives everything, Carto's end included; if all leftovers hold a terminal the job is swept with no notice and they are untracked | low–medium | builder, checker 3 |
 | 7 | Deliberate daemons a quick command started (tmux new -d without a terminal holder, gradle, ssh-agent) die at Carto's end; before this branch they survived | medium | builder |
 | 8 | A scan (~10–40 ms at ~700 processes) runs synchronously at each `^C`, stop, sweep with exited jobs, jobs-view open and twice at exit | low | builder, checkers |
-| 9 | A program that clears its environment (`env -i`, `sudo`, `systemd-run`) loses the tag; another uid is skipped on purpose; `hidepid`/containers hide processes | low | builder |
+| 9 | A program that clears its environment (`env -i`, `sudo`, `systemd-run`) loses the tag; another uid is skipped on purpose; where commands have a systemd group (2026-12-22) a stop finds an `env -i` program by its group; `hidepid`/containers hide processes | low | builder |
 | 10 | Orphans of a crashed or SIGKILLed Carto run are never reaped; nothing looks for them at startup | low | builder |
 | 11 | macOS: no tag scan; the root start time is adopted at the first `ps` scan (1 s resolution), so a reused pid could be adopted as root | low | builder, checker 3 |
 | 12 | Stopping running job A stops A's tagged daemon even when another running job depends on it (guard applies to exited jobs only); the guard is per table | low | checker 3 |
