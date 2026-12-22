@@ -2149,6 +2149,11 @@ package's shell does not offer), and the workspace. It does not implement a prov
 stream parser, a tool validator, a scheduler, a timer queue, a SQLite adapter, a
 terminal editor, or a transcript compactor.
 
+Carto needs Node 26.13.1 and SQLite 3.54.1, or later. It reads the versions that
+are loaded when it starts. If one is older, it names both versions and exits
+with code 1, before it writes the config file or opens the Brain. `--help` works
+on any version.
+
 The model is always given the whole context. Cartographer does not rely on a provider
 keeping conversation state on its own side, and no swept text is presumed to be
 retained there.

@@ -6,7 +6,7 @@ Carto needs a model to talk to. It does not download or run a model for you. Thi
 
 ## Install
 
-You need Git, Node.js **22.19.0 or later**, npm, and a running model server with a model available. For llama-swap setup, see [llama-swap](https://github.com/mostlygeek/llama-swap).
+You need Git, Node.js **26.13.1 or later** with SQLite 3.54.1 or later (Node brings its own; on Termux it is the `libsqlite` package), npm, and a running model server with a model available. For llama-swap setup, see [llama-swap](https://github.com/mostlygeek/llama-swap).
 
 ```sh
 git clone https://github.com/OracleToes/cartographer.git

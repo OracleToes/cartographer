@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import test, { describe } from "node:test";
 
@@ -24,6 +24,7 @@ import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
 import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
 import { openLiveSession, closeLiveSession, submitInput, applyRecordActionNow } from "../dist/runtime/live-session.js";
 import { ATLAS_INDEX_TITLE } from "../dist/domain/projection.js";
+import { isOlder, MINIMUM_NODE } from "../dist/runtime/versions.js";
 import { createServer } from "node:http";
 
 const tempDir = () => mkdtempSync(join(tmpdir(), "carto-r4-"));
@@ -1143,8 +1144,8 @@ test("cold llama-swap discovers the context window mid-first-run as soon as the 
 // ---------- the CLI, end to end without a server ----------
 
 const cliEnv = (home) => ({ ...process.env, CARTO_HOME: home });
-const runCli = (args, { home, input } = {}) => new Promise((resolve, reject) => {
-  const child = execFile(process.execPath, ["bin/carto.mjs", ...args], {
+const runCli = (args, { home, input, nodeArgs = [] } = {}) => new Promise((resolve, reject) => {
+  const child = execFile(process.execPath, [...nodeArgs, "bin/carto.mjs", ...args], {
     cwd: join(process.cwd()),
     env: cliEnv(home),
     encoding: "utf8",
@@ -1181,6 +1182,32 @@ describe("the CLI, end to end, run concurrently", { concurrency: 4 }, () => {
       assert.match(help, /--user <name>/);
       assert.match(help, /userName/);
     } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test("a Node or a loaded SQLite below the minimum is refused before anything is written; --help still works", async () => {
+    // The process is told it runs on an older version; everything else is the real CLI.
+    const oldNode = `Object.defineProperty(process, "versions", { value: { ...process.versions, node: "26.13.0" } });`;
+    const oldSqlite = `import { DatabaseSync } from "node:sqlite"; const { prepare } = DatabaseSync.prototype;
+      DatabaseSync.prototype.prepare = function (sql) { return /sqlite_version/.test(sql) ? { get: () => ({ version: "3.54.0" }) } : prepare.call(this, sql); };`;
+    for (const [code, message] of [
+      [oldNode, /^carto: Carto needs Node 26\.13\.1 or later, and this is Node 26\.13\.0\./],
+      [oldSqlite, /^carto: Carto needs SQLite 3\.54\.1 or later, and Node [\d.]+ loaded SQLite 3\.54\.0\./],
+    ]) {
+      const home = join(tempDir(), "home"), root = projectRoot();
+      const nodeArgs = ["--import", `data:text/javascript,${encodeURIComponent(code)}`];
+      try {
+        await assert.rejects(runCli(["--headless", "--root", root, "--model", "llama-swap/ByteShape", "--endpoint", "http://127.0.0.1:9/v1"], { home, nodeArgs, input: "/quit\n" }), (error) => {
+          assert.equal(error.status, 1);
+          assert.match(error.stderr, message);
+          return true;
+        });
+        assert.deepEqual([existsSync(home), existsSync(join(root, ".brain"))], [false, false], "no config file and no Brain");
+        assert.match(await runCli(["--help"], { home, nodeArgs }), /^Usage: carto/);
+      } finally { rmSync(dirname(home), { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }
+    }
+    assert.equal(JSON.parse(readFileSync("package.json", "utf8")).engines.node, `>=${MINIMUM_NODE}`);
+    // Compared as numbers, part by part: 26.9 is older than 26.13, and a newer major with a lower minor is not older.
+    assert.deepEqual(["26.9.9", "25.99.0", "26.13.1", "26.14.0", "27.0.0"].map((version) => isOlder(version, "26.13.1")), [true, true, false, false, false]);
   });
 
   test("a real terminal returns from the editor, scrolls the tree, and closes cleanly", async (t) => {
