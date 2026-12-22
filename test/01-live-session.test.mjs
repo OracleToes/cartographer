@@ -8,7 +8,7 @@ import test from "node:test";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { InboxDoc } from "@earendil-works/pi-durable";
+import { InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { compile } from "@earendil-works/pi-schema";
 import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -2337,6 +2337,49 @@ test("a pause holds the reply mid-sentence and the same response finishes it: no
   } finally {
     await closeLiveSession(session);
     await stand.close();
+    await cleanup();
+  }
+});
+
+test("letting go of a pause that ended the run sends the message that waited behind it", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, ref } = fauxSetup();
+  const dropped = () => fauxAssistantMessage([], { stopReason: "error", errorMessage: "fetch failed" });
+  const refused = () => fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 no such key" });
+  const rests = (context) => { captured.push(structuredClone(context.messages)); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: `rest-${captured.length}` })], { stopReason: "toolUse" }); };
+  faux.setResponses([dropped, rests, refused, rests]);
+  const session = await openLiveSession({ root, brain, models, model: ref });
+  const sent = async (submission) => (await Promise.race([submission.wait(BACKGROUND_CONTEXT), new Promise((resolve) => setTimeout(resolve, 3000, { status: "still queued" }).unref())])).status;
+  try {
+    let live;
+    await submitInput(session, "the first line");
+    // The request failed and waits to be tried again: no reply is there to hold.
+    for (let i = 0; i < 200 && live?.generation?.retry === undefined; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      live = await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT);
+    }
+    assert.ok(live?.generation?.retry !== undefined, "in the wait between two tries");
+    const queued = await submitInput(session, "the line sent meanwhile", "steer");
+    assert.equal((await togglePause(session)).interrupted, true);
+    assert.equal((await queued.status(BACKGROUND_CONTEXT)).status, "queued", "nothing goes out during the pause");
+    assert.equal(captured.length, 0);
+    assert.match((await togglePause(session)).line, /what you sent goes to the agent now/);
+    assert.equal(await sent(queued), "done");
+    assert.match(JSON.stringify(captured.at(-1)), /the first line.*the line sent meanwhile/);
+    await waitForRunEnd(session);
+    // With nothing queued, letting go starts nothing.
+    await togglePause(session);
+    assert.match((await togglePause(session)).line, /may work again/);
+    assert.equal(captured.length, 1);
+
+    // A line sent during a pause runs as if there were none, also when that run fails.
+    await togglePause(session);
+    const during = await submitInput(session, "sent during the pause");
+    const behind = await submitInput(session, "and one behind it", "steer");
+    assert.equal((await during.wait(BACKGROUND_CONTEXT)).status, "unanswered");
+    assert.equal(await sent(behind), "done");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
 });
