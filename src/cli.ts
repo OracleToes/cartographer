@@ -230,6 +230,8 @@ try {
   }
   await brain.close();
   lock.release();
+  // `/quit` ends Carto also while something still holds its input open.
+  if (headless) process.exit(code);
   process.exitCode = code;
 } catch (error) {
   if (error instanceof ConfigError) {

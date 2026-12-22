@@ -8,7 +8,8 @@ import test from "node:test";
 import { saveGlobalConfig } from "../dist/runtime/config.js";
 
 // Breaks caught: a second Carto opens on the project and takes over the run (VESSEL, 2026-12-22); a wipe drops the
-// lock with `.brain`; a killed Carto leaves the project locked.
+// lock with `.brain`; a killed Carto leaves the project locked; `/quit` does not end
+// Carto while its input is held open.
 test("a second Carto on a project is refused and names the first, also after a wipe; a killed one leaves it free", { timeout: 20_000 }, async () => {
   const home = mkdtempSync(join(tmpdir(), "carto-one-home-"));
   const root = mkdtempSync(join(tmpdir(), "carto-one-project-"));
@@ -47,8 +48,10 @@ test("a second Carto on a project is refused and names the first, also after a w
     await first.ended;
     const next = start();
     await next.says("/quit");
-    next.child.stdin.end();
-    assert.equal(await next.ended, 0, next.errors);
+    // The input stays open, as whoever drives Carto from outside may hold it.
+    next.child.stdin.write("/quit\n");
+    const stuck = new Promise((resolve) => { setTimeout(resolve, 5_000, "still alive").unref(); });
+    assert.equal(await Promise.race([next.ended, stuck]), 0, next.errors);
   } finally {
     for (const child of children) child.kill("SIGKILL");
     rmSync(home, { recursive: true, force: true });

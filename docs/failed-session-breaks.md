@@ -16,6 +16,6 @@ not confirmed.
 | 1 | Another program that holds a write lock on the generation's store for more than 5 seconds fails the session (seen in a probe); nothing retries | low | builder |
 | 2 | While the lock is waited for, Carto is frozen for the 5 seconds, twice in the probe | low | builder |
 | 3 | pi closes a failed session only when running tools have returned; a tool that ignores its abort delays the end | low | builder |
-| 4 | The terminal UI was not tried with a failed session | medium | builder |
+| 4 | The terminal UI: after the failure it goes on showing "● working" and says nothing until the next message is sent; ctrl+c twice then leaves with exit code 0. The same before this branch | medium | verifier |
 | 5 | Ending at once can cut other last lines off when stderr or stdout is slow to take them | low | builder |
 | 6 | A script that starts Carto again whenever it ends will loop while the store stays broken | low | builder |
