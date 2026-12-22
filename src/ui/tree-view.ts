@@ -552,7 +552,6 @@ export class TreeView implements Component, Focusable {
 
   handleMouse(event: import("@earendil-works/pi-tui").TuiMouseEvent): import("@earendil-works/pi-tui").TuiMouseEventResult | undefined {
     if (event.type === "wheel") return undefined; // the scroll view owns the wheel
-    if (event.type === "press") return { handled: true, focus: true };
     if (event.type !== "click") return undefined;
     const hit = this.hits.find((range) => event.y >= range.start && event.y < range.end);
     if (hit === undefined) return undefined;
@@ -702,7 +701,8 @@ export class TreeView implements Component, Focusable {
     handleMouse: (event) => {
       if (event.type === "press") {
         this.onFocus?.();
-        return { handled: true };
+        // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+        return undefined;
       }
       return this.handleMouse(event);
     },
@@ -713,9 +713,8 @@ export class TreeView implements Component, Focusable {
     invalidate: () => {},
     render: (width) => this.renderSelected(width),
     handleMouse: (event) => {
-      if (event.type !== "press") return undefined;
-      this.onFocus?.();
-      return { handled: true };
+      if (event.type === "press") this.onFocus?.();
+      return undefined;
     },
   };
 

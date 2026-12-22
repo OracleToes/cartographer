@@ -1793,6 +1793,19 @@ records include their stored fields. When a filter or job input is taking text,
 fallback as transcript copying, and reports the fallback path. `ctrl+y` still
 copies the complete transcript, and `/copy-session` still copies the dump.
 `/copy` copies the transcript too. Mouse selection uses the same copy backend.
+
+**Text is selected with the mouse everywhere but in the sidebar.** Dragging selects and copies on
+release, in Chat, on cards and rounds, and in every list and detail; a double click
+selects a word and a triple click a line. A click that does not move still opens,
+folds or moves the cursor; on such a row a second click at once
+selects a word. The margin, the bar
+and the gutter beside a block are not copied, and lines keep their indentation relative
+to each other. A line the view wrapped is copied as it is drawn, in two lines; `y` copies the
+text as it was written.
+
+Without tmux, over SSH or where no native clipboard tool works, a copy is written to
+the terminal as OSC 52, so it lands on the machine the person sits at. The status
+says that it was sent, because a terminal does not confirm it.
 Inside tmux every copy also loads its paste buffer and, on tmux 3.2 or newer,
 requests forwarding to the attached terminal's clipboard. A loaded tmux buffer
 is not proof that the terminal accepted it: the status says forwarding was

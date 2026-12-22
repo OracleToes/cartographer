@@ -1370,7 +1370,11 @@ export class ContextView implements Component, Focusable {
   /** The single pane's mouse: a click lands on a row, and folds it. */
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "wheel") return undefined; // the scroll view owns the wheel
-    if (event.type === "press") return { handled: true, focus: true };
+    if (event.type === "press") {
+      this.onFocus?.();
+      // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+      return undefined;
+    }
     if (event.type !== "click") return undefined;
     const hit = this.hits.find((range) => event.y >= range.start && event.y < range.end);
     if (hit === undefined) return undefined;
@@ -1384,7 +1388,8 @@ export class ContextView implements Component, Focusable {
   private handleListMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "press") {
       this.onFocus?.();
-      return { handled: true };
+      // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+      return undefined;
     }
     if (event.type !== "click") return undefined;
     const index = this.listLayout()[event.y];
@@ -1398,14 +1403,12 @@ export class ContextView implements Component, Focusable {
   }
 
   private handleDetailMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    // Nothing is handled: pi-tui selects text here, by drag, double and triple click.
     if (event.type === "press") {
+      this.focusedPane = "detail";
       this.onFocus?.();
-      return { handled: true };
     }
-    if (event.type !== "click") return undefined;
-    this.focusedPane = "detail";
-    this.onFocus?.();
-    return { handled: true, render: true };
+    return undefined;
   }
 
   invalidate(): void {

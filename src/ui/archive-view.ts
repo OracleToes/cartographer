@@ -246,7 +246,8 @@ export class ArchiveView implements Component, Focusable {
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.type === "press") { this.onFocus?.(); return { handled: true }; }
+    // Not handled: pi-tui starts a text selection from a press, and one that does not move comes back as a click.
+    if (event.type === "press") { this.onFocus?.(); return undefined; }
     if (event.type === "click") {
       const index = this.rowLines.get(event.y);
       if (index !== undefined) {

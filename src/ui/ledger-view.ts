@@ -203,7 +203,8 @@ export class LedgerView implements Component, Focusable {
   private handleListMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "press") {
       this.onFocus?.();
-      return { handled: true };
+      // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+      return undefined;
     }
     if (event.type === "click") {
       const filtered = this.getFilteredEntries();
@@ -218,14 +219,10 @@ export class LedgerView implements Component, Focusable {
   }
 
   private handleDetailMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    // Nothing is handled: pi-tui selects text here, by drag, double and triple click.
     if (event.type === "press") {
-      this.onFocus?.();
-      return { handled: true };
-    }
-    if (event.type === "click") {
       this.focusedPane = "detail";
       this.onFocus?.();
-      return { handled: true, render: true };
     }
     return undefined;
   }
