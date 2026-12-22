@@ -1568,6 +1568,9 @@ Cartographer ships these skills in `skills/`:
   the line range it needs, instead of pinning or keeping whole large files.
 - `proof-before-done` teaches a small model to run the build and tests, and quote
   the result, before it tells the person that work is done.
+- `cli-tools` names the command-line tools to use in `bash` for searching, for
+  one change in many files, for data files, timing and Rust tests, each with an
+  example and the plain tool to use when it is not installed.
 
 **Creation is separate from editing.** `create` writes a file that must not
 exist and refuses a path that already does. The package's own `write` tool
