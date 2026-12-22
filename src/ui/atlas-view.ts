@@ -291,12 +291,12 @@ export class AtlasView implements Component, Focusable {
   private renderListRows(width: number): string[] {
     const filtered = this.getFilteredNodes();
     if (filtered.length === 0) return [canvasLine(` ${tokens.muted("No Atlas nodes.")}`, width)];
-    const column = handleColumn(filtered.map((node) => this.nodeHandle(node)));
-    return filtered.map((node, idx) => this.renderRow(node, idx === this.selectedIndex, width, column));
+    const handles = filtered.map((node) => this.nodeHandle(node));
+    const column = handleColumn(handles);
+    return filtered.map((node, idx) => this.renderRow(node, handles[idx] ?? "", idx === this.selectedIndex, width, column));
   }
 
-  private renderRow(node: AtlasNode, selected: boolean, width: number, column: number): string {
-    const handle = this.nodeHandle(node);
+  private renderRow(node: AtlasNode, handle: string, selected: boolean, width: number, column: number): string {
     const stale = this.staleHandles.has(handle) ? ` ${tokens.warn("!")}` : "";
     const mark = node.mark === undefined ? "" : `${tokens.warn(`◆ ${node.mark.action}`)} `;
     const head = `${selected ? tokens.accent("▌") : " "}${tokens.atlas(handle.padEnd(column))} ${mark}`;

@@ -11,6 +11,7 @@ import { ContextView } from "../dist/ui/context-view.js";
 import { JobsView } from "../dist/ui/jobs-view.js";
 import { LedgerView } from "../dist/ui/ledger-view.js";
 import { ModelPicker } from "../dist/ui/model-picker.js";
+import { Sidebar } from "../dist/ui/sidebar.js";
 import { SkillsView } from "../dist/ui/skills-view.js";
 import { TreeView } from "../dist/ui/tree-view.js";
 import { visibleWidth } from "../dist/ui/tokens.js";
@@ -65,7 +66,11 @@ test("the Context list keeps handles, names, previews and costs in columns", () 
   }
   view.listPane.render(60);
   view.handleInput("]");
-  oneColumn(view.detailPane.render(60).filter((row) => /\b[CX]\d+ /.test(plain(row))), / tok/, 4, "largest entries");
+  const figures = view.detailPane.render(60);
+  const largest = figures.filter((row) => /\b[CX]\d+ /.test(plain(row)));
+  oneColumn(largest, /\b(you|read)\b/, 4, "largest entries' names");
+  oneColumn(largest, / tok/, 4, "largest entries");
+  oneColumn(figures.filter((row) => /^ {3}[a-zA-Z]+ +\d+ +~/.test(plain(row))), / tok/, 2, "by kind");
 });
 
 test("a skill's on or off, a job's label and a model's window stand in columns", () => {
@@ -92,6 +97,47 @@ test("a skill's on or off, a job's label and a model's window stand in columns",
     ],
   });
   oneColumn(picker.render(90).slice(4), /· +[\d,]+/, 2, "model window", true);
+});
+
+test("a long entry costs its own row only: no other row loses text to it", () => {
+  const jobs = new JobsView();
+  const job = (handle, more) => ({ handle, label: "npm run dev --workspace web", command: "x", pid: 1, status: "running", exitCode: null, exitSignal: null, startedAt: 1, exitedAt: undefined, unreadLines: 0, lines: [], pendingPartial: "", leftovers: 0, ...more });
+  jobs.setData([job("J1"), job("J2", { unreadLines: 12 }), job("J3", { status: "exited", exitSignal: "SIGTERM" })]);
+  const rows = jobs.listPane.render(34).map(plain);
+  assert.match(rows[0], /npm run dev --workspa/);
+  assert.match(rows[2], /signal SIGTERM/);
+
+  const skills = new SkillsView();
+  const names = ["ls", "short-comments", "verification-before-done"];
+  skills.setData({ skills: names.map((name) => ({ name, description: "", path: "", body: "", group: "" })), enabled: ["ls"], armed: "ls", roots: [] });
+  const drawn = skills.listPane.render(36).map(plain);
+  assert.match(drawn[1], /ls +on · next message/);
+  assert.match(drawn[3], /verification-before-done +off/);
+
+  const picker = new ModelPicker({
+    activeLabel: "x",
+    models: [
+      { provider: "llama-swap", modelId: "a-very-long-model-name-with-its-quant-Q4_K_M.gguf", contextWindow: 262_144, active: false },
+      { provider: "anthropic", modelId: "b", contextWindow: 200_000, active: false },
+      { provider: "llama-swap", modelId: "c", contextWindow: 0, active: false },
+    ],
+  });
+  const shown = plain(picker.render(76).join("\n"));
+  assert.match(shown, /262,144/);
+  assert.match(shown, /200,000/);
+
+  const context = new ContextView();
+  const message = (id, handle) => ({ id, entry: id, role: "user", text: "word ".repeat(40), handle });
+  context.setData({ brain: emptyBrain(), systemPrompt: "", tools: [], toolWorkItems: [], stateBlockText: "", projectionText: "", transcriptMessages: [message(1, "C7"), message(2, "SPEC.md")] });
+  assert.match(context.listPane.render(60).map(plain).join("\n"), /C7  you/, "a path is not a handle, and widens nothing");
+});
+
+test("the sidebar's figures end in one column whatever marks stand beside them", () => {
+  const sidebar = new Sidebar(() => 40);
+  sidebar.setCounts({ chat: 9, jobs: 2, jobsUnread: 1, contextTokens: 18_430, atlas: 15, ledger: 3, marked: { atlas: 1 }, stale: { atlas: 2 }, staleTotal: 2, treeDirs: 4, treeFiles: 22, archive: 3, archivePinned: 0 });
+  const rows = sidebar.render(24);
+  for (const row of rows) assert.equal(visibleWidth(row), 24);
+  oneColumn(rows.filter((row) => /transcript|jobs|context|skills|atlas|ledger|tree/.test(plain(row))), /[\d.k/]*[\dk—](?= )/, 8, "sidebar", true);
 });
 
 test("tree names start in one column, and an entry without a handle keeps its space", async () => {

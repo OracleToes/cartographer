@@ -101,8 +101,9 @@ export class ModelPicker implements Component, Focusable {
         ? [...this.models]
         : fuzzyFilter([...this.models], query, (model) => `${model.provider}/${model.modelId} ${model.modelId}`);
     const windowOf = (model: IndexedModel): string => (model.contextWindow > 0 ? model.contextWindow.toLocaleString("en-US") : "window unknown");
-    const providerCells = columnWidth(matched.map((model) => model.provider));
-    const windowCells = columnWidth(matched.map(windowOf));
+    // Together these fit beside the longest name shown; a wider provider, or an unknown window, runs over.
+    const providerCells = columnWidth(matched.map((model) => model.provider), 0, 12);
+    const windowCells = columnWidth(matched.map(windowOf), 0, 9);
     const items: SelectItem[] = matched.map((model) => {
       const key = `${model.provider}/${model.modelId}`;
       const parts = [model.provider.padEnd(providerCells), windowOf(model).padStart(windowCells), model.active ? "active" : undefined].filter(

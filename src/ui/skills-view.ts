@@ -214,7 +214,11 @@ export class SkillsView implements Component, Focusable {
         const ink = on || selected ? tokens.text : tokens.muted;
         const name = truncateToWidth(row.skill.name, column, "…");
         const next = this.data.armed === row.skill.name ? tokens.warn(" · next message") : "";
-        text = `${cursor}  ${on ? tokens.agent("●") : tokens.faint("○")} ${padColumn(on ? tokens.bold(ink(name)) : ink(name), column)}  ${on ? tokens.agent("on") : tokens.faint("off")}${next}`;
+const draw = (shown: string): string => `${cursor}  ${on ? tokens.agent("●") : tokens.faint("○")} ${on ? tokens.bold(ink(shown)) : ink(shown)}`;
+        const state = `  ${on ? tokens.agent("on") : tokens.faint("off")}${next}`;
+        text = `${padColumn(draw(name), column + 5)}${state}`;
+        // What an armed skill says is worth more than its place in the column.
+        if (next !== "" && visibleWidth(text) > width) text = `${draw(row.skill.name)}${state}`;
       }
       return selected ? selectedLine(text, width, this.focused) : canvasLine(text, width);
     });

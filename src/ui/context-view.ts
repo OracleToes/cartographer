@@ -1626,9 +1626,11 @@ export class ContextView implements Component, Focusable {
         lines.push(paint(`${head}${inkSummary(preview)}${" ".repeat(gap)}${cost}`));
         return lines;
       }
-      if (headWidth + costWidth + 2 <= width) {
-        const gap = width - headWidth - costWidth - 1;
-        lines.push(paint(`${head}${" ".repeat(gap)}${cost}`));
+      // No room for a preview: the cost needs only its own cells.
+      const ownCost = costText.trimStart();
+      if (headWidth + ownCost.length + 2 <= width) {
+        const gap = width - headWidth - ownCost.length - 1;
+        lines.push(paint(`${head}${" ".repeat(gap)}${confirmed ? tokens.danger(ownCost) : tokens.muted(ownCost)}`));
         return lines;
       }
       const room = Math.max(8, width - headWidth - 2);

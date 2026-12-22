@@ -90,7 +90,7 @@ export { visibleWidth, truncateToWidth };
 
 /**
  * The width of a list's column: its widest text, at least `least`. A text wider
- * than `most` (a path where a handle belongs) is left out and runs over.
+ * than `most` is left out, so one long entry runs over instead of widening every row.
  */
 export function columnWidth(texts: Iterable<string>, least = 0, most = Number.POSITIVE_INFINITY): number {
   let widest = least;
@@ -104,8 +104,8 @@ export function columnWidth(texts: Iterable<string>, least = 0, most = Number.PO
 /** `text`, coloured or not, filled with spaces to the column's width. */
 export const padColumn = (text: string, width: number): string => text + " ".repeat(Math.max(0, width - visibleWidth(text)));
 
-/** Handles start at three cells (`F40`) and grow with the project (`C1018`, `X79772`). */
-export const handleColumn = (handles: Iterable<string>): number => columnWidth(handles, 3, 8);
+/** Handles start at three cells (`F40`) and grow with the project (`C1018`). A pinned file named by its path is no handle: its row runs over. */
+export const handleColumn = (handles: Iterable<string>): number => columnWidth([...handles].filter((handle) => /^[A-Z]\d+$/.test(handle)), 3);
 /**
  * Fit a line to the width: truncate with ellipsis when wider than `width`,
  * pad with spaces when narrower, and leave exact-width lines untouched.

@@ -284,14 +284,15 @@ export class LedgerView implements Component, Focusable {
   private renderListRows(width: number): string[] {
     const filtered = this.getFilteredEntries();
     if (filtered.length === 0) return [canvasLine(` ${tokens.muted("No Ledger entries.")}`, width)];
-    const columns = { handle: handleColumn(filtered.map((entry) => this.entryHandle(entry))), kind: columnWidth(filtered.map((entry) => entry.kind)) };
-    return filtered.map((entry, idx) => this.renderRow(entry, idx === this.selectedIndex, width, columns));
+    const handles = filtered.map((entry) => this.entryHandle(entry));
+    const columns = { handle: handleColumn(handles), kind: columnWidth(filtered.map((entry) => entry.kind)) };
+    return filtered.map((entry, idx) => this.renderRow(entry, handles[idx] ?? "", idx === this.selectedIndex, width, columns));
   }
 
   /** Status first, as one mark in a column of its own: which records are open is what the list is read for. */
-  private renderRow(entry: LedgerEntry, selected: boolean, width: number, columns: { handle: number; kind: number }): string {
+  private renderRow(entry: LedgerEntry, handle: string, selected: boolean, width: number, columns: { handle: number; kind: number }): string {
     const mark = entry.mark === undefined ? "" : `${tokens.warn(`◆ ${entry.mark.action}`)} `;
-    const head = `${selected ? tokens.accent("▌") : " "}${tokens.ledger(this.entryHandle(entry).padEnd(columns.handle))} ${statusMark(entry.status).mark} ${mark}${tokens.muted(entry.kind.padEnd(columns.kind))} `;
+    const head = `${selected ? tokens.accent("▌") : " "}${tokens.ledger(handle.padEnd(columns.handle))} ${statusMark(entry.status).mark} ${mark}${tokens.muted(entry.kind.padEnd(columns.kind))} `;
     const text = truncateToWidth(entry.text.replace(/\s+/g, " "), Math.max(1, width - visibleWidth(head) - 1), "…");
     const ink = entry.status === "open" || selected ? tokens.text : tokens.muted;
     const row = `${head}${selected ? tokens.bold(ink(text)) : ink(text)}`;

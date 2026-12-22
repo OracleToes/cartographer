@@ -369,11 +369,13 @@ export class JobsView implements Component, Focusable {
     const selected = this.selectedJob()?.handle;
     const lines: string[] = [];
     const handleCells = columnWidth(this.jobs.map((job) => job.handle));
-    const badgeWidth = columnWidth(this.jobs.map(shortStatus));
+    // The short states share a column; a long one (`○ signal SIGTERM`) takes room from its own row only.
+    const stateCells = columnWidth(this.jobs.map(shortStatus), 0, 6);
     for (const job of this.jobs) {
       this.rowHandles.push(job.handle);
       const isSelected = job.handle === selected;
       const badge = shortStatus(job);
+      const badgeWidth = Math.max(stateCells, visibleWidth(badge));
       const handleText = isSelected ? tokens.bold(tokens.accent(job.handle)) : tokens.accent(job.handle);
       const prefix = `${isSelected ? tokens.accent("▌") : " "}${padColumn(handleText, handleCells)} `;
       const labelRoom = Math.max(4, width - visibleWidth(prefix) - badgeWidth - 3);

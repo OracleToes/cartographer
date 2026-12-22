@@ -652,10 +652,11 @@ export class TreeView implements Component, Focusable {
     if (attached.length > 0) {
       // The notes that name this file, and whether each still matches it. This is
       // what the agent acts on: a note whose file moved on is the stale mark.
+      const noteCells = handleColumn(attached);
       for (const noteHandle of attached) {
         const node = this.data?.brain.atlas.find((candidate) => this.handleOfNode(candidate.id) === noteHandle);
         const drifted = this.staleNotes.has(noteHandle);
-        put(`${tokens.atlas(noteHandle)} ${tokens.text(node?.title ?? "(note)")}${drifted ? ` ${tokens.warn("· stale: the file changed after this note")}` : ""}`);
+        put(`${tokens.atlas(attached.length > 1 ? noteHandle.padEnd(noteCells) : noteHandle)} ${tokens.text(node?.title ?? "(note)")}${drifted ? ` ${tokens.warn("· stale: the file changed after this note")}` : ""}`);
       }
     }
 

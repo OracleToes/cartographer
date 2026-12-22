@@ -13,7 +13,7 @@ import { truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type T
 
 import { contextKindInk, type NodeKind, type PromptSection } from "./context-view.js";
 import { bottomEdge, sided, topEdge } from "./frame.js";
-import { padLine, selectedLine, tokens } from "./tokens.js";
+import { columnWidth, padLine, selectedLine, tokens } from "./tokens.js";
 
 export type BookKind = "chat" | "jobs" | "context" | "atlas" | "ledger" | "tree" | "skills";
 export type SidebarLayer = "context" | "archive";
@@ -138,6 +138,8 @@ export class Sidebar implements Component {
   private hitRows = new Map<number, "book" | "layer">();
   private hitIndex = new Map<number, number>();
   private renderedRows: Array<{ kind: BookKind } | { layer: SidebarLayer }> = [];
+  /** Cells the widest marks beside a figure take, with their space; 0 when no row has any. */
+  private markCells = 0;
   private mapEntries: MapEntry[] = [];
   private mapSignature = "";
   private mapStart = 0;
@@ -253,10 +255,13 @@ export class Sidebar implements Component {
     const marks = this.marksOf(kind);
     const figure = active ? tokens.text(this.figure(kind)) : tokens.muted(this.figure(kind));
     const right = marks === "" ? figure : `${figure} ${marks}`;
+    const beside = marks === "" ? 0 : visibleWidth(marks) + 1;
     const name = active ? tokens.bold(tokens.accent(label)) : tokens.text(label);
     const head = truncateToWidth(` ${name}`, Math.max(4, width - FIGURE_GUTTER), "…");
-    const gap = Math.max(1, width - 1 - visibleWidth(head) - visibleWidth(right));
-    return this.lit(`${head}${" ".repeat(gap)}${right}`, width, active);
+    // The figures end in one column: a row leaves room for the marks another row has, when it can.
+    const room = width - 1 - visibleWidth(head) - visibleWidth(right);
+    const after = Math.max(0, Math.min(this.markCells - beside, room - 1));
+    return this.lit(`${head}${" ".repeat(Math.max(1, room - after))}${right}`, width, active);
   }
 
   private lit(line: string, width: number, active: boolean): string {
@@ -269,6 +274,8 @@ export class Sidebar implements Component {
     this.hitIndex = new Map();
     this.renderedRows = [];
     const inner = Math.max(1, width - 2);
+    const besides = [...(["chat", "jobs", "context", "skills", "atlas", "ledger", "tree"] as const).map((kind) => this.marksOf(kind)), this.layer === "archive" && this.counts.archivePinned > 0 ? "P" : ""];
+    this.markCells = columnWidth(besides.filter((marks) => marks !== "").map((marks) => ` ${marks}`));
     const available = Math.max(0, Math.floor(this.availableRows()));
     // Without a height (a preview) every panel is drawn and the map is not.
     const boxes = available === 0 || available >= BOXED_ROWS;
@@ -307,7 +314,9 @@ export class Sidebar implements Component {
     const name = archived ? tokens.bold(tokens.warn("archive")) : tokens.text("context");
     const figure = `${tokens.muted(archived ? String(this.counts.archive) : "—")}${archived && this.counts.archivePinned > 0 ? ` ${tokens.pin("P")}` : ""}`;
     const head = ` ${boxes ? "" : tokens.faint("layer ")}${name}`;
-    const gap = Math.max(1, inner - 1 - visibleWidth(head) - visibleWidth(figure));
+    const room = inner - 1 - visibleWidth(head) - visibleWidth(figure);
+    const after = Math.max(0, Math.min(this.markCells - (archived && this.counts.archivePinned > 0 ? 2 : 0), room - 1));
+    const gap = Math.max(1, room - after);
     this.hitRows.set(lines.length, "layer");
     put(this.lit(`${head}${" ".repeat(gap)}${figure}`, inner, archived));
 

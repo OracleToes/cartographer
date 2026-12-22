@@ -1637,6 +1637,8 @@ do.
 **A list's columns line up.** What rows have in common (a handle, a Ledger kind, a
 token cost, a skill's `on` or `off`, a job's state) stands in one column as wide as
 its widest entry on show, so the text after it starts in the same place on every row.
+The exceptions are a row with a pending mark, which comes before the name; a file
+named by its path; and a row whose own text would otherwise be cut.
 
 **The width decides the arrangement.** A terminal of 72 columns or more opens with
 the sidebar; a narrower one opens without it, and `ctrl+h` shows or hides it at any
@@ -1833,7 +1835,7 @@ Chat, in their own hues, never mistaken for Chat. A card streams while the run i
 in flight inside a limited-height window, and folds to a one-line header at the
 boundary. Consecutive work of one model round folds into a **turn card**: one
 header row naming what the round called, each name in its own hue,
-with the results counted at the row's right edge, in columns that line up from row to row; consecutive folded rounds
+with the results counted at the row's right edge, in columns that line up from row to row where a row has the room; consecutive folded rounds
 stack with no row between them. Any Chat the round wrote sits under its row,
 open by default and foldable like a card, and an open round indents its cards
 under its header. A click anywhere on a folded turn card opens it; a header click folds or opens a
