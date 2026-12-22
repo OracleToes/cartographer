@@ -236,7 +236,7 @@ export class ProjectFiles {
         directory.closeSync();
       }
     } catch (error) {
-      return { path, entries: [], hidden: 0, walled: false, problem: reasonOf(error) };
+      return { path, entries: [], hidden: 0, walled: false, problem: path.includes("\ufffd") ? "its name is not valid UTF-8" : reasonOf(error) };
     }
     return { path, entries: inOrder(entries), hidden, walled };
   }

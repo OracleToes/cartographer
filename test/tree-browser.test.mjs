@@ -404,6 +404,7 @@ test("a trash that refuses deletes nothing and asks again; only a new press dele
   r.press("x");
   await r.acted(r.twice);
   await quiet();
+  assert.match(r.alert(), /one moment, then d: delete for good/, "and it does not ask for the key before it takes it");
   r.press("d");
   await quiet();
   assert.ok(existsSync(join(r.root, "a.txt")));
@@ -427,11 +428,17 @@ test("what is deleted loses its pins, the person's and the agent's, and no other
   r.goTo("dir");
   await r.acted(r.twice);
   assert.deepEqual(await pins(), ["dir-too.txt", join(r.root, "a.txt")]);
-  assert.match(r.said.at(-1), /moved dir to the trash, and unpinned 2 files/);
+  assert.deepEqual(r.said.slice(-2), ["moved dir to the trash", "2 pins removed"]);
   r.goTo("a.txt");
   await r.acted(r.twice);
   assert.deepEqual(await pins(), ["dir-too.txt"]);
-  assert.match(r.said.at(-1), /moved a\.txt to the trash, and unpinned it/);
+  assert.deepEqual(r.said.slice(-2), ["moved a.txt to the trash", "its pin is removed"]);
+  // The file is gone and its pin could not be removed: the person hears both.
+  const stuck = await rig(t, ["a.txt"], { gio: "works" });
+  await stuck.brain.apply({ kind: "file.pin", path: join(stuck.root, "a.txt"), pinned: "user" }, 1);
+  stuck.brain.apply = async () => { throw new Error("database is locked"); };
+  await stuck.acted(stuck.twice);
+  assert.deepEqual(stuck.said.slice(-2), ["moved a.txt to the trash", "its pin stays: database is locked"]);
   // A trash that refuses leaves the file, and its pin.
   const refused = await rig(t, ["a.txt"], { gio: "exit 1" });
   await refused.brain.apply({ kind: "file.pin", path: join(refused.root, "a.txt"), pinned: "user" }, 1);

@@ -1305,7 +1305,7 @@ then how many files are in it, and whether it holds ignored entries, a `.git` or
 `.git`, and anything outside the project, also through a link, cannot be deleted
 here. Of a symbolic link the link is deleted, not its target. The deleted entry's
 handle is retired, and its pins are removed, the person's and the agent's: with a folder,
-the pins of every file in it. The status line says so. (Owner decision, 2026-12-22.)
+the pins of every file in it. A second status line says so, or why a pin stays. (Owner decision, 2026-12-22.)
 
 **Handles.** The tree reads the project's handle table (§5.4) and shows a handle on an
 entry that has one. Only a pin assigns one. A folder shown whole retires the

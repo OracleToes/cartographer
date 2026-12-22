@@ -179,9 +179,11 @@ export function connectTree(view: TreeView, host: TreeHost): void {
       }
     }
     view.removed(path);
-    const done = permanent ? `deleted ${shown(path)} for good` : `moved ${shown(path)} to the trash`;
+    host.notice(permanent ? `deleted ${shown(path)} for good` : `moved ${shown(path)} to the trash`);
+    // In a notice of its own: at the end of the one above, a long path pushes it off a narrow screen.
     const pins = await unpinUnder(path).catch((error: unknown) => errorText(error));
-    host.notice(typeof pins === "string" ? `${done}, but its pin stays: ${pins}` : pins === 0 ? done : `${done}, and unpinned ${pins === 1 ? "it" : `${pins} files`}`);
+    if (typeof pins === "string") host.notice(`its pin stays: ${pins}`);
+    else if (pins > 0) host.notice(pins === 1 ? "its pin is removed" : `${pins} pins removed`);
     await (await host.brain.treeHandles(host.root)).retire(path);
   };
 

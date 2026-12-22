@@ -113,8 +113,9 @@ test("source editing writes the actual file and reports errors", async () => {
     assert.equal(failed.ok, false);
     assert.match(failed.error, /source may have been changed/);
     const missing = join(dir, "caf\ufffd.txt");
-    assert.match((await editSourceFile(missing, { EDITOR: "touch" })).error, /there is no file/);
+    assert.match((await editSourceFile(missing, { EDITOR: "touch" })).error, /not valid UTF-8/);
     assert.throws(() => readFileSync(missing), "and none is made");
+    assert.match((await editSourceFile(join(dir, "gone.txt"), { EDITOR: "touch" })).error, /there is no file/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
