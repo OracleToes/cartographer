@@ -27,6 +27,8 @@
  */
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { ModelRef } from "@earendil-works/pi-durable";
+
+import { isLocalProvider } from "./config.js";
 import type { createModelTelemetry } from "./model-telemetry.js";
 
 export interface StreamFreeze {
@@ -202,7 +204,7 @@ export function createStreamFreeze(): StreamFreeze {
             onResponse?: (response: unknown, responseModel: unknown) => void | Promise<void>;
             onProviderStreamEvent?: (event: unknown, model: unknown) => void | Promise<void>;
           } = {}) => {
-            const observe = model.provider === "llama-swap" && telemetry !== undefined;
+            const observe = model.provider !== undefined && isLocalProvider(model.provider) && telemetry !== undefined;
             const id = observe ? telemetry.start(JSON.stringify([model.provider, model.id, model.baseUrl])) : undefined;
             const stream = inner(model as never, context as never, {
               ...options,

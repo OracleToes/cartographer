@@ -31,15 +31,25 @@
  * stands (retain-on-failure by design). The driver calls `refresh()` once
  * before opening the session and after every settled run — once llama.cpp
  * has loaded a model, its true capacity rides the next request.
+ *
+ * A server from `localProviders` is the same provider under its own name, with
+ * its own endpoint, window pin and vision list.
  */
 import { createModels, createProvider, type Models, type Provider } from "@earendil-works/pi-ai/models";
 import type { Model } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 
 import { ANTHROPIC_PROVIDER_ID, anthropicCredentialInEnvironment, anthropicProviderForConfig } from "./anthropic-model.js";
-import { ConfigError, type GlobalConfig, type ModelRef } from "./config.js";
+import { ConfigError, unknownProvider, type GlobalConfig, type LocalProviderConfig, type ModelRef } from "./config.js";
 
 export const LLAMA_SWAP_PROVIDER_ID = "llama-swap";
+
+/**
+ * How long a server may take to list its models. A computer that is asleep or
+ * off the network drops the connection attempt in silence, and without a limit
+ * the start of a run and the model picker would wait on it for minutes.
+ */
+export const LIST_TIMEOUT_MS = 5_000;
 
 /**
  * pi's Model requires maxTokens and always sends max_tokens; with an unknown
@@ -78,11 +88,13 @@ type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok:
 export interface LlamaSwapDeps {
   fetchImpl?: FetchLike;
   /**
-   * Returns the currently active llama-swap model id (for bare llama-server
-   * mirroring and `/props` fallback after mid-session switches), or undefined
-   * when the active model belongs to another provider.
+   * Returns the active model id when the active model belongs to `provider`
+   * (for bare llama-server mirroring and `/props` fallback after mid-session
+   * switches), or undefined when it belongs to another provider.
    */
-  activeModelId?: () => string | undefined;
+  activeModelId?: (provider: string) => string | undefined;
+  /** How long a server may take to list its models; `LIST_TIMEOUT_MS` by default. */
+  listTimeoutMs?: number;
   /** Where an Anthropic credential is looked for; the process environment by default. */
   environment?: NodeJS.ProcessEnv;
 }
@@ -163,7 +175,7 @@ async function fetchPropsCapacity(fetchImpl: FetchLike, base: string, modelId: s
  * id is in the explicit `visionModels` allowlist — either signal alone is
  * enough.
  */
-export function catalogModel(entry: unknown, configured: number | undefined, endpoint: string, visionModels: readonly string[] = []): Model<"openai-completions"> | undefined {
+export function catalogModel(entry: unknown, configured: number | undefined, endpoint: string, visionModels: readonly string[] = [], provider = LLAMA_SWAP_PROVIDER_ID): Model<"openai-completions"> | undefined {
   if (typeof entry !== "object" || entry === null) return undefined;
   const record = entry as Record<string, unknown>;
   if (typeof record.id !== "string" || record.id.trim() === "") return undefined;
@@ -173,7 +185,7 @@ export function catalogModel(entry: unknown, configured: number | undefined, end
     id: record.id,
     name: record.id,
     api: "openai-completions",
-    provider: LLAMA_SWAP_PROVIDER_ID,
+    provider,
     baseUrl: endpoint,
     contextWindow,
     maxTokens: maxTokensFor(contextWindow),
@@ -184,52 +196,68 @@ export function catalogModel(entry: unknown, configured: number | undefined, end
   };
 }
 
+interface LocalServer extends LocalProviderConfig {
+  readonly id: string;
+}
+
+/** Every local server this configuration names: `llama-swap` when it has an endpoint, then `localProviders`. */
+export function localServers(config: GlobalConfig): LocalServer[] {
+  const servers: LocalServer[] = Object.entries(config.localProviders ?? {}).map(([id, server]) => ({ id, ...server }));
+  if (config.llamaSwapEndpoint === undefined) return servers;
+  return [
+    {
+      id: LLAMA_SWAP_PROVIDER_ID,
+      endpoint: config.llamaSwapEndpoint,
+      ...(config.contextWindow === undefined ? {} : { contextWindow: config.contextWindow }),
+      ...(config.visionModels === undefined ? {} : { visionModels: config.visionModels }),
+    },
+    ...servers,
+  ];
+}
+
 export function modelsForConfig(config: GlobalConfig, model: ModelRef, deps: LlamaSwapDeps = {}): Provider {
-  if (model.provider !== LLAMA_SWAP_PROVIDER_ID) {
-    throw new ConfigError(
-      `This build wires the llama-swap and anthropic providers only; "${model.provider}" is not supported yet. ` +
-        `Use "llama-swap/<modelId>" or "anthropic/<modelId>" (see --help).`,
-    );
-  }
-  if (config.llamaSwapEndpoint === undefined) {
+  const server = localServers(config).find((candidate) => candidate.id === model.provider);
+  if (server !== undefined) return localProvider(server, model.modelId, deps);
+  if (model.provider === LLAMA_SWAP_PROVIDER_ID) {
     throw new ConfigError(
       "A llama-swap model needs llamaSwapEndpoint in the global config. " +
         "Add it, or recreate the file with --endpoint (see --help).",
     );
   }
-  return llamaSwapProvider(config, config.llamaSwapEndpoint, model.modelId, deps);
+  throw unknownProvider(model.provider, config);
 }
 
 /**
- * The llama-swap provider for one endpoint. `baselineId` is the model the run
+ * The provider for one local server. `baselineId` is the model the run
  * starts on; it is in the catalog before the server has listed anything. A run
  * that starts on another provider has no baseline: the catalog is then the
  * server's own listing.
  */
-function llamaSwapProvider(config: GlobalConfig, endpoint: string, baselineId: string | undefined, deps: LlamaSwapDeps): Provider {
-  const configured = config.contextWindow;
+function localProvider(server: LocalServer, baselineId: string | undefined, deps: LlamaSwapDeps): Provider {
+  const { id: provider, endpoint, contextWindow: configured, visionModels } = server;
+  const listTimeoutMs = deps.listTimeoutMs ?? LIST_TIMEOUT_MS;
   const baselineWindow = resolveContextWindow(configured, undefined);
   const fetchImpl: FetchLike = deps.fetchImpl ?? (fetch as unknown as FetchLike);
   const baseline = baselineId === undefined ? undefined : {
     id: baselineId,
     name: baselineId,
     api: "openai-completions" as const,
-    provider: LLAMA_SWAP_PROVIDER_ID,
+    provider,
     baseUrl: endpoint,
     contextWindow: baselineWindow,
     // pi clamps this to the room left in the window on every request (when
     // the window is unknown, pi sends this as-is — the sentinel). No
     // artificial cap of Carto's.
     maxTokens: maxTokensFor(baselineWindow),
-    input: config.visionModels?.includes(baselineId) ? ["text" as const, "image" as const] : ["text" as const],
+    input: visionModels?.includes(baselineId) ? ["text" as const, "image" as const] : ["text" as const],
     reasoning: false,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     compat: { ...LLAMA_SWAP_COMPAT },
   };
 
   return createProvider({
-    id: LLAMA_SWAP_PROVIDER_ID,
-    name: "llama-swap",
+    id: provider,
+    name: provider,
     baseUrl: endpoint,
     auth: {
       apiKey: {
@@ -248,30 +276,36 @@ function llamaSwapProvider(config: GlobalConfig, endpoint: string, baselineId: s
       const base = (context.baseUrl ?? endpoint).replace(/\/+$/, "");
       // Errors propagate into the refresh result's error map; the previous
       // catalog stands (pi's retain-on-failure design, not a swallow).
-      const response = await fetchImpl(`${base}/models`, { signal: context.signal });
+      const deadline = AbortSignal.timeout(listTimeoutMs);
+      const signal = context.signal === undefined ? deadline : AbortSignal.any([context.signal, deadline]);
+      const late = (error: unknown): never => {
+        if (!deadline.aborted) throw error;
+        throw new Error(`${provider} did not answer within ${listTimeoutMs / 1000} s at ${base}/models`);
+      };
+      const response = await fetchImpl(`${base}/models`, { signal }).catch(late);
       if (!response.ok) {
-        throw new Error(`llama-swap answered ${response.status ?? "an error"} at ${base}/models`);
+        throw new Error(`${provider} answered ${response.status ?? "an error"} at ${base}/models`);
       }
-      const body: unknown = await response.json();
+      const body: unknown = await response.json().catch(late);
       const data = typeof body === "object" && body !== null ? (body as Record<string, unknown>).data : undefined;
       if (!Array.isArray(data)) {
-        throw new Error("llama-swap /models did not return a data array");
+        throw new Error(`${provider} /models did not return a data array`);
       }
       const models = data
-        .map((entry) => catalogModel(entry, configured, endpoint, config.visionModels))
+        .map((entry) => catalogModel(entry, configured, endpoint, visionModels, provider))
         .filter((candidate): candidate is Model<"openai-completions"> => candidate !== undefined);
       // A bare llama-server reports its GGUF filename in /v1/models while
       // answering requests for the configured route name; mirror its advertised
       // capacity onto the active model id when no exact id match exists.
       // No active llama-swap model (the run is on another provider): the
       // listing stands as the server gave it.
-      const activeId = deps.activeModelId === undefined ? baselineId : deps.activeModelId();
+      const activeId = deps.activeModelId === undefined ? baselineId : deps.activeModelId(provider);
       if (activeId === undefined) return models;
       let target = models.find((candidate) => candidate.id === activeId);
       if (target === undefined && data.length === 1) {
         const lone = data[0];
         if (typeof lone === "object" && lone !== null && (lone as Record<string, unknown>).owned_by === "llamacpp") {
-          const mirrored = catalogModel({ ...(lone as Record<string, unknown>), id: activeId }, configured, endpoint, config.visionModels);
+          const mirrored = catalogModel({ ...(lone as Record<string, unknown>), id: activeId }, configured, endpoint, visionModels, provider);
           if (mirrored !== undefined) {
             models.push(mirrored);
             target = mirrored;
@@ -281,9 +315,9 @@ function llamaSwapProvider(config: GlobalConfig, endpoint: string, baselineId: s
       // When no pin is set and /v1/models omits capacity for the active model,
       // check llama.cpp's passive /props endpoint as a best-effort fallback.
       if (baselineWindow === 0 && (target === undefined || target.contextWindow === 0)) {
-        const propsCapacity = await fetchPropsCapacity(fetchImpl, base, activeId, context.signal);
+        const propsCapacity = await fetchPropsCapacity(fetchImpl, base, activeId, signal);
         if (propsCapacity !== undefined) {
-          const entry = catalogModel({ id: activeId, context_length: propsCapacity }, configured, endpoint, config.visionModels);
+          const entry = catalogModel({ id: activeId, context_length: propsCapacity }, configured, endpoint, visionModels, provider);
           if (entry !== undefined) {
             if (target !== undefined) {
               models[models.indexOf(target)] = entry;
@@ -302,21 +336,18 @@ function llamaSwapProvider(config: GlobalConfig, endpoint: string, baselineId: s
 /**
  * A pi-ai registry with every provider this configuration can use, so a run
  * can switch between them. The provider of the starting model is always set.
- * llama-swap is also set when the config has an endpoint; Anthropic is also
- * set when the environment holds a credential for it.
+ * Every local server in the config is also set; Anthropic is also set when the
+ * environment holds a credential for it.
  */
 export function configuredModels(config: GlobalConfig, model: ModelRef, deps: LlamaSwapDeps = {}): Models {
   const models = createModels();
-  if (model.provider === ANTHROPIC_PROVIDER_ID) {
+  const onAnthropic = model.provider === ANTHROPIC_PROVIDER_ID;
+  if (!onAnthropic) models.setProvider(modelsForConfig(config, model, deps));
+  if (onAnthropic || anthropicCredentialInEnvironment(deps.environment)) {
     models.setProvider(anthropicProviderForConfig(config));
-    if (config.llamaSwapEndpoint !== undefined) {
-      models.setProvider(llamaSwapProvider(config, config.llamaSwapEndpoint, undefined, deps));
-    }
-    return models;
   }
-  models.setProvider(modelsForConfig(config, model, deps));
-  if (anthropicCredentialInEnvironment(deps.environment)) {
-    models.setProvider(anthropicProviderForConfig(config));
+  for (const server of localServers(config)) {
+    if (server.id !== model.provider) models.setProvider(localProvider(server, undefined, deps));
   }
   return models;
 }

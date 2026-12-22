@@ -374,9 +374,9 @@ test("a refresh picks up vision from the listing without any visionModels config
 
 const swapConfig = { version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: "http://localhost:8888/v1", contextWindow: 75_000 };
 
-test("only llama-swap and anthropic are wired; anything else fails plainly", () => {
-  assert.throws(() => modelsForConfig(swapConfig, { provider: "openrouter", modelId: "x" }), /llama-swap and anthropic providers only/);
-  assert.throws(() => configuredModels(swapConfig, { provider: "openrouter", modelId: "x" }), /llama-swap and anthropic providers only/);
+test("a provider that is neither built in nor in localProviders fails plainly", () => {
+  assert.throws(() => modelsForConfig(swapConfig, { provider: "openrouter", modelId: "x" }), /No provider named "openrouter" is configured/);
+  assert.throws(() => configuredModels(swapConfig, { provider: "openrouter", modelId: "x" }), /No provider named "openrouter" is configured/);
   assert.throws(() => modelsForConfig({ version: 1, model: "llama-swap/x" }, { provider: "llama-swap", modelId: "x" }), /llamaSwapEndpoint/);
 });
 
@@ -455,6 +455,97 @@ test("a bare llama-server is mirrored onto the active llama-swap model only, nev
   active = "Route";
   await models.refresh({ providers: ["llama-swap"] });
   assert.equal(models.getModel("llama-swap", "Route").contextWindow, 32_768, "after a switch to llama-swap the active id is mirrored");
+});
+
+// ---------- named local servers ----------
+
+const namedConfig = {
+  version: 1,
+  model: "desktop/Qwen",
+  llamaSwapEndpoint: "http://localhost:8888/v1",
+  contextWindow: 35_000,
+  localProviders: {
+    desktop: { endpoint: "http://desktop:8888/v1", visionModels: ["Qwen"] },
+    laptop: { endpoint: "http://laptop:9000/v1", contextWindow: 16_384 },
+  },
+};
+
+// Breaks caught: a name that shadows a built-in provider or cannot be typed as
+// "name/model"; a server with no address accepted and failing only at a request.
+test("localProviders is validated: names, endpoints, windows and vision lists", () => {
+  const parse = (localProviders) => parseConfig({ version: 1, model: "llama-swap/x", localProviders });
+  assert.deepEqual(parse({ desktop: { endpoint: "http://desktop:8888/v1/" } }).localProviders, { desktop: { endpoint: "http://desktop:8888/v1" } });
+  for (const name of ["llama-swap", "anthropic"]) assert.throws(() => parse({ [name]: { endpoint: "http://h/v1" } }), /cannot use the name/);
+  for (const name of ["", "My PC", "a/b", "Desktop"]) assert.throws(() => parse({ [name]: { endpoint: "http://h/v1" } }), /must be lower-case/);
+  for (const value of [null, [], "http://h/v1"]) assert.throws(() => parse(value), /localProviders must be an object/);
+  assert.throws(() => parse({ desktop: "http://h/v1" }), /localProviders\.desktop must be an object/);
+  assert.throws(() => parse({ desktop: {} }), /localProviders\.desktop needs an endpoint/);
+  assert.throws(() => parse({ desktop: { endpoint: "desktop" } }), /localProviders\.desktop\.endpoint is not a valid URL/);
+  assert.throws(() => parse({ desktop: { endpoint: "http://h/v1", contextWindow: -1 } }), /localProviders\.desktop\.contextWindow must be/);
+  assert.throws(() => parse({ desktop: { endpoint: "http://h/v1", visionModels: "Qwen" } }), /localProviders\.desktop\.visionModels must be/);
+});
+
+// Breaks caught: the servers lost when the picker saves a model; --endpoint or
+// --context-window landing on llama-swap when the run starts on a named server.
+test("named servers survive a model change, and the command line's endpoint and window go to the server the run starts on", async () => {
+  const home = tempDir(), fresh = tempDir();
+  try {
+    await saveGlobalConfig(namedConfig, home);
+    await updateConfigModel("laptop/Small", home);
+    const loaded = (await loadGlobalConfig({ home })).config;
+    assert.equal(loaded.model, "laptop/Small");
+    assert.deepEqual(loaded.localProviders, namedConfig.localProviders);
+
+    const onDesktop = (await loadGlobalConfig({ home, modelOverride: "desktop/Qwen", llamaSwapEndpointOverride: "http://10.0.0.2:1/v1", contextWindowOverride: 9_000 })).config;
+    assert.deepEqual(onDesktop.localProviders.desktop, { endpoint: "http://10.0.0.2:1/v1", visionModels: ["Qwen"], contextWindow: 9_000 });
+    assert.deepEqual(onDesktop.localProviders.laptop, namedConfig.localProviders.laptop);
+    assert.equal(onDesktop.llamaSwapEndpoint, "http://localhost:8888/v1");
+    assert.equal(onDesktop.contextWindow, 35_000);
+
+    const onSwap = (await loadGlobalConfig({ home, modelOverride: "llama-swap/x", llamaSwapEndpointOverride: "http://10.0.0.2:1/v1" })).config;
+    assert.equal(onSwap.llamaSwapEndpoint, "http://10.0.0.2:1/v1");
+    assert.deepEqual(onSwap.localProviders, namedConfig.localProviders);
+    assert.deepEqual(JSON.parse(readFileSync(join(home, "config.json"), "utf8")).localProviders, namedConfig.localProviders, "an override is for one run");
+
+    await assert.rejects(loadGlobalConfig({ home: fresh, modelOverride: "desktop/Qwen" }), /No provider named "desktop"/);
+    assert.equal(existsSync(join(fresh, "config.json")), false, "a config that cannot start is not written");
+    await loadGlobalConfig({ home: fresh, modelOverride: "desktop/Qwen", llamaSwapEndpointOverride: "http://desktop:8888/v1", contextWindowOverride: 9_000 });
+    assert.deepEqual((await loadGlobalConfig({ home: fresh })).config, { version: 1, model: "desktop/Qwen", localProviders: { desktop: { endpoint: "http://desktop:8888/v1", contextWindow: 9_000 } } });
+  } finally { rmSync(home, { recursive: true, force: true }); rmSync(fresh, { recursive: true, force: true }); }
+});
+
+// Breaks caught: two servers with the same model id sharing one address or
+// window; the top-level pin or vision list leaking onto a named server; the
+// active id of one server added to the list of another.
+test("every local server is listed under its own name, address, window and vision list, whichever one the run starts on", async () => {
+  const fetchImpl = async (url) => ({ ok: true, json: async () => ({ data: [{ id: "Qwen", context_length: url.includes("//desktop") ? 131_072 : 65_536 }] }) });
+  for (const [provider, modelId] of [["desktop", "Qwen"], ["llama-swap", "Qwen"], ["anthropic", "claude-sonnet-5-5"]]) {
+    const models = configuredModels(namedConfig, { provider, modelId }, { environment: noCredential, fetchImpl, activeModelId: (asked) => (asked === provider ? modelId : undefined) });
+    assert.equal((await models.refresh()).errors.size, 0);
+    const seen = Object.fromEntries(["llama-swap", "desktop", "laptop"].map((name) => [name, models.getModels(name).map((m) => [m.id, m.provider, m.baseUrl, m.contextWindow, m.input.includes("image")])]));
+    assert.deepEqual(seen, {
+      "llama-swap": [["Qwen", "llama-swap", "http://localhost:8888/v1", 35_000, false]],
+      desktop: [["Qwen", "desktop", "http://desktop:8888/v1", 131_072, true]],
+      laptop: [["Qwen", "laptop", "http://laptop:9000/v1", 16_384, false]],
+    }, `started on ${provider}`);
+  }
+});
+
+// Break caught: a computer that is asleep holds the start of a run and the
+// model picker until the system gives up on the connection, minutes later.
+test("a server that never answers is given up on, and the others are still listed", async () => {
+  const fetchImpl = (url, { signal }) => url.includes("//laptop")
+    ? new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))
+    : Promise.resolve({ ok: true, json: async () => ({ data: [{ id: "Qwen" }] }) });
+  const models = configuredModels(namedConfig, { provider: "desktop", modelId: "Qwen" }, { environment: noCredential, fetchImpl, listTimeoutMs: 20 });
+  // The deadline's timer does not keep the process alive by itself.
+  const alive = setInterval(() => undefined, 1_000);
+  try {
+    const { errors } = await models.refresh();
+    assert.deepEqual([...errors.keys()], ["laptop"]);
+    assert.match(String(errors.get("laptop").cause ?? errors.get("laptop")), /laptop did not answer within 0\.02 s/);
+    assert.equal(models.getModel("desktop", "Qwen").id, "Qwen");
+  } finally { clearInterval(alive); }
 });
 
 test("the Anthropic pin is its own setting; contextWindow is the pin only when it is unset", () => {
@@ -1345,7 +1436,7 @@ finally:
       }
       assert.ok(failed);
       assert.equal(failed.status, 1);
-      assert.match(String(failed.stderr), /llama-swap and anthropic providers only/);
+      assert.match(String(failed.stderr), /No provider named "openrouter" is configured/);
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(root, { recursive: true, force: true });

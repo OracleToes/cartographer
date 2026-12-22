@@ -8,7 +8,7 @@
  */
 import type { Models } from "@earendil-works/pi-ai/models";
 
-import type { ModelRef } from "./config.js";
+import { isLocalProvider, type ModelRef } from "./config.js";
 
 export interface IndexedModel {
   readonly provider: string;
@@ -29,10 +29,10 @@ export interface IndexedModelsResult {
 
 /**
  * True for a provider whose server advertises a model's window at run time.
- * Only llama-swap does; Anthropic's catalog is fixed, so a refresh has nothing to learn.
+ * A local server does; Anthropic's catalog is fixed, so a refresh has nothing to learn.
  */
 export function advertisesCapacity(provider: string): boolean {
-  return provider === "llama-swap";
+  return isLocalProvider(provider);
 }
 
 export function formatModelRef(model: ModelRef): string {

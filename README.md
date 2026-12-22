@@ -2,7 +2,7 @@
 
 Carto is a terminal-based AI agent for one person working on one project. The project and the harness around it are called Cartographer; Carto is the agent within the harness. You give it a task in plain language; it can explore files, run commands, make changes, and keep notes about the work. Its workspace lets you see and manage what the model is working with instead of letting a conversation grow indefinitely.
 
-Carto needs a model to talk to. It does not download or run a model for you. This build supports two providers: the keyless `llama-swap` provider (or a compatible llama.cpp `llama-server` endpoint) for local models, and `anthropic` for Claude models through the Anthropic API. Other providers are not wired in.
+Carto needs a model to talk to. It does not download or run a model for you. This build supports local models, from one or more keyless `llama-swap` servers (or compatible llama.cpp `llama-server` endpoints), and `anthropic` for Claude models through the Anthropic API. Other providers are not wired in.
 
 ## Install
 
@@ -30,6 +30,26 @@ carto --model llama-swap/YourModel --endpoint http://localhost:8888/v1
 ```
 
 Replace `YourModel` with the exact model ID served by your server and the URL with its OpenAI-compatible `/v1` address. On first use, Carto saves these settings to `~/.carto/config.json`; after that, run `carto` from a project directory. Use `--root /path/to/project` to select a project without changing directories.
+
+### Using more than one local server
+
+`llamaSwapEndpoint` is the server behind the name `llama-swap`. To use other servers as well, for example on another computer, name them in `localProviders` in `~/.carto/config.json`:
+
+```json
+{
+  "version": 1,
+  "model": "desktop/YourModel",
+  "llamaSwapEndpoint": "http://localhost:8888/v1",
+  "localProviders": {
+    "desktop": { "endpoint": "http://desktop:8888/v1" },
+    "laptop": { "endpoint": "http://laptop:8888/v1", "contextWindow": 32000 }
+  }
+}
+```
+
+The models of every server are in the model picker (**Ctrl+L**) and in `/model`, as `desktop/YourModel`. A name is lower-case letters, digits, `-` and `_`. Each server can have its own `contextWindow` and `visionModels`; the top-level ones are for `llama-swap` only. A server that does not list its models within 5 seconds is skipped, and the picker says so. `--endpoint` and `--context-window` apply to the server of the model that the run starts on.
+
+Carto sends no key and does not encrypt. Reach another computer over a private network such as Tailscale, not over the open internet.
 
 ### Using Claude through the Anthropic API
 
