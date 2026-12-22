@@ -68,6 +68,7 @@ import {
   submitSkillInput,
   switchSessionModel,
   togglePause,
+  runEndText,
   waitForRunEnd,
   type LiveSession,
   type LiveSessionOptions,
@@ -2053,7 +2054,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       await waitForRunEnd(state.session);
       // A collapse that withdrew or outlived this run says what happened itself.
       if (settled.status !== "done" && epoch === state.collapseEpoch && !state.collapsing && state.session.state.collapseRequested === null) {
-        pushStatus(`the run ended with status "${settled.status}"`);
+        pushStatus(runEndText(settled));
       }
     } catch (error) {
       if (epoch === state.collapseEpoch && !state.collapsing) pushStatus(`the run failed: ${errorText(error)}`);
@@ -2218,7 +2219,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         const settled = await outcome.submission.wait(BACKGROUND_CONTEXT);
         await waitForRunEnd(state.session);
         if (settled.status !== "done" && epoch === state.collapseEpoch && !state.collapsing && state.session.state.collapseRequested === null) {
-          pushStatus(`the run ended with status "${settled.status}"`);
+          pushStatus(runEndText(settled));
         }
       } catch (error) {
         if (epoch === state.collapseEpoch && !state.collapsing) pushStatus(`the run failed: ${errorText(error)}`);

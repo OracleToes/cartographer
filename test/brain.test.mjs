@@ -55,6 +55,19 @@ test("links survive deletion as written (no cascade); stale is a marker on the e
   assert.equal(brain.atlas[0].stale, undefined);
 });
 
+test("an update keeps the mark the person placed, and drops the agent's own", () => {
+  const entry = (text) => ({ id: "l1", kind: "note", text, status: "open", answer: null, createdAt: at(1), updatedAt: at(1) });
+  for (const [author, kept] of [["user", { action: "archive", author: "user" }], ["agent", undefined]]) {
+    let brain = applyWrite(emptyBrain(), { kind: "ledger.upsert", entry: entry("a") }, at(1));
+    brain = applyWrite(brain, { kind: "atlas.upsert", node: node("a1", "one", "a", at(1), [], []) }, at(1));
+    for (const [target, id] of [["ledger", "l1"], ["atlas", "a1"]]) brain = applyWrite(brain, { kind: "mark.set", target, id, action: "archive", author }, at(2));
+    brain = applyWrite(brain, { kind: "ledger.upsert", entry: entry("b") }, at(3));
+    brain = applyWrite(brain, { kind: "atlas.upsert", node: node("a1", "one", "b", at(3), [], []) }, at(3));
+    assert.deepEqual([brain.ledger[0].text, brain.atlas[0].text], ["b", "b"], "the update is written");
+    assert.deepEqual([brain.ledger[0].mark, brain.atlas[0].mark], [kept, kept], `the mark of the ${author}`);
+  }
+});
+
 test("deleting an unknown record in any Brain layer throws", () => {
   for (const target of ["chat", "ledger", "atlas"]) {
     assert.throws(

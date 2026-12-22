@@ -57,6 +57,15 @@ export type BrainWrite =
   /** Raise the `X`/`R`/`S` counters to what a finished generation used, so the next one starts above it and no number is reused (§5.4). Never lowers one. */
   | { kind: "handles.advance"; counters: { X: number; R: number; S: number } };
 
+/**
+ * An update of a record keeps the mark the person placed on it: only they
+ * withdraw it (§4.1). The agent's own mark goes, as it always did: an update
+ * says the record is still worth having.
+ */
+function keepPersonsMark<R extends LedgerEntry | AtlasNode>(before: R | undefined, written: R): R {
+  return before?.mark?.author === "user" && written.mark === undefined ? { ...written, mark: before.mark } : written;
+}
+
 export function applyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoBrain {
   const next = doApplyWrite(brain, write, now);
   return reconcileHandles(next);
@@ -208,10 +217,11 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
     }
 
     case "ledger.upsert": {
-      const exists = brain.ledger.some((entry) => entry.id === write.entry.id);
-      const ledger = exists
-        ? brain.ledger.map((entry) => (entry.id === write.entry.id ? write.entry : entry))
-        : [...brain.ledger, write.entry];
+      const before = brain.ledger.find((entry) => entry.id === write.entry.id);
+      const entry = keepPersonsMark(before, write.entry);
+      const ledger = before !== undefined
+        ? brain.ledger.map((candidate) => (candidate.id === entry.id ? entry : candidate))
+        : [...brain.ledger, entry];
       return { ...brain, ledger };
     }
 
@@ -227,7 +237,8 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
       // only `atlas.pin` places or removes one.
       const before = brain.atlas.find((node) => node.id === write.node.id);
       const exists = before !== undefined;
-      const carried: AtlasNode = before?.pinned !== undefined && write.node.pinned === undefined ? { ...write.node, pinned: before.pinned } : write.node;
+      const written = keepPersonsMark(before, write.node);
+      const carried: AtlasNode = before?.pinned !== undefined && written.pinned === undefined ? { ...written, pinned: before.pinned } : written;
       const node: AtlasNode = exists ? clearStale(carried) : carried;
       const atlas = exists
         ? brain.atlas.map((candidate) => (candidate.id === node.id ? node : candidate))
