@@ -49,7 +49,6 @@ function usage(): string {
     "                              start less than 10 points under it (never below 20%).",
     "  --user <name>               What the agent calls you. Default: the account that launched",
     "                              Carto (config: \"userName\").",
-    "  config: treePageSize         Entries per page of the Tree view (1–2000; default 100).",
     "  config: bashTimeoutSeconds   How long a bash call waits by default, in seconds (default 10);",
     "                              a command still running then becomes a job and keeps running.",
     "  config: bashMaxWaitSeconds   Longest wait a bash call may ask for, in seconds (default 600).",
@@ -199,7 +198,6 @@ try {
   const common = () => ({
     root, brain, scratch, models, model: activeModel, person, onModelChange,
     ...(config.collapseWarningPercent === undefined ? {} : { collapseWarningPercent: config.collapseWarningPercent }),
-    ...(config.treePageSize === undefined ? {} : { treePageSize: config.treePageSize }),
     ...(config.bashTimeoutSeconds === undefined ? {} : { bashTimeoutSeconds: config.bashTimeoutSeconds }),
     ...(config.bashMaxWaitSeconds === undefined ? {} : { bashMaxWaitSeconds: config.bashMaxWaitSeconds }),
     ...(config.jobReminderMinutes === undefined ? {} : { jobReminderMinutes: config.jobReminderMinutes }),

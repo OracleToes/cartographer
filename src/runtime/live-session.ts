@@ -112,8 +112,6 @@ export interface LiveSessionOptions {
    * the state. Default: 75 (COLLAPSE_WARNING_PERCENT).
    */
   collapseWarningPercent?: number;
-  /** Maximum entries in each state-block tree page. */
-  treePageSize?: number;
   /** How long a bash call waits when it names no `wait`, in seconds. */
   bashTimeoutSeconds?: number;
   /** The longest `wait` a bash call may ask for, in seconds. */
@@ -352,7 +350,6 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     collapseWarningPercent: options.collapseWarningPercent ?? COLLAPSE_WARNING_PERCENT,
     paused: false,
     pending: [],
-    tree: { anchor: root, depth: 2, ...(options.treePageSize === undefined ? {} : { limit: options.treePageSize }) },
     collapseRequested: null,
     collapseTrigger: null,
     readOnly: projectSettings.readOnly,

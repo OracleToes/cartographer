@@ -1,202 +1,230 @@
 /**
- * The Tree view (§6.3): the project as the harness uses it.
+ * The Tree view (§6.3): the person's file browser.
  *
- * The tree at the anchor and depth the person sets, opened up: every file and directory (with the project handle the agent knows it by, if it has one), the
- * Atlas nodes attached to each file, the pinned files the head is holding, and
- * what the agent can do with an entry.
+ * The list is the project as a tree; the detail is the file under the cursor:
+ * what the harness knows of it, then its text. Folders open in place, at any
+ * depth. `/` searches the whole project. The person can open a file in their
+ * editor, pin it, or delete it from here.
  *
- * Posting gives the shape (one pane, a header that states what the keys do), and
- * broot gives the tree itself: branches drawn down from the anchor rather than
- * space-indented, a fold per directory so a deep hierarchy stays one screen,
- * and sizes that are honest about what they count — a directory's figure is its
- * scanned subtree, marked when it is only a lower bound.
+ * The figures are the ones the harness uses. A handle is shown only where the
+ * project's table has one: the Tree gives none, so browsing a project does not
+ * number it. An attached node is here because the collapse re-reads a pinned
+ * file and the block lists the nodes that name it. A folder's size is there
+ * once the whole project has been read, and marked when part of it could not be.
  *
- * The details are the ones the harness *uses*, and nothing else. A handle is
- * here because a tool takes one, and only the agent's own are shown. An attached node is here because the collapse
- * re-reads a pinned file and the block lists the nodes that name it. A pinned
- * file is here because the head is holding a copy of it. A git status is here
- * because the suite and the repo care — and it is not shown at all when the
- * anchor is not in a repository, so the column never lies about a fact it does
- * not have.
+ * The cursor is kept by path, never by row number: files come and go while a
+ * run works, and the row under the cursor must stay the same file.
  */
-import { spawnSync } from "node:child_process";
-import { realpathSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
+import { lstatSync } from "node:fs";
 
 import {
-  fuzzyFilter,
   Input,
   matchesKey,
+  stripTerminalSequences,
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
   type Component,
   type Focusable,
+  type ScrollView,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 
 import { handleOf } from "../domain/handles.js";
 import type { CartoBrain } from "../domain/records.js";
 import { liveStaleMarks } from "../runtime/carto-extension.js";
-import { assignShownHandles, formatTreeSize, projectTreeView, type TreeEntry, type TreeMove, type TreePlace, type TreeProjection } from "../runtime/project-tree.js";
+import {
+  atlasAttachedPaths,
+  formatSize,
+  isUnder,
+  ProjectFiles,
+  readFileText,
+  searchEntries,
+  standingFolder,
+  TEXT_LIMIT,
+  type FileText,
+  type FolderTotal,
+  type ProjectEntry,
+} from "../runtime/project-files.js";
 import type { ProjectHandles } from "../runtime/tree-handles.js";
 import { filterText, type PanelText } from "./frame.js";
-import { canvasLine, handleColumn, padLine, selectedLine, shortTime, tokens } from "./tokens.js";
-
-/** Where the view looks: a directory, how many levels below it, and the page. */
-export type TreeAnchor = TreePlace;
+import { canvasLine, handleColumn, selectedLine, shortTime, tokens } from "./tokens.js";
+import { browseRows, firstScreen, matchRows, MORE, type Openings, type TreeRow } from "./tree-rows.js";
 
 export interface TreeViewData {
-  /** The project root, so the header can name the anchor the way the agent thinks of it. */
   root: string;
-  anchor: TreeAnchor;
   brain: CartoBrain;
-  /**
-   * F/D handles to show, by absolute path, when the caller already has them
-   * (a preview). The running app leaves this out and calls `loadHandles`,
-   * which reads and assigns them in the project's table.
-   */
-  agentHandles?: ReadonlyMap<string, string> | undefined;
+  /** What is known of the project's files. The app shares one with the sidebar; left out, the view makes its own. */
+  files?: ProjectFiles;
+  /** Handles to show, by absolute path, for a preview that has no table to read them from. */
+  agentHandles?: ReadonlyMap<string, string>;
 }
 
-/** One row of the rendered tree: an entry plus the folder lines that lead to it. */
-interface Row {
-  entry: TreeEntry;
-  /** Depth below the anchor: 1 is the anchor's own contents. */
-  level: number;
-  /** Whether this entry is the last child on each level, from the anchor down. */
-  last: boolean[];
-  /** True when the row is a directory whose children are collapsed. */
-  folded: boolean;
-  /** Files below a collapsed directory, so a folded row can say how much it hides. */
-  hidden: number;
+/** A delete waiting for its second press. */
+interface PendingDelete {
+  path: string;
+  /** There is no trash, or it refused: the second press deletes for good. */
+  permanent: boolean;
+  /** Why the trash did not take it. */
+  why?: string;
 }
 
-const isPrefix = (child: string, parent: string): boolean =>
-  child.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
+/** The most matches drawn: the best ones. A longer word finds the rest. */
+const MATCH_LIMIT = 500;
+/** The rows of the first screen until the pane has been laid out once. */
+const ROOM = 24;
+/** Lists longer than this are painted around the viewport only. */
+const PAINT_ALL = 600;
 
-/** The git status letters for a set of paths, or nothing when this is not a repository. */
-function gitStatuses(root: string, paths: readonly string[]): Map<string, string> | undefined {
-  let top: string;
-  try {
-    const asked = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, encoding: "utf8" });
-    if (asked.status !== 0 || asked.stdout.trim() === "") return undefined;
-    top = resolve(asked.stdout.trim());
-  } catch {
-    return undefined;
-  }
-  // Git names paths relative to the repository, not necessarily the project.
-  // Preserve the tree's lexical paths even when the project root is a symlink.
-  let realRoot: string;
-  try { realRoot = realpathSync(root); } catch { return undefined; }
-  const wanted = new Map(paths.map((path) => [relative(top, resolve(realRoot, relative(resolve(root), path))), path]));
-  const statuses = new Map<string, string>();
-  try {
-    // `-z`: NUL-separated, so a path with a space or a newline is not parsed wet.
-    // `--untracked-files=all` names the new files themselves rather than their
-    // directory, which is the fact the tree wants per file.
-    const shown = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all"], {
-      cwd: top,
-      encoding: "utf8",
-    });
-    if (shown.status !== 0 || typeof shown.stdout !== "string") return statuses;
-    const records = shown.stdout.split("\u0000");
-    for (let i = 0; i < records.length; i += 1) {
-      const record = records[i] ?? "";
-      if (record.length < 4) continue;
-      const rawCode = record.slice(0, 2);
-      const code = rawCode.trim();
-      const path = wanted.get(record.slice(3));
-      // In porcelain -z, a rename/copy's source is the next NUL field, not
-      // another status record, even when the destination is outside our view.
-      if (/[RC]/.test(rawCode)) i += 1;
-      if (path !== undefined) statuses.set(path, code === "??" ? "new" : code);
-    }
-  } catch {
-    // A repository that cannot be read is not a fact about the tree.
-  }
-  return statuses;
+const plural = (count: number, one: string): string => `${count.toLocaleString("en")} ${one}${count === 1 ? "" : "s"}`;
+
+/** Text from a file, safe to draw: no escape sequence or control character of it reaches the terminal, and none can reorder a line. */
+const drawable = (text: string): string =>
+  stripTerminalSequences(text.replace(/\r\n?/g, "\n").replaceAll("\t", "    "))
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
+
+/** A name on one row, whatever characters it holds. */
+const drawableName = (name: string): string => drawable(name).replaceAll("\n", "⏎");
+
+class Opened implements Openings {
+  readonly open = new Set<string>();
+  readonly closed = new Set<string>();
 }
 
 export class TreeView implements Component, Focusable {
   focused = false;
   onBack?: () => void;
-  /** Ask for another page, depth or anchor. The host keeps the place (`moveTree`) and refreshes the view. */
-  onMove?: (move: TreeMove) => void;
-  /** Fired on `p` over a row: pin or unpin it. `directory` is true for a folder, which cannot be pinned. */
+  /** Fired on `p`: pin or unpin this entry. `directory` is true for a folder, which cannot be pinned. */
   onTogglePin?: (path: string, directory: boolean) => void;
+  /** Fired on the second `d` over the same entry. The host deletes it, and calls `askForGood` when the trash refuses. */
+  onDelete?: (path: string, permanent: boolean) => void;
+  /** Whether this machine has a trash, asked at the first `d`. */
+  hasTrash: () => boolean = () => false;
   /**
    * Called with the drawn line of the selected row on the render after the
    * selection may have moved (a key, a click, a new selection after a refresh).
-   * The view does not scroll itself, and a ScrollView does not follow a child's
-   * cursor: the app uses this to keep the cursor in view (§9). It is not called
-   * on other renders, so the wheel can scroll the cursor off screen.
+   * The view does not scroll itself: the app uses this to keep the cursor in
+   * view (§9). It is not called on other renders, so the wheel can scroll the
+   * cursor off screen.
    */
   onCursorLine?: (line: number) => void;
-  /** Set when the selection may have moved: the next render reports the cursor line once. */
-  private revealCursor = true;
-
-  private data: TreeViewData | undefined;
-  private projection: TreeProjection | undefined;
-  private rows: Row[] = [];
-  private selectedIndex = 0;
-  /** Folded directories, by absolute path. Nothing is folded until the person folds it. */
-  private folded = new Set<string>();
-  private mtimes: Map<string, number> = new Map();
-  private git: Map<string, string> | undefined;
-  /** Which note the detail pane is showing: the selection, or a note the cursor was opened onto. */
-  private detailNote: string | undefined;
-  private showPinnedOnly = false;
-  private readonly filterInput = new Input({ prompt: "/" });
-  private filtering = false;
-  /** Files the head is holding, by absolute path, and whether the copy is stale (§5.5). */
-  private pinnedFiles = new Map<string, { stale: boolean }>();
-  /** Handles of Atlas notes that drifted from the file they attach to. */
-  private staleNotes = new Set<string>();
-  /** Where each rendered row landed, so a click never has to guess. */
-  private hits: Array<{ start: number; end: number; index: number }> = [];
-  /** Where the selected row was drawn in the last frame: the ScrollView has none of its own. */
-  private cursorLine = 0;
-  /** The project table's handles for the entries this view shows, by absolute path; filled by `setDataWithHandles`. */
-  private handles: ReadonlyMap<string, string> = new Map();
-  /** Cells of the handle column, measured from the rows at each draw; 0 when no row has a handle. */
-  private handleCells = 0;
-
-  private table: ProjectHandles | undefined;
-  private noticed: string | undefined;
-  private filling = false;
-  private refill = false;
   /** Called when a press lands inside a pane, so the host gives this view the keys. */
   onFocus?: () => void;
-  /** Called when handles arrive after a keypress, so the host redraws. */
-  onHandles?: () => void;
+  /** Whether a press on the text gives it the keys. Not where that would give it the whole pane too: the text would move under the pointer. */
+  readsOnPress: () => boolean = () => true;
+  /** Called when something arrived after a keypress (a handle, a folder, a file's text), so the host redraws. */
+  onChange?: () => void;
   /** Called (once per distinct message) when the project's handle table cannot be read. */
   onNotice?: (text: string) => void;
+  /** Called when the project must be walked again: a search over old findings, or another set of files. */
+  onWalk?: () => void;
 
+  private root = "";
+  private brain: CartoBrain | undefined;
+  private files: ProjectFiles | undefined;
+  /** The folder the tree starts at. */
+  private start = "";
+
+  private rows: TreeRow[] = [];
+  private selectedIndex = 0;
+  private selectedKey: string | undefined;
+  private revealCursor = true;
+
+  private shares: Map<string, number> = new Map();
+  /** The room and the folder `shares` was made for; undefined when it must be made again. */
+  private sharedFor: { room: number; start: string } | undefined;
+  private room = ROOM;
+  /** What the person opened and closed while browsing, and among the matches of the present search. */
+  private readonly browsing = new Opened();
+  private matching = new Opened();
+  /** They opened or closed something since the first screen was made: a resize no longer remakes it. */
+  private touched = false;
+
+  private readonly filterInput = new Input({ prompt: "/" });
+  private filtering = false;
+  /** Where the cursor was when the search began: `esc` while typing goes back there. */
+  private beforeSearch: string | undefined;
+  private matches: ProjectEntry[] = [];
+  private showPinnedOnly = false;
+
+  private readingText = false;
+  private text: { path: string; stamp: string; content: FileText } | undefined;
+  private textWanted: string | undefined;
+  private textBusy = false;
+  private painted: { content: FileText; width: number; lines: string[] } | undefined;
+  private pending: PendingDelete | undefined;
+  /** The note `t` opened in the detail. */
+  private detailNote: string | undefined;
+
+  private pinnedFiles = new Map<string, { stale: boolean }>();
+  private attached: ReadonlyMap<string, readonly string[]> = new Map();
+  /** Handles of Atlas notes that drifted from the file they attach to. */
+  private staleNotes = new Set<string>();
+  private git: ReadonlyMap<string, string> = new Map();
+  /** The table's handle for each path asked about; undefined for one that has none. */
+  private handles = new Map<string, string | undefined>();
+  private table: ProjectHandles | undefined;
+  private noticed: string | undefined;
   /** Counts refreshes, so an older one that finishes late never replaces a newer one. */
   private refreshSeq = 0;
 
+  /** Where each rendered row landed, so a click never has to guess. */
+  private hits = { first: 0, count: 0 };
+  /** Cells of the handle column, measured from the rows at each draw; 0 when no row has a handle. */
+  private handleCells = 0;
+  private listScroll: ScrollView | undefined;
+  private detailScroll: ScrollView | undefined;
+
+  attachScrolls(listScroll: ScrollView, detailScroll: ScrollView): void {
+    this.listScroll = listScroll;
+    this.detailScroll = detailScroll;
+  }
+
+  // ── Data ─────────────────────────────────────────────────────────────────
+
+  /** Show the project now, reading what the picture needs without giving the thread back: for a preview and for tests. */
   setData(data: TreeViewData): void {
     this.refreshSeq += 1;
-    this.apply(data, projectTreeView(data.root, data.anchor.anchor, data.anchor.depth, data.brain, data.anchor), data.agentHandles ?? new Map());
+    const files = this.take(data);
+    files.readNow(this.onScreen());
+    for (let missing = this.plan(); missing.length > 0; missing = this.plan()) files.readNow(missing);
+    if (data.agentHandles !== undefined) this.handles = new Map(data.agentHandles);
+    this.rebuild();
   }
 
   /**
-   * The refresh the running app makes. The entries this view shows (not those
-   * inside a folded directory, not those a filter hides) get their project
-   * handles from the project's table: a new entry takes
-   * the next number in display order, a known one keeps its own, and a
-   * completely-listed directory retires what is gone.
-   * The data and its handles land together. It never throws: if the table
-   * cannot be read the tree is shown without handles and `onNotice` says why.
+   * The refresh the running app makes: read again the folders on screen, in
+   * the background, and the handles their entries have. It gives no handle. A
+   * folder shown whole retires the handles of files that are gone from it
+   * (§5.4). It never throws for the table: a table that cannot be read leaves
+   * the tree shown without handles, and `onNotice` says why.
    */
-  async setDataWithHandles(data: TreeViewData, table: ProjectHandles): Promise<void> {
+  async refresh(data: TreeViewData, table: ProjectHandles): Promise<void> {
     const seq = ++this.refreshSeq;
-    const projection = projectTreeView(data.root, data.anchor.anchor, data.anchor.depth, data.brain, data.anchor);
-    let handles: ReadonlyMap<string, string> = new Map();
+    const files = this.take(data);
+    await files.read(this.onScreen());
+    for (let missing = this.plan(); missing.length > 0; missing = this.plan()) {
+      if (seq !== this.refreshSeq) return;
+      await files.read(missing);
+    }
+    if (seq !== this.refreshSeq) return;
+    if (this.isMatching()) this.dropGone();
+    this.rebuild();
     try {
-      const only = new Set(this.visibleRows(projection).filter((row) => !row.entry.contextOnly).map((row) => row.entry.path));
-      const done = await assignShownHandles(table, projection, { only });
-      handles = done.handles;
+      for (const row of this.wholeFolders()) {
+        const folder = files.folder(row);
+        if (folder === undefined || folder.problem !== undefined) continue;
+        const present = new Set(folder.entries.map((entry) => entry.path));
+        const absent = (await table.activeChildren(row)).filter((path) => !present.has(path));
+        // The table looks at the disk before it retires one: an ignored file is not listed, and not gone.
+        if (absent.length > 0) await table.retireMissing(absent);
+      }
+      const known = await this.knownHandles(table, this.rows);
+      if (seq !== this.refreshSeq) return;
+      this.handles = known;
+      this.table = table;
       this.noticed = undefined;
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
@@ -205,410 +233,585 @@ export class TreeView implements Component, Focusable {
         this.onNotice?.(`tree handles unavailable: ${text}`);
       }
     }
-    if (seq !== this.refreshSeq) return;
-    this.table = table;
-    this.apply(data, projection, handles);
   }
 
-  /**
-   * After a fold, unfold or filter change: entries that just became visible
-   * and have no handle yet get one, like the rows a page shows. Known handles
-   * are read back; only newcomers are written.
-   */
-  private fillVisible(): void {
-    const table = this.table;
-    const projection = this.projection;
-    if (table === undefined || projection === undefined) return;
-    const missing = new Set(this.visibleRows().filter((row) => !row.entry.contextOnly && !this.handles.has(row.entry.path)).map((row) => row.entry.path));
-    if (missing.size === 0) return;
-    if (this.filling) { this.refill = true; return; }
-    this.filling = true;
-    void (async () => {
+  /** What git said last (`gitStatuses`). */
+  setGit(statuses: ReadonlyMap<string, string>): void {
+    this.git = statuses;
+  }
+
+  /** The walk of the project got further, or finished. */
+  walked(): void {
+    if (this.files === undefined) return;
+    if (this.isMatching()) this.match();
+    this.rebuild();
+  }
+
+  /** The rows the list has. The first screen is made to fill them, and made again until the person opens or closes a folder. */
+  setRoom(rows: number): void {
+    if (rows <= 0 || rows === this.room) return;
+    this.room = rows;
+    if (this.touched || this.files === undefined) return;
+    const missing = this.plan();
+    if (missing.length === 0) this.rebuild();
+    else void this.files.read(missing).then(() => this.setRoomAgain());
+  }
+
+  private setRoomAgain(): void {
+    const missing = this.plan();
+    if (missing.length > 0) {
+      void this.files?.read(missing).then(() => this.setRoomAgain());
+      return;
+    }
+    this.rebuild();
+    this.onChange?.();
+  }
+
+  private take(data: TreeViewData): ProjectFiles {
+    const root = resolve(data.root);
+    if (this.files === undefined || root !== this.root || (data.files !== undefined && data.files !== this.files)) {
+      this.files = data.files ?? new ProjectFiles(root);
+      this.root = root;
+      this.start = root;
+      this.sharedFor = undefined;
+    }
+    this.brain = data.brain;
+    this.start = standingFolder(root, this.start);
+    this.pinnedFiles.clear();
+    for (const file of data.brain.files) this.pinnedFiles.set(resolve(root, file.path), { stale: file.stale === true });
+    // The same list the state block calls stale, not a second opinion (§5.5).
+    this.staleNotes = new Set(liveStaleMarks(data.brain, root).map((mark) => mark.label));
+    this.attached = atlasAttachedPaths(data.brain, root);
+    if (this.showPinnedOnly) this.match();
+    return this.files;
+  }
+
+  /** The folders whose entries are on screen, and the one of the cursor: what a refresh reads again. */
+  private onScreen(): string[] {
+    const shown = new Set([this.start]);
+    for (const row of this.rows) {
+      if (row.more === undefined && row.entry.directory && (this.isMatching() ? this.matching.open.has(row.key) : row.state !== "closed")) shown.add(row.key);
+    }
+    const selected = this.selectedRow();
+    if (selected !== undefined && selected.key !== this.start) shown.add(dirname(selected.entry.path));
+    return [...shown].filter((path) => isUnder(path, this.root));
+  }
+
+  /** Decide the first screen, when it is not decided; returns the folders that must be read first. */
+  private plan(): string[] {
+    const files = this.files;
+    if (files === undefined) return [];
+    if (files.folder(this.start) === undefined) return [this.start];
+    if (this.sharedFor?.start === this.start && (this.touched || this.sharedFor.room === this.room)) return [];
+    const { shares, missing } = firstScreen((path) => files.folder(path), this.start, this.room);
+    if (missing.length > 0) return missing;
+    this.shares = shares;
+    this.sharedFor = { room: this.room, start: this.start };
+    return [];
+  }
+
+  private isMatching(): boolean {
+    return this.showPinnedOnly || this.query() !== "";
+  }
+
+  private query(): string {
+    return this.filterInput.getValue().trim();
+  }
+
+  /** Find the entries the search and `f` leave, the best first. */
+  private match(): void {
+    const files = this.files;
+    if (files === undefined) return;
+    const pool = this.showPinnedOnly ? this.pinnedEntries(files) : files.entries;
+    this.matches = this.query() === "" ? [...pool] : searchEntries(this.root, pool, this.query());
+  }
+
+  private pinnedEntries(files: ProjectFiles): ProjectEntry[] {
+    return [...this.pinnedFiles.keys()].filter((path) => isUnder(path, this.root)).flatMap((path) => {
+      const known = files.entry(path);
+      if (known !== undefined) return [known];
+      // Ignored by git, or in a folder not read yet: a pin is shown all the same.
       try {
-        const { handles } = await assignShownHandles(table, projection, { only: missing });
-        if (this.projection === projection) {
-          this.handles = new Map([...this.handles, ...handles]);
-          this.onHandles?.();
-        }
-      } catch { /* the next refresh reports a table that cannot be read */ }
-      this.filling = false;
-      if (this.refill) { this.refill = false; this.fillVisible(); }
+        const facts = lstatSync(path);
+        return [{ name: path.slice(path.lastIndexOf("/") + 1), path, directory: facts.isDirectory(), link: facts.isSymbolicLink(), size: facts.size, mtimeMs: facts.mtimeMs, ignored: false }];
+      } catch { return []; }
+    });
+  }
+
+  /** Take matches that are gone from the disk out of the list: it comes from the walk, which can be minutes old. */
+  private dropGone(): void {
+    const gone = this.matches.slice(0, MATCH_LIMIT).filter((entry) => { try { lstatSync(entry.path); return false; } catch { return true; } });
+    if (gone.length === 0) return;
+    this.files?.forget(gone.map((entry) => entry.path));
+    this.match();
+  }
+
+  /** Make the rows again and put the cursor back on its entry, or where the entry was when it is gone. */
+  private rebuild(): void {
+    const files = this.files;
+    if (files === undefined) return;
+    const folderOf = (path: string) => files.folder(path);
+    this.rows = this.isMatching()
+      ? matchRows(folderOf, this.root, this.matches.slice(0, MATCH_LIMIT), this.matching)
+      : browseRows(folderOf, this.start, this.shares, this.browsing);
+    const found = this.rows.findIndex((row) => row.key === this.selectedKey);
+    this.select(found >= 0 ? found : this.selectedIndex);
+    this.loadText();
+    this.fillHandles();
+  }
+
+  private select(index: number): void {
+    this.selectedIndex = Math.max(0, Math.min(this.rows.length - 1, index));
+    const key = this.rows[this.selectedIndex]?.key;
+    if (key === this.selectedKey) return;
+    this.selectedKey = key;
+    this.revealCursor = true;
+    this.detailNote = undefined;
+    this.pending = undefined;
+    this.readingText = false;
+    this.detailScroll?.scrollToStart();
+    this.loadText();
+  }
+
+  private goTo(key: string | undefined): void {
+    if (key === undefined) return;
+    const index = this.rows.findIndex((row) => row.key === key);
+    if (index >= 0) this.select(index);
+  }
+
+  /** The folders whose whole contents are on screen: only these can say that a file is gone. */
+  private wholeFolders(): string[] {
+    if (this.isMatching()) return [];
+    return [this.start, ...this.rows.filter((row) => row.state === "open").map((row) => row.key)];
+  }
+
+  private async knownHandles(table: ProjectHandles, rows: readonly TreeRow[]): Promise<Map<string, string | undefined>> {
+    const entries = rows.filter((row) => row.more === undefined).map((row) => row.entry);
+    const handles = await table.knownHandles(entries.map((entry) => entry.path), entries.map((entry) => (entry.directory ? "dir" : "file")));
+    return new Map(entries.map((entry, index) => [entry.path, handles[index]]));
+  }
+
+  /** The handles of rows that were not on screen before. Read, never given. */
+  private fillHandles(): void {
+    const table = this.table;
+    if (table === undefined) return;
+    const fresh = this.rows.filter((row) => !this.handles.has(row.key) && row.more === undefined);
+    if (fresh.length === 0) return;
+    for (const row of fresh) this.handles.set(row.key, undefined);
+    const into = this.handles;
+    void this.knownHandles(table, fresh).then((known) => {
+      if (into !== this.handles) return;
+      let some = false;
+      for (const [path, handle] of known) if (handle !== undefined) { into.set(path, handle); some = true; }
+      if (some) this.onChange?.();
+    }).catch(() => { /* the next refresh says that the table cannot be read */ });
+  }
+
+  /** Read the text of the file under the cursor, unless it is the text already held. One file at a time, the newest wish first. */
+  private loadText(): void {
+    const entry = this.selectedEntry();
+    this.textWanted = entry === undefined || entry.directory ? undefined : entry.path;
+    if (this.textBusy) return;
+    this.textBusy = true;
+    void (async () => {
+      let news = false;
+      for (;;) {
+        const path = this.textWanted;
+        const now = this.selectedEntry();
+        if (path === undefined || now?.path !== path) break;
+        const stamp = `${now.mtimeMs}:${now.size}`;
+        if (this.text?.path === path && this.text.stamp === stamp) break;
+        const content = await readFileText(path);
+        this.text = { path, stamp, content };
+        news = true;
+      }
+      this.textBusy = false;
+      if (news) this.onChange?.();
     })();
   }
 
-  private apply(data: TreeViewData, projection: TreeProjection, handles: ReadonlyMap<string, string>): void {
-    const before = this.selectedRow()?.entry.path;
-    this.data = data;
-    this.projection = projection;
-    this.handles = handles;
-    this.refreshFacts();
-    this.selectAfter(this.selectedIndex);
-    // A refresh that leaves the cursor on the same entry leaves the pane where
-    // the person scrolled it; a new page or a vanished entry brings it back.
-    if (this.selectedRow()?.entry.path !== before) this.revealCursor = true;
-  }
+  // ── What the host asks ───────────────────────────────────────────────────
 
-  /**
-   * The facts that live outside the tree: mtimes, git status, which files are
-   * pinned, and which notes have drifted. Recomputed whenever the data does, so
-   * the view shows what is true now rather than what was true at the last scan.
-   */
-  private refreshFacts(): void {
-    const projection = this.projection;
-    if (projection === undefined || this.data === undefined) return;
-    const brain = this.data.brain;
-    this.mtimes.clear();
-
-    // Unpinned files first: the head is the only place a pinned file's bytes
-    // live, so a pinned file's mtime is not what the agent read (§5.1).
-    this.pinnedFiles.clear();
-    for (const file of brain.files) {
-      this.pinnedFiles.set(resolve(this.data.root, file.path), { stale: file.stale === true });
-    }
-
-    // The same list the state block calls stale, not a second opinion: a note
-    // the tree marks drifted and the block does not would be two harnesses
-    // disagreeing about one file (§5.5).
-    this.staleNotes.clear();
-    for (const mark of liveStaleMarks(brain, this.data.root)) this.staleNotes.add(mark.label);
-
-    const paths: string[] = [];
-    const collect = (entry: TreeEntry, level: number): void => {
-      if (level > projection.depth) return;
-      for (const child of entry.children ?? []) {
-        paths.push(child.path);
-        collect(child, level + 1);
-      }
-    };
-    collect(projection.entry, 1);
-    this.git = gitStatuses(this.data.root, paths);
-  }
-
-  private handleOfNode(id: string): string | undefined {
-    const brain = this.data?.brain;
-    return brain === undefined ? undefined : handleOf(brain.handles, "atlas", id);
-  }
-
-  private mtimeOf(path: string): number | undefined {
-    const held = this.mtimes.get(path);
-    if (held !== undefined) return held;
-    try {
-      const mtime = statSync(path).mtimeMs;
-      this.mtimes.set(path, mtime);
-      return mtime;
-    } catch {
-      // A file that cannot be stat'd has no mtime to offer; it is not a fact.
-      return undefined;
-    }
-  }
-
-  private noteFor(entry: TreeEntry): string | undefined {
-    const attached = this.projection?.attached.get(entry.path);
-    return attached?.[0];
-  }
-
-  private isPinned(entry: TreeEntry): boolean {
-    return this.pinnedFiles.has(entry.path);
-  }
-
-  /** The rows the cursor walks: the tree, flattened, with folded directories standing for their subtrees. */
-  private buildRows(projection = this.projection): Row[] {
-    const rows: Row[] = [];
-    if (projection === undefined) return rows;
-    const walk = (entry: TreeEntry, level: number, last: boolean[]): void => {
-      if (level > projection.depth) return;
-      const children = entry.children ?? [];
-      for (let index = 0; index < children.length; index += 1) {
-        const child = children[index];
-        if (child === undefined) continue;
-        const atEnd = index === children.length - 1;
-        const folded = child.directory && this.folded.has(child.path);
-        // What a fold is hiding, so the row can say so instead of just looking dead.
-        let hidden = 0;
-        if (folded) {
-          const count = (node: TreeEntry, below: number): void => {
-            if (below > projection.depth) return;
-            for (const grandchild of node.children ?? []) {
-              hidden += 1;
-              count(grandchild, below + 1);
-            }
-          };
-          count(child, level + 1);
-        }
-        rows.push({ entry: child, level, last: [...last, atEnd], folded, hidden });
-        // Pinned-only is a filter over the whole page, including descendants
-        // hidden by folds. Leaving the filter preserves those folds.
-        if (!folded || this.showPinnedOnly) walk(child, level + 1, [...last, atEnd]);
-      }
-    };
-    walk(projection.entry, 1, []);
-    if (!this.showPinnedOnly) return rows;
-    return rows.filter((row) => !row.entry.directory && this.isPinned(row.entry));
-  }
-
-  private visibleRows(projection = this.projection): Row[] {
-    const rows = this.buildRows(projection);
-    const query = this.filterInput.getValue().trim();
-    if (query.length === 0) return rows;
-    return fuzzyFilter(rows, query, (row) => row.entry.name);
-  }
-
-  /** Tree selection copies the project path, never reads the file as a side effect. */
+  /** The path of the selection, from the project's root: what `y` copies. */
   selectedText(): string | undefined {
     const row = this.selectedRow();
-    if (row === undefined || this.data === undefined) return undefined;
-    return relative(this.data.root, row.entry.path) || ".";
+    if (row === undefined) return undefined;
+    return this.shown(row.entry.path);
   }
 
-  /** The source selected by the cursor, not the display path. */
-  selectedEntry(): TreeEntry | undefined {
-    return this.selectedRow()?.entry;
+  /** The entry under the cursor, as last read; an `N more` row stands for its folder. */
+  selectedEntry(): ProjectEntry | undefined {
+    const row = this.selectedRow();
+    return row === undefined ? undefined : this.files?.entry(row.entry.path) ?? row.entry;
   }
 
-  private selectedRow(): Row | undefined {
-    return this.visibleRows()[this.selectedIndex];
+  /** The folder the tree starts at. */
+  startsAt(): string { return this.start; }
+
+  /** True while `/` is taking text: a command key is a letter of the search then. */
+  isFiltering(): boolean { return this.filtering; }
+
+  /** True while the keys are in the file's text. */
+  isReading(): boolean { return this.readingText; }
+
+  detailHasKeys(): boolean { return this.readingText; }
+
+  /** True while `esc` has something of this view's to undo before it leaves the view. */
+  holdsEscape(): boolean {
+    return this.pending !== undefined || this.filtering || this.readingText || this.query() !== "";
   }
 
-  private selectAfter(index: number): void {
-    const count = this.visibleRows().length;
-    this.selectedIndex = count === 0 ? 0 : Math.max(0, Math.min(count - 1, index));
+  private selectedRow(): TreeRow | undefined { return this.rows[this.selectedIndex]; }
+
+  private shown(path: string): string { return relative(this.root, path) || "."; }
+
+  /** Pin or unpin the file under the cursor (§3.2). */
+  pinSelected(): void {
+    const entry = this.selectedEntry();
+    if (entry !== undefined) this.onTogglePin?.(entry.path, entry.directory);
   }
 
-  /**
-   * The note the detail pane has open, if `t` opened one. Only the cursor's own
-   * keys open it: moving onto a file shows the file, because a pane that changes
-   * subject as you walk is a pane you cannot read.
-   */
-  private shownNote(): { entry: TreeEntry; handle: string } | undefined {
-    const selected = this.selectedRow();
-    if (this.detailNote !== undefined) {
-      const found = this.data?.brain.atlas.find((node) => this.handleOfNode(node.id) === this.detailNote);
-      if (found !== undefined) {
-        const attached = found.attachments.find((attachment) => attachment.kind === "file");
-        const path = attached?.kind === "file" ? resolve(this.data?.root ?? "", attached.path) : selected?.entry.path ?? "";
-        return { entry: this.projection?.entry ?? { name: "", path, directory: false, size: 0 }, handle: this.detailNote };
-      }
-    }
-    return undefined;
+  /** Show or leave out what git ignores. */
+  toggleIgnored(): void {
+    const files = this.files;
+    if (files === undefined) return;
+    files.showIgnored(!files.showsIgnored);
+    this.pending = undefined;
+    const settle = (): void => {
+      const missing = [...this.onScreen(), ...this.plan()].filter((path) => files.folder(path) === undefined);
+      if (missing.length > 0) { void files.read(missing).then(settle); return; }
+      if (this.isMatching()) this.match();
+      this.rebuild();
+      this.onChange?.();
+    };
+    settle();
+    this.onWalk?.();
   }
 
-  /** `t` over a file: open the note attached to it, or leave the detail on the selection. */
-  private toggleNote(): void {
-    const selected = this.selectedRow();
-    if (selected === undefined || selected.entry.directory) {
+  // ── Delete ───────────────────────────────────────────────────────────────
+
+  /** `d`: the first press asks, the second one over the same entry deletes. */
+  deleteSelected(): void {
+    const row = this.selectedRow();
+    if (row === undefined || row.more !== undefined) return;
+    const pending = this.pending;
+    if (pending === undefined || pending.path !== row.key) {
+      this.pending = { path: row.key, permanent: !this.hasTrash() };
       this.detailNote = undefined;
+      this.detailScroll?.scrollToStart();
       return;
     }
-    const handle = this.noteFor(selected.entry);
-    this.detailNote = handle === undefined ? undefined : this.detailNote === handle ? undefined : handle;
+    this.pending = undefined;
+    this.onDelete?.(pending.path, pending.permanent);
   }
 
-  /** True while `/` is taking text: a command key is a letter of the filter then. */
-  isFiltering(): boolean {
-    return this.filtering;
+  /** The trash did not take it: ask again, for a delete that cannot be undone. */
+  askForGood(path: string, why: string): void {
+    if (this.selectedKey !== path) return;
+    this.pending = { path, permanent: true, why };
+    this.detailScroll?.scrollToStart();
   }
 
-  /**
-   * Pin or unpin the file under the cursor, the act `p` performs (§3.2). The
-   * person may pin or unpin any file; the callback gets the entry's absolute
-   * path, the same key `collapse`'s `keep` writes, so one file is one pin. A
-   * directory holds no bytes the head could carry, so it names nothing here.
-   */
-  pinSelected(): void {
-    const selected = this.selectedRow();
-    if (selected === undefined) return;
-    this.onTogglePin?.(selected.entry.path, selected.entry.directory);
+  /** Any key but `d` takes the question back. */
+  disarm(): void { this.pending = undefined; }
+
+  waitsToDelete(): boolean { return this.pending !== undefined; }
+
+  /** The entry is gone: the cursor takes the row that comes to its place. */
+  removed(path: string): void {
+    this.files?.forget([path]);
+    if (this.isMatching()) this.match();
+    this.rebuild();
+    this.onWalk?.();
   }
+
+  // ── Keys ─────────────────────────────────────────────────────────────────
 
   handleInput(data: string): void {
     this.revealCursor = true;
     this.handleKey(data);
-    this.fillVisible();
   }
 
   private handleKey(data: string): void {
-    if (this.filtering) {
-      this.filterInput.focused = this.focused;
-      if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
-        this.filtering = false;
-        this.filterInput.setValue("");
-        this.selectAfter(0);
-        return;
-      }
-      if (matchesKey(data, "enter")) {
-        this.filtering = false;
-        return;
-      }
-      if (matchesKey(data, "tab")) return;
-      this.filterInput.handleInput(data);
-      this.selectAfter(0);
-      return;
+    const escape = matchesKey(data, "escape") || matchesKey(data, "ctrl+c");
+    if (this.pending !== undefined && !matchesKey(data, "d")) {
+      this.pending = undefined;
+      if (escape) return;
     }
-    if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
-      this.onBack?.();
+    if (this.filtering) return this.searchKey(data, escape);
+    if (this.readingText) return this.readingKey(data, escape);
+    if (escape) {
+      if (this.query() !== "") this.leaveSearch();
+      else this.onBack?.();
       return;
     }
     if (data === "/") {
+      if (this.query() === "") this.beforeSearch = this.selectedKey;
       this.filtering = true;
-      this.filterInput.setValue("");
+      this.setQuery("");
+      // What the last walk found may be old by now, and there may have been none.
+      if (this.files !== undefined && !this.files.walking && this.files.walkAge > 5_000) this.onWalk?.();
       return;
     }
-    if (matchesKey(data, "j") || matchesKey(data, "down")) {
-      this.selectedIndex = Math.min(this.visibleRows().length - 1, this.selectedIndex + 1);
-      this.detailNote = undefined;
-      return;
-    }
-    if (matchesKey(data, "k") || matchesKey(data, "up")) {
-      this.selectedIndex = Math.max(0, this.selectedIndex - 1);
-      this.detailNote = undefined;
-      return;
-    }
-    if (matchesKey(data, "g")) {
-      this.selectedIndex = 0;
-      this.detailNote = undefined;
-      return;
-    }
-    if (data === "G") {
-      this.selectedIndex = Math.max(0, this.visibleRows().length - 1);
-      this.detailNote = undefined;
-      return;
-    }
-    if (data === "[" || data === "]") {
-      const page = this.projection?.page;
-      if (page !== undefined) {
-        const offset = data === "[" ? Math.max(0, page.offset - page.limit) : page.end;
-        if (offset !== page.offset && (data === "[" || page.end < page.total)) this.onMove?.({ offset });
-      }
-      return;
-    }
-    if (data === "+" || data === "=") { this.changeDepth(1); return; }
-    if (data === "-") { this.changeDepth(-1); return; }
-    if (data === ">") { this.anchorAtSelected(); return; }
-    if (data === "<") { this.anchorUp(); return; }
-    // `h`/`l` fold and unfold rather than navigate: in a tree, the hierarchy is
-    // the thing you are moving through, and broot's folds are what keep it small.
-    if (matchesKey(data, "h") || matchesKey(data, "left")) {
-      this.foldAt(true);
-      return;
-    }
-    if (matchesKey(data, "l") || matchesKey(data, "right") || matchesKey(data, "enter") || matchesKey(data, "space")) {
-      this.foldAt(false);
-      return;
-    }
-    if (matchesKey(data, "p")) {
-      this.pinSelected();
-      return;
-    }
-    if (matchesKey(data, "t")) {
-      this.toggleNote();
-      return;
-    }
+    if (matchesKey(data, "j") || matchesKey(data, "down")) return this.select(this.selectedIndex + 1);
+    if (matchesKey(data, "k") || matchesKey(data, "up")) return this.select(this.selectedIndex - 1);
+    if (matchesKey(data, "pageDown")) return this.select(this.selectedIndex + this.pageStep(this.listScroll));
+    if (matchesKey(data, "pageUp")) return this.select(this.selectedIndex - this.pageStep(this.listScroll));
+    if (matchesKey(data, "g")) return this.select(0);
+    if (data === "G") return this.select(this.rows.length - 1);
+    if (data === ">") return this.startHere();
+    if (data === "<") return this.startAbove();
+    if (matchesKey(data, "h") || matchesKey(data, "left")) return this.close();
+    if (matchesKey(data, "l") || matchesKey(data, "right") || matchesKey(data, "enter") || matchesKey(data, "space")) return this.open();
+    if (matchesKey(data, "p")) return this.pinSelected();
+    if (matchesKey(data, "d")) return this.deleteSelected();
+    if (matchesKey(data, "i")) return this.toggleIgnored();
+    if (matchesKey(data, "t")) return this.toggleNote();
     if (matchesKey(data, "f")) {
       this.showPinnedOnly = !this.showPinnedOnly;
-      this.selectAfter(0);
+      this.matching = new Opened();
+      if (this.isMatching()) this.match();
+      this.rebuild();
+    }
+  }
+
+  private pageStep(scroll: ScrollView | undefined): number {
+    const viewport = scroll?.viewportHeight ?? 0;
+    return viewport > 2 ? Math.max(1, Math.floor(viewport / 2)) : 10;
+  }
+
+  private searchKey(data: string, escape: boolean): void {
+    if (escape) {
+      this.filtering = false;
+      this.setQuery("");
+      this.goTo(this.beforeSearch);
+      return;
+    }
+    if (matchesKey(data, "enter")) { this.filtering = false; return; }
+    if (matchesKey(data, "tab")) return;
+    if (matchesKey(data, "down")) return this.select(this.selectedIndex + 1);
+    if (matchesKey(data, "up")) return this.select(this.selectedIndex - 1);
+    this.filterInput.focused = this.focused;
+    const before = this.query();
+    this.filterInput.handleInput(data);
+    if (this.query() !== before) this.setQuery(this.filterInput.getValue());
+  }
+
+  private setQuery(query: string): void {
+    if (this.filterInput.getValue() !== query) this.filterInput.setValue(query);
+    this.matching = new Opened();
+    if (this.isMatching()) this.match();
+    this.rebuild();
+    if (this.query() !== "") this.goTo(this.matches[0]?.path);
+  }
+
+  /** Take a kept search away and leave the cursor on the file it found, with the folders above it open. */
+  private leaveSearch(): void {
+    const found = this.selectedRow()?.key;
+    this.setQuery("");
+    if (found !== undefined && !this.showPinnedOnly) this.reveal(found);
+  }
+
+  /** Open the folders above a path, so that it has a row, and put the cursor on it. */
+  private reveal(path: string): void {
+    const files = this.files;
+    if (files === undefined || !isUnder(path, this.root)) return;
+    if (!isUnder(path, this.start) || path === this.start) {
+      while (this.start !== this.root && (!isUnder(path, this.start) || path === this.start)) this.start = dirname(this.start);
+      this.sharedFor = undefined;
+    }
+    const above: string[] = [];
+    for (let folder = dirname(path); folder !== this.start && isUnder(folder, this.start); folder = dirname(folder)) above.unshift(folder);
+    const settle = (): void => {
+      const missing = [...above.filter((folder) => files.folder(folder) === undefined), ...this.plan()];
+      if (missing.length > 0) { void files.read(missing).then(settle); return; }
+      above.forEach((folder, index) => {
+        const next = above[index + 1] ?? path;
+        const place = files.folder(folder)?.entries.findIndex((entry) => entry.path === next) ?? -1;
+        this.browsing.closed.delete(folder);
+        // Its share of the first screen may show the row already; then the folder stays as short as it was.
+        if (place >= (this.shares.get(folder) ?? 0)) this.browsing.open.add(folder);
+      });
+      if (above.length > 0) this.touched = true;
+      this.selectedKey = path;
+      this.revealCursor = true;
+      this.rebuild();
+      this.onChange?.();
+    };
+    settle();
+  }
+
+  private readingKey(data: string, escape: boolean): void {
+    const scroll = this.detailScroll;
+    if (escape || matchesKey(data, "h") || matchesKey(data, "left")) { this.readingText = false; return; }
+    if (matchesKey(data, "j") || matchesKey(data, "down")) scroll?.scrollBy(1);
+    else if (matchesKey(data, "k") || matchesKey(data, "up")) scroll?.scrollBy(-1);
+    else if (matchesKey(data, "ctrl+d") || matchesKey(data, "pageDown") || matchesKey(data, "space")) scroll?.scrollBy(this.pageStep(scroll));
+    else if (matchesKey(data, "ctrl+u") || matchesKey(data, "pageUp")) scroll?.scrollBy(-this.pageStep(scroll));
+    else if (matchesKey(data, "g")) scroll?.scrollToStart();
+    else if (data === "G") scroll?.scrollToEnd();
+    else if (matchesKey(data, "p")) this.pinSelected();
+    else if (matchesKey(data, "t")) this.toggleNote();
+  }
+
+  private openings(): Opened { return this.isMatching() ? this.matching : this.browsing; }
+
+  /** `enter`: into a file's text, or a folder open whole; on an `N more` row, the rest of its folder. */
+  private open(): void {
+    const row = this.selectedRow();
+    if (row === undefined) return;
+    if (row.state === "file") {
       this.detailNote = undefined;
+      this.readingText = true;
       return;
     }
+    const folder = row.entry.path;
+    // The cursor goes on from the `N more` row to the first entry it stood for.
+    const next = row.more === undefined ? undefined : this.files?.folder(folder)?.entries.at(-row.more)?.path;
+    const { open, closed } = this.openings();
+    open.add(folder);
+    closed.delete(folder);
+    if (!this.isMatching()) this.touched = true;
+    if (next !== undefined) this.selectedKey = next;
+    const read = this.files?.read([folder]);
+    this.rebuild();
+    void read?.then(() => { this.rebuild(); this.onChange?.(); });
   }
 
-  /** Show more or fewer levels below the anchor. Every file is reachable by depth and paging, so every file can be pinned. */
-  changeDepth(by: 1 | -1): void {
-    this.onMove?.({ depthBy: by });
+  /** `h`: close the folder under the cursor; on a file or a closed folder, the folder it is in, and go there. */
+  private close(): void {
+    const row = this.selectedRow();
+    if (row === undefined) return;
+    const top = this.isMatching() ? this.root : this.start;
+    const folder = row.more !== undefined || (row.state !== "file" && row.state !== "closed") ? row.entry.path : dirname(row.entry.path);
+    if (folder === top || !isUnder(folder, top)) return;
+    const { open, closed } = this.openings();
+    closed.add(folder);
+    open.delete(folder);
+    if (!this.isMatching()) this.touched = true;
+    this.rebuild();
+    this.goTo(folder);
   }
 
-  /** Start the tree at the selected directory, or at the directory that holds the selected file. */
-  anchorAtSelected(): void {
-    const selected = this.selectedRow();
-    if (selected === undefined) return;
+  /** `>`: start the tree at the folder under the cursor, or at the one that holds the file. */
+  startHere(): void {
+    const row = this.selectedRow();
+    if (row === undefined) return;
+    this.startAt(row.state === "file" ? dirname(row.entry.path) : row.entry.path, row.key);
+  }
+
+  /** `<`: start the tree one folder up, never above the project's root. The cursor goes to the folder it came from. */
+  startAbove(): void {
+    if (this.start !== this.root) this.startAt(dirname(this.start), this.start);
+  }
+
+  /** Start the tree at a folder. The cursor stays on its entry where the entry still has a row. */
+  startAt(path: string, key = this.selectedKey): void {
+    this.filtering = false;
+    this.showPinnedOnly = false;
+    if (this.query() !== "") this.filterInput.setValue("");
+    this.start = standingFolder(this.root, path);
+    this.touched = false;
+    this.sharedFor = undefined;
+    this.selectedKey = key;
     this.selectedIndex = 0;
-    this.detailNote = undefined;
-    this.onMove?.({ anchor: selected.entry.directory ? selected.entry.path : dirname(selected.entry.path) });
+    const settle = (): void => {
+      const missing = this.plan();
+      if (missing.length > 0) { void this.files?.read(missing).then(settle); return; }
+      this.revealCursor = true;
+      this.rebuild();
+      this.onChange?.();
+    };
+    settle();
   }
 
-  /** Start the tree one directory up, never above the project root. */
-  anchorUp(): void {
-    this.selectedIndex = 0;
-    this.detailNote = undefined;
-    this.onMove?.({ up: true });
+  /** `t` over a file: the note attached to it, or back to the file. */
+  private toggleNote(): void {
+    const row = this.selectedRow();
+    const handle = row === undefined ? undefined : this.attached.get(row.key)?.[0];
+    this.detailNote = this.detailNote === handle ? undefined : handle;
+    this.detailScroll?.scrollToStart();
   }
 
-  /** Fold the selected directory, or unfold it. On a file, on a fold, the parent closes. */
-  private foldAt(fold: boolean): void {
-    const selected = this.selectedRow();
-    if (selected === undefined) return;
-    if (selected.entry.directory) {
-      if (fold) this.folded.add(selected.entry.path);
-      else this.folded.delete(selected.entry.path);
-      return;
-    }
-    // A file has nothing to fold, so `h` closes the directory it is in: one key
-    // still moves you up a level in the hierarchy.
-    if (!fold) return;
-    const parent = selected.entry.path.slice(0, selected.entry.path.lastIndexOf("/"));
-    if (parent.length === 0) return;
-    this.folded.add(parent);
-    this.selectAfter(this.selectedIndex);
-  }
+  // ── Mouse ────────────────────────────────────────────────────────────────
 
-  handleMouse(event: import("@earendil-works/pi-tui").TuiMouseEvent): import("@earendil-works/pi-tui").TuiMouseEventResult | undefined {
-    if (event.type === "wheel") return undefined; // the scroll view owns the wheel
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type !== "click") return undefined;
-    const hit = this.hits.find((range) => event.y >= range.start && event.y < range.end);
-    if (hit === undefined) return undefined;
-    this.selectedIndex = hit.index;
-    this.detailNote = undefined;
+    const index = event.y - this.hits.first;
+    if (index < 0 || index >= this.hits.count) return undefined;
+    this.readingText = false;
+    this.pending = undefined;
+    this.select(index);
     this.revealCursor = true;
     return { handled: true, render: true };
   }
 
+  /** The split's list, mounted in its own scroll view. */
+  readonly listPane: Component = {
+    invalidate: () => {},
+    render: (width) => this.renderList(width, []),
+    handleMouse: (event) => {
+      if (event.type === "press") {
+        this.onFocus?.();
+        this.readingText = false;
+        // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+        return undefined;
+      }
+      return this.handleMouse(event);
+    },
+  };
+
+  /** The split's detail, mounted in its own scroll view. */
+  readonly detailPane: Component = {
+    invalidate: () => {},
+    render: (width) => this.renderDetail(width),
+    handleMouse: (event) => {
+      // Nothing is handled: pi-tui selects text here, by drag, double and triple click.
+      if (event.type === "press") {
+        this.onFocus?.();
+        if (this.readsOnPress() && this.selectedRow()?.state === "file") this.readingText = true;
+      }
+      return undefined;
+    },
+  };
+
   invalidate(): void {
-    // Stateless rendering from the projection.
+    this.painted = undefined;
   }
 
-  /** The anchor as the agent thinks of it: `.` at the root, else the path inside it. */
-  private anchorLabel(): string {
-    if (this.data === undefined || this.projection === undefined) return ".";
-    const rel = relative(resolve(this.data.root), this.projection.anchor);
-    return rel === "" ? "." : rel;
-  }
+  // ── Drawing ──────────────────────────────────────────────────────────────
 
-  /** The branch cells that lead to a row, the way broot draws them. */
-  private branch(last: boolean[]): string {
-    if (last.length === 0) return "";
-    const lead = last
-      .slice(0, -1)
-      .map((ended) => (ended ? "   " : "│  "))
-      .join("");
-    return `${lead}${last[last.length - 1] ? "└─ " : "├─ "}`;
-  }
-
-  private renderRow(row: Row, outer: number, selected: boolean): string[] {
+  private renderRow(row: TreeRow, outer: number, selected: boolean): string {
     const width = outer - 1; // The last cell keeps the sizes off the border.
     const cursor = selected ? tokens.accent("▌") : " ";
-    const handle = this.handles.get(row.entry.path);
     // One column for the handles of every row on screen, so `F9` and `F1234`
     // line up; a row without a handle keeps the space.
-    const handleText = this.handleCells === 0 ? "" : `${(handle ?? "").padEnd(this.handleCells)} `;
-    const branch = this.branch(row.last);
-    const glyph = row.entry.directory ? (row.folded ? "▸" : "▾") : "·";
-    const name = row.entry.directory ? `${row.entry.name}/` : row.entry.name;
-    const painted = selected ? tokens.bold(tokens.text(name)) : tokens.text(name);
+    const handleText = this.handleCells === 0 ? "" : `${(row.more === undefined ? this.handles.get(row.key) ?? "" : "").padEnd(this.handleCells)} `;
+    // The branch that leads to the row, the way broot draws it.
+    const branch = row.last.map((ended, index) => (index < row.last.length - 1 ? (ended ? "   " : "│  ") : ended ? "└─ " : "├─ ")).join("");
+    const { entry } = row;
+    const glyph = row.more !== undefined ? "…" : entry.link ? "→" : !entry.directory ? "·" : row.state === "closed" ? "▸" : "▾";
+    const name = row.more !== undefined ? `${row.more.toLocaleString("en")} more` : `${drawableName(entry.name)}${entry.directory ? "/" : ""}`;
+    const quiet = row.more !== undefined || row.above === true ? tokens.muted : entry.ignored ? tokens.faint : tokens.text;
+    const painted = selected ? tokens.bold(tokens.text(name)) : quiet(name);
 
-    // Marks sit beside the name, one glyph each, in the order they matter: what
-    // the head is holding, what has drifted, what the repository says.
+    // Marks sit beside the name, one each, in the order they matter: what the
+    // head is holding, what has drifted, what the repository says.
     const marks: string[] = [];
-    if (this.isPinned(row.entry)) marks.push(tokens.pin("P"));
-    const note = this.noteFor(row.entry);
-    if (note !== undefined) {
-      marks.push(this.staleNotes.has(note) ? tokens.warn(`${note}!`) : tokens.atlas(note));
+    const total = entry.directory && row.more === undefined ? this.files?.total(entry.path) : undefined;
+    if (row.more === undefined) {
+      if (this.pinnedFiles.has(entry.path)) marks.push(tokens.pin("P"));
+      const note = this.attached.get(entry.path)?.[0];
+      if (note !== undefined) marks.push(this.staleNotes.has(note) ? tokens.warn(`${note}!`) : tokens.atlas(note));
+      const git = this.git.get(entry.path);
+      if (git !== undefined) marks.push(tokens.warn(git));
+      if (entry.directory && row.state !== "closed" && this.files?.folder(entry.path)?.problem !== undefined) marks.push(tokens.warn("cannot be read"));
+      if (row.state === "closed" && total !== undefined && total.files + total.folders > 0) marks.push(tokens.faint(`+${total.files + total.folders}`));
     }
-    const git = this.git?.get(row.entry.path);
-    if (git !== undefined) marks.push(tokens.warn(git));
-    if (row.folded && row.hidden > 0) marks.push(tokens.faint(`+${row.hidden}`));
 
     // The figures are right-aligned in their own column, so a column of sizes is
     // read down rather than scanned along — the sidebar's rule, applied here.
-    const sizeText = formatTreeSize(row.entry);
+    const sizeText = row.more !== undefined ? "" : entry.directory ? (total === undefined ? "" : totalSize(total)) : formatSize(entry.size);
     const leftWith = (treeBranch: string) => ` ${cursor} ${tokens.faint(treeBranch)}${tokens.faint(glyph)} ${tokens.muted(handleText)}${painted}`;
     // Reserve annotations before truncating the name. Give up size padding and
     // distant branch columns first, so short names stay readable in deep trees.
@@ -620,189 +823,179 @@ export class TreeView implements Component, Focusable {
     const tail = `${markPart}${tokens.muted(size)}`;
     const headWidth = Math.max(0, width - visibleWidth(tail) - 1);
     let compactBranch = branch;
-    while (visibleWidth(leftWith(compactBranch)) > headWidth && compactBranch.length > 3) {
-      compactBranch = compactBranch.slice(3);
-    }
+    while (visibleWidth(leftWith(compactBranch)) > headWidth && compactBranch.length > 3) compactBranch = compactBranch.slice(3);
     const head = truncateToWidth(leftWith(compactBranch), headWidth, "…");
     const gap = Math.max(1, width - visibleWidth(head) - visibleWidth(tail));
     const line = `${head}${" ".repeat(gap)}${tail}`;
-    return [selected ? selectedLine(line, outer) : canvasLine(line, outer)];
+    return selected ? selectedLine(line, outer) : canvasLine(line, outer);
   }
 
-  private renderDetail(entry: TreeEntry, width: number): string[] {
-    const lines: string[] = [];
-    // Wrapped, not cut: the end of a line here is often the part that warns.
-    const put = (text: string): void => {
-      for (const line of wrapTextWithAnsi(text, Math.max(8, width - 2))) lines.push(padLine(` ${line}`, width));
-    };
-    const handle = this.handles.get(entry.path);
-    const mtime = this.mtimeOf(entry.path);
-    lines.push(padLine("", width));
-    put(tokens.muted(`${entry.directory ? "directory" : "file"} · ${formatTreeSize(entry)}${mtime === undefined ? "" : ` · ${shortTime(mtime)}`}`));
-
-    // The live pin can be newer than the frozen head; it promises a reread at
-    // collapse, not that the current head already contains the file (§5.1).
-    if (this.pinnedFiles.has(entry.path)) {
-      const held = this.pinnedFiles.get(entry.path);
-      put(`${tokens.pin("P")} ${tokens.text("pinned — read into the head at every collapse")}${held?.stale === true ? ` ${tokens.warn("· stale: the file is gone or has changed")}` : ""}`);
+  /** The tree's rows under `above`. */
+  private renderList(width: number, above: string[]): string[] {
+    const shown = this.rows.flatMap((row) => (row.more === undefined ? this.handles.get(row.key) ?? [] : []));
+    this.handleCells = shown.length === 0 ? 0 : handleColumn(shown);
+    this.hits = { first: above.length, count: this.rows.length };
+    if (this.rows.length === 0) {
+      this.reportCursor(0);
+      return [...above, canvasLine(` ${tokens.muted(this.emptyText())}`, width)];
     }
-
-    const attached = this.projection?.attached.get(entry.path) ?? [];
-    if (attached.length > 0) {
-      // The notes that name this file, and whether each still matches it. This is
-      // what the agent acts on: a note whose file moved on is the stale mark.
-      const noteCells = handleColumn(attached);
-      for (const noteHandle of attached) {
-        const node = this.data?.brain.atlas.find((candidate) => this.handleOfNode(candidate.id) === noteHandle);
-        const drifted = this.staleNotes.has(noteHandle);
-        put(`${tokens.atlas(attached.length > 1 ? noteHandle.padEnd(noteCells) : noteHandle)} ${tokens.text(node?.title ?? "(note)")}${drifted ? ` ${tokens.warn("· stale: the file changed after this note")}` : ""}`);
-      }
-    }
-
-    const git = this.git?.get(entry.path);
-    if (git !== undefined) put(`${tokens.faint("git")} ${tokens.warn(git)}`);
-
-    // What the agent can do with it, said in the tool's own terms, so the view
-    // teaches the interface rather than describing it.
-    const usable: string[] = [];
-    // The agent names an entry by its project handle, else by path.
-    const name = (path: string, handleOf: string | undefined): string => handleOf ?? (relative(resolve(this.data?.root ?? ""), path) || ".");
-    if (entry.contextOnly) {
-      usable.push("ancestor shown for context; no handle on this page");
-    } else if (entry.directory) {
-      usable.push("`>` starts the tree here");
-    } else {
-      usable.push(`\`read ${name(entry.path, handle)}\``);
-      usable.push("`collapse` `keep` holds it", "`p` pins or unpins it as you");
-    }
-    lines.push(padLine("", width));
-    for (const line of usable) put(tokens.faint(line));
+    const cursorLine = above.length + this.selectedIndex;
+    // Every row has its line, but in a long list only those near the viewport or the cursor are painted.
+    const viewport = this.listScroll?.viewportHeight ?? 0;
+    const paintAll = viewport <= 0 || this.rows.length <= PAINT_ALL;
+    const near = Math.max(100, 2 * viewport);
+    const top = Math.min(this.listScroll?.scrollTop ?? 0, Math.max(0, this.rows.length - viewport));
+    const blank = canvasLine("", width);
+    const lines = [...above];
+    this.rows.forEach((row, index) => {
+      const painted = paintAll || (index >= top - near && index <= top + viewport + near) || (this.revealCursor && Math.abs(index - this.selectedIndex) <= viewport + near);
+      lines.push(painted ? this.renderRow(row, width, index === this.selectedIndex) : blank);
+    });
+    this.reportCursor(cursorLine);
     return lines;
   }
 
-  private renderNote(handle: string, width: number): string[] {
-    const node = this.data?.brain.atlas.find((candidate) => this.handleOfNode(candidate.id) === handle);
-    if (node === undefined) return [];
-    const lines: string[] = [];
-    lines.push(padLine("", width));
-    for (const line of wrapTextWithAnsi(node.text, Math.max(8, width - 3))) lines.push(padLine(`  ${tokens.text(line)}`, width));
-    for (const link of node.links) {
-      const linked = link;
-      lines.push(padLine(`  ${tokens.faint("link")} ${tokens.atlas(linked)}`, width));
-    }
-    lines.push(padLine(`  ${tokens.faint(`created ${shortTime(node.createdAt)} · updated ${shortTime(node.updatedAt)}`)}`, width));
-    return lines;
+  private emptyText(): string {
+    const files = this.files;
+    const folder = files?.folder(this.start);
+    if (files === undefined || folder === undefined) return "Reading the project…";
+    if (this.query() !== "") return files.complete ? `No path matches “${this.query()}”.` : `No path matches “${this.query()}” so far.`;
+    if (this.showPinnedOnly) return "No file is pinned.";
+    if (folder.problem !== undefined) return `This folder cannot be read: ${folder.problem}.`;
+    return folder.hidden > 0 ? "Git ignores everything here; `i` shows it." : "This folder is empty.";
   }
 
-  /** The split's list, mounted in its own scroll view. */
-  readonly listPane: Component = {
-    invalidate: () => {},
-    render: (width) => this.renderList(width, []),
-    handleMouse: (event) => {
-      if (event.type === "press") {
-        this.onFocus?.();
-        // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
-        return undefined;
-      }
-      return this.handleMouse(event);
-    },
-  };
-
-  /** The split's detail, mounted in its own scroll view. */
-  readonly detailPane: Component = {
-    invalidate: () => {},
-    render: (width) => this.renderSelected(width),
-    handleMouse: (event) => {
-      if (event.type === "press") this.onFocus?.();
-      return undefined;
-    },
-  };
-
-  /** What the list's panel says: the anchor as the state block states it, because the agent and the person look at the same thing. */
+  /** What the list's panel says: where the tree starts, and how much of the project is known. */
   listText(): PanelText {
-    const rows = this.visibleRows();
-    const files = rows.filter((row) => !row.entry.directory).length;
-    const folders = rows.length - files;
-    const page = this.projection?.page;
-    const paged = page !== undefined && (page.offset > 0 || page.end < page.total);
+    const files = this.files;
+    const reading = files !== undefined && !files.complete;
+    const total = files?.total(this.start);
+    const note = this.isMatching()
+      ? `${this.matches.length > MATCH_LIMIT ? `best ${MATCH_LIMIT} of ` : ""}${this.matches.length.toLocaleString("en")} ${this.showPinnedOnly && this.query() === "" ? "pinned" : `match${this.matches.length === 1 ? "" : "es"}`}${reading ? " so far" : ""}`
+      : total === undefined ? (reading ? "reading the project…" : "") : `${plural(total.folders, "folder")} · ${plural(total.files, "file")}`;
     const ways = [
-      paged ? tokens.warn(`${page.end === page.offset ? "empty" : `${page.offset + 1}–${page.end}`}/${page.total} scanned`) : "",
-      this.projection?.entry.incomplete ? tokens.warn("partial (>= sizes)") : "",
       this.showPinnedOnly ? tokens.pin("pinned only") : "",
+      files?.showsIgnored === true ? tokens.warn("ignored shown") : "",
     ].filter((part) => part !== "");
+    const alert = this.pending === undefined
+      ? ways.join(tokens.faint(" · "))
+      : this.pending.permanent ? tokens.danger("d again: delete for good") : tokens.warn("d again: move to the trash");
     return {
-      title: `${tokens.bold(tokens.text("tree"))} ${tokens.muted(`${this.anchorLabel()} · depth ${this.projection?.depth ?? 1}`)}${filterText(this.filterInput, this.filtering, this.focused)}`,
-      note: tokens.muted(`${folders} ${folders === 1 ? "dir" : "dirs"} · ${files} ${files === 1 ? "file" : "files"}`),
-      ...(ways.length === 0 ? {} : { alert: ways.join(tokens.faint(" · ")) }),
-      keys: [...(paged ? ["[ ] page"] : []), "/ filter", "h/l fold", "f pinned only"],
+      title: `${tokens.bold(tokens.text("tree"))} ${tokens.muted(drawableName(this.shown(this.isMatching() ? this.root : this.start)))}${filterText(this.filterInput, this.filtering, this.focused)}`,
+      note: tokens.muted(note),
+      ...(alert === "" ? {} : { alert }),
+      keys: this.filtering ? ["enter keep", "esc clear"] : ["enter open", "h close", "/ search", "f pinned", "i ignored"],
     };
+  }
+
+  private noteNode(handle: string) {
+    return this.brain?.atlas.find((node) => handleOf(this.brain!.handles, "atlas", node.id) === handle);
   }
 
   /** What the detail's panel says: the entry, or the note `t` opened over it. */
   detailText(): PanelText {
-    const keys = ["t note"];
-    const note = this.shownNote();
-    const node = note === undefined ? undefined : this.data?.brain.atlas.find((candidate) => this.handleOfNode(candidate.id) === note.handle);
-    if (note !== undefined && node !== undefined) {
-      return { title: `${tokens.bold(tokens.atlas(note.handle))} ${tokens.bold(tokens.text(node.title))}`, ...(this.staleNotes.has(note.handle) ? { note: tokens.warn("stale") } : {}), keys };
+    const node = this.detailNote === undefined ? undefined : this.noteNode(this.detailNote);
+    const keys = this.readingText ? ["j/k scroll", "h back", "e edit"] : this.attached.has(this.selectedKey ?? "") ? ["t note"] : [];
+    if (node !== undefined) {
+      return { title: `${tokens.bold(tokens.atlas(this.detailNote!))} ${tokens.bold(tokens.text(node.title))}`, ...(this.staleNotes.has(this.detailNote!) ? { note: tokens.warn("stale") } : {}), keys };
     }
-    const entry = this.selectedRow()?.entry ?? this.projection?.entry;
-    if (entry === undefined || this.data === undefined) return { title: tokens.muted("entry"), keys };
-    const rel = relative(resolve(this.data.root), entry.path) || ".";
-    const handle = this.handles.get(entry.path);
-    return { title: `${handle === undefined ? "" : `${tokens.bold(tokens.accent(handle))} `}${tokens.bold(tokens.text(entry.directory ? `${rel}/` : rel))}`, keys };
+    const row = this.selectedRow();
+    if (row === undefined) return { title: tokens.muted("nothing selected"), keys };
+    const path = drawableName(this.shown(row.entry.path));
+    const handle = this.handles.get(row.entry.path);
+    return { title: `${handle === undefined ? "" : `${tokens.bold(tokens.accent(handle))} `}${tokens.bold(tokens.text(row.entry.directory && path !== "." ? `${path}/` : path))}`, keys };
   }
 
-  private renderSelected(width: number): string[] {
-    if (this.projection === undefined || this.data === undefined) return [canvasLine("", width)];
-    const note = this.shownNote();
-    const lines = note === undefined ? this.renderDetail(this.selectedRow()?.entry ?? this.projection.entry, width) : this.renderNote(note.handle, width);
+  private renderDetail(width: number): string[] {
+    const lines = [""];
+    // Wrapped, not cut: the end of a line here is often the part that warns.
+    const put = (text: string): void => {
+      for (const line of wrapTextWithAnsi(text, Math.max(8, width - 2))) lines.push(` ${line}`);
+    };
+    const entry = this.selectedEntry();
+    const node = this.detailNote === undefined ? undefined : this.noteNode(this.detailNote);
+    if (this.pending !== undefined) this.askLines(this.pending).forEach(put);
+    if (node !== undefined) {
+      put(tokens.text(node.text));
+      for (const link of node.links) put(`${tokens.faint("link")} ${tokens.atlas(link)}`);
+      put(tokens.faint(`created ${shortTime(node.createdAt)} · updated ${shortTime(node.updatedAt)}`));
+    } else if (entry !== undefined) {
+      this.factLines(entry).forEach(put);
+      if (!entry.directory) lines.push("", ...this.textLines(entry, width));
+    }
     return lines.map((line) => canvasLine(line, width));
   }
 
-  /** The tree's rows under `above`, noting where each one landed. */
-  private renderList(width: number, above: string[]): string[] {
-    this.hits = [];
-    this.rows = this.visibleRows();
-    const shown = this.rows.flatMap((row) => this.handles.get(row.entry.path) ?? []);
-    this.handleCells = shown.length === 0 ? 0 : handleColumn(shown);
-    if (this.projection === undefined || this.data === undefined) {
-      this.reportCursor(0);
-      return [canvasLine(` ${tokens.muted("No project tree yet.")}`, width)];
+  /** The question the first `d` asks, in full. */
+  private askLines({ path, permanent, why }: PendingDelete): string[] {
+    const entry = this.selectedEntry();
+    const total = this.files?.total(path);
+    const holds = entry?.directory !== true ? "" : total === undefined ? " and everything in it" : ` and the ${plural(total.files, "file")} in it`;
+    const what = `${drawableName(this.shown(path))}${holds}`;
+    return [
+      ...(why === undefined ? [] : [tokens.warn(`The trash did not take it: ${drawableName(why)}. Nothing was deleted.`)]),
+      permanent
+        ? tokens.danger(`Press d again to delete ${what} for good.${why === undefined ? " This machine has no trash." : ""} It cannot be undone.`)
+        : tokens.warn(`Press d again to move ${what} to the trash.`),
+      tokens.faint("Any other key leaves it where it is."),
+      "",
+    ];
+  }
+
+  private factLines(entry: ProjectEntry): string[] {
+    const total = entry.directory ? this.files?.total(entry.path) : undefined;
+    const folder = entry.directory ? this.files?.folder(entry.path) : undefined;
+    const facts = [
+      entry.link ? "link" : entry.directory ? "folder" : "file",
+      entry.directory ? (total === undefined ? "" : `${totalSize(total)} in ${plural(total.files, "file")}`) : formatSize(entry.size),
+      entry.mtimeMs === 0 ? "" : shortTime(entry.mtimeMs),
+      entry.ignored ? "ignored by git" : "",
+    ].filter((part) => part !== "");
+    const lines = [tokens.muted(facts.join(" · "))];
+    if (folder?.problem !== undefined) lines.push(tokens.warn(`This folder cannot be read: ${folder.problem}.`));
+
+    // The live pin can be newer than the frozen head; it promises a reread at
+    // collapse, not that the current head already contains the file (§5.1).
+    const pin = this.pinnedFiles.get(entry.path);
+    if (pin !== undefined) lines.push(`${tokens.pin("P")} ${tokens.text("pinned — read into the head at every collapse")}${pin.stale ? ` ${tokens.warn("· stale: the file is gone or has changed")}` : ""}`);
+
+    // The notes that name this file, and whether each still matches it. This is
+    // what the agent acts on: a note whose file moved on is the stale mark.
+    const notes = this.attached.get(entry.path) ?? [];
+    const noteCells = handleColumn(notes);
+    for (const note of notes) {
+      const drifted = this.staleNotes.has(note) ? ` ${tokens.warn("· stale: the file changed after this note")}` : "";
+      lines.push(`${tokens.atlas(notes.length > 1 ? note.padEnd(noteCells) : note)} ${tokens.text(this.noteNode(note)?.title ?? "(note)")}${drifted}`);
     }
-    if (this.rows.length === 0) {
-      const query = this.filterInput.getValue();
-      const why = query.length > 0
-        ? `Nothing here matches “${query}”.`
-        : this.showPinnedOnly
-          ? "No pinned files on this page at this depth."
-          : this.projection.page.offset > 0
-            ? "This page is empty; use [ to go back."
-            : "This directory is empty, or everything in it is ignored.";
-      this.cursorLine = 0;
-      this.reportCursor(0);
-      return [canvasLine(` ${tokens.muted(why)}`, width)];
-    }
-    const lines = [...above];
-    for (const [index, row] of this.rows.entries()) {
-      const start = lines.length;
-      const rendered = this.renderRow(row, width, index === this.selectedIndex);
-      if (index === this.selectedIndex) this.cursorLine = start;
-      lines.push(...rendered);
-      this.hits.push({ start, end: start + rendered.length, index });
-    }
-    this.reportCursor(this.cursorLine);
+    const git = this.git.get(entry.path);
+    if (git !== undefined) lines.push(`${tokens.faint("git")} ${tokens.warn(git)}`);
+    if (entry.directory) lines.push("", tokens.faint("`enter` opens it here · `>` starts the tree at it"));
     return lines;
   }
 
-  /**
-   * One panel, for a narrow terminal: what the cursor is on, then the tree. The
-   * details go above the list because below it they are past the end of a real
-   * directory. The tree is the thing with a cursor, so it scrolls.
-   */
+  /** The file's text, wrapped to the pane once and kept until the text or the width changes. */
+  private textLines(entry: ProjectEntry, width: number): string[] {
+    const content = this.text?.path === entry.path ? this.text.content : undefined;
+    if (content === undefined) return [` ${tokens.faint("reading…")}`];
+    if (this.painted?.content === content && this.painted.width === width) return this.painted.lines;
+    const lines: string[] = [];
+    if ("problem" in content) lines.push(` ${tokens.muted(`No text to show: ${content.problem}.`)}`);
+    else if (content.text === "") lines.push(` ${tokens.muted("The file is empty.")}`);
+    else {
+      const text = drawable(content.text).replace(/\n$/, "");
+      for (const line of text.split("\n")) {
+        if (line.length <= width - 2 && visibleWidth(line) <= width - 2) lines.push(` ${tokens.text(line)}`);
+        else for (const part of wrapTextWithAnsi(line, Math.max(8, width - 2))) lines.push(` ${tokens.text(part)}`);
+      }
+      if (content.cut) lines.push("", ` ${tokens.warn(`The first ${formatSize(TEXT_LIMIT)} of ${formatSize(entry.size)}. \`e\` opens the whole file.`)}`);
+    }
+    this.painted = { content, width, lines };
+    return lines;
+  }
+
+  /** One panel, for a preview and for tests: what the cursor is on, then the tree. */
   render(width: number): string[] {
-    const { title } = this.detailText();
-    return this.renderList(width, [canvasLine(` ${title}`, width), ...this.renderSelected(width).slice(1), canvasLine("", width)]);
+    return this.renderList(width, [canvasLine(` ${this.detailText().title}`, width), ...this.renderDetail(width).slice(1), canvasLine("", width)]);
   }
 
   /** Tell the app where the cursor is, once per selection move: other renders leave the scroll alone. */
@@ -812,3 +1005,6 @@ export class TreeView implements Component, Focusable {
     this.onCursorLine?.(line);
   }
 }
+
+/** A folder's bytes; a lower bound is marked as one. */
+const totalSize = (total: FolderTotal): string => `${total.partial ? ">=" : ""}${formatSize(total.bytes)}`;
