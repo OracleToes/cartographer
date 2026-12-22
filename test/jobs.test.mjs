@@ -760,15 +760,18 @@ test("bash and sleep: a wait on a job is not refused when the agent did other wo
 test("bash: a job whose output goes through `tail` says that nothing shows before the end, and whose exit code it has", async () => {
   // VoidRoids, 2026-12-22: `… 2>&1 | tail -15`, then `until: "done"` for 8 minutes, then ten calls to see whether the program was dead.
   for (const [command, held] of [
-    ["cargo test 2>&1 | tail -20", { by: "tail", exit: "command" }],
-    ["cargo test |& tail -20 2>&1", { by: "tail", exit: "command" }],
-    ["a | tail -26 && b | sort", { by: "sort", exit: "command" }],
-    ["a | tail -3 && rm -f b", { by: "tail" }],
-    ["a | tail -5; echo EXIT $?", { by: "tail", exit: "$?" }],
-    ["a | tail -5\necho \"exit: $?\"", { by: "tail", exit: "$?" }],
-    ["a | tail -5; echo ${PIPESTATUS[0]}", { by: "tail" }],
-    ["a | tail -5 > out.txt", { by: "tail", exit: "command" }],
-    ["set -o pipefail; a | sort -f", { by: "sort" }],
+    ["cargo test 2>&1 | tail -20", { by: "tail", ends: true, exit: "command" }],
+    ["cargo test |& tail -20 2>&1", { by: "tail", ends: true, exit: "command" }],
+    ["a | tail -26 && b | sort", { by: "sort", ends: true, exit: "command" }],
+    ["a | tail -3 && rm -f b", { by: "tail", ends: false }],
+    ["a | tail -5; echo EXIT $?", { by: "tail", ends: false, exit: "$?" }],
+    ["a | tail -5\necho \"exit: $?\"", { by: "tail", ends: false, exit: "$?" }],
+    ["a | tail -5; echo ${PIPESTATUS[0]}", { by: "tail", ends: false }],
+    ["a | tail -5 > out.txt", { by: "tail", ends: true, exit: "command" }],
+    ["set -o pipefail; a | sort -f", { by: "sort", ends: true }],
+    ["python3 - <<'EOF' 2>&1 | tail -15\nprint('x')\nEOF", { by: "tail", ends: true, exit: "command" }],
+    ["timeout 60 bash -c 'make 2>&1 | tail -20'", { by: "tail", ends: true, exit: "command" }],
+    ["make | tail -5 2>/dev/null; echo \"EXIT $?\"", { by: "tail", ends: false, exit: "$?" }],
   ]) assert.deepEqual(holdsOutputBack(command), held, command);
   for (const command of ["cargo test", "tail -20 log", "npm test > log 2>&1 || tail -50 log", "make | tail -f", "make | tail -n 5 --follow", "make | tail -n +2", "make | tailspin", "a | grep b",
     "N=$(ls | wc -l); for i in 1 2; do echo $i; done", "node -e 'x(\"use a | tail\")'", "echo \"a | tail\"", "awk '{ print | sort }' f", "ls | wc -l > n; npm run dev", "cat > f <<'EOF'\na | tail\nEOF\nnode f"]) assert.equal(holdsOutputBack(command), undefined, command);
@@ -779,7 +782,7 @@ test("bash: a job whose output goes through `tail` says that nothing shows befor
     const tool = bashTool(0.3, jobs, undefined, undefined, 5);
     const go = join(root, "go");
     const started = (await bash(tool, { command: `(echo done; until test -f ${go}; do sleep 0.05; done; exit 3) | tail -5` })).text;
-    assert.match(started, /^still running as J1 \(not an error: it keeps running\)\. Its output goes through `tail`, which prints nothing until its input ends: until then none of it shows, and `until` cannot see a text in it\. The exit code will be `tail`'s, not the command's\. Leave `tail` out of a long command: /);
+    assert.match(started, /^still running as J1 \(not an error: it keeps running\)\. Its output goes through `tail`, which prints nothing until its input ends: what goes through it shows only at the end, and `until` cannot see a text in it\. The exit code will be `tail`'s, not the command's\. Leave `tail` out of a long command: /);
     assert.doesNotMatch(started, /waiting for input/, "the silence is explained");
     jobs.waitsRefused.add("J1");
     const missed = (await bash(tool, { job: "J1", until: "done", wait: 0.4 })).text;
@@ -795,6 +798,15 @@ test("bash: a job whose output goes through `tail` says that nothing shows befor
     assert.doesNotMatch(showing, /goes through/);
     jobs.waitsRefused.add("J3");
     assert.doesNotMatch((await bash(tool, { job: "J3", until: "ready", wait: 0.4 })).text, /goes through/);
+    // A pipe in the middle may be over, also when it printed nothing: only a part is spoken of.
+    assert.match((await bash(tool, { command: "true | tail -3; sleep 30" })).text, /\. A part of it goes through `tail`: that part shows nothing until it ends/);
+    // At the command's end it holds back what is still to come, whatever was printed before it.
+    const header = (await bash(tool, { command: "echo === build ===; sleep 30 | tail -15" })).text;
+    assert.match(header, /^=== build ===\nstill running as J5 .*Its output goes through `tail`/);
+    jobs.waitsRefused.add("J5");
+    assert.match((await bash(tool, { job: "J5", until: "done", wait: 0.4 })).text, /"done" did not appear within the 0\.4 s wait\. Its output goes through `tail`/);
+    // The advice is for `tail`: `sort` is there for its result.
+    assert.doesNotMatch((await bash(tool, { command: "sleep 30 | sort" })).text, /Leave/);
     // A signal is no exit code of `tail`.
     const cut = (await bash(tool, { command: "sleep 30 | tail -3" })).text.match(/J\d+/)[0];
     assert.match((await bash(tool, { job: cut, command: "^C", until: "exit" })).text, /exited \(signal SIGINT\)$/);

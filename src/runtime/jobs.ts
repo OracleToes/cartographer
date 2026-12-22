@@ -600,8 +600,14 @@ export function noteOtherWork(table: JobTable, tool: string, args: unknown): voi
 /** What a pipe can end in that prints nothing until its input ends; `tail -f` and `tail -n +2` print as they read. */
 const HOLDS_BACK = /(?<!\|)\|&?\s*(tail(?![^|;&\n]*\s(?:-[a-zA-Z0-9]*[fF]|--follow|(?:-n\s*|-c\s*)?\+\d))|sort|wc)\b((?:>&|[^|;&\n])*)/g;
 
-/** The parts of a command that only look like a pipe, or whose pipe does not carry its output: here-documents, quoted text, `$(…)`. */
-const NOT_ITS_PIPE = /<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\s*\2(?=\s|$)|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`[^`]*`|\$\((?:[^()]|\([^()]*\))*\)/g;
+/** A here-document; the rest of its first line is part of the command, and its body is not. */
+const HERE_DOCUMENT = /(?<!<)<<-?\s*(['"]?)(\w+)\1([^\n]*)[\s\S]*?\n[ \t]*\2(?=\s|$)/g;
+
+/** A command given to a shell in quotes, which is a command all the same. */
+const SHELL_COMMAND = /\b(?:ba|da|z)?sh\s+-[a-z]*c\s+(?:'([^']*)'|"((?:\\[\s\S]|[^"\\])*)")/g;
+
+/** The parts of a command that only look like a pipe, or whose pipe does not carry its output: quoted text, `$(…)`. */
+const NOT_ITS_PIPE = /'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`[^`]*`|\$\((?:[^()]|\([^()]*\))*\)/g;
 
 /** The next command after a pipe names `$?`. */
 const ASKS_EXIT = /^[^\S\n]*[;\n]\s*[^;\n|&]*\$\?/;
@@ -609,25 +615,27 @@ const ASKS_EXIT = /^[^\S\n]*[;\n]\s*[^;\n|&]*\$\?/;
 /** A pipe that holds a command's output back: the program at its end, and what that program's exit code is taken for. */
 export interface HeldOutput {
   readonly by: string;
-  /** `command`: the command ends with the pipe, so its exit code is that program's. `$?`: the command asks for `$?` after it. */
+  /** The command ends with the pipe. If not, only a part of its output is held back, and that part may be over. */
+  readonly ends: boolean;
+  /** `command`: the command's exit code is that program's. `$?`: the command asks for `$?` after the pipe. */
   readonly exit?: "command" | "$?";
 }
 
-/**
- * Whether this command's output goes through a program that holds it back.
- * Read from the text, so it says what the command will do only as long as it
- * printed nothing: the callers look at that too.
- */
+/** Whether this command's output, or a part of it, goes through a program that holds it back. Read from the text. */
 export function holdsOutputBack(command: string): HeldOutput | undefined {
-  const text = command.replace(NOT_ITS_PIPE, (part) => part.startsWith("\"") && part.includes("$?") ? " $? " : " _ ");
+  const text = command
+    .replace(HERE_DOCUMENT, "$3")
+    .replace(SHELL_COMMAND, (_all, single?: string, double?: string) => single ?? double ?? "")
+    .replace(NOT_ITS_PIPE, (part) => part.startsWith("\"") && part.includes("$?") ? " $? " : " _ ");
   const pipes = [...text.matchAll(HOLDS_BACK)].map((pipe) => ({ by: pipe[1]!, args: pipe[2]!, rest: text.slice(pipe.index + pipe[0].length) }))
     // Its result goes to a file and the command goes on: what follows is not held back.
-    .filter((pipe) => pipe.rest.trim() === "" || !/>(?!&)/.test(pipe.args));
+    .filter((pipe) => pipe.rest.trim() === "" || !/(?<!2)>(?!&)/.test(pipe.args));
   const first = pipes[0];
   const last = pipes.at(-1);
   if (first === undefined || last === undefined) return undefined;
-  const exit = /\bpipefail\b/.test(command) ? undefined : last.rest.trim() === "" ? "command" : ASKS_EXIT.test(last.rest) ? "$?" : undefined;
-  return { by: exit === "command" ? last.by : first.by, ...(exit === undefined ? {} : { exit }) };
+  const ends = last.rest.trim() === "";
+  const exit = /\bpipefail\b/.test(command) ? undefined : ends ? "command" : ASKS_EXIT.test(last.rest) ? "$?" : undefined;
+  return { by: ends ? last.by : first.by, ends, ...(exit === undefined ? {} : { exit }) };
 }
 
 /** The command a job was started with, and whether it printed anything since; undefined when no job has the handle. */

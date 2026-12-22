@@ -769,11 +769,18 @@ export function bashTool(
         : untilExit ? ` It did not exit within the ${formatSeconds(waitSeconds)} wait.`
         : ` ${quoted} did not appear within the ${formatSeconds(waitSeconds)} wait.`;
       // Its output is held back by the command itself: silence says nothing about it, and no text can be waited
-      // for. Said only while it printed nothing at all: once something shows, the text is no proof of the rest.
+      // for. A pipe that is not the command's end may be over: it is named only while the job printed nothing.
       const started = fresh ? { command, printed: result.silent !== "since start" } : jobStart(jobs, job);
       const held = started === undefined ? undefined : holdsOutputBack(started.command);
-      const heldBack = held === undefined || started?.printed !== false || result.status !== "running" ? undefined
-        : `Its output goes through \`${held.by}\`, which prints nothing until its input ends: until then none of it shows, and \`until\` cannot see a text in it.${!fresh ? "" : `${held.exit === "command" ? ` The exit code will be \`${held.by}\`'s, not the command's.` : held.exit === "$?" ? ` \`$?\` after it is \`${held.by}\`'s exit code, not the command's.` : ""} Leave \`${held.by}\` out of a long command: long output is cut to its end here anyway.`}`;
+      const says = held !== undefined && result.status === "running" && result.until !== "seen"
+        && (held.ends ? fresh || until !== undefined || result.output.trim() === "" : started?.printed === false);
+      const heldBack = !says ? undefined : [
+        held.ends
+          ? `Its output goes through \`${held.by}\`, which prints nothing until its input ends: what goes through it shows only at the end, and \`until\` cannot see a text in it.`
+          : `A part of it goes through \`${held.by}\`: that part shows nothing until it ends, and \`until\` cannot see a text in it.`,
+        ...(!fresh || held.exit === undefined ? [] : [held.exit === "command" ? `The exit code will be \`${held.by}\`'s, not the command's.` : `\`$?\` after it is \`${held.by}\`'s exit code, not the command's.`]),
+        ...(fresh && held.by === "tail" ? ["Leave `tail` out of a long command: long output is cut to its end here anyway."] : []),
+      ].join(" ");
       // The status line shows only the number, and 0 from `tail` reads as success.
       const exitNote = fresh || result.status !== "exited" || result.exitSignal !== null || held?.exit === undefined ? ""
         : held.exit === "command" ? ` (the exit code of \`${held.by}\`, not of the command before it)`

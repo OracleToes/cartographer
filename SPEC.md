@@ -1394,7 +1394,7 @@ the handle works once that call has finished.
 | `bash` | Runs a command inside the project, or types a line into a running job (`J`); with `job` and no `command`, reads the job's new output. `wait` asks for a longer wait, and `until` waits for a text in the output or for the process to end. A long wait that only reads a running job is refused once for that job, when the agent did nothing else since it started (§7 "Work first"). A command still running at its wait is not killed: it becomes a job, lives in host memory, and is shared live in the `jobs` view. Running jobs survive collapse; an exited job leaves at the next collapse (the one after, if its output is unread), unless its `J` is in `collapse`'s `keep`. |
 | `skill` | Returns the page of one skill the person has turned on, by name. |
 | `collapse` | Ends the context here and rebuilds it from the Brain, recording a required Chat `message` to the person. Also requires `next` (the next step, kept in one Ledger record that nothing else the agent has can change), `keep` (exactly what the agent has pinned after it, an Atlas node by its `A` handle included (§3.2); the person's pins stay; a `J` keeps that exited job through this collapse; an exited job with unread output is spared one collapse anyway) and `archive` (`A`, `L`, `C` records archived at this collapse, not a Chat record the person pinned); either list may be empty. The optional `delete` lists records to remove for good at this collapse, under the same rules; the agent says in `message` what it deletes, and a record that `archive` or `keep` names too is an error. The next-step record named in `archive` or `delete` is left out, not refused: this collapse writes it again. A bad handle in any list writes nothing and is listed in the error (§4). A collapse whose new head would start above the head limit (10 points under the collapse warning, never below 20% of the window) writes nothing, and the error lists what takes the space (§4). |
-| `sleep` | Waits: forever, for a number of seconds, or, with `job`, until that job exits or (with `until`) prints a line that contains a text, `seconds` at most (§10). With no argument it is refused once in a run when the person's last message has no chat reply and the agent wrote plain text (§10). With `job` it is refused once for each job, so that the agent does other work first (§10). Offered only in a generation whose snapshot of the sleep setting is on (§10). |
+| `sleep` | Waits: forever, for a number of seconds, or, with `job`, until that job exits or (with `until`) prints a line that contains a text, `seconds` at most (§10). With no argument it is refused once in a run when the person's last message has no chat reply and the agent wrote plain text (§10). With `job` it is refused once for that job, when the agent did nothing else since it started (§10). Offered only in a generation whose snapshot of the sleep setting is on (§10). |
 
 `read` and `edit` are taken from the durable package. Cartographer supplies
 their descriptions and scopes file access according to the person’s selected
@@ -1541,11 +1541,13 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   new command printed nothing since it started, or a job printed nothing since
   the line the agent typed), that line adds `no output yet` (or `no output
   since your input`, when the job printed before) and that it may be waiting for input:
-  type into it, or `^D` closes its input. When the command pipes its output through `tail`,
-  `sort` or `wc` and has printed nothing at all yet, the line says instead that none of the
-  output shows until the end and that `until` cannot see a text in it, and, for a new command,
-  that the exit code (or a `$?` asked for after the pipe) will be that program's. Not counted:
-  `tail -f`, `tail -n +2`, a pipe in quotes, in `$(…)` or in a here-document, and one whose
+  type into it, or `^D` closes its input. When the command ends in a pipe into `tail`, `sort` or
+  `wc`, the line says instead, at the start, after a missed `until` and at a read that finds
+  nothing, that what goes through it shows only at the end and that `until` cannot see a text in
+  it. Of such a pipe in the middle of a command it says so of a part, and only while the job has
+  printed nothing. For a new command it adds that the exit code (or a `$?` asked for after the
+  pipe) will be that program's. Not counted:
+  `tail -f`, `tail -n +2`, a pipe in quotes (but for `sh -c '…'`), in `$(…)` or in the body of a here-document, and one whose
   result goes to a file while the command goes on. When such a job exits with a code, the line adds
   whose code it is: `exited (<code>) (the exit code of `tail`, not of the command before it)`.
   The description says not to pipe a long command through `tail`.
