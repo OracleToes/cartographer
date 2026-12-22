@@ -70,9 +70,14 @@ export class HeaderView implements Component {
       : this.state.running
         ? tokens.agent("● working")
         : tokens.faint("○ idle");
-    const right = `${tokens.muted(this.state.modelLabel)}${tokens.faint(" · ")}${tokens.muted(window)}${tokens.faint(" · ")}${status}`;
+    const dot = tokens.faint(" · ");
 
+    // On a narrow terminal the model goes first, then its window: whether the
+    // agent is working, and in which mode, is never what is cut.
     const middleWidth = visibleWidth(middle);
+    const least = Math.min(24, visibleWidth(left));
+    const right = [[tokens.muted(this.state.modelLabel), tokens.muted(window), status].join(dot), [tokens.muted(window), status].join(dot)]
+      .find((text) => least + middleWidth + visibleWidth(text) + 4 <= width) ?? status;
     const rightWidth = visibleWidth(right);
     const room = Math.max(8, width - rightWidth - middleWidth - 4);
     const clippedLeft = truncateToWidth(left, room, tokens.faint("…"));
@@ -113,7 +118,9 @@ export class FooterView implements Component {
     const hints = this.hints();
     const draw = (hint: FooterHint): string => `${tokens.accent(hint.key)} ${tokens.muted(hint.label)}`;
     const inner = Math.max(1, width - 2);
-    const always = hints.filter((hint) => hint.always === true).map(draw).join("  ");
+    // On a phone's width only the first of them stays: it lists all the others,
+    // and the row is for the keys of the view that is open.
+    const always = hints.filter((hint) => hint.always === true).slice(0, width < 60 ? 1 : undefined).map(draw).join("  ");
     const here = hints.filter((hint) => hint.always !== true).map(draw);
     const room = inner - visibleWidth(always) - 3;
     // Whole hints only: a key whose verb is cut off says nothing.

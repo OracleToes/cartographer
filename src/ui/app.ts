@@ -110,7 +110,7 @@ import { HelpPanel, keyText, type HelpExtra } from "./help-panel.js";
 import { JumpOverlay, JUMP_TARGETS } from "./jump.js";
 import { ModelPicker } from "./model-picker.js";
 import { Palette, SourceEditConfirmation, WipeConfirmation, ClearScratchConfirmation, selectTheme, type PaletteCommand } from "./palette.js";
-import { Sidebar, sidebarWidth, type BookKind, type SidebarCounts } from "./sidebar.js";
+import { Sidebar, SIDEBAR_FROM, sidebarWidth, type BookKind, type SidebarCounts } from "./sidebar.js";
 import { NO_CHAT_RECORD, TranscriptView, createStatusNotifier, formatToolArgs, frozenTranscript, isCard, orderTranscript, type CardEntry, type TranscriptEntry } from "./transcript.js";
 import { AtlasView } from "./atlas-view.js";
 import { LedgerView } from "./ledger-view.js";
@@ -156,7 +156,8 @@ interface TuiState {
   notes: string[];
   /** Counts collapses, so a submission one withdrew does not report itself as a failure. */
   collapseEpoch: number;
-  sidebarVisible: boolean;
+  /** The person's own choice with `^h`; until they make one, the terminal's width decides. */
+  sidebarChoice: boolean | undefined;
   overlayOpen: boolean;
   overlayHandle: OverlayHandle | undefined;
   /** Live watch on the in-flight partial (`pi.live`); stopped at collapse and shutdown, re-armed on the new session. */
@@ -442,7 +443,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     collapsing: false,
     notes: [],
     collapseEpoch: 0,
-    sidebarVisible: true,
+    sidebarChoice: undefined,
     overlayOpen: false,
     overlayHandle: undefined,
     sig: "",
@@ -859,9 +860,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   /** Focus follows the view: Posting's rule, and the reason the footer can be honest. */
   const focusCurrent = () => {
-    if (!state.sidebarVisible) {
-      // nop: the sidebar is not focusable
-    }
     if (state.layer === "archive") {
       tui.setFocus(archiveView);
       return;
@@ -1452,6 +1450,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   /** A scrolling view takes the height of its content, up to the room there is; the panel's floor fills the rest. */
   const scrolling = (component: Component) => ({ component, basis: "auto" as const, shrink: 1, minSize: 1 });
   const filling = { basis: 0, grow: 1, minSize: 3 };
+  /** The sidebar's 28 cells would be most of a phone's screen, so there it waits for `^h`. */
+  const sidebarShown = (width: number): boolean => state.sidebarChoice ?? width >= SIDEBAR_FROM;
+  /** The width the open view has, which decides whether it can be two panels. */
+  const viewWidth = (viewport: Viewport): number => viewport.width - (sidebarShown(viewport.width) ? sidebarWidth : 0);
   interface SplitView {
     listText(): PanelText;
     detailText(): PanelText;
@@ -1473,12 +1475,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           { component: panel({ text: () => view.detailText(), focused: lit(() => holdsKeys() && inDetail()), body: [scrolling(scrolls.detail)], rows }), basis: 0, grow: 1, minSize: 30 },
         ]),
         ...filling,
-        visible: (viewport: Viewport) => viewport.width >= from,
+        visible: (viewport: Viewport) => viewWidth(viewport) >= from,
       },
       {
         component: panel({ text: () => singlePanel(view), focused: lit(holdsKeys), body: [scrolling(scrolls.narrow)], rows }),
         ...filling,
-        visible: (viewport: Viewport) => viewport.width < from,
+        visible: (viewport: Viewport) => viewWidth(viewport) < from,
       },
     ]);
   };
@@ -1496,11 +1498,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     { component: splitView(ledgerView, { list: ledgerListScroll, detail: ledgerDetailScroll, narrow: ledgerNarrowScroll }, 46), ...filling, visible: onView("ledger") },
     { component: splitView(treeView, { list: treeListScroll, detail: treeDetailScroll, narrow: treeNarrowScroll }, 54), ...filling, visible: onView("tree") },
     { component: splitView(skillsView, { list: skillsListScroll, detail: skillsDetailScroll, narrow: skillsNarrowScroll }, 38), ...filling, visible: onView("skills") },
-    { component: splitView(contextView, { list: contextListScroll, detail: contextDetailScroll, narrow: contextScroll }, 58, { from: 120 }), ...filling, visible: onView("context") },
+    { component: splitView(contextView, { list: contextListScroll, detail: contextDetailScroll, narrow: contextScroll }, 58, { from: 92 }), ...filling, visible: onView("context") },
     { component: panel({ text: () => archiveView.panelText(), focused: lit(() => true), body: [scrolling(archiveScroll)], rows }), ...filling, visible: () => state.layer === "archive" },
   ]);
   const panes = new Row([
-    { component: sidebar, basis: sidebarWidth, visible: () => state.sidebarVisible },
+    { component: sidebar, basis: sidebarWidth, visible: (viewport: Viewport) => sidebarShown(viewport.width) },
     { component: workPane, basis: 0, grow: 1, minSize: 20 },
   ]);
   const boxedBar = (viewport: Viewport) => barRows(viewport.height) === 3;
@@ -3165,7 +3167,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       label: "sidebar",
       key: "ctrl+h",
       run: () => {
-        state.sidebarVisible = !state.sidebarVisible;
+        state.sidebarChoice = !sidebarShown(terminal.columns);
         focusCurrent();
         tui.requestRender();
       },

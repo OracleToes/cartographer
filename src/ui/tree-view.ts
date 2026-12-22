@@ -581,7 +581,8 @@ export class TreeView implements Component, Focusable {
     return `${lead}${last[last.length - 1] ? "└─ " : "├─ "}`;
   }
 
-  private renderRow(row: Row, width: number, selected: boolean): string[] {
+  private renderRow(row: Row, outer: number, selected: boolean): string[] {
+    const width = outer - 1; // The last cell keeps the sizes off the border.
     const cursor = selected ? tokens.accent("▌") : " ";
     const handle = this.handles.get(row.entry.path);
     // One cell between the handle and the name, so `F9` and `F10` line up: a
@@ -624,26 +625,25 @@ export class TreeView implements Component, Focusable {
     const head = truncateToWidth(leftWith(compactBranch), headWidth, "…");
     const gap = Math.max(1, width - visibleWidth(head) - visibleWidth(tail));
     const line = `${head}${" ".repeat(gap)}${tail}`;
-    return [selected ? selectedLine(line, width) : canvasLine(line, width)];
+    return [selected ? selectedLine(line, outer) : canvasLine(line, outer)];
   }
 
   private renderDetail(entry: TreeEntry, width: number): string[] {
     const lines: string[] = [];
+    // Wrapped, not cut: the end of a line here is often the part that warns.
+    const put = (text: string): void => {
+      for (const line of wrapTextWithAnsi(text, Math.max(8, width - 2))) lines.push(padLine(` ${line}`, width));
+    };
     const handle = this.handles.get(entry.path);
     const mtime = this.mtimeOf(entry.path);
     lines.push(padLine("", width));
-    lines.push(padLine(` ${tokens.muted(`${entry.directory ? "directory" : "file"} · ${formatTreeSize(entry)}${mtime === undefined ? "" : ` · ${shortTime(mtime)}`}`)}`, width));
+    put(tokens.muted(`${entry.directory ? "directory" : "file"} · ${formatTreeSize(entry)}${mtime === undefined ? "" : ` · ${shortTime(mtime)}`}`));
 
     // The live pin can be newer than the frozen head; it promises a reread at
     // collapse, not that the current head already contains the file (§5.1).
     if (this.pinnedFiles.has(entry.path)) {
       const held = this.pinnedFiles.get(entry.path);
-      lines.push(
-        padLine(
-          ` ${tokens.pin("P")} ${tokens.text("pinned — read into the head at every collapse")}${held?.stale === true ? ` ${tokens.warn("· stale: the file is gone or has changed")}` : ""}`,
-          width,
-        ),
-      );
+      put(`${tokens.pin("P")} ${tokens.text("pinned — read into the head at every collapse")}${held?.stale === true ? ` ${tokens.warn("· stale: the file is gone or has changed")}` : ""}`);
     }
 
     const attached = this.projection?.attached.get(entry.path) ?? [];
@@ -653,13 +653,12 @@ export class TreeView implements Component, Focusable {
       for (const noteHandle of attached) {
         const node = this.data?.brain.atlas.find((candidate) => this.handleOfNode(candidate.id) === noteHandle);
         const drifted = this.staleNotes.has(noteHandle);
-        const text = `${tokens.atlas(noteHandle)} ${tokens.text(node?.title ?? "(note)")}${drifted ? ` ${tokens.warn("· stale: the file changed after this note")}` : ""}`;
-        for (const line of wrapTextWithAnsi(text, Math.max(8, width - 2))) lines.push(padLine(` ${line}`, width));
+        put(`${tokens.atlas(noteHandle)} ${tokens.text(node?.title ?? "(note)")}${drifted ? ` ${tokens.warn("· stale: the file changed after this note")}` : ""}`);
       }
     }
 
     const git = this.git?.get(entry.path);
-    if (git !== undefined) lines.push(padLine(` ${tokens.faint("git")} ${tokens.warn(git)}`, width));
+    if (git !== undefined) put(`${tokens.faint("git")} ${tokens.warn(git)}`);
 
     // What the agent can do with it, said in the tool's own terms, so the view
     // teaches the interface rather than describing it.
@@ -675,7 +674,7 @@ export class TreeView implements Component, Focusable {
       usable.push("`collapse` `keep` holds it", "`p` pins or unpins it as you");
     }
     lines.push(padLine("", width));
-    for (const line of usable) lines.push(padLine(` ${tokens.faint(line)}`, width));
+    for (const line of usable) put(tokens.faint(line));
     return lines;
   }
 

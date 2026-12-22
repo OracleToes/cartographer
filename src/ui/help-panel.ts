@@ -105,6 +105,8 @@ export function keyText(key: string): string {
   return key
     .replace(/^ctrl\+/, "^")
     .replace(/^shift\+tab$/, "⇧⇥")
+    .replace(/^shift\+([a-z])$/, (_, letter: string) => letter.toUpperCase())
+    .replace(/^escape$/, "esc")
     .replace(/^alt\+/, "⌥")
     .replace(/^super\+/, "⌘");
 }

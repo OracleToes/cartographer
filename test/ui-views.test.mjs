@@ -2919,6 +2919,7 @@ test("the frame paints every cell: resets re-arm the surface, and the chrome is 
     const [line] = header.render(width);
     assert.equal(visibleWidth(line), width, `header at ${width}`);
     assert.ok(line.startsWith("\x1b[48"), "the header is painted from its first cell");
+    assert.match(plain(line), /READ ONLY.*● working/, `the mode and the run's state survive ${width} columns`);
   }
   // The keys that work everywhere keep their place; of the others only whole ones are shown.
   const footer = new FooterView(() => [{ key: "^x", label: "stop" }, { key: "^r", label: "resume" }, { key: "^p", label: "palette", always: true }]);
@@ -3239,6 +3240,8 @@ test("clear scratch confirmation requires CLEAR and can be cancelled", async () 
   assert.match(plain(lines.join("\n")), /Clear the agent's scratch folder\?/);
   assert.match(plain(lines.join("\n")), /recreates the folder empty/);
   assert.match(plain(lines.join("\n")), /Project files stay/);
+  const narrow = plain(dialog.render(46).join(" ")).replace(/[│\s]+/g, " ");
+  assert.match(narrow, /probes, captured output and spill files — and recreates the folder empty\./, "a narrow terminal wraps what is lost, and cuts none of it");
   dialog.handleInput("\r");
   assert.equal(confirmed, 0);
   assert.match(plain(dialog.render(78).join("\n")), /Type CLEAR exactly/);
