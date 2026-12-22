@@ -1452,7 +1452,17 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   Carto run (its pid and a random part) and of the command, which every
   descendant inherits; on Linux and Android a scan of the person's own
   processes' `/proc/<pid>/environ` finds each process carrying the job's tag,
-  one reparented to PID 1 included. A process found only by the tag or by a
+  one reparented to PID 1 included. Where the person's systemd can make groups
+  (looked for once, at the first command), every command also runs in a group of its
+  own, `carto-<tag>.scope`, and each process in that group is found too. When a
+  machine runs out of memory, the kernel ends the largest program and systemd the rest
+  of its group: the command goes down alone, and not the terminal pane with Carto in
+  it (VoidRoids, 2026-12-22). A command that ran for a second or more and ended so has a
+  last line that says it, whatever its exit code. Carto sets no memory
+  limit itself, and has systemd forget the group of a command that failed so or was
+  stopped.
+  Without systemd (a phone, macOS) commands run as they did. A process found only by the
+  tag, the group or by a
   remembered link is never signalled when it, or a process under it, has a
   controlling terminal (a tmux or screen server, an editor); the running
   job's own group and its live tree are signalled as they are. Stopping a

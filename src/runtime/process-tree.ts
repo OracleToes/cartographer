@@ -31,6 +31,8 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 
+import { groupMembers } from "./job-group.js";
+
 export interface ProcessEntry {
   readonly ppid: number;
   readonly pgid: number;
@@ -258,17 +260,19 @@ export interface ProcessTree {
   readonly tag: string;
   rootStart: string | undefined;
   readonly known: Map<number, string>;
+  /** The folder of the job's systemd group, which names every process in it, also one that cleared its environment. */
+  readonly group?: string;
 }
 
-export function createProcessTree(root: number, tag: string): ProcessTree {
-  return { root, tag, rootStart: startTimeOf(root), known: new Map() };
+export function createProcessTree(root: number, tag: string, group?: string): ProcessTree {
+  return { root, tag, rootStart: startTimeOf(root), known: new Map(), ...(group === undefined ? {} : { group }) };
 }
 
 /** A job's processes now: its live tree, and the strays found otherwise. */
 export interface JobProcesses {
   /** Under the root by parent links, now, while the root is the job's own. */
   readonly direct: ReadonlySet<number>;
-  /** Remembered descendants and processes carrying the job's tag, outside `direct`. */
+  /** Remembered descendants, processes carrying the job's tag and those in its group, outside `direct`. */
   readonly strays: ReadonlySet<number>;
 }
 
@@ -308,6 +312,9 @@ export function processesOf(tree: ProcessTree, scan: ProcessScan): JobProcesses 
   for (const pid of tree.known.keys()) if (!direct.has(pid)) strays.add(pid);
   for (const [pid, tag] of scan.tagged) {
     if (tag === tree.tag && pid !== tree.root && !direct.has(pid) && list.has(pid)) strays.add(pid);
+  }
+  for (const pid of tree.group === undefined ? [] : groupMembers(tree.group)) {
+    if (pid !== tree.root && !direct.has(pid) && list.has(pid)) strays.add(pid);
   }
   return { direct, strays };
 }
