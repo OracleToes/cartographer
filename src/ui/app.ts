@@ -23,9 +23,10 @@ import { leadingBlockPart, personChatBindings, stampHandleOf, stampTextOf, userT
  * State is one explicit value; behaviour is functions over it (§8). Pi
  * performs; Carto adds only the composition.
  */
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { snapshotPaths } from "../runtime/projection-files.js";
+import { whenChanged } from "../runtime/session-view.js";
 import { WIPE_REQUESTED, clearScratch } from "../runtime/paths.js";
 import { assertPinnableFile } from "../runtime/workspace.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -846,7 +847,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       handles,
       stateMessages,
       // A pinned file is named by its project handle from the table (§5.4), else by its path.
-      treeHandles: Object.fromEntries(await pinnedFileHandles(brain, options.root, brainState.files)),
+      treeHandles: Object.fromEntries(await pinnedFileHandles(brain, options.root, brainState.files).catch(() => [])),
     });
     if (sidebar.setContextSections(contextView.promptSections())) tui.requestRender();
   };
@@ -3839,8 +3840,37 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     return undefined;
   });
 
+  // The timer catches what no event announced. It compares what the views are
+  // built from, and a session where nothing moved costs only that comparison.
+  const fileStamp = (path: string): Promise<string> => stat(path).then((file) => `${file.mtimeMs}:${file.size}`, () => "");
+  const refreshIfChanged = whenChanged(async () => {
+    const session = state.session;
+    const live = session.state;
+    const brainState = await brain.read();
+    return [
+      session,
+      await sessionTranscript(session),
+      JSON.stringify(brainState),
+      // A table that cannot be read must not stop the refresh of everything else.
+      JSON.stringify([...await pinnedFileHandles(brain, options.root, brainState.files).catch(() => [])]),
+      await fileStamp(session.markdownPath),
+      await fileStamp(snapshotPaths(options.root, session.generation).sidecar),
+      state.collapsing,
+      state.pending.map((item) => item.text).join("\u0001"),
+      state.notes.join("\u0002"),
+      live.lastReportedInput,
+      live.contextWindow,
+      live.person,
+      live.sleep,
+      live.atlasMode,
+      JSON.stringify(live.tree),
+      state.layer,
+      state.view,
+    ];
+  }, rebuildTranscript);
+
   liveTimer = setInterval(() => {
-    void rebuildTranscript().catch(() => undefined);
+    if (!shutdownRequested && !state.collapsing) void refreshIfChanged().catch(() => undefined);
     // The tree is live too: a run adds, changes and removes files, and the
     // person watching the view should see that before the next collapse.
     if (state.view === "tree") {

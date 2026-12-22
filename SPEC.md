@@ -1802,6 +1802,14 @@ sidebar's counts with it, judged by a digest of what the books show so a quiet
 Brain costs a read and a comparison, not a redraw. The Context view and the Tree
 follow on the same drain.
 
+**A quiet session is not loaded again.** Everything that reads the live session
+(the views, the round's footer, a reopen) shares one read of it, loaded from the
+store only when an entry was committed since; the newest entry decides that,
+because a committed entry never changes and an apply-now edit is an entry of its
+own. The slow timer compares what the views are built from (the session's
+entries, the Brain, the frozen head's files, the queued messages and the run's
+figures) and rebuilds only when one of them changed.
+
 The sidebar also has a single vertical, token-weighted map of the occupied
 prompt, using the Context view's ordered entries and their type colours: frozen
 head at the top and the live body in occurrence order, kept state blocks and deltas
