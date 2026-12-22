@@ -557,7 +557,7 @@ export class TreeView implements Component, Focusable {
     this.selectedIndex = hit.index;
     this.detailNote = undefined;
     this.revealCursor = true;
-    return { handled: true, render: true, focus: true };
+    return { handled: true, render: true };
   }
 
   invalidate(): void {

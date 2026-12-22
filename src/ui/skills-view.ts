@@ -144,7 +144,7 @@ export class SkillsView implements Component, Focusable {
     if (hit === undefined) return undefined;
     this.selectedIndex = hit.index;
     this.revealCursor = true;
-    return { handled: true, focus: true, render: true };
+    return { handled: true, render: true };
   }
 
   /** The split's list, mounted in its own scroll view. */

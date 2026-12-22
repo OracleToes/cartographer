@@ -2981,6 +2981,8 @@ const screenOf = async (columns, rows, root) => {
     /** Zero-based cell. */
     click(x, y) { for (const end of ["M", "m"]) input(`\x1b[<0;${x + 1};${y + 1}${end}`); },
     wheelDown(x, y) { input(`\x1b[<65;${x + 1};${y + 1}M`); },
+    type(keys) { input(keys); },
+    focus: (component) => tui.setFocus(component),
     stop: () => tui.stop(),
   };
 };
@@ -3044,6 +3046,53 @@ test("a book at any width: the cursor stays on screen, the lit panel has the key
         screen.stop();
       }
     }
+  }
+});
+
+test("after a click on a row, the list keys go on from that row", async () => {
+  // The break this names: the click moved the keyboard focus to a pane that
+  // reads no keys, so `j` did nothing while the panel was still lit.
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { PaneScrollView, splitView } = await import("../dist/ui/frame.js");
+  const { TreeView } = await import("../dist/ui/tree-view.js");
+  const { SkillsView } = await import("../dist/ui/skills-view.js");
+  const root = mkdtempSync(join(tmpdir(), "carto-click-"));
+  try {
+    for (const name of ["a.txt", "b.txt", "c.txt", "d.txt"]) writeFileSync(join(root, name), "");
+    const brain = emptyBrain();
+    for (let index = 1; index <= 4; index += 1) {
+      brain.atlas.push({ id: `a${index}`, title: `node ${index}`, text: "", links: [], attachments: [], createdAt: index, updatedAt: index });
+      brain.ledger.push({ id: `l${index}`, kind: "note", text: `node ${index}`, status: "open", answer: null, createdAt: index, updatedAt: index });
+      brain.handles.entries.push({ kind: "atlas", id: `a${index}`, handle: `A${index}`, timestamp: index }, { kind: "ledger", id: `l${index}`, handle: `L${index}`, timestamp: index });
+    }
+    const tree = new TreeView();
+    tree.setData({ root, anchor: { anchor: root, depth: 1 }, brain: emptyBrain() });
+    const skills = new SkillsView();
+    skills.setData({ enabled: [], roots: [], skills: ["one", "two", "three", "four"].map((name) => ({ name, description: name, root: "project", path: `/s/${name}/SKILL.md`, dir: `/s/${name}`, body: name })) });
+    const atlas = new AtlasView(); atlas.setData(brain, []);
+    const ledger = new LedgerView(); ledger.setData(brain, []);
+    for (const view of [tree, skills, atlas, ledger]) {
+      const list = new PaneScrollView(view.listPane, { primary: false });
+      const detail = new PaneScrollView(view.detailPane, { primary: false });
+      const screen = await screenOf(110, 20, splitView({ view, list, detail, listWidth: 42, keysIn: () => "list", viewWidth: (viewport) => viewport.width, rows: () => 20 }));
+      try {
+        view.onFocus = () => screen.focus(view);
+        const cursorRow = async () => (await screen.frame()).findIndex((line) => line.slice(0, 42).includes("▌"));
+        screen.focus(view);
+        const first = await cursorRow();
+        assert.ok(first > 0, `${view.constructor.name}: a cursor is drawn`);
+        screen.click(8, first + 1);
+        assert.equal(await cursorRow(), first + 1, `${view.constructor.name}: the click selects the row`);
+        screen.type("j");
+        assert.equal(await cursorRow(), first + 2, `${view.constructor.name}: and j moves on from it`);
+      } finally {
+        screen.stop();
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
