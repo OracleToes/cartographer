@@ -40,7 +40,7 @@ import { liveStaleMarks } from "../runtime/carto-extension.js";
 import { assignShownHandles, formatTreeSize, projectTreeView, type TreeEntry, type TreeMove, type TreePlace, type TreeProjection } from "../runtime/project-tree.js";
 import type { ProjectHandles } from "../runtime/tree-handles.js";
 import { filterText, type PanelText } from "./frame.js";
-import { canvasLine, padLine, selectedLine, shortTime, tokens } from "./tokens.js";
+import { canvasLine, handleColumn, padLine, selectedLine, shortTime, tokens } from "./tokens.js";
 
 /** Where the view looks: a directory, how many levels below it, and the page. */
 export type TreeAnchor = TreePlace;
@@ -158,6 +158,8 @@ export class TreeView implements Component, Focusable {
   private cursorLine = 0;
   /** The project table's handles for the entries this view shows, by absolute path; filled by `setDataWithHandles`. */
   private handles: ReadonlyMap<string, string> = new Map();
+  /** Cells of the handle column, measured from the rows at each draw; 0 when no row has a handle. */
+  private handleCells = 0;
 
   private table: ProjectHandles | undefined;
   private noticed: string | undefined;
@@ -585,9 +587,9 @@ export class TreeView implements Component, Focusable {
     const width = outer - 1; // The last cell keeps the sizes off the border.
     const cursor = selected ? tokens.accent("▌") : " ";
     const handle = this.handles.get(row.entry.path);
-    // One cell between the handle and the name, so `F9` and `F10` line up: a
-    // column that shifts at the tenth file is a column you cannot read down.
-    const handleText = handle === undefined ? "" : `${handle.padEnd(3)} `;
+    // One column for the handles of every row on screen, so `F9` and `F1234`
+    // line up; a row without a handle keeps the space.
+    const handleText = this.handleCells === 0 ? "" : `${(handle ?? "").padEnd(this.handleCells)} `;
     const branch = this.branch(row.last);
     const glyph = row.entry.directory ? (row.folded ? "▸" : "▾") : "·";
     const name = row.entry.directory ? `${row.entry.name}/` : row.entry.name;
@@ -762,6 +764,8 @@ export class TreeView implements Component, Focusable {
   private renderList(width: number, above: string[]): string[] {
     this.hits = [];
     this.rows = this.visibleRows();
+    const shown = this.rows.flatMap((row) => this.handles.get(row.entry.path) ?? []);
+    this.handleCells = shown.length === 0 ? 0 : handleColumn(shown);
     if (this.projection === undefined || this.data === undefined) {
       this.reportCursor(0);
       return [canvasLine(` ${tokens.muted("No project tree yet.")}`, width)];

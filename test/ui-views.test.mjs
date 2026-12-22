@@ -564,7 +564,7 @@ test("the counts of folded turns line up from row to row", () => {
       " no results             ",
     ],
   );
-  assert.match(draw([...turn(1, 6), ...turn(2, 100)], 28)[0], /· 1 result · 6 lines/, "a row too narrow for columns carries no padding");
+  assert.match(draw([...turn(1, 6), ...turn(2, 100)], 28)[0], /\b1 result · 6 lines/, "a row too narrow for columns carries no padding");
 });
 
 test("a turn with Chat keeps the Chat in the burger slot, open by default", () => {

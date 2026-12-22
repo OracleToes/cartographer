@@ -1093,14 +1093,18 @@ export class TranscriptView implements Component, Focusable {
       else if (results.some((entry) => entry.failed === true)) marks.push(tokens.danger("· failed"));
       const glyph = `  ${tokens.tool(folded ? "▸" : "▾")} `;
       const plainLabels = names.map((name) => (name.count > 1 ? `${name.label} ×${name.count}` : name.label)).join(", ");
-      const summary = summaryOf(figures.get(first) ?? { results: 0, lines: 0 });
+      const columns = summaryOf(figures.get(first) ?? { results: 0, lines: 0 });
       // The row: caret, the names, any mark, then the count at the right edge.
       // When the pane is too narrow for the names and the count, the names are
       // truncated and the count follows them on the same row.
       const markText = marks.length > 0 ? ` ${marks.join(" ")}` : "";
       const markWidth = marks.length > 0 ? 1 + visibleWidth(marks.join(" ")) : 0;
       const rowWidth = width - INSET - 1;
-      const labelRoom = Math.max(1, rowWidth - visibleWidth(glyph) - markWidth - summary.length - 2);
+      const roomBeside = (text: string) => Math.max(1, rowWidth - visibleWidth(glyph) - markWidth - text.length - 2);
+      // Too narrow for the columns and a readable name: the row keeps its own short count.
+      const inColumns = roomBeside(columns) >= Math.min(plainLabels.length, 12);
+      const summary = inColumns ? columns : columns.trim().replace(/ +/g, " ");
+      const labelRoom = roomBeside(summary);
       const labels = plainLabels.length === 0
         ? tokens.faint("no calls")
         : plainLabels.length <= labelRoom
@@ -1108,7 +1112,7 @@ export class TranscriptView implements Component, Focusable {
           : tokens.tool(truncateToWidth(plainLabels, labelRoom, "…"));
       const left = `${glyph}${labels}${markText}`;
       const room = rowWidth - visibleWidth(left) - summary.length;
-      lines.push(room >= 2 ? `${left}${" ".repeat(room)}${tokens.faint(summary)}` : `${left} ${tokens.faint(`· ${summary.trim().replace(/ +/g, " ")}`)}`);
+      lines.push(room >= 2 ? `${left}${" ".repeat(room)}${tokens.faint(summary)}` : `${left} ${tokens.faint(`· ${summary}`)}`);
       if (folded) {
         // The folded card is one row on the header band, and any Chat it carries
         // sits under it, drawn as Chat is drawn everywhere. Stop-reason lines are

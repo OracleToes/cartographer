@@ -1634,6 +1634,10 @@ first and each key once, for the command it runs. The shortcuts, the palette and
 the jump keep their place at its right end; on a phone's width only the shortcuts
 do.
 
+**A list's columns line up.** What rows have in common (a handle, a Ledger kind, a
+token cost, a skill's `on` or `off`, a job's state) stands in one column as wide as
+its widest entry on show, so the text after it starts in the same place on every row.
+
 **The width decides the arrangement.** A terminal of 72 columns or more opens with
 the sidebar; a narrower one opens without it, and `ctrl+h` shows or hides it at any
 width. Atlas, Ledger, Jobs, the Tree and Skills are a list and a detail: side by side

@@ -87,6 +87,25 @@ export const fillLine = (line: string, width: number, hex: string): string => {
 export const ruleLine = (width: number): string => tokens.rule("─".repeat(Math.max(0, width)));
 
 export { visibleWidth, truncateToWidth };
+
+/**
+ * The width of a list's column: its widest text, at least `least`. A text wider
+ * than `most` (a path where a handle belongs) is left out and runs over.
+ */
+export function columnWidth(texts: Iterable<string>, least = 0, most = Number.POSITIVE_INFINITY): number {
+  let widest = least;
+  for (const text of texts) {
+    const cells = visibleWidth(text);
+    if (cells <= most && cells > widest) widest = cells;
+  }
+  return widest;
+}
+
+/** `text`, coloured or not, filled with spaces to the column's width. */
+export const padColumn = (text: string, width: number): string => text + " ".repeat(Math.max(0, width - visibleWidth(text)));
+
+/** Handles start at three cells (`F40`) and grow with the project (`C1018`, `X79772`). */
+export const handleColumn = (handles: Iterable<string>): number => columnWidth(handles, 3, 8);
 /**
  * Fit a line to the width: truncate with ellipsis when wider than `width`,
  * pad with spaces when narrower, and leave exact-width lines untouched.
