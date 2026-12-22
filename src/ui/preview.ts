@@ -329,7 +329,7 @@ export function previewContext(width = 110): string {
     const detailWidth = mainWidth - listWidth - 2;
     const list = view.listPane.render(listWidth);
     const detail = view.detailPane.render(detailWidth);
-    const out = view.headerPane.render(mainWidth);
+    const out = [...view.headerPane.render(mainWidth)];
     for (let row = 0; row < Math.max(list.length, detail.length); row += 1) {
       out.push(`${list[row] ?? bandLine("", listWidth)}${canvasLine("", 2)}${detail[row] ?? surfaceLine("", detailWidth)}`);
     }

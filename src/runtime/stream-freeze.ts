@@ -125,7 +125,7 @@ export function createStreamFreeze(): StreamFreeze {
             // more. Looping here instead would spin the gate reading upstream.
             return;
           }
-          let reading: { done: boolean; value?: Uint8Array };
+          let reading: { done: boolean; value?: Uint8Array | undefined };
           try {
             reading = await reader.read();
           } catch (error) {

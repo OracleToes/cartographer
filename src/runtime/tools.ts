@@ -25,7 +25,7 @@ import { findByHandle, handleOf } from "../domain/handles.js";
 import { NEXT_LEDGER_ID, atlasNodeLines, type AtlasMode } from "../domain/projection.js";
 import { treeKey, type TreeHandleLookup } from "./tree-handles.js";
 import type { BrainStore } from "./brain-store.js";
-import { assertFileScope, assertPinnableFile, canonicalUnderRoot, lexicalProjectPath, type PathScope } from "./workspace.js";
+import { assertFileScope, assertPinnableFile, canonicalUnderRoot, lexicalProjectPath, resolveToolFile, type PathScope } from "./workspace.js";
 import { RestCallDoc, RestDoc, SleepTask } from "./sleep-task.js";
 import type { PendingWrite } from "../domain/state-block.js";
 import { applyWrite, type BrainWrite } from "../domain/brain.js";
@@ -369,13 +369,10 @@ async function handleOfTouched(root: string, brain: BrainStore, absolute: string
   }
 }
 
-/** The handle of the file a tool just served, found through the package env's own path rule. */
-async function handleOfPathArg(root: string, brain: BrainStore, scoped: ToolExecutionApi, path: string, context: Parameters<NonNullable<ToolExecutionApi["env"]>["absolutePath"]>[1]): Promise<string | undefined> {
+/** The handle of the file a tool just served, found by the package's own path rule. */
+async function handleOfPathArg(root: string, brain: BrainStore, scope: PathScope, path: string): Promise<string | undefined> {
   try {
-    const env = scoped.env;
-    if (env === undefined) return undefined;
-    const normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-    return await handleOfTouched(root, brain, getOrThrow(await env.absolutePath(normalized, context)));
+    return await handleOfTouched(root, brain, resolveToolFile(root, path, scope));
   } catch {
     return undefined;
   }
@@ -406,7 +403,7 @@ async function fileToolPath(root: string, path: string, brain: BrainStore): Prom
 
 /** Wrap the package environment at the actual filesystem operations, after Pi
  * has normalized paths and selected read-path variants. Shell is unaffected. */
-function fileToolApi<T extends ToolExecutionApi>(api: T, root: string, scope: PathScope): T {
+function fileToolApi<T extends ToolExecutionApi>(api: T, root: string, scope: PathScope, readOnly = false): T {
   const env = api.env;
   if (env === undefined) return api;
   const operations = new Set(["exists", "openBinaryReader", "fileInfo", "readTextFile", "writeFile"]);
@@ -424,6 +421,8 @@ function fileToolApi<T extends ToolExecutionApi>(api: T, root: string, scope: Pa
       if (typeof key === "string" && operations.has(key)) {
         return (path: string, ...args: unknown[]) => {
           assertFileScope(root, path, scope);
+          // The package may have found the file under another spelling, so the write itself is judged.
+          if (readOnly && key === "writeFile" && !scratchWriteAllowed(root, path)) refuseWhenReadOnly(true);
           return Reflect.apply(value, target, [path, ...args]);
         };
       }
@@ -461,8 +460,8 @@ function scopedRead(root: string, session: ToolSession, brain: BrainStore): Tool
       const node = atlasNodeRead(root, current, pathOf(args));
       if (node !== undefined) return { output: [{ type: "text", text: atlasNodeText(current, node) }] };
       const path = await fileToolPath(root, pathOf(args), brain);
-      const scoped = fileToolApi(api, root, session.pathScope ?? "strict");
-      const result = await base.execute({ ...args, path }, scoped, context);
+      const scope = session.pathScope ?? "strict";
+      const result = await base.execute({ ...args, path }, fileToolApi(api, root, scope), context);
       if (result.output?.some((part) => part.type === "image")) {
         const ref = (await api.agent(context)).model;
         const model = ref === undefined ? undefined : api.models.getModel(ref.provider, ref.modelId);
@@ -470,7 +469,7 @@ function scopedRead(root: string, session: ToolSession, brain: BrainStore): Tool
           return { output: [{ type: "text", text: "This is an image, but vision is not enabled for the current model. Configure a vision-capable model before reading it." }], isError: true };
         }
       }
-      return withHandleNote(result, await handleOfPathArg(root, brain, scoped, path, context));
+      return withHandleNote(result, await handleOfPathArg(root, brain, scope, path));
     },
   });
 }
@@ -494,13 +493,11 @@ function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readO
     // Carto adds is how the file is named, and read-only mode.
     description: `${base.description ?? ""} Name the file by its handle (F, stable for the project) or a path; strict scope stays in the project, relaxed scope permits outside paths (must already exist; use \`create\` for a new file). All replacements match the current file and apply all-or-nothing. Errors in read only mode, except in the scratch folder.`,
     async execute(args, api, context) {
-      const scoped = fileToolApi(api, root, session.pathScope ?? "strict");
+      const scope = session.pathScope ?? "strict";
+      const scoped = fileToolApi(api, root, scope, readOnly());
       const path = await fileToolPath(root, pathOf(args), brain);
-      if (!readOnly()) return withHandleNote(written(await base.execute({ ...args, path }, scoped, context), path), await handleOfPathArg(root, brain, scoped, path, context));
-      const env = scoped.env;
-      if (env === undefined) throw new Error("edit needs the project environment");
-      const normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-      const absolute = getOrThrow(await env.absolutePath(normalized, context));
+      if (!readOnly()) return withHandleNote(written(await base.execute({ ...args, path }, scoped, context), path), await handleOfPathArg(root, brain, scope, path));
+      const absolute = resolveToolFile(root, path, scope);
       if (!scratchWriteAllowed(root, absolute)) refuseWhenReadOnly(true);
       return withHandleNote(written(await base.execute({ ...args, path: absolute }, scoped, context), path), await handleOfTouched(root, brain, absolute));
     },
@@ -520,12 +517,10 @@ function createFile(envRoot: string, session: ToolSession, brain: BrainStore, re
       "Create a new file at a path that is free. Never overwrites an existing path; parent directories are made as needed. The reply notes the new file's handle. Errors in read only mode, except in the scratch folder.",
     async execute(args, api, context) {
       const path = pathOf(args);
-      const scoped = fileToolApi(api, envRoot, "strict");
+      const scoped = fileToolApi(api, envRoot, "strict", readOnly());
       const env = scoped.env;
       if (env === undefined) throw new Error("create needs the project environment");
-      // Match the package's path normalization before checking for overwrite.
-      const normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-      const absolute = getOrThrow(await env.absolutePath(normalized, context));
+      const absolute = getOrThrow(await env.absolutePath(path, context));
       if (readOnly() && !scratchWriteAllowed(envRoot, absolute)) refuseWhenReadOnly(true);
       if (getOrThrow(await env.exists(absolute, context))) {
         throw new Error(`${path} already exists, and creating a file never overwrites one. Change it with \`edit\`, or choose a path that is free.`);

@@ -689,11 +689,13 @@ test("file scope guards normalized and symlinked paths while relaxed read/edit w
   const edit = (path) => byName.edit.execute({ path, edits: [{ oldText: "before", newText: "after" }] }, api, {});
   const read = (path) => byName.read.execute({ path }, api, {});
   try {
-    for (const path of [file, `@${file}`, pathToFileURL(file).href, "external-link"]) await assert.rejects(read(path), /outside the project root/);
+    for (const path of [file, pathToFileURL(file).href, "external-link"]) await assert.rejects(read(path), /outside the project root/);
+    // A leading `@` is part of the name, so this is a missing file inside the project.
+    await assert.rejects(read(`@${file}`), /not_found|ENOENT/);
     await assert.rejects(edit("external-link"), /outside the project root/);
     await assert.rejects(byName.create.execute({ path: "dangling", content: "no" }, api, {}), /unresolved symlink/);
     state.pathScope = "relaxed";
-    assert.match(JSON.stringify(await read(`@${file.replace(" ", "\u00a0")}`)), /before/);
+    assert.match(JSON.stringify(await read(file.replace(" ", "\u00a0"))), /before/);
     await edit(pathToFileURL(file).href);
     assert.equal(readFileSync(file, "utf8"), "after\n");
     for (const path of ["brain-link/brain.sqlite", join(outside, ".brain", "secret"), `@${join(root, ".brain", "brain.sqlite")}`]) await assert.rejects(read(path), /\.brain/);
@@ -799,10 +801,15 @@ test("the scratch folder is writable in read only mode and nothing outside it is
     await assert.rejects(ro.create.execute({ path: ".scratch/carto/dangle", content: "no" }, api, {}), /read only mode|unresolved symlink/);
     assert.ok(!existsSync(join(root, "never-made.ts")));
 
-    // Unicode-space normalization cannot smuggle a write through a trailing-space link.
+    // `create` takes a name as written, so a Unicode space makes a folder of its own, not a way through the link.
     symlinkSync(projectDir, join(scratch, "lnk "));
-    await assert.rejects(ro.create.execute({ path: `.scratch/carto/lnk\u00a0/smuggled.ts`, content: "no" }, api, {}), /read only mode|unresolved symlink/);
+    await ro.create.execute({ path: `.scratch/carto/lnk\u00a0/smuggled.ts`, content: "in scratch" }, api, {});
+    assert.ok(existsSync(join(scratch, "lnk\u00a0", "smuggled.ts")));
     assert.ok(!existsSync(join(projectDir, "smuggled.ts")));
+    // `edit` also looks for the plain-space spelling: the wall judges the file it finds, not the name it was given.
+    writeFileSync(join(projectDir, "guarded.ts"), "before\n");
+    await assert.rejects(edit(ro, ".scratch/carto/lnk\u2003/guarded.ts", [{ oldText: "before", newText: "after" }]), /read only mode/);
+    assert.equal(readFileSync(join(projectDir, "guarded.ts"), "utf8"), "before\n");
 
     // The .brain wall holds through a scratch symlink, in both modes. The
     // target must exist, or the refusal is the unresolved-symlink error
@@ -819,6 +826,77 @@ test("the scratch folder is writable in read only mode and nothing outside it is
     rmSync(scratch, { recursive: true, force: true });
     await assert.rejects(ro.create.execute({ path: ".scratch/carto/reborn.ts", content: "no" }, api, {}), /read only mode/);
     assert.ok(!existsSync(scratch), "the exception never recreates the folder");
+  } finally { await cleanup(); }
+});
+
+test("read only mode refuses a write the package would make under another spelling of the project's name", async () => {
+  const base = mkdtempSync(join(tmpdir(), "carto-sibling-"));
+  const root = join(base, "it's");
+  const sibling = join(base, "it\u2019s");
+  const brain = await openBrain(":memory:");
+  try {
+    for (const each of [root, sibling]) mkdirSync(join(each, ".scratch", "carto"), { recursive: true });
+    writeFileSync(join(sibling, ".scratch", "carto", "n.txt"), "before\n");
+    const tools = Object.fromEntries(
+      createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: true, pathScope: "relaxed" } })
+        .map((tool) => [tool.name, tool]),
+    );
+    const api = { callId: "call-sibling", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
+    await assert.rejects(tools.edit.execute({ path: ".scratch/carto/n.txt", edits: [{ oldText: "before", newText: "after" }] }, api, {}), /read only mode/);
+    assert.equal(readFileSync(join(sibling, ".scratch", "carto", "n.txt"), "utf8"), "before\n");
+  } finally {
+    await brain.close();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("file tools and saved reads take a path as written, then its other spellings", async () => {
+  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
+  const { resolveReadReference, resolveToolFile } = await import("../dist/runtime/workspace.js");
+  const tools = Object.fromEntries(
+    createTools({ root, brain, session: { pending: [], tree: { anchor: root, depth: 2 }, collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: false } })
+      .map((tool) => [tool.name, tool]),
+  );
+  const api = { callId: "call-path", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
+  const handleIn = (result) => /\((F\d+)\)/.exec(JSON.stringify(result.output))?.[1];
+  try {
+    // A leading `@` and a Unicode space belong to the name.
+    for (const path of ["@types/global.d.ts", "docs/\u4f1a\u8b70\u3000\u30e1\u30e2.md"]) {
+      const made = await tools.create.execute({ path, content: "one\n" }, api, {});
+      assert.equal(readFileSync(join(root, path), "utf8"), "one\n");
+      const read = await tools.read.execute({ path }, api, {});
+      assert.match(JSON.stringify(read.output), /one/);
+      assert.ok(handleIn(made));
+      assert.equal(handleIn(read), handleIn(made), "the read names the file it served");
+      await tools.edit.execute({ path, edits: [{ oldText: "one", newText: "two" }] }, api, {});
+      assert.equal(readFileSync(join(root, path), "utf8"), "two\n");
+      assert.equal(resolveReadReference(root, path, "strict"), join(root, path));
+    }
+    assert.ok(!existsSync(join(root, "types")));
+
+    // A read saved by an older version may hold an `@` the tool dropped then: only a saved read still finds that file.
+    assert.equal(resolveReadReference(root, "@src/verify-me.ts", "strict"), join(root, "src", "verify-me.ts"));
+    assert.equal(resolveToolFile(root, "@src/verify-me.ts", "strict"), join(root, "@src", "verify-me.ts"));
+    await assert.rejects(tools.read.execute({ path: "@src/verify-me.ts" }, api, {}), /not_found|ENOENT/);
+
+    // A name typed with the wrong space or apostrophe still finds the file, and the handle is that file's.
+    for (const [real, typed] of [["plain name.txt", "plain\u00a0name.txt"], ["Shot 9\u202fAM.txt", "Shot 9 AM.txt"], ["it\u2019s.txt", "it's.txt"]]) {
+      writeFileSync(join(root, real), "found\n");
+      const read = await tools.read.execute({ path: typed }, api, {});
+      assert.match(JSON.stringify(read.output), /found/);
+      assert.equal(handleIn(read), handleIn(await tools.read.execute({ path: real }, api, {})));
+      assert.equal(resolveReadReference(root, typed, "strict"), join(root, real));
+    }
+
+    // A saved read stops at the same walls as a live one, whichever spelling names the file.
+    writeFileSync(join(root, ".brain", "secret"), "secret");
+    for (const path of [".brain/secret", "@.brain/secret"]) assert.throws(() => resolveReadReference(root, path, "relaxed"), /\.brain/);
+    assert.throws(() => resolveReadReference(root, "../elsewhere.txt", "strict"), /outside the project root/);
+
+    // Where both names exist, the one as written wins.
+    writeFileSync(join(root, "plain\u00a0name.txt"), "exact\n");
+    assert.match(JSON.stringify((await tools.read.execute({ path: "plain\u00a0name.txt" }, api, {})).output), /exact/);
+    assert.equal(resolveReadReference(root, "plain\u00a0name.txt", "strict"), join(root, "plain\u00a0name.txt"));
   } finally { await cleanup(); }
 });
 

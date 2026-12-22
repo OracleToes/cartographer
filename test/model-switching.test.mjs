@@ -262,7 +262,7 @@ test("a prepared old-model request recovered from the Brain uses the configured 
     assert.equal(stores.length, 1);
     const db = new DatabaseSync(join(context, stores[0]));
     try {
-      const row = db.prepare("SELECT id, record FROM live_tasks WHERE kind = ? AND status = 'running'").get(JSON.stringify("pi.generation"));
+      const row = db.prepare("SELECT id, record FROM live_tasks WHERE kind = ? AND status = 'running'").get("pi.generation");
       assert.ok(row, "generation checkpoint exists");
       const record = JSON.parse(row.record);
       assert.equal(record.state.checkpoint.phase, "request");
