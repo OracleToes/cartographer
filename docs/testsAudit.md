@@ -11,11 +11,12 @@ Treat deletions and consolidation as first-class deliverables.
 
 This repository's budget is time, not lines: the build and the whole suite must
 finish inside the wall-clock limit in `test/guard.mjs`. A run that overruns is a
-failure, not a pass. Run one test file or the whole suite during the work whenever
-the result helps; a change is accepted on the whole suite, not on the tests that
-happen to touch it. `docs/tests.md` has the full policy. Justify genuinely new coverage by naming the break it
-catches, never by padding a replacement suite, and never offset growth by
-deleting an independent safety contract.
+failure, not a pass. Run one test file after a build, or the whole suite, during
+the work whenever the result helps; a change is accepted on the whole suite, not
+on the tests that happen to touch it. `docs/tests.md` has the full policy. Justify
+genuinely new coverage by naming the break it catches, never by padding a
+replacement suite, and never offset growth by deleting an independent safety
+contract.
 
 Do not stop after easy deletions or a small first push. Work through every
 in-scope subsystem. Do not chase a deletion percentage or add replacement
