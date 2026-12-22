@@ -185,9 +185,9 @@ and are ready to report done, is fixed:
    Make surgical edits to existing files; never overwrite or rewrite entire
    files without the person's express permission.
 2. **Run `npm test` — the only command the stage holds.** It builds the project,
-   then runs the whole suite. That run must finish in **20 seconds, in total**.
-   The suite aborts at 20 seconds and tells you it is taking too long — a suite
-   that exceeds 20 seconds is a failure, not a pass, and the fix is to improve
+   then runs the whole suite. That run must finish in **25 seconds, in total**.
+   The suite aborts at 25 seconds and tells you it is taking too long — a suite
+   that exceeds 25 seconds is a failure, not a pass, and the fix is to improve
    the slow test or drop the worst offender, then re-run — never to shorten
    the budget, never to run a partial suite, never to add a per-test exemption.
    One-off tests and probes are forbidden at any point before this run.
@@ -218,15 +218,15 @@ substitute for reading the code.
   One-off tests, partial runs, and probes are forbidden mid-turn, mid-stage, and
   mid-slice. The agent never runs `node --test`, `npm run build`, `tsc`, or any
   other build/test command by hand.
-- **The suite must finish in 20 seconds, in total.** Not per test: the whole
-  run. A suite that exceeds 20 seconds is aborted by the guard and reported as
+- **The suite must finish in 25 seconds, in total.** Not per test: the whole
+  run. A suite that exceeds 25 seconds is aborted by the guard and reported as
   taking too long — that is a failure, not a pass. The fix is to improve the
   slow test or drop the worst offender, then re-run `npm test` with the change
   in place. Never shorten the budget, never add a per-test exemption, never
   raise the budget because a test overshot it.
 - **`npm test -- --no-limit` is the person's, not yours.** It runs the same
   build and suite without the budget, so the person can check Carto on the
-  phone (Termux), which cannot finish in 20 seconds. The agent never uses it,
+  phone (Termux), which cannot finish in 25 seconds. The agent never uses it,
   never as the end-of-stage gate, and never to get past an overrun.
 - Remove what does not earn its cost: obsolete cases, implementation mirroring,
   duplicate coverage, unused fixtures. Deleting is a deliverable, not a loss.

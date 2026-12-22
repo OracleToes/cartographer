@@ -5345,7 +5345,8 @@ package, and the `linux-arm64` binary is killed with `SIGSYS` at startup because
 its file-watcher `init` calls `fanotify_init`, which Android's seccomp policy
 forbids. The project moved to TypeScript 6.0.3 (JavaScript, runs wherever Node
 does), and the person raised the `npm test` budget from 10 to 20 seconds to
-allow for the slower compiler.
+allow for the slower compiler. (On 2026-12-21 the person let it be raised
+"a bit"; it is 25 seconds since then.)
 
 **Target verification (2026-12-04, run by the person):** today's suite passes
 on both targets with TypeScript 6.0.3 — EndeavourOS, Node 26.13.1: 301/301,
