@@ -17,5 +17,7 @@ not confirmed.
 | 2 | While the lock is waited for, Carto is frozen for the 5 seconds, twice in the probe | low | builder |
 | 3 | pi closes a failed session only when running tools have returned; a tool that ignores its abort delays the end | low | builder |
 | 4 | In the terminal UI a message that was already on its way when the session failed is not put back in the input box | low | builder |
-| 5 | Ending at once can cut other last lines off when stderr or stdout is slow to take them | low | builder |
+| 5 | A reader that takes nothing for 10 seconds loses what was not read yet when Carto ends | very low | builder |
 | 6 | A script that starts Carto again whenever it ends will loop while the store stays broken | low | builder |
+| 7 | `/quit` and `/exit` wait behind an answer that is still streaming or held by `/pause`; with an answer that never ends Carto does not end. The same before this branch | medium | verifier |
+| 8 | A `/collapse` that fails before the old session is closed ends headless Carto, though the session still works. The same before this branch | low | verifier |

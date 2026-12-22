@@ -2078,7 +2078,8 @@ not say what to repair (VESSEL, 2026-12-22: a failed session sat silent for 12
 minutes, and its cause was lost).
 The workspace stays open so the person can read it: the header says `● session
 failed` instead of `● working`, the transcript ends with the reason and what to
-do, and a message sent then is not sent but stays in the input box. Leaving
+do, and a message sent then is not sent but stays in the input box. Every view
+still opens, the context view on what it last showed, and a wipe still works. Leaving
 prints the same lines on stderr, and the exit code is 1.
 
 ## 10. Sleep

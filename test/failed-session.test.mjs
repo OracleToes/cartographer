@@ -17,7 +17,7 @@ pid, fd = pty.fork()
 if pid == 0:
     os.execv(sys.argv[1], [sys.argv[1], 'bin/carto.mjs', '--root', sys.argv[2]])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 160, 0, 0))
-seen, start, deadline = '', 0, time.monotonic() + 8
+seen, start, deadline = '', 0, time.monotonic() + 12
 def until(needle):
     global seen, start
     while needle not in seen[start:]:
@@ -36,6 +36,16 @@ try:
     os.write(fd, b'kept words\r')
     until('not sent: the session failed')
     start = len(seen)
+    # The context view opens on what it last showed.
+    start = len(seen)
+    os.write(fd, b'\x0f')
+    until('one letter lands')
+    os.write(fd, b'x')
+    until('Work in this loop:')
+    os.write(fd, b'\x0f')
+    until('one letter lands')
+    os.write(fd, b'c')
+    until('kept words')
     # The first ctrl+c only clears the words that were kept.
     os.write(fd, b'\x03')
     while select.select([fd], [], [], 0.4)[0]:
@@ -150,5 +160,23 @@ describe("a failed session", { concurrency: true }, () => {
       if (missing) return t.skip("python3 is needed for the POSIX PTY test");
       assert.match(output, /LEFT WITH 1/);
     });
+  });
+
+  // Break caught: `/quit` ends the process before a slow reader has taken what was written.
+  test("`/quit` delivers everything to a reader that starts late", { timeout: 20_000 }, async (t) => {
+    if (process.platform === "win32") return t.skip("a POSIX shell is needed");
+    const home = mkdtempSync(join(tmpdir(), "carto-slow-home-"));
+    const root = mkdtempSync(join(tmpdir(), "carto-slow-project-"));
+    try {
+      await saveGlobalConfig({ version: 1, model: "llama-swap/Swift", llamaSwapEndpoint: "http://127.0.0.1:9/v1" }, home);
+      const script = `(i=0; while [ $i -lt 150 ]; do echo /help; i=$((i+1)); done; echo /quit; sleep 1) | "$0" bin/carto.mjs --headless --root "$1" | (sleep 1.5; cat)`;
+      const output = await new Promise((resolve, reject) => {
+        execFile("sh", ["-c", script, process.execPath, root], { env: { ...process.env, CARTO_HOME: home }, maxBuffer: 1 << 24 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+      });
+      assert.equal(output.split("/quit      end the session").length - 1, 151, "one at the start and one for each /help");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -90,6 +90,16 @@ function usage(): string {
   ].join("\n");
 }
 
+/** A reader that takes nothing for this long is not waited for any more. */
+const DRAIN_MS = 10_000;
+
+/** End now, whatever else is still open, but not before what was written has reached whoever reads it. */
+async function endWith(code: number): Promise<never> {
+  const written = [process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => { stream.write("", () => resolve()); }));
+  await Promise.race([Promise.all(written), new Promise((resolve) => { setTimeout(resolve, DRAIN_MS); })]);
+  process.exit(code);
+}
+
 const parsed = parseArgs({
   args: process.argv.slice(2),
   options: {
@@ -230,7 +240,7 @@ try {
   await brain.close();
   lock.release();
   // `/quit` ends Carto also while something still holds its input open.
-  if (headless) process.exit(code);
+  if (headless) await endWith(code);
   process.exitCode = code;
 } catch (error) {
   if (error instanceof ConfigError) {
@@ -240,5 +250,5 @@ try {
   }
   // Not only an exit code: an input pipe someone holds open, or work the failure
   // left behind, would keep the process alive with nobody reading it.
-  process.exit(1);
+  await endWith(1);
 }
