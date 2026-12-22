@@ -18,7 +18,7 @@ hash -r
 
 The installer builds Carto and installs it into `~/.carto`. Add the `export PATH=...` line to your shell's startup file to keep the command available in new terminals. To update, pull changes in the checkout and run `./install.sh` again. The installer replaces its installed program files but keeps `config.json`. It also replaces the skills Carto ships with in `~/.carto/skills/`; skills you added under other names are kept.
 
-This version uses Pi durable 1.7, which can migrate older generation and tool tasks. Older Carto versions cannot necessarily reopen tasks written by this version; back up your project's `.brain/` before upgrading if you might need to roll back.
+When this version first opens a project, it upgrades the saved session in the project's `.brain/`. A Carto installed on or before 21 December 2026 may not be able to open that session afterwards. If you might need to go back to one, close Carto and copy `.brain/` before you update.
 
 ## Start a project
 
