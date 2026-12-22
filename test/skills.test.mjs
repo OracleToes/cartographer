@@ -143,33 +143,42 @@ test("an install never deletes the checkout it copies from", () => {
   const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const base = mkdtempSync(join(tmpdir(), "carto-install-"));
   try {
-    // A small stand-in checkout: a failure here must not delete the real one.
-    const checkout = join(base, "checkout");
-    for (const folder of ["src", "dist", "bin", "scripts", "skills/one"]) mkdirSync(join(checkout, folder), { recursive: true });
-    for (const file of ["package.json", "package-lock.json", "tsconfig.json", "src/kept", "skills/one/SKILL.md"]) writeFileSync(join(checkout, file), "{}");
-    cpSync(join(repo, "scripts", "install-home.mjs"), join(checkout, "scripts", "install-home.mjs"));
+    // Small stand-in checkouts: a failure here must not delete the real one.
+    const checkoutAt = (path) => {
+      for (const folder of ["src", "dist", "bin", "scripts", "skills/one"]) mkdirSync(join(path, folder), { recursive: true });
+      for (const file of ["package.json", "package-lock.json", "tsconfig.json", "src/kept", "skills/one/SKILL.md"]) writeFileSync(join(path, file), "{}");
+      cpSync(join(repo, "scripts", "install-home.mjs"), join(path, "scripts", "install-home.mjs"));
+      return path;
+    };
     const stubs = join(base, "stubs");
     mkdirSync(stubs);
-    writeFileSync(join(stubs, "npm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    const install = (home) => spawnSync(process.execPath, [join(checkout, "scripts", "install-home.mjs")], {
+    writeFileSync(join(stubs, "npm"), "#!/bin/sh\ntouch npm-ran\nexit ${NPM_EXIT:-0}\n", { mode: 0o755 });
+    const install = (checkout, home, env = {}) => spawnSync(process.execPath, [join(checkout, "scripts", "install-home.mjs")], {
       cwd: checkout,
       encoding: "utf8",
-      env: { ...process.env, HOME: base, CARTO_HOME: home, PATH: `${stubs}:${process.env.PATH}` },
+      env: { ...process.env, HOME: base, CARTO_HOME: home, PATH: `${stubs}:${process.env.PATH}`, ...env },
     });
+    const whole = (checkout) => existsSync(join(checkout, "src", "kept")) && existsSync(join(checkout, "skills", "one", "SKILL.md"));
 
+    const checkout = checkoutAt(join(base, "checkout"));
     const home = join(base, "home");
     mkdirSync(home);
     symlinkSync(join(checkout, "skills"), join(home, "skills"));
-    const linked = install(home);
+    const linked = install(checkout, home);
     assert.equal(linked.status, 0, linked.stderr);
-    assert.ok(existsSync(join(checkout, "skills", "one", "SKILL.md")), "a linked skills folder is left alone");
+    assert.ok(whole(checkout), "a linked skills folder is left alone");
+    assert.ok(existsSync(join(home, "npm-ran")), "the install still finishes");
+    assert.equal(install(checkout, home, { NPM_EXIT: "7" }).status, 7, "a failed npm ci fails the install");
 
-    // An empty CARTO_HOME resolves to the working directory, which is the checkout.
-    for (const same of [checkout, ""]) {
-      const refused = install(same);
-      assert.equal(refused.status, 1);
-      assert.match(refused.stderr, /CARTO_HOME is this checkout/);
-      assert.ok(existsSync(join(checkout, "src", "kept")));
+    // The home is the checkout; an empty CARTO_HOME is the working directory, which is the checkout too.
+    // The checkout is a folder the install deletes, or is inside one, also through a link.
+    const inside = ["a/src", "b/bin/deep", "c/skills/one"].map((path) => [checkoutAt(join(base, path)), join(base, path.split("/")[0])]);
+    symlinkSync(join(base, "a"), join(base, "link"));
+    for (const [from, to] of [[checkout, checkout], [checkout, ""], ...inside, [inside[0][0], join(base, "link")]]) {
+      const refused = install(from, to);
+      assert.equal(refused.status, 1, `${from} into ${to}`);
+      assert.match(refused.stderr, /cannot be installed over its own checkout/);
+      assert.ok(whole(from), `${from} is untouched`);
     }
   } finally {
     rmSync(base, { recursive: true, force: true });

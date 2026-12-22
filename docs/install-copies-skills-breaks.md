@@ -15,5 +15,8 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 7 | A relative `CARTO_HOME` is resolved against the checkout, not the folder the command runs from, so Carto is installed inside the checkout (as before the fix) | low | verifier |
 | 8 | A failure during the skill copy (permissions, full disk) stops the install before `npm ci`: new code, old packages | low | verifier |
 | 9 | The person's skill in another folder has the same `name:` as a shipped one; one hides the other, by folder order | low | verifier |
+| 10 | `skills` in `CARTO_HOME` links to another clone or worktree; the install replaces the shipped skills there, with any uncommitted edits | low | verifier |
+| 11 | `skills` in `CARTO_HOME` is a link to nothing; the install stops with a raw error before `npm ci` | very low | verifier |
+| 12 | `node_modules` in `CARTO_HOME` links to the checkout's; `npm ci --omit=dev` could remove its development packages | very low | verifier |
 
-Fixed after the first check: a `skills` folder in `CARTO_HOME` that links to the checkout's, and a `CARTO_HOME` that is the checkout, made the install delete its own source.
+Fixed after the checks: the install deleted its own source when `CARTO_HOME` was the checkout, when the checkout was in a folder the install replaces (such as `~/.carto/src`), or when `skills` in `CARTO_HOME` linked to the checkout's.
