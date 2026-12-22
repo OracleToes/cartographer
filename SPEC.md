@@ -1829,7 +1829,7 @@ Chat, in their own hues, never mistaken for Chat. A card streams while the run i
 in flight inside a limited-height window, and folds to a one-line header at the
 boundary. Consecutive work of one model round folds into a **turn card**: one
 header row naming what the round called, each name in its own hue,
-with the results counted at the row's right edge; consecutive folded rounds
+with the results counted at the row's right edge, in columns that line up from row to row; consecutive folded rounds
 stack with no row between them. Any Chat the round wrote sits under its row,
 open by default and foldable like a card, and an open round indents its cards
 under its header. A click anywhere on a folded turn card opens it; a header click folds or opens a

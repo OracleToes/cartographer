@@ -543,6 +543,30 @@ test("folded turn cards are one row each and stack with no row between them; any
   assert.doesNotMatch(plain(transcript.render(80).join("\n")), /echo hi/, "the header folds it again");
 });
 
+test("the counts of folded turns line up from row to row", () => {
+  const transcript = new TranscriptView();
+  const lines = (n) => Array.from({ length: n }, (_, index) => `${index}`).join("\n");
+  const turn = (id, ...outputs) => [
+    { kind: "tool", id: `ctx-${id}`, name: "bash", args: "x", turn: id },
+    ...outputs.map((n, index) => ({ kind: "tool", id: `result-${id}-${index}`, name: "bash", args: "", output: lines(n), resultId: `r-${id}-${index}`, turn: id })),
+  ];
+  const draw = (entries, width = 80) => {
+    transcript.setEntries(entries);
+    return transcript.render(width).map((line) => plain(line)).filter((row) => /▸ (bash|…)/.test(row));
+  };
+  assert.deepEqual(
+    draw([...turn(1, 15), ...turn(2, 6), ...turn(3, 100, 20), ...turn(4, 1), ...turn(5)]).map((row) => row.slice(-24)),
+    [
+      "  1 result  ·  15 lines ",
+      "  1 result  ·   6 lines ",
+      "  2 results · 120 lines ",
+      "  1 result  ·   1 line  ",
+      " no results             ",
+    ],
+  );
+  assert.match(draw([...turn(1, 6), ...turn(2, 100)], 30)[0], /· 1 result · 6 lines/, "a row too narrow for columns carries no padding");
+});
+
 test("a turn with Chat keeps the Chat in the burger slot, open by default", () => {
   const transcript = new TranscriptView();
   transcript.setEntries([

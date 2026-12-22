@@ -336,6 +336,48 @@ export function formatToolArgs(args: unknown, name?: string): string {
   return String(args);
 }
 
+interface TurnFigures { results: number; lines: number }
+
+/** What each round's row counts, by the first entry of its run in `items`. */
+function turnFigures(items: readonly TranscriptEntry[]): Map<TranscriptEntry, TurnFigures> {
+  const figures = new Map<TranscriptEntry, TurnFigures>();
+  let current: { turn: number; figures: TurnFigures } | undefined;
+  for (const entry of items) {
+    const turn = turnOf(entry);
+    if (turn === undefined) { current = undefined; continue; }
+    if (current?.turn !== turn) {
+      current = { turn, figures: { results: 0, lines: 0 } };
+      figures.set(entry, current.figures);
+    }
+    if (!isCard(entry) || entry.resultId === undefined) continue;
+    current.figures.results += 1;
+    current.figures.lines += (entry.kind === "tool" ? entry.output ?? entry.args : entry.text).split("\n").length;
+  }
+  return figures;
+}
+
+/**
+ * The counts as columns, so they line up from row to row: numbers end and
+ * words start in one place. Every text returned has the same width.
+ */
+function figureColumns(all: readonly TurnFigures[]): (figures: TurnFigures) => string {
+  const count = (figures: TurnFigures) => (figures.results === 0 ? "no" : String(figures.results));
+  const resultWord = (figures: TurnFigures) => (figures.results === 1 ? "result" : "results");
+  const lineWord = (figures: TurnFigures) => (figures.lines === 1 ? "line" : "lines");
+  const widest = (rows: readonly TurnFigures[], text: (figures: TurnFigures) => string) => Math.max(0, ...rows.map((row) => text(row).length));
+  const counted = all.filter((figures) => figures.results > 0);
+  const countWidth = widest(all, count);
+  const resultWidth = widest(all, resultWord);
+  const linesWidth = widest(counted, (figures) => String(figures.lines));
+  const lineWidth = widest(counted, lineWord);
+  const second = counted.length === 0 ? 0 : 3 + linesWidth + 1 + lineWidth;
+  return (figures) => {
+    const results = `${count(figures).padStart(countWidth)} ${resultWord(figures).padEnd(resultWidth)}`;
+    if (figures.results === 0) return results + " ".repeat(second);
+    return `${results} · ${String(figures.lines).padStart(linesWidth)} ${lineWord(figures).padEnd(lineWidth)}`;
+  };
+}
+
 export class TranscriptView implements Component, Focusable {
   /** Set by the TUI when focus moves here: the block cursor takes the keys while it does. */
   focused = false;
@@ -1051,10 +1093,7 @@ export class TranscriptView implements Component, Focusable {
       else if (results.some((entry) => entry.failed === true)) marks.push(tokens.danger("· failed"));
       const glyph = `  ${tokens.tool(folded ? "▸" : "▾")} `;
       const plainLabels = names.map((name) => (name.count > 1 ? `${name.label} ×${name.count}` : name.label)).join(", ");
-      const resultLines = results.reduce((total, card) => total + (card.kind === "tool" ? card.output ?? card.args : card.text).split("\n").length, 0);
-      const summary = results.length === 0
-        ? "no results"
-        : `${results.length} result${results.length === 1 ? "" : "s"} · ${resultLines} line${resultLines === 1 ? "" : "s"}`;
+      const summary = summaryOf(figures.get(first) ?? { results: 0, lines: 0 });
       // The row: caret, the names, any mark, then the count at the right edge.
       // When the pane is too narrow for the names and the count, the names are
       // truncated and the count follows them on the same row.
@@ -1069,7 +1108,7 @@ export class TranscriptView implements Component, Focusable {
           : tokens.tool(truncateToWidth(plainLabels, labelRoom, "…"));
       const left = `${glyph}${labels}${markText}`;
       const room = rowWidth - visibleWidth(left) - summary.length;
-      lines.push(room >= 2 ? `${left}${" ".repeat(room)}${tokens.faint(summary)}` : `${left} ${tokens.faint(`· ${summary}`)}`);
+      lines.push(room >= 2 ? `${left}${" ".repeat(room)}${tokens.faint(summary)}` : `${left} ${tokens.faint(`· ${summary.trim().replace(/ +/g, " ")}`)}`);
       if (folded) {
         // The folded card is one row on the header band, and any Chat it carries
         // sits under it, drawn as Chat is drawn everywhere. Stop-reason lines are
@@ -1091,6 +1130,8 @@ export class TranscriptView implements Component, Focusable {
       // The range goes last, so a click on a child finds the child's range first.
       this.ranges.push({ id: `turn:${turn}`, start, end: lines.length, header: start, kind: "turn" });
     };
+    const figures = turnFigures(this.items);
+    const summaryOf = figureColumns([...figures.values()]);
     let runTurn: TranscriptEntry[] = [];
     let runTurnId: number | undefined;
     const flushTurnRun = () => {
