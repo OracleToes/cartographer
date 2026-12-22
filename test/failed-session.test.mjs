@@ -1,15 +1,61 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { describe, test } from "node:test";
 
 import { saveGlobalConfig } from "../dist/runtime/config.js";
 
 const frame = (choice) => `data: ${JSON.stringify({ choices: [{ index: 0, finish_reason: null, ...choice }] })}\n\n`;
+
+const TERMINAL = String.raw`
+import fcntl, os, pty, re, select, signal, struct, sys, termios, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], [sys.argv[1], 'bin/carto.mjs', '--root', sys.argv[2]])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 160, 0, 0))
+seen, start, deadline = '', 0, time.monotonic() + 8
+def until(needle):
+    global seen, start
+    while needle not in seen[start:]:
+        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+            print('NOT SEEN: ' + needle + ' AFTER ' + seen[-1500:]); sys.exit(1)
+        try: chunk = os.read(fd, 65536)
+        except OSError: chunk = b''
+        if not chunk:
+            print('CLOSED BEFORE: ' + needle); sys.exit(1)
+        seen += re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]', '', chunk.decode('utf8', 'replace'))
+try:
+    until('message')
+    os.write(fd, b'hello\r')
+    until('● session failed')
+    until('The session failed, and the agent has stopped: the disk went away.')
+    os.write(fd, b'kept words\r')
+    until('not sent: the session failed')
+    start = len(seen)
+    # The first ctrl+c only clears the words that were kept.
+    os.write(fd, b'\x03')
+    while select.select([fd], [], [], 0.4)[0]:
+        if 'press ^c again' in str(os.read(fd, 65536)): print('THE WORDS WERE LOST'); sys.exit(1)
+    os.write(fd, b'\x03')
+    until('press ^c again to leave')
+    os.write(fd, b'\x03')
+    until('cause: Error: the disk went away')
+    print('LEFT WITH', os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+finally:
+    try: os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError: pass
+`;
+
+const broken = (res, context) => {
+  store(context, "CREATE TRIGGER broken BEFORE INSERT ON live_document_revisions BEGIN SELECT RAISE(ABORT, 'the disk went away'); END");
+  // The answer never ends: only the failure can end the run.
+  const more = setInterval(() => res.write(frame({ delta: { role: "assistant", content: "words " } })), 50);
+  res.on("close", () => clearInterval(more));
+};
 
 /** A project whose fake model runs `answer(res, context)`; `run` starts the real program with its input held open. */
 const project = async (answer, scenario) => {
@@ -44,9 +90,14 @@ const project = async (answer, scenario) => {
     });
     return { code, errors };
   };
+  // The workspace in a real terminal: `hello` is sent, and no key is pressed until it says that the session failed.
+  const terminal = () => new Promise((resolve) => {
+    execFile("python3", ["-c", TERMINAL, process.execPath, root], { env: { ...process.env, CARTO_HOME: home, TERM: "xterm-256color" } },
+      (error, stdout, stderr) => resolve({ missing: error?.code === "ENOENT", output: stdout + stderr }));
+  });
   try {
     await saveGlobalConfig({ version: 1, model: "llama-swap/Swift", llamaSwapEndpoint: `http://127.0.0.1:${server.address().port}/v1` }, home);
-    await scenario(run, context);
+    await scenario(run, context, terminal);
   } finally {
     for (const child of children) child.kill("SIGKILL");
     server.closeAllConnections();
@@ -62,34 +113,42 @@ const store = (context, sql) => {
   try { db.exec(sql); } finally { db.close(); }
 };
 
-// Breaks caught: a failed session leaves the process alive and silent while its input is held open (VESSEL,
-// 2026-12-22, 12 minutes), when a line was being answered, when the agent worked on its own, or when its own collapse
-// could not build the next generation; the cause is not said.
-test("headless ends with exit code 1 and names the cause when its session fails, with the input still open", { timeout: 24_000 }, async () => {
-  await Promise.all([
-    project((res, context) => {
-      store(context, "CREATE TRIGGER broken BEFORE INSERT ON live_document_revisions BEGIN SELECT RAISE(ABORT, 'the disk went away'); END");
-      // The answer never ends: only the failure can end the run.
-      const more = setInterval(() => res.write(frame({ delta: { role: "assistant", content: "words " } })), 50);
-      res.on("close", () => clearInterval(more));
-    }, async (run, context) => {
-      const answering = await run("hello");
-      assert.equal(answering.code, 1, answering.errors);
-      assert.match(answering.errors, /carto: Session failed after a storage error[^\n]*\n {2}cause: Error: the disk went away\n\s+at /);
-      // Started again on the same store, the agent goes on with its run and no line is sent.
-      store(context, "DROP TRIGGER broken");
-      const alone = await run();
-      assert.equal(alone.code, 1, alone.errors);
-      assert.match(alone.errors, /cause: Error: the disk went away/);
-    }),
-    project((res, context) => {
-      chmodSync(context, 0o555);
-      const call = { name: "collapse", arguments: JSON.stringify({ message: "tidy", next: "go on", keep: [], archive: [] }) };
-      res.end(`${frame({ delta: { role: "assistant", tool_calls: [{ index: 0, id: "c1", type: "function", function: call }] } })}${frame({ delta: {}, finish_reason: "tool_calls" })}data: [DONE]\n\n`);
-    }, async (run) => {
-      const collapse = await run("hello");
-      assert.equal(collapse.code, 1, collapse.errors);
-      assert.match(collapse.errors, /carto: Session failed[^\n]*\n {2}cause: Error: EACCES/);
-    }),
-  ]);
+describe("a failed session", { concurrency: true }, () => {
+  // Breaks caught: a failed session leaves the process alive and silent while its input is held open (VESSEL,
+  // 2026-12-22, 12 minutes), when a line was being answered, when the agent worked on its own, or when its own collapse
+  // could not build the next generation; the cause is not said.
+  test("headless ends with exit code 1 and names the cause when its session fails, with the input still open", { timeout: 24_000 }, async () => {
+    await Promise.all([
+      project(broken, async (run, context) => {
+        const answering = await run("hello");
+        assert.equal(answering.code, 1, answering.errors);
+        assert.match(answering.errors, /carto: Session failed after a storage error[^\n]*\n {2}cause: Error: the disk went away\n\s+at /);
+        // Started again on the same store, the agent goes on with its run and no line is sent.
+        store(context, "DROP TRIGGER broken");
+        const alone = await run();
+        assert.equal(alone.code, 1, alone.errors);
+        assert.match(alone.errors, /cause: Error: the disk went away/);
+      }),
+      project((res, context) => {
+        chmodSync(context, 0o555);
+        const call = { name: "collapse", arguments: JSON.stringify({ message: "tidy", next: "go on", keep: [], archive: [] }) };
+        res.end(`${frame({ delta: { role: "assistant", tool_calls: [{ index: 0, id: "c1", type: "function", function: call }] } })}${frame({ delta: {}, finish_reason: "tool_calls" })}data: [DONE]\n\n`);
+      }, async (run) => {
+        const collapse = await run("hello");
+        assert.equal(collapse.code, 1, collapse.errors);
+        assert.match(collapse.errors, /carto: Session failed[^\n]*\n {2}cause: Error: EACCES/);
+      }),
+    ]);
+  });
+
+  // Breaks caught: the workspace goes on showing "working" after the session failed and says nothing; a message sent
+  // then is lost; leaving hides the cause.
+  test("the workspace says at once that its session failed, keeps a message sent then, and leaves with the cause", { timeout: 20_000 }, async (t) => {
+    if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
+    await project(broken, async (_run, _context, terminal) => {
+      const { missing, output } = await terminal();
+      if (missing) return t.skip("python3 is needed for the POSIX PTY test");
+      assert.match(output, /LEFT WITH 1/);
+    });
+  });
 });

@@ -14,3 +14,14 @@ export function errorWithCauses(error: unknown): string {
   }
   return lines.join("\n");
 }
+
+/** The message of the first error behind this one, in one line. */
+export function firstCause(error: unknown): string {
+  let first = error;
+  const seen = new Set<unknown>();
+  while (first instanceof Error && first.cause !== undefined && !seen.has(first)) {
+    seen.add(first);
+    first = first.cause;
+  }
+  return (first instanceof Error ? first.message : String(first)).replace(/\s+/g, " ").trim();
+}
