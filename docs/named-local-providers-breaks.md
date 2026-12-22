@@ -23,3 +23,5 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 15 | In the workspace, `/model laptop/Z` for a sleeping laptop takes about 10 s: it is asked once for the name and again when the picker opens, and the picker does not show the first reason. The same for a wrong name while any server is asleep | medium | verifier |
 | 16 | After a switch during a slow refresh, a new model whose window is unknown is asked for it only at its next response or run | low | builder |
 | 17 | On a narrow screen (60 columns) the line that says a model could not be saved is cut before "this run only" and the remedy. The switch itself is right and the saved default is untouched | certain at that width | verifier |
+| 18 | The reason a run failed is a status line: it is on the screen for 3 s, after about 14 s of retries, and at 60 columns it is cut. Nothing remains of it | high, seen | verifier |
+| 19 | A second message sent while a run is failing stays queued. The screen says "working" and no request goes out, until `^x` sends it. Older behaviour, seen on `main` too | medium with a server off, seen | verifier |
