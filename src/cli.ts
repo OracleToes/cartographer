@@ -207,7 +207,8 @@ try {
   });
   const stdinIsTty = (process.stdin as { isTTY?: boolean }).isTTY === true;
   let code: number;
-  if (values.headless === true || !stdinIsTty) {
+  const headlessRun = values.headless === true || !stdinIsTty;
+  if (headlessRun) {
     code = await (await import("./runtime/headless.js")).runHeadless({
       ...common(), input: process.stdin, output: process.stdout, error: process.stderr, resetProjectBrain,
     });
@@ -224,6 +225,8 @@ try {
     }
   }
   await brain.close();
+  // `/quit` ends Carto also while something still holds its input open.
+  if (headlessRun) process.exit(code);
   process.exitCode = code;
 } catch (error) {
   if (error instanceof ConfigError) {

@@ -151,7 +151,11 @@ async function runCollapse(
     reason,
     {},
     { automatic, ...(trigger === undefined ? {} : { trigger }) },
-  );
+  ).catch(async (err: unknown) => {
+    // Past the point where the old session closed there is none to go back to: that is a failed session.
+    const closed = await Promise.race([session.harness.closed.then(() => true), new Promise<false>((resolve) => setImmediate(resolve, false))]);
+    throw closed && !(err instanceof SessionFailed) ? new SessionFailed(err) : err;
+  });
   const swept = outcome.report.swept === undefined ? "" : `; swept ${outcome.report.swept}`;
   const archived = outcome.report.archived.length === 0 ? "" : `; archived ${outcome.report.archived.length}`;
   const dropped = outcome.report.dropped.length === 0 ? "" : `; dropped ${outcome.report.dropped.length} past grace`;
@@ -223,6 +227,11 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   let closing = false;
   let sessionClosed = false;
   let failure: SessionFailed | undefined;
+  /** Nothing more can run: leave the loop below, which ends Carto with this error. */
+  const fail = (err: SessionFailed): void => {
+    failure ??= err;
+    rl.close();
+  };
 
   // Everything that touches the session runs one at a time: a line, and the
   // collapse a run ended in. A line that arrives during a collapse waits in the
@@ -259,6 +268,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         session = await runCollapse(session, sessionOptions(), output, verdict.reason, true, verdict.trigger);
         await printVisibleChat();
       } catch (err) {
+        if (err instanceof SessionFailed) return fail(err);
         writeLine(error, `(the collapse failed: ${err instanceof Error ? err.message : String(err)})`);
         break;
       }
@@ -287,9 +297,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     bindResponseRefresh(mine);
     // A failed session runs nothing more, also when the agent was working on its own and no line waits for it.
     void mine.harness.closed.then((end) => {
-      if (end.kind !== "failed" || mine !== session || closing) return;
-      failure = new SessionFailed(end.error);
-      rl.close();
+      if (end.kind === "failed" && mine === session && !closing) fail(new SessionFailed(end.error));
     });
     const next = await mine.harness.watchDoc(LiveDoc, mine.conversation.id, BACKGROUND_CONTEXT).catch(() => undefined);
     if (next === undefined) return;
@@ -339,6 +347,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
 
   try {
     for await (const raw of rl) {
+      if (failure !== undefined) break;
       linesSeen += 1;
       const line = raw.trim();
       if (line === "") continue;
@@ -561,7 +570,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     await watch?.stop().catch(() => undefined);
     await queue;
     await stopAllJobs(jobs);
-    if (!sessionClosed) await closeLiveSession(session);
+    // What a session that already failed says about closing is not the first error.
+    if (!sessionClosed) await closeLiveSession(session).catch((err: unknown) => { if (failure === undefined) throw err; });
   }
   if (failure !== undefined) throw failure;
   if (linesSeen === 0 && !inputIsTTY) {

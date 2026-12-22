@@ -2059,9 +2059,11 @@ message over (§5.7).
 **A session that fails** (its store cannot be read or written) runs nothing more
 until Carto is started again; what was committed is kept, and the run goes on
 from there. In headless Carto then ends by itself with exit code 1, also when
-the agent was working on its own and when something still holds the input open:
+the agent was working on its own, when a collapse closed the old session and could
+not open the next, and when something still holds the input open:
 whoever drives it from outside sees that it ended. The last lines on stderr
-name the first error and where it was thrown, because "storage error" alone does
+name the first error and where it was thrown (a store that is already broken when
+Carto starts gives the error alone), because "storage error" alone does
 not say what to repair (VESSEL, 2026-12-22: a failed session sat silent for 12
 minutes, and its cause was lost).
 
