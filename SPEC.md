@@ -1170,6 +1170,17 @@ normal archive grace. Image files and image results cannot be pinned into the
 text-only frozen head. If an existing pinned text file becomes an image, it is
 not decoded as text into a future head.
 
+### One Carto on a project at a time
+
+A project has one Carto. Starting a second one on it, in the workspace or
+headless, is refused before anything of the project is read or changed: the
+error says that Carto is already open there, names the process and since when,
+and the exit code is 1. The first one is not disturbed. A Carto that is just
+closing gets a second to finish. When Carto ends in any way, a crash included,
+the project is free at once. After a wipe the project still belongs to the Carto
+that wiped it. The reason: a store has one writer, and a second Carto takes over
+the unfinished run, answers it too, and makes the first one fail.
+
 ### Wiping a project session
 
 The person may permanently wipe all Cartographer state for this project using the

@@ -150,7 +150,10 @@ try {
   // Help and configuration errors do not need the durable runtime, model
   // providers, or terminal UI. Load those only once a session is requested.
   const { openBrain } = await import("./runtime/brain-store.js");
+  const { lockProject } = await import("./runtime/project-lock.js");
   const root = resolveProjectRoot(values.root);
+  const headless = values.headless === true || (process.stdin as { isTTY?: boolean }).isTTY !== true;
+  let lock = lockProject(root, headless);
   let brain = await openBrain(brainDatabasePath(root));
   let scratch = prepareScratch(root);
   if (created) {
@@ -191,6 +194,9 @@ try {
     }
     try { await wipeProjectBrain(root); }
     catch (err) { errors.push(err instanceof Error ? err.message : String(err)); }
+    // The wipe took the lock's file with it: the new `.brain` needs a lock of its own.
+    lock.release();
+    lock = lockProject(root, headless);
     brain = await openBrain(brainDatabasePath(root));
     scratch = prepareScratch(root);
     const error = errors.length > 0 ? errors.join("; ") : undefined;
@@ -205,9 +211,8 @@ try {
     atlasMode: atlasModeOf(config),
     ...(refreshCapacity === undefined ? {} : { refreshCapacity }),
   });
-  const stdinIsTty = (process.stdin as { isTTY?: boolean }).isTTY === true;
   let code: number;
-  if (values.headless === true || !stdinIsTty) {
+  if (headless) {
     code = await (await import("./runtime/headless.js")).runHeadless({
       ...common(), input: process.stdin, output: process.stdout, error: process.stderr, resetProjectBrain,
     });
@@ -224,6 +229,7 @@ try {
     }
   }
   await brain.close();
+  lock.release();
   process.exitCode = code;
 } catch (error) {
   if (error instanceof ConfigError) {
