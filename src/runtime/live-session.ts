@@ -1627,6 +1627,8 @@ export async function sessionTranscript(session: LiveSession): Promise<ReturnTyp
   const known = transcripts.get(view);
   if (known !== undefined) return known;
   const entries = transcriptOf(session, view);
+  for (const entry of entries) Object.freeze(entry);
+  Object.freeze(entries);
   transcripts.set(view, entries);
   return entries;
 }

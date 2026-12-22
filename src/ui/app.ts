@@ -3851,7 +3851,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       session,
       await sessionTranscript(session),
       JSON.stringify(brainState),
-      JSON.stringify([...await pinnedFileHandles(brain, options.root, brainState.files)]),
+      // A table that cannot be read must not stop the refresh of everything else.
+      JSON.stringify([...await pinnedFileHandles(brain, options.root, brainState.files).catch(() => [])]),
       await fileStamp(session.markdownPath),
       await fileStamp(snapshotPaths(options.root, session.generation).sidecar),
       state.collapsing,

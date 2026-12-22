@@ -34,9 +34,11 @@ export function sharedContext(conversation: Conversation): Promise<ContextView> 
   const kept: Kept = keptViews.get(conversation) ?? { turn: Promise.resolve() };
   keptViews.set(conversation, kept);
   const read = async (): Promise<ContextView> => {
-    const newest = kept.view?.entries.at(-1)?.id;
-    if (kept.view !== undefined && newest !== undefined) {
-      const newer = await conversation.entries({ minEntryId: (newest + 1) as EntryId }, 1, undefined, BACKGROUND_CONTEXT);
+    if (kept.view !== undefined) {
+      // A new session has no entry yet: then any entry is a newer one.
+      const newest = kept.view.entries.at(-1)?.id;
+      const after = newest === undefined ? {} : { minEntryId: (newest + 1) as EntryId };
+      const newer = await conversation.entries(after, 1, undefined, BACKGROUND_CONTEXT);
       if (newer.items.length === 0) return kept.view;
     }
     const view = await conversation.context(BACKGROUND_CONTEXT);

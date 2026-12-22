@@ -33,6 +33,11 @@ test("the session is loaded again only when an entry was committed, and an apply
     const load = session.conversation.context.bind(session.conversation);
     session.conversation.context = (...args) => { loads += 1; return load(...args); };
 
+    const empty = await sessionTranscript(session);
+    assert.deepEqual(empty, []);
+    assert.equal(await sessionTranscript(session), empty, "a session with no entry yet is quiet too");
+    assert.equal(loads, 0, "opening the session loaded it");
+
     await say("one");
     assert.deepEqual(await texts(), ["one"]);
     assert.deepEqual(await texts(), ["one"]);
