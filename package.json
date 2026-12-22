@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Carto: a durable project memory and terminal agent.",
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=26.13.1"
   },
   "bin": {
     "carto": "./bin/carto.mjs"
@@ -26,7 +26,7 @@
     "@earendil-works/pi-tui": "1.11.0"
   },
   "devDependencies": {
-    "@types/node": "22.20.8",
+    "@types/node": "26.6.12",
     "typescript": "7.1.2"
   },
   "allowScripts": {

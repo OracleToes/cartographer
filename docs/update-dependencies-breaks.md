@@ -4,7 +4,7 @@ The update of 2026-12-21: chord, pi-ai, pi-durable and pi-schema 1.7.0 → 1.11.
 
 TypeScript stayed on 6.0.3 in this update and moved to 7.1.2 later the same day, by the person's decision, after a trial on the phone (`docs/database-plan.md`, "Compiler"). It comes as one native binary per platform: a platform without a package cannot build Carto, and an install without optional packages has no compiler.
 
-`@types/node` stays on 22 while `engines` says Node 22.19. The person chose Node 26.13.1 as the minimum on 2026-12-04 (`docs/database-plan.md`, "Minimums"); the types follow when `engines` and the startup check do.
+`@types/node` moved to 26 later the same day, with the Node minimum of 26.13.1 (`docs/database-plan.md`, "Minimums").
 
 | # | What could break | Likelihood | Expected by |
 | --- | --- | --- | --- |

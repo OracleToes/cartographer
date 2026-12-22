@@ -6,7 +6,7 @@ Carto needs a model to talk to. It does not download or run a model for you. Thi
 
 ## Install
 
-You need Git, Node.js **22.19.0 or later**, npm, and a running model server with a model available. For llama-swap setup, see [llama-swap](https://github.com/mostlygeek/llama-swap).
+You need Git, Node.js **26.13.1 or later** with SQLite 3.54.1 or later (Node brings its own; on Termux it is the `libsqlite` package), npm, and a running model server with a model available. For llama-swap setup, see [llama-swap](https://github.com/mostlygeek/llama-swap).
 
 ```sh
 git clone https://github.com/OracleToes/cartographer.git
@@ -18,7 +18,7 @@ hash -r
 
 The installer builds Carto and installs it into `~/.carto`. Add the `export PATH=...` line to your shell's startup file to keep the command available in new terminals. To update, pull changes in the checkout and run `./install.sh` again. The installer replaces its installed program files but keeps `config.json`.
 
-This version uses Pi durable 1.7, which can migrate older generation and tool tasks. Older Carto versions cannot necessarily reopen tasks written by this version; back up your project's `.brain/` before upgrading if you might need to roll back.
+This version uses Pi durable 1.11, which upgrades the stored session of a project when it opens it. Older Carto versions cannot open an upgraded session; back up your project's `.brain/` before upgrading if you might need to roll back.
 
 ## Start a project
 

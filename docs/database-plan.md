@@ -5331,8 +5331,8 @@ neither device.
 lowest of each actually running on a target. Node 22 was rejected as the
 minimum because its maintenance support ends in April 2027; the desktop was
 moved from Node 22 to the Node 26 line so both targets share it. The
-`package.json` `engines` field (`>=22.19.0`) and the startup check are
-implementation work and are not yet changed.
+`package.json` `engines` field and the startup check (`src/runtime/versions.ts`)
+follow these minimums since 2026-12-21.
 
 **Compiler (person, 2026-12-21): TypeScript 7 on both targets.** This supersedes
 the decision below. TypeScript 7.1.2 has an `android-arm64` package. On the phone
@@ -5353,7 +5353,7 @@ build ≈1.9s, total under 5s; Termux, Node 26.14.0: 301/301, build 9.30s, tests
 12.5s, total 22.12s. The phone cannot meet the 20-second budget, so the person
 added `npm test -- --no-limit` for checking on it (AGENTS.md §5). This verifies
 today's code on both targets; the new storage format still has to be verified
-on both once it exists. Gate D's remaining item is implementation work: the
+on both once it exists. Gate D's last item, implemented on 2026-12-21: the
 startup check that refuses Node < 26.13.1 or SQLite < 3.54.1 before the Brain
 is opened, and the matching `package.json` `engines` field.
 

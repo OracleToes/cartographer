@@ -14,6 +14,7 @@ import { brainDatabasePath, prepareScratch, resolveProjectRoot, wipeProjectBrain
 import { walk } from "./runtime/scratch.js";
 import { atlasModeOf, ConfigError, loadGlobalConfig, parseModelRef, updateConfigModel, type ModelRef } from "./runtime/config.js";
 import { personName } from "./domain/person.js";
+import { requireMinimumVersions } from "./runtime/versions.js";
 import { COLLAPSE_WARNING_PERCENT } from "./domain/state-block.js";
 
 const STATUS = "carto opens the workspace TUI on a terminal; --headless runs the line driver instead.";
@@ -112,6 +113,9 @@ if (values.help) {
 }
 
 try {
+  // Before the config file or the Brain is touched.
+  await requireMinimumVersions();
+
   let contextWindow: number | undefined;
   if (values["context-window"] !== undefined) {
     const parsedNumber = Number(values["context-window"]);
