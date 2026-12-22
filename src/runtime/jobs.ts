@@ -12,7 +12,9 @@
  * Procedural (§11): one explicit `JobTable` value; behaviour is functions over it.
  */
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { closeGroup, inGroup, jobGroups, type JobGroups } from "./job-group.js";
 import { ensureScratchForCommand } from "./paths.js";
 import {
   JOB_TAG_VAR, canReadTags, createProcessTree, holdsTerminal, newJobTag, processesOf, scanProcesses, signalProcesses, signalTagged, withAncestors,
@@ -126,6 +128,7 @@ interface JobRecord {
 
 export interface JobTable {
   readonly root: string;
+  readonly groups?: JobGroups | null;
   readonly now: () => number;
   readonly scratchDir?: string;
   nextNumber: number;
@@ -206,6 +209,8 @@ function registerExitHook(): void {
 
 export interface JobTableOptions {
   root: string;
+  /** Where commands get a systemd group; looked for when left out, and `null` is none. */
+  groups?: JobGroups | null;
   now?: () => number;
   scratchDir?: string;
 }
@@ -570,6 +575,7 @@ export function createJobTable(options: JobTableOptions): JobTable {
   return {
     root: options.root,
     now: options.now ?? Date.now,
+    ...(options.groups === undefined ? {} : { groups: options.groups }),
     ...(options.scratchDir === undefined ? {} : { scratchDir: options.scratchDir }),
     nextNumber: 1,
     entries: new Map(),
@@ -680,6 +686,12 @@ export function onJobsChange(table: JobTable, listener: (kind: JobsChange) => vo
   };
 }
 
+/** A command that ran shorter than this is not asked about: nothing fills a machine's memory so fast. */
+const OOM_ASK_MS = 1_000;
+
+/** What the agent and the person read when the system ended a command for its memory. The exit code may be 0, behind a pipe. */
+export const OUT_OF_MEMORY = "out of memory: the system ended this command, because a program in it used up the memory. Do not run it again as it is: find what fills the memory first, or run it with a memory limit";
+
 /** Spawn `command` in the project root as the next `J` and put it in the table. */
 function spawnRecord(table: JobTable, command: string, options: { label?: string; scratchDir?: string; pending?: boolean }): JobRecord {
   const handle = `J${table.nextNumber}`;
@@ -690,9 +702,13 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
   const ensured = scratchDir === undefined ? null : ensureScratchForCommand(scratchDir);
   // Every process the job starts inherits the tag, so it is found after its parent is gone.
   const tag = newJobTag();
-  const child = spawn(command, {
+  const groups = table.groups === undefined ? jobGroups() : table.groups ?? undefined;
+  const unit = groups === undefined ? undefined : `carto-${tag}.scope`;
+  const group = groups === undefined || unit === undefined ? undefined : join(groups.folder, unit);
+  const [program, args] = unit === undefined ? [command, []] : inGroup(unit, command);
+  const child = spawn(program, args, {
     cwd: table.root,
-    shell: true,
+    shell: unit === undefined,
     detached: true,
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, [JOB_TAG_VAR]: tag, ...(ensured === null ? {} : { TMPDIR: ensured, TMP: ensured, TEMP: ensured }) },
@@ -726,7 +742,7 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
     pending: options.pending === true,
     unreadFlag: false,
     outputChunks: 0,
-    tree: child.pid === undefined ? undefined : createProcessTree(child.pid, tag),
+    tree: child.pid === undefined ? undefined : createProcessTree(child.pid, tag, group),
     leftovers: 0,
     editedSince: undefined,
     workedSince: false,
@@ -745,8 +761,12 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
     wakeWaiters(record);
     notify(table, record.pending ? "output" : "change");
   });
-  child.on("close", (code, sig) => {
+  child.on("close", async (code, sig) => {
     flushPartials(table, record);
+    // Only for a command that ran for a while (one that fills the memory needs that long) or was stopped: most do not wait for this.
+    if (unit !== undefined && group !== undefined && (sig !== null || table.now() - startedAt >= OOM_ASK_MS) && await closeGroup(group, unit)) {
+      pushLine(table, record, "system", OUT_OF_MEMORY);
+    }
     record.status = "exited";
     record.exitCode = code;
     record.exitSignal = sig;
