@@ -25,7 +25,9 @@ async function screen(component, run) {
     clearLine: none, clearFromCursor: none, clearScreen: none, setTitle: none, setProgress: none, drainInput: async () => {}, kittyProtocolActive: false,
   };
   const copied = [];
-  const tui = new TuiAltScreen(terminal, undefined, undefined, { copySelection: async (text) => { copied.push(selectionText(text, selectionSource(tui))); return true; } });
+  // Through the copier the app uses, with a clipboard tool that only listens.
+  const listen = (command, args, text) => { if (command !== "xclip") throw new Error("unavailable"); copied.push(text); };
+  const tui = new TuiAltScreen(terminal, undefined, undefined, { copySelection: createSelectionCopier({ env: {}, run: listen }, () => tui) });
   tui.setLayoutRoot(new VStack([{ component: new ScrollView(component), basis: 0, grow: 1 }]));
   tui.start();
   const settle = () => new Promise((done) => setTimeout(done, 40));
@@ -127,8 +129,8 @@ test("a copy reaches the terminal the person sits at: OSC 52 over SSH and where 
   assert.deepEqual(writeClipboard(text, options({ TMUX: "1", SSH_TTY: "/dev/pts/1" }, "tmux")), { tmux: "forward" });
   assert.deepEqual(sent, [], "a local tool, or tmux, needs no code from Carto");
 
-  assert.equal(await createSelectionCopier(options({}, "xclip"))("  ▌ text"), true);
-  assert.equal(await createSelectionCopier(options({}, "xclip"))("   "), "nothing but space selected");
+  assert.equal(await createSelectionCopier(options({}, "xclip"), none)("  ▌ text"), true);
+  assert.equal(await createSelectionCopier(options({}, "xclip"), none)("   "), "nothing but space selected");
 });
 
 test("an open card copies without its gutter, and a bar of the text's own stays", async () => {

@@ -18,3 +18,5 @@ work by every view) and with the clipboard (`src/ui/clipboard.ts`). Nothing here
 | 11 | Inside tmux "Copied!" can mean the clipboard of the machine Carto runs on, when the person is attached from another | Low | A native tool that worked is reported before tmux's unconfirmed forward |
 | 12 | Several copies in a row stack their notices for five seconds each over the top rows | Certain over SSH | pi-tui shows each notice for its own time |
 | 13 | Two quick clicks on the first letter of a header open and fold it, and select nothing | Low | pi-tui takes a double click there for a click |
+| 14 | While output streams, a selection copies later lines than the ones pointed at | Likely when text arrives fast | The live window slides, and the selection stays on its rows |
+| 15 | A selection of unlike rows keeps a few cells of margin on some of them (Skills with the cursor on a heading; a card's header with its body under the `esc` cursor) | Certain, and small | Rows with a bar and rows without are measured apart |

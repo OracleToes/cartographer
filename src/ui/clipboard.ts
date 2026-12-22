@@ -41,8 +41,6 @@ export interface ClipboardOptions {
   run?: (command: string, args: string[], text: string) => void;
   /** Writes to the terminal Carto is drawn on; without it OSC 52 is not used. */
   write?: (data: string) => void;
-  /** Where a mouse selection was cut from (`selectionSource`). */
-  source?: () => SelectionSource | undefined;
 }
 
 const runProgram = (command: string, args: string[], text: string): void => {
@@ -95,7 +93,7 @@ export function writeClipboard(text: string, options: ClipboardOptions = {}): Cl
 export function describeClipboard(result: ClipboardOutcome): string {
   const parts: string[] = [];
   if (result.native !== undefined) parts.push(`system clipboard via ${result.native}`);
-  if (result.terminal === true) parts.push("sent to your terminal's clipboard (not verified)");
+  if (result.terminal === true) parts.push("sent to your terminal, not verified");
   if (result.tmux === "forward") parts.push("tmux buffer saved; terminal clipboard forwarding requested (not verified)");
   if (result.tmux === "buffer") parts.push("tmux buffer saved; terminal clipboard not forwarded (tmux -w unavailable)");
   if (result.error !== undefined) parts.push(result.error);
@@ -200,17 +198,17 @@ export function selectionText(raw: string, source?: SelectionSource): string {
 }
 
 /** pi-tui uses true for a confirmed native copy; a message can describe a tmux-only result honestly. */
-export function createSelectionCopier(options: ClipboardOptions = {}): (text: string) => Promise<true | string> {
+export function createSelectionCopier(options: ClipboardOptions, tui: () => unknown): (text: string) => Promise<true | string> {
   return async (selected: string) => {
-    const text = selectionText(selected, options.source?.());
+    const text = selectionText(selected, selectionSource(tui()));
     if (text.trim() === "") return "nothing but space selected";
     const clipboard = writeClipboard(text, options);
     if (clipboard.native !== undefined && clipboard.terminal === undefined) return true;
     try {
-      const path = await saveFallback(text, "selection");
+      const path = await saveFallback(text, "copy");
       // The name comes before the folder: on a narrow terminal the end is cut.
       const sent = clipboard.terminal === true || clipboard.tmux === "forward";
-      return `${sent ? "copy sent, not verified" : describeClipboard(clipboard)} · ${basename(path)} in ${dirname(path)}`;
+      return `${sent ? "copy sent, unverified" : describeClipboard(clipboard)} · ${basename(path)} in ${dirname(path)}`;
     } catch (error) {
       return `${describeClipboard(clipboard)}; fallback unavailable (${error instanceof Error ? error.message : String(error)})`;
     }
