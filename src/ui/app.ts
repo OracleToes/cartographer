@@ -68,11 +68,11 @@ import {
   submitSkillInput,
   switchSessionModel,
   togglePause,
-  runEndText,
   waitForRunEnd,
   type LiveSession,
   type LiveSessionOptions,
 } from "../runtime/live-session.js";
+import { runEndText } from "../runtime/run-end.js";
 import type { ModelRef } from "../runtime/config.js";
 import { advertisesCapacity, findModel, formatModelRef, indexModels, listIndexedModels, refreshErrorLine, resolveIndexedModel } from "../runtime/model-catalog.js";
 import { applyCapacityRefresh } from "../runtime/headless.js";
@@ -1742,6 +1742,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         JSON.stringify(agent),
         state.pending.map((item) => item.text).join("\u0001"),
         state.notes.join("\u0002"),
+        String(state.session.state.runFailures?.length ?? 0),
         String(Math.round(parts.systemTokens)),
         String(Math.round(parts.transcriptTokens)),
         String(Math.round(parts.toolWorkTokens)),
@@ -1754,7 +1755,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           key: Number.MAX_SAFE_INTEGER - state.notes.length + index,
           entry: { kind: "status", text, tone: "warn" } as TranscriptEntry,
         }));
-        const live = [...person, ...cards, ...stops, ...agent, ...notes];
+        // Why a run failed stands where it failed, after the last thing that run left.
+        const failures = (state.session.state.runFailures ?? []).map(({ after, text }) => ({ key: after + 0.9, entry: { kind: "status", text, tone: "warn" } as TranscriptEntry }));
+        const live = [...person, ...cards, ...stops, ...agent, ...failures, ...notes];
         transcript.setEntries(
           orderTranscript(head, live),
           state.pending.map((item) => ({ text: item.text, mode: item.mode })),
@@ -2051,11 +2054,13 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       });
       await rebuildTranscript();
       const settled = await submission.wait(BACKGROUND_CONTEXT);
-      await waitForRunEnd(state.session);
+      // Said at once, on every view: another run may follow for what was sent
+      // meanwhile. The transcript keeps the same words.
       // A collapse that withdrew or outlived this run says what happened itself.
       if (settled.status !== "done" && epoch === state.collapseEpoch && !state.collapsing && state.session.state.collapseRequested === null) {
         pushStatus(runEndText(settled));
       }
+      await waitForRunEnd(state.session);
     } catch (error) {
       if (epoch === state.collapseEpoch && !state.collapsing) pushStatus(`the run failed: ${errorText(error)}`);
     }
@@ -2217,10 +2222,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
       try {
         const settled = await outcome.submission.wait(BACKGROUND_CONTEXT);
-        await waitForRunEnd(state.session);
         if (settled.status !== "done" && epoch === state.collapseEpoch && !state.collapsing && state.session.state.collapseRequested === null) {
           pushStatus(runEndText(settled));
         }
+        await waitForRunEnd(state.session);
       } catch (error) {
         if (epoch === state.collapseEpoch && !state.collapsing) pushStatus(`the run failed: ${errorText(error)}`);
       }

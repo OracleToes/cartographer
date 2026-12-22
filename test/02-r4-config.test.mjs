@@ -22,7 +22,8 @@ import { advertisedCapacityOf, advertisedVisionOf, catalogModel, configuredModel
 import { findModel, refreshErrorLine } from "../dist/runtime/model-catalog.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
 import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
-import { openLiveSession, closeLiveSession, runEndText, submitInput, applyRecordActionNow } from "../dist/runtime/live-session.js";
+import { openLiveSession, closeLiveSession, submitInput, applyRecordActionNow } from "../dist/runtime/live-session.js";
+import { runEndText } from "../dist/runtime/run-end.js";
 import { ATLAS_INDEX_TITLE } from "../dist/domain/projection.js";
 import { isOlder, MINIMUM_NODE } from "../dist/runtime/versions.js";
 import { createServer } from "node:http";
@@ -733,6 +734,8 @@ test("headless waits for consecutive tool rounds and prints their chat", async (
 test("a run the model could not answer says why, in the workspace's words and the line driver's", async () => {
   assert.equal(runEndText({ status: "unanswered", reason: "model_error", detail: "Connection\n  error." }), "the model did not answer: Connection error.");
   assert.equal(runEndText({ status: "unanswered", reason: "model_error", detail: "x".repeat(5000) }).length, "the model did not answer: ".length + 301);
+  // A code in it would clear the screen: none is left, a cut-off one and a bare control character included.
+  assert.equal(runEndText({ status: "unanswered", reason: "model_error", detail: "\x1b[31mred \x1b[2J key\x07 refused\x1b[0m \x1b[" }).replace(/[^\x20-\x7e]/g, "#"), "the model did not answer: red key refused [");
   assert.equal(runEndText({ status: "unanswered", reason: "aborted" }), "the run was stopped");
   assert.equal(runEndText({ status: "unanswered", reason: "turn_limit", detail: "9 turns" }), "the run ended without an answer: turn limit (9 turns)");
   assert.equal(runEndText({ status: "withdrawn" }), 'the run ended with status "withdrawn"');

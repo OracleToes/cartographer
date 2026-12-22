@@ -556,6 +556,10 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         return { kind: "collapse", reason, trigger: resolvedTrigger };
       },
     };
+    state.onRunFailed = () => {
+      // A message is not lost when this fails (the session is closing): it stays queued, as before.
+      void releaseQueuedInputs(session).catch(() => undefined);
+    };
     state.loadPromptItems = async () => promptItemsOf(await sessionTranscript(session), generation, state.handleBase);
     state.refreshHeadEphemera = async () => {
       // Apply-now may explicitly re-freeze the head. Adopt its identities at
@@ -1517,25 +1521,8 @@ export async function interruptRun(session: LiveSession): Promise<boolean> {
   return result === "marked";
 }
 
-/** The longest error text the line about a failed run repeats: some servers answer with a whole page. */
-const RUN_ERROR_MAX = 300;
-
-/** What to tell the person about a run that ended without an answer: the reason, when one was given. */
-export function runEndText(settled: { status: string; reason?: string; detail?: unknown }): string {
-  const detail = (typeof settled.detail === "string" ? settled.detail : "").replace(/\s+/g, " ").trim();
-  const why = detail.length > RUN_ERROR_MAX ? `${detail.slice(0, RUN_ERROR_MAX)}…` : detail;
-  switch (settled.reason) {
-    case undefined: return `the run ended with status "${settled.status}"`;
-    case "aborted": return "the run was stopped";
-    case "nothing_to_answer": return "nothing was left to do";
-    case "no_model": return `the run ended: ${why === "" ? "its model is not available" : why}`;
-    case "model_error": return `the model did not answer: ${why === "" ? "no reason was given" : why}`;
-    default: return `the run ended without an answer: ${settled.reason.replaceAll("_", " ")}${why === "" ? "" : ` (${why})`}`;
-  }
-}
-
 /**
- * Send what the person queued behind a stopped run. Pi's task abort ends the
+ * Send what the person queued behind a stopped or failed run. Pi's task abort ends the
  * run where it is and leaves the inbox as it was: nothing places a queued
  * message until the next input, which is how a message sent while the agent
  * was busy stayed stuck after a stop until a restart admitted one. A
