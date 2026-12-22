@@ -191,21 +191,50 @@ export function assertPinnableFile(root: string, path: string): void {
   }
 }
 
-/** Resolve a saved read reference using the same aliases and fallback variants as Pi.
- * Guard each candidate before inspecting it, just as the live tool does. */
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/** A path placed as the package's environment places it: `~` and `file://` are resolved, every other character is kept. */
+function placePath(root: string, path: string): string {
+  if (path === "~") return homedir();
+  if (path.startsWith("~/")) return join(homedir(), path.slice(2));
+  if (path.startsWith("file://")) {
+    try { return fileURLToPath(path); } catch { /* Pi treats malformed URLs as paths. */ }
+  }
+  return resolve(root, path);
+}
+
+/** The spellings the package's `read` and `edit` look for, in its order: the path
+ * as written and its macOS variants, then the same with plain spaces. */
+function pathSpellings(path: string): Set<string> {
+  let given = path;
+  if (path.startsWith("file://")) {
+    try { given = fileURLToPath(path); } catch { /* Pi treats malformed URLs as paths. */ }
+  }
+  const variants = (text: string): string[] => [text, text.replace(/ (AM|PM)\./gi, "\u202F$1."), text.normalize("NFD"),
+    text.replace(/'/g, "\u2019"), text.normalize("NFD").replace(/'/g, "\u2019")];
+  return new Set([...variants(given), ...variants(given.replace(UNICODE_SPACES, " "))]);
+}
+
+/** The first spelling of a path that exists. Each is guarded before it is inspected. */
+function existingSpelling(root: string, path: string, scope: PathScope): string | undefined {
+  for (const spelling of pathSpellings(path)) {
+    const candidate = placePath(root, spelling);
+    assertFileScope(root, candidate, scope);
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** The file a `read` or `edit` path names, found by the package's own rule: the first
+ * spelling that exists, or the path as written. Only the given path is varied, never the root. */
+export function resolveToolFile(root: string, path: string, scope: PathScope): string {
+  return existingSpelling(root, path, scope) ?? placePath(root, path);
+}
+
+/** The file a saved read names. A read saved before pi-durable 1.11 may carry a leading
+ * `@` that the tool dropped then, so that form is tried last. */
 export function resolveReadReference(root: string, path: string, scope: PathScope): string {
-  let normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-  if (normalized === "~") normalized = homedir();
-  else if (normalized.startsWith("~/")) normalized = join(homedir(), normalized.slice(2));
-  else if (normalized.startsWith("file://")) {
-    try { normalized = fileURLToPath(normalized); } catch { /* Pi treats malformed URLs as paths. */ }
-  }
-  const absolute = resolve(root, normalized);
-  const variants = [absolute, absolute.replace(/ (AM|PM)\./gi, "\u202F$1."), absolute.normalize("NFD"),
-    absolute.replace(/'/g, "\u2019"), absolute.normalize("NFD").replace(/'/g, "\u2019")];
-  for (const variant of new Set(variants)) {
-    assertFileScope(root, variant, scope);
-    if (existsSync(variant)) return variant;
-  }
-  return absolute;
+  return existingSpelling(root, path, scope)
+    ?? (path.startsWith("@") ? existingSpelling(root, path.slice(1), scope) : undefined)
+    ?? placePath(root, path);
 }
