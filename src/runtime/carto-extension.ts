@@ -85,7 +85,7 @@ export function cartoInstructions(person: string, sleep = true, atlasMode?: Atla
 3. Build: take the next step of the plan and build only that step. Start a new file as a skeleton, then add one step at a time with \`edit\`. A long write comes out with mistakes and has to be done again. Read a file before you edit it.
 4. Use it: run what you built the way ${person} would. Keep one small tool of your own in the scratch folder that drives the real product, puts it into a state, and prints what happened. Grow that one tool as the product grows. Tests are good, but they do not replace using it.
 5. Record: in the Ledger, write what is done, how you know (the command you ran and what it printed), what you did not check, and what might break. A cause you have not tested is a guess: call it one. If the project is a git repository, commit what the step changed.
-6. Tidy: make Atlas and Ledger match what is true now. When something you said in Chat was wrong, say so in \`chat\` and archive the wrong record. Then call \`collapse\`: name the next step, what to keep, and what to archive.`,
+6. Tidy: make Atlas and Ledger match what is true now. When something you said in Chat was wrong, say so in \`chat\`. Then call \`collapse\`: name the next step, what to keep, and what to archive, a wrong Chat record too.`,
     `Repeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.\nBefore you say the work is done, read what ${person} asked for again, in the message or the plan file itself, and check each point. Say which points you did not check and which are not met.\nNever skip a step of the loop, and never reason your way around one, even when skipping looks faster or more efficient.`,
     [
       `The loop is for work ${person} asks for. A question is not work: answer it in \`chat\`, and change nothing unless asked.`,
@@ -812,7 +812,8 @@ export function bashTool(
       const notes = cut
         ? [`(output cut to its end${hidden > 0 ? `: ${hidden} earlier line${hidden === 1 ? "" : "s"} not shown` : ""}${spilled === undefined ? "" : "; the full output is in the file named below"})`]
         : [];
-      const shown = result.output.split("\n").filter((line) => line !== "" && !line.startsWith("[stderr] ")).length + result.omittedLines;
+      // Blank lines count, as they do for `head`.
+      const shown = (result.output === "" ? 0 : result.output.split("\n").filter((line) => !line.startsWith("[stderr] ")).length) + result.omittedLines;
       const headLimit = started === undefined ? undefined : mayBeCutByHead(started.command, shown);
       if (headLimit !== undefined) notes.push(`(\`head\` may have cut this at ${headLimit} line${headLimit === 1 ? "" : "s"}: something you do not see here can still be there)`);
       const body = bounded.text.replace(/\n$/, "");

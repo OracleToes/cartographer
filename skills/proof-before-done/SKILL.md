@@ -45,9 +45,10 @@ description: Use before you tell the person that a fix, feature or task is done,
 - Do not send a test run through `head` or `tail`. `head` can cut the failure
   off, and `tail` hides the exit status. Long output is cut to its end anyway,
   and a cut result names a file with the full output: search it for `FAILED`.
-- Read the job with `bash`, `job` set to that handle and an empty `command`.
-  Leave `wait` out: the call waits the longest, and returns early on output or exit.
-- If a read returns partial output with `still running`, read again until `exited`.
+- Go on with work that does not need the result: the state names the job when
+  it exits. Then read it with `bash` and `job` set to that handle.
+- When nothing else can go on, call `bash` with `job` and `until: "exit"`: the
+  call waits for the end. Do not read the job again and again.
 - For a test run, ignore the "may be waiting for input" hint. Do not type into
   it and do not send `^D`.
 

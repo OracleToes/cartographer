@@ -1370,7 +1370,7 @@ The record step asks for evidence beside each claim: what is done, how the agent
 knows (the command and what it printed), what it did not check, and what might
 break; an untested cause is called a guess. A record outlives the run it came
 from, and a later generation reads it as a fact. The tidy step asks the agent to
-correct in `chat` what it said wrongly there, and to archive the wrong record,
+correct in `chat` what it said wrongly there, and to archive the wrong record with `collapse`,
 because a Chat record stays in the head until someone archives it. Before the
 agent says the work is done, it reads what the person asked for again, in the
 person's own words and not in its notes, and names each point it did not check
@@ -1581,8 +1581,8 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   `(`head` may have cut this at <n> lines: something you do not see here can still be
   there)`. With several, it names the smallest that can have cut. Not counted: `head -c`,
   `head -n -5`, a `head` whose output goes to a file or into another pipe, and the
-  exceptions for `tail` above, and a pipeline that starts with a search or a listing (`rg`,
-  `ls`, `git`, …), where a few lines were wanted. The cut leaves no trace of its own (VoidRoids, 2026-12-22:
+  exceptions for `tail` above, a count that is not a plain number (`head -$N`), and a pipeline of
+  only searches and listings (`rg`, `ls`, `git`, …), where a few lines were wanted. The cut leaves no trace of its own (VoidRoids, 2026-12-22:
   ten passed test files hid the one that failed, and "it passes now" was reported twice).
   The description says not to pipe a build or a test run through `head`.
   A process still running at the wait is never

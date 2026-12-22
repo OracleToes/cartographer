@@ -634,34 +634,43 @@ const withoutQuoted = (command: string): string => command
   .replace(NOT_ITS_PIPE, (part) => part.startsWith("\"") && part.includes("$?") ? " $? " : " _ ");
 
 /** A pipe into `head`, with its arguments; one whose output goes on into another pipe is not matched. */
-const INTO_HEAD = /(?<!\|)\|&?\s*head\b((?:>&|[^|;&\n)])*)(?!\|(?!\|)|[^|;&\n)])/g;
+const INTO_HEAD = /(?<!\|)\|&?\s*(?:\/\S*\/)?head\b((?:>&|[^|;&\n)])*)(?!\|(?!\|)|[^|;&\n)])/g;
 
-/** Programs that only look something up: whoever cuts their output with `head` wanted a few lines of it. */
-const LOOKS_UP = new Set(["rg", "grep", "ls", "sed", "cat", "find", "fd", "git", "awk", "tail", "sort", "nl", "tree", "echo", "printf", "ps", "pgrep", "wc", "jq", "diff"]);
+/** Programs that only look something up or pass text on: whoever cuts their output with `head` wanted a few lines of it. */
+const LOOKS_UP = new Set([
+  "rg", "grep", "egrep", "fgrep", "ls", "sed", "cat", "bat", "zcat", "find", "fd", "git", "awk", "head", "tail", "sort", "uniq", "cut", "tr", "column", "nl", "tree",
+  "echo", "printf", "ps", "pgrep", "wc", "jq", "diff", "du", "df", "file", "stat", "which", "strings", "curl", "journalctl",
+]);
 
-/** The program that starts the pipeline this text ends in. */
-const pipelineStart = (before: string): string => {
-  const words = (before.split(/;|\n|&&|\|\||[({]/).at(-1) ?? "").trim().split(/\s+/);
-  const program = words.find((word) => !/^(?:\w+=.*|do|then|else|time|nice|!)$/.test(word)) ?? "";
-  return program.slice(program.lastIndexOf("/") + 1);
+/** Words before the program itself: a shell word, a wrapper, its options and its time. */
+const BEFORE_PROGRAM = /^(?:\w+=.*|_|do|then|else|!|time|nice|sudo|command|env|timeout|stdbuf|xargs|-.*|\d+[smh]?)$/;
+
+/** Whether the pipeline this text ends in runs something other than a look-up, in any of its parts. */
+const runsSomething = (before: string): boolean => {
+  const pipeline = before.split(/;|\n|&&|\|\||[({]|(?<![>|])&(?!>)/).at(-1) ?? "";
+  return pipeline.split(/\|&?/).some((part) => {
+    const program = part.trim().split(/\s+/).find((word) => !BEFORE_PROGRAM.test(word)) ?? "";
+    return program !== "" && !LOOKS_UP.has(program.slice(program.lastIndexOf("/") + 1));
+  });
 };
 
 /**
  * The fewest lines a `head` in this command lets through, when the output is
  * long enough for that `head` to have cut it; undefined when none can have.
  * What was cut is gone without a trace: ten lines of passed tests read as a
- * suite that passed. A pipeline that starts with a search or a listing is not
- * counted: that is most of them, and a note on each would not be read.
+ * suite that passed. A pipeline of only searches and listings is not counted:
+ * that is most of them, and a note on each would not be read.
  */
 export function mayBeCutByHead(command: string, lines: number): number | undefined {
-  const text = withoutQuoted(command);
+  // A pipeline written over several lines is one pipeline.
+  const text = withoutQuoted(command.replace(/\\\n/g, " ")).replace(/(\|&?)[ \t]*\n/g, "$1 ");
   const limits = [...text.matchAll(INTO_HEAD)].flatMap((pipe): number[] => {
-    if (LOOKS_UP.has(pipelineStart(text.slice(0, pipe.index)))) return [];
-    const args = pipe[1]!;
-    // Bytes, all but the last lines, or a result that goes to a file: nothing to compare with.
-    if (/\s(?:-[a-zA-Z]*c|--bytes)|\s(?:-n\s*|--lines[=\s]\s*)-\d/.test(args) || /(?<!2)>(?!&)/.test(args)) return [];
-    const count = /\s(?:-[qvz]*n\s*|--lines[=\s]\s*|-)(\d+)/.exec(args);
-    return [count === null ? 10 : Number(count[1])];
+    // A result that goes to a file is not in the output.
+    if (!runsSomething(text.slice(0, pipe.index)) || /(?<!2)>(?!&)/.test(pipe[1]!)) return [];
+    const args = pipe[1]!.replace(/2>\s*(?:&1|\/dev\/null)/g, "").trim();
+    // Only a plain number of lines can be compared: not bytes, all but the last lines, or a variable.
+    const count = /^(?:-n\s*|--lines[=\s]\s*|-)(\d+)$/.exec(args);
+    return args === "" ? [10] : count === null ? [] : [Number(count[1])];
   }).filter((limit) => limit > 0 && limit <= lines);
   return limits.length === 0 ? undefined : Math.min(...limits);
 }

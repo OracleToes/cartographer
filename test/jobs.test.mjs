@@ -777,6 +777,13 @@ test("bash: a result that `head` can have cut says so", async () => {
     ["head -5 log", 50, undefined],
     ["a | head -5 | sort", 50, undefined],
     ["a | head -c 100", 50, undefined],
+    ["a | head --bytes=100", 50, undefined],
+    ["N=30; a | head -$N; b | head -n \"$N\"", 50, undefined],
+    ["cargo test 2>&1 | \\\n  grep -E 'result|FAILED' |\n  head -4", 4, 4],
+    ["rg foo \\\n  src | head -3; rg foo src \\\n | head -3", 50, undefined],
+    ["echo q | timeout 5 cargo run 2>&1 | /usr/bin/head -20", 20, 20],
+    ["ls tests/*.js | xargs node --test | head -20", 20, 20],
+    ["du -sh * | sort -h | head; sudo ls | cut -c1-9 | head; FOO=\"a b\" rg foo | head", 50, undefined],
     ["a | head -n -5", 50, undefined],
     ["a | head -5 > out; cat b", 50, undefined],
     ["N=$(ls | head -1); cat b", 50, undefined],
@@ -790,6 +797,7 @@ test("bash: a result that `head` can have cut says so", async () => {
   try {
     const tool = bashTool(5, jobs);
     assert.equal((await bash(tool, { command: "seq 1 30 | head -3" })).text, "(`head` may have cut this at 3 lines: something you do not see here can still be there)\n1\n2\n3\nexited (0)");
+    assert.match((await bash(tool, { command: "seq 1 30 | sed 's/$/\\n/' | head -5" })).text, /may have cut this at 5 lines/, "blank lines count");
     assert.equal((await bash(tool, { command: "seq 1 2 | head -3; echo x >&2; echo y >&2" })).text.includes("may have cut"), false, "fewer lines than the limit, and errors are not counted");
   } finally {
     await stopAllJobs(jobs);
