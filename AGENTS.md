@@ -90,6 +90,7 @@ Rules:
 
 - [nokeepai Inkling-2-Mini-Unbound GGUF](https://huggingface.co/bartowski/nokeepai_Inkling-2-Mini-Unbound-GGUF) — person; model under investigation for a llama.cpp grammar-stack error. This is a reference, not a project dependency.
 - [Mythos-nano](https://huggingface.co/squ11z1/Mythos-nano) — person; model for discussion of tool-free reasoning alongside Carto. This is a reference, not a project dependency.
+- [Pack of Pups](https://loyal.ai/packofpups) — person; 35B ternary mixture-of-experts model, run on the phone (Termux) as a local server for Carto. Measured there on 2026-12-21: reads about 4 tokens/s, writes about 2. This is a reference, not a project dependency.
 
 ## 3. Glossary
 
