@@ -46,6 +46,7 @@ import {
   submitSkillInput,
   switchSessionModel,
   togglePause,
+  runEndText,
   waitForRunEnd,
   type LiveSession,
   type LiveSessionOptions,
@@ -449,7 +450,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
             const settled = await outcome.submission.wait(BACKGROUND_CONTEXT);
             await waitForRunEnd(session);
             if (settled.status !== "done" && session.state.collapseRequested === null) {
-              writeLine(error, `(the run ended ${settled.status} — nothing was left to do)`);
+              writeLine(error, `(${runEndText(settled)})`);
             }
           } catch (err) {
             writeLine(error, `(resume failed: ${err instanceof Error ? err.message : String(err)})`);
@@ -540,7 +541,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
           // A run that ended because the context ran out is not "nothing left
           // to do": the collapse that follows is the answer.
           if (settled.status !== "done" && session.state.collapseRequested === null) {
-            writeLine(error, `(the run ended ${settled.status} — nothing was left to do)`);
+            writeLine(error, `(${runEndText(settled)})`);
           }
         } catch (err) {
           writeLine(error, `(the run failed: ${err instanceof Error ? err.message : String(err)})`);

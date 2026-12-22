@@ -491,7 +491,8 @@ export async function updateConfigModel(
   if (provider === "llama-swap" && current.llamaSwapEndpoint === undefined && parseModelRef(current.model).provider !== provider) {
     throw new ConfigError(`${trimmed} is for this run only. To keep it, add llamaSwapEndpoint to ${path}.`);
   }
-  await saveTo(path, { ...current, model: trimmed });
+  // What the file says, and not what was read from it: a key this version does not know, or a misspelt one, stays.
+  await saveTo(path, { ...(parsed as GlobalConfig), model: trimmed });
   return true;
 }
 

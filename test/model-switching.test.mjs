@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -58,8 +58,11 @@ test("loadGlobalConfig honors modelOverride in memory without touching config.js
     const untouched = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
     assert.equal(untouched.model, "llama-swap/ModelA");
 
+    // A key this version does not know (a newer one, or a misspelt one) is the person's text, and stays.
+    writeFileSync(join(home, "config.json"), JSON.stringify({ ...untouched, contextwindow: 9, localProvider: { desktop: "http://x" } }));
     const updated = await updateConfigModel("llama-swap/ModelC", home);
     assert.equal(updated, true);
+    assert.deepEqual(JSON.parse(readFileSync(join(home, "config.json"), "utf8")), { ...untouched, contextwindow: 9, localProvider: { desktop: "http://x" }, model: "llama-swap/ModelC" });
     const onDisk = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
     assert.equal(onDisk.model, "llama-swap/ModelC");
     assert.equal(onDisk.llamaSwapEndpoint, "http://localhost:8888/v1");

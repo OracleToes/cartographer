@@ -610,7 +610,8 @@ record is in the head, so applying an action on one now rebuilds the head from
 that entry: the bytes before it are untouched, and the rest is paid for again.
 
 Marks are visible in the state (§5.3). A mark also carries its author, and only
-the person may withdraw a mark the agent placed.
+the person may withdraw a mark the agent placed. An update of a marked record keeps
+the person's mark and drops the agent's own.
 
 A deletion happens for real only at a collapse. Applying a delete now removes
 the entry from the context, but the store it was committed to still holds it

@@ -22,7 +22,7 @@ import { advertisedCapacityOf, advertisedVisionOf, catalogModel, configuredModel
 import { findModel, refreshErrorLine } from "../dist/runtime/model-catalog.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
 import { brainDatabasePath, wipeProjectBrain } from "../dist/runtime/paths.js";
-import { openLiveSession, closeLiveSession, submitInput, applyRecordActionNow } from "../dist/runtime/live-session.js";
+import { openLiveSession, closeLiveSession, runEndText, submitInput, applyRecordActionNow } from "../dist/runtime/live-session.js";
 import { ATLAS_INDEX_TITLE } from "../dist/domain/projection.js";
 import { isOlder, MINIMUM_NODE } from "../dist/runtime/versions.js";
 import { createServer } from "node:http";
@@ -725,6 +725,27 @@ test("headless waits for consecutive tool rounds and prints their chat", async (
     assert.equal(code, 0);
     assert.match(out.text(), /carto: rounds checked/);
     assert.match(out.text(), /carto · faux-test\/faux-model/);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("a run the model could not answer says why, in the workspace's words and the line driver's", async () => {
+  assert.equal(runEndText({ status: "unanswered", reason: "model_error", detail: "Connection\n  error." }), "the model did not answer: Connection error.");
+  assert.equal(runEndText({ status: "unanswered", reason: "model_error", detail: "x".repeat(5000) }).length, "the model did not answer: ".length + 301);
+  assert.equal(runEndText({ status: "unanswered", reason: "aborted" }), "the run was stopped");
+  assert.equal(runEndText({ status: "unanswered", reason: "turn_limit", detail: "9 turns" }), "the run ended without an answer: turn limit (9 turns)");
+  assert.equal(runEndText({ status: "withdrawn" }), 'the run ended with status "withdrawn"');
+
+  const { root, brain, cleanup } = await headlessFixture();
+  const { faux, models, ref } = fauxFor();
+  faux.setResponses([() => fauxAssistantMessage([], { stopReason: "error", errorMessage: "401 no such key" })]);
+  const out = captureStream();
+  const err = captureStream();
+  try {
+    await runHeadless({ root, brain, models, model: ref, input: inputFrom(["look", "/quit"]), output: out.stream, error: err.stream, now: FIXED_NOW });
+    assert.match(err.text(), /\(the model did not answer: 401 no such key\)/);
+    assert.doesNotMatch(err.text(), /nothing was left to do/);
   } finally {
     await cleanup();
   }
