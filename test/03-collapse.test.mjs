@@ -1,5 +1,4 @@
 // Run the independent small suites in this worker to avoid a fifth Node startup.
-import "./agent-reminder.mjs";
 import { browser, keepWith } from "./tree-help.mjs";
 import "./fast-suite.mjs";
 import assert from "node:assert/strict";

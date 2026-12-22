@@ -5559,10 +5559,9 @@ passing existing `npm test` is not evidence for unperformed experiments.
    redesign that silently violates real deletion or destroys the only
    recoverable copy. Include the appropriate SPEC update when behavior changes.
 
-The existing repository process allows only the full `npm test` as the stage
-submission test, within its twenty-second guard; it forbids mid-stage tests and
-probes. Plan any genuinely necessary investigative probes or measurements in
-accordance with `AGENTS.md`, and do not represent a probe as acceptance testing.
+The full `npm test`, within its guard's limit, is the acceptance test for each stage.
+Tests and probes may also run during a stage (`AGENTS.md` §5, `docs/tests.md`); do
+not represent a probe as acceptance testing.
 Device-specific validation may require explicit access or cooperation.
 
 ## 7. Current decision status

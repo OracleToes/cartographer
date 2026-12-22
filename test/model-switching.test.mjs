@@ -1,4 +1,3 @@
-import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { execFile, spawn } from "node:child_process";

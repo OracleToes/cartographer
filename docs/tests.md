@@ -1,52 +1,23 @@
 # Tests
 
-The test policy for Carto. It replaces the generic campaign brief this file
-held before, which was written for an unknown repository and contradicted the
-person on when tests run.
-
-## The rule that comes first
-
-**Pushing and verifying are different acts.** Commit and push as you go,
-mid-stage — half-finished is fine. Origin is what stands between you and a
-reset workspace, and nothing pushed is lost. A mid-stage push implies no
-verification of any kind.
-
-**Tests run once, at the very end of the stage**, when you are ready to tell
-the person the work is done. Every edit you expect the stage to need is made,
-and then you run `npm test` — the build is only the first step inside that one
-command. Never between edits, never mid-stage, never as a check on progress.
-
-This is not ceremony. A test run during a stage turns you into a machine that
-watches a progress bar and calls it confidence. The build is the gate that lets
-you say you are done; the tests are what catch you being wrong about that.
-One example of the ban is worth repeating: a build, one-off test, or probe
-during a stage is the same mistake as a test during a stage — the budget is
-the end of the stage, and nothing else in the middle is allowed to consume it.
+The test policy for Carto. `AGENTS.md` §5 has the short form.
 
 ## Commands and budget
 
-| Command | When | Budget |
-| --- | --- | --- |
-| `npm test` (build + suite) | At the end of the stage, once, after every edit is made | the suite must finish in **25 seconds, total** |
+`npm test` runs `test/guard.mjs`, which builds the project and then runs the whole
+suite. It must pass before work is reported as done. During the work, run it, or
+one test file after a build, whenever the result helps.
 
-`npm test` is `npm run build && node test/guard.mjs`. The build is the first
-step inside it. Nothing else in this file — or anywhere else — runs builds,
-tsc, or tests: a build, one-off test, or probe mid-turn is the same mistake as
-a test mid-stage and is banned outright.
+The budget, `BUDGET_MS` in `test/guard.mjs`, is for the build and the whole suite
+together, not a per-test allowance. The guard stops a run that reaches it, and that
+is a failure.
+The usual cause is a test that sleeps to let a watcher fire, or one that polls until
+a durable task settles. Make the slow test faster or remove the one that earns
+least. Do not add a per-test exemption or raise the budget.
 
-The budget is the **whole suite**, not a per-test allowance. The guard aborts
-the run at 25 seconds and tells the agent it is taking too long — that abort
-is a failure, not a pass. The suite overrunning the budget means something is
-wrong with the test, not with the budget. The usual cause: a test that sleeps
-to let a watcher fire, or a test that polls until a durable task settles. The
-fix is to improve the slow test or drop the worst offender — and to re-run —
-never to add a per-test exemption, never to shorten or raise the budget by
-hand.
-
-The one exception is the person's: `npm test -- --no-limit` runs the same
-build and suite with no budget, for checking Carto on the phone (Termux), where
-the build alone takes about 9 seconds. It reports the total time it took. The
-agent's end-of-stage gate is always plain `npm test`.
+`npm test -- --no-limit` runs the same build and suite with no budget, and reports
+the total time. It is for checking Carto on the phone (Termux), which may not meet
+the budget. Work is accepted on plain `npm test`.
 
 ## What a test must earn
 
@@ -63,17 +34,14 @@ These do not earn their place:
 
 Removing these is a deliverable. Report it as one.
 
+A new test is trusted only after the code was broken on purpose and the test failed.
+
 ## Probes are not tests
 
-A probe is a scoped check for something you are not yet sure works: a PTY
-transcript, a script against a fake server, a one-off in `/tmp`. Run it at the
-end of the stage, after the push, when you need it, and do not commit it.
-A probe is forbidden at any other time — mid-turn, mid-stage, mid-slice, or as
-a progress check.
-
-A probe cannot replace a test, cannot be counted as one, and cannot be used to
-dodge the budget. If a probe proves something worth keeping, the next stage
-turns it into a test at that time.
+A probe is a throwaway check for something you are not yet sure works: a PTY
+transcript, a script against a fake server, a one-off in a scratch folder. Use one
+when you need it, and do not commit it. If it proves something worth keeping, turn
+it into a test.
 
 ## What to protect
 

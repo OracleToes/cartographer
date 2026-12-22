@@ -9,14 +9,12 @@
  * the slow test or drop the worst offender, then re-run npm test.
  *
  * `npm test -- --no-limit` runs without the budget. It exists for the person to
- * check Carto on a slow target (Termux on the phone); it is never the agent's
- * end-of-stage gate (AGENTS.md §5).
+ * check Carto on a slow target (Termux on the phone); it does not count as a
+ * pass for an agent's work (AGENTS.md §5).
  */
 import { spawn } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-
-import { printAgentReminder } from "./agent-reminder.mjs";
 
 const BUDGET_MS = 25_000;
 const unlimited = process.argv.includes("--no-limit");
@@ -26,7 +24,7 @@ const unlimited = process.argv.includes("--no-limit");
 const grouped = new Set([
   "brain.test.mjs", "brain-store.test.mjs", "freshness.test.mjs", "gitignore.test.mjs",
   "handles.test.mjs", "project-tree.test.mjs", "projection.test.mjs", "state-block.test.mjs", "state-footer.test.mjs", "ui-views.test.mjs",
-  "compose.test.mjs", "person.test.mjs", "skills.test.mjs", "guard-reminder.test.mjs", "backend-recovery.test.mjs",
+  "compose.test.mjs", "person.test.mjs", "skills.test.mjs", "backend-recovery.test.mjs",
 ]);
 const files = readdirSync("test")
   .filter((name) => name.endsWith(".test.mjs") && !grouped.has(name))
@@ -51,7 +49,6 @@ const run = (command, args) => new Promise((resolve, reject) => {
   child = spawn(command, args, {
     stdio: "inherit",
     detached: true,
-    env: { ...process.env, CARTO_GUARD_REMINDER: "1" },
   });
   child.once("error", reject);
   child.once("exit", (code) => resolve(code ?? 1));
@@ -70,17 +67,14 @@ try {
   clearTimeout(timer);
   if (aborted) {
     console.error(`build and test suite exceeded ${BUDGET_MS / 1000} seconds — aborting the run`);
-    printAgentReminder();
     process.exit(1);
   }
   if (unlimited) {
     console.log(`--no-limit: the ${BUDGET_MS / 1000}-second budget was not enforced (total ${((performance.now() - started) / 1000).toFixed(2)}s)`);
   }
-  printAgentReminder();
   process.exit(code);
 } catch (error) {
   clearTimeout(timer);
   console.error(error);
-  printAgentReminder();
   process.exit(1);
 }

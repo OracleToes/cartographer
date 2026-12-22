@@ -1,4 +1,3 @@
-import "./agent-reminder.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Editor } from "@earendil-works/pi-tui";
