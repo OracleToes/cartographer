@@ -1,5 +1,6 @@
 /**
- * The context bar (§8): a full-width track and a separate status row, always visible.
+ * The context bar (§8): a full-width track in a panel of its own, with its
+ * figures set into the top edge, always visible.
  *
  * Its width is the server's own capacity — the total llama.cpp reports for its
  * `-c` setting — and filling it is a picture of the context, not a gauge against
@@ -13,9 +14,10 @@
  * progress comes from llama.cpp, never from a provider's headers. When a server
  * that was reporting goes quiet the last values stay, greyed.
  */
-import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { visibleWidth, type Component } from "@earendil-works/pi-tui";
 
-import { barTokens, chromeLine, rawPalette, tokens } from "./tokens.js";
+import { bottomEdge, edgeLine, sided, topEdge, type PanelText } from "./frame.js";
+import { barTokens, canvasLine, tokens } from "./tokens.js";
 
 /** What the bar knows. The app mutates it in place and rebinds `session` at collapse. */
 export interface ContextBarState {
@@ -86,17 +88,24 @@ const formatPrefill = (
   return { full: `${compact} ${pct}%${eta}`, compact, eta };
 };
 
-/** Half-block cells: a bar that reads as a continuous surface rather than a row of boxes. */
-const FULL = "█";
-const PREFILL = "▓";
-const TRACK = "░";
+/** btop's meter: a row of squares, lit up to the figure. An estimate is hollow, so it never passes for a measurement. */
+const FULL = "■";
+const ESTIMATE = "□";
+
+/** Below this many screen rows the bar is two rows without its box: a short terminal needs its lines for the work. */
+export const BAR_BOX_FROM = 26;
+export const barRows = (screenRows: number): number => (screenRows >= BAR_BOX_FROM ? 3 : 2);
 
 export class TokenBarView implements Component {
   private cacheWidth = -1;
   private cacheKey = "";
   private cacheLines: string[] = [];
 
-  constructor(private readonly state: ContextBarState) {}
+  constructor(
+    private readonly state: ContextBarState,
+    /** The screen's height, which decides whether the bar has a box. */
+    private readonly screenRows: () => number = () => BAR_BOX_FROM,
+  ) {}
 
   invalidate(): void {
     this.cacheWidth = -1;
@@ -122,8 +131,10 @@ export class TokenBarView implements Component {
     const measured = lastReportedInput !== undefined && lastReportedInput > 0;
     const used = measured ? (lastReportedInput as number) + (lastReportedOutput ?? 0) + toolWorkSince : estimate;
 
+    const box = barRows(this.screenRows()) === 3;
     const key = [
       width,
+      box,
       window,
       unknown ? "unknown" : "known",
       Math.round(used),
@@ -152,23 +163,33 @@ export class TokenBarView implements Component {
     const base = `${qualifier}${shown}`;
     // Keep both speeds visible where possible, shortening progress and then
     // dropping the shared unit before dropping the rates altogether.
-    const labelWidth = Math.max(0, width);
+    const percent = `${Math.round(clamp01(used / window) * 100)}%`;
+    const full = unknown ? "context" : `context ${percent}`;
+    // The figures sit in the top edge, beside the title and the corners. On a
+    // narrow screen the title gives way first: the time left and the two speeds are
+    // what the person watches, and the meter below already shows the share.
+    const roomBeside = (name: string): number => Math.max(0, width - (name === "" ? 6 : name.length + 9));
+    const wanted = [...(prefillText.eta === "" ? [] : [base + prefillText.full + rateValues]), base + rateValues];
+    const title = wanted.flatMap((label) => [full, ...(unknown ? [] : [percent]), ""].filter((name) => visibleWidth(label) <= roomBeside(name)))[0] ?? full;
+    const labelWidth = roomBeside(title);
     const candidates = [base + prefillText.full + cacheText + rates,
+      ...(prefillText.eta === "" ? [] : [base + prefillText.full + rates, base + prefillText.full + rateValues]),
       base + prefillText.compact + cacheText + rates, base + prefillText.compact + cacheText + rateValues,
       base + prefillText.full + rates, base + prefillText.compact + rates,
       base + prefillText.compact + rateValues, base + cacheText + rates, base + cacheText + rateValues,
       base + rates, base + rateValues, base + prefillText.full + cacheText,
       base + prefillText.full, base + prefillText.compact, base];
     const label = candidates.find((candidate) => visibleWidth(candidate) <= labelWidth) ?? base;
-    const barWidth = Math.max(0, width);
+    const barWidth = Math.max(1, width - 4);
     const ratio = unknown ? 0 : clamp01(used / window);
     const filled = Math.round(ratio * barWidth);
 
-    const track = serverLost ? tokens.faint(TRACK) : tokens.rule(TRACK);
+    const track = barTokens.track(FULL);
     const cells: string[] = new Array(barWidth).fill(track);
+    const occupied = serverLost ? tokens.faint(FULL) : measured ? barTokens.fill(FULL) : barTokens.estimate(ESTIMATE);
     // One colour for occupied context, regardless of its contents. A live
     // prompt overlays only its uncached tail; the rest stays as it was.
-    for (let cell = 0; cell < filled; cell += 1) cells[cell] = (serverLost ? tokens.faint : barTokens.fill)(FULL);
+    for (let cell = 0; cell < filled; cell += 1) cells[cell] = occupied;
     if (prefillActive && prefillTotal !== undefined && prefillTotal > 0 && prefilledTokens !== undefined && prefillCached !== undefined) {
       // Without a window, show progress against the prompt's own length.
       const denom = unknown ? prefillTotal : window;
@@ -179,8 +200,8 @@ export class TokenBarView implements Component {
       // The reported cached prefix is already occupied, even when the previous
       // usage is unavailable. It is never painted as prefill progress.
       for (let cell = 0; cell < cached; cell += 1) cells[cell] = (serverLost ? tokens.faint : barTokens.fill)(FULL);
-      for (let cell = cached; cell < prefilled; cell += 1) cells[cell] = (serverLost ? tokens.faint : barTokens.prefilled)(PREFILL);
-      for (let cell = prefilled; cell < total; cell += 1) cells[cell] = (serverLost ? tokens.faint : barTokens.pending)(PREFILL);
+      for (let cell = cached; cell < prefilled; cell += 1) cells[cell] = (serverLost ? tokens.faint : barTokens.prefilled)(FULL);
+      for (let cell = prefilled; cell < total; cell += 1) cells[cell] = (serverLost ? tokens.faint : barTokens.pending)(FULL);
     }
 
     const tint = serverLost ? tokens.faint : unknown ? tokens.muted : measured ? tokens.muted : tokens.faint;
@@ -201,15 +222,13 @@ export class TokenBarView implements Component {
         ? tint(" · ") + prefillTint(`P ${rate(prefillRate, prefillRateStale)}`) + tint(" ")
           + decodeTint(`D ${rate(decodeRate, decodeRateStale)}`) + (suffix === rates ? tint(" tok/s") : "")
         : "");
-    const gap = Math.max(0, width - visibleWidth(right));
-    const status = chromeLine(truncateToWidth(`${" ".repeat(gap)}${right}`, width, ""), width);
-    const trackLine = chromeLine(cells.join(""), width);
-    this.cacheLines = [status, trackLine];
+    const text: PanelText = { title: (serverLost ? tokens.faint : tokens.muted)(title), note: right };
+    const meter = ` ${cells.join("")} `;
+    this.cacheLines = box
+      ? [topEdge(text, width, false), sided(meter, width, false), bottomEdge(text, width, false)]
+      : [edgeLine("rule", width, text.title, right, false), canvasLine(` ${meter}`, width)];
     this.cacheWidth = width;
     this.cacheKey = key;
     return this.cacheLines;
   }
 }
-
-/** The bar's raw palette, for anything that wants to draw its own track in the same ink. */
-export const barInk = rawPalette;

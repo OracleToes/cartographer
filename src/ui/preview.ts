@@ -12,7 +12,7 @@
  */
 import { HeaderView, FooterView } from "./chrome.js";
 import { Registry, type Command } from "./commands.js";
-import { CURSOR_MARKER } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, type Component } from "@earendil-works/pi-tui";
 
 import { TokenBarView, type ContextBarState } from "./context-bar.js";
 import { Sidebar } from "./sidebar.js";
@@ -23,25 +23,13 @@ import { TreeView } from "./tree-view.js";
 import { projectTreeView } from "../runtime/project-tree.js";
 import { HelpPanel, type HelpExtra } from "./help-panel.js";
 import { Palette } from "./palette.js";
-import { bandLine, canvasLine, chromeLine, padLine, surfaceLine, tokens, visibleWidth } from "./tokens.js";
+import { boxed, type PanelText } from "./frame.js";
+import { canvasLine, tokens, visibleWidth } from "./tokens.js";
 import { sidebarWidth } from "./sidebar.js";
 import { emptyBrain } from "../domain/records.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-/**
- * The transcript as it sits in the working column: a seam under the header, the
- * entries, and the context's frame. Only the preview needs the frame, because
- * only the preview draws without an `Editor`.
- */
-class PreviewTranscript extends TranscriptView {
-  render(width: number): string[] {
-    const top = `${tokens.rule("─")}${tokens.faint(" message ")}${tokens.rule("─".repeat(Math.max(0, width - 10)))}`;
-    const bottom = tokens.rule("─".repeat(width));
-    return [...super.render(width), "", top, ` ${tokens.faint("type to work · ⏎ sends · ⇧⇥ changes how it lands")}`, bottom];
-  }
-}
 
 /** Every line exactly `width` cells: a frame that does not is a frame that lies about the layout. */
 export const frame = (lines: string[], width: number): string => {
@@ -81,10 +69,7 @@ export function previewTranscript(width = 110): string {
     project: "cartographer",
     modelLabel: "llama-swap/ByteShape",
     session: { generation: "gen-7b21ee", state: { contextWindow: 32_768, readOnly: false, paused: false } },
-    view: "chat",
-    layer: "context",
     running: true,
-    windowUnknown: false,
   });
   const sidebar = new Sidebar();
   sidebar.setCounts({
@@ -102,7 +87,7 @@ export function previewTranscript(width = 110): string {
   });
   sidebar.setActiveBook("chat");
 
-  const transcript = new PreviewTranscript();
+  const transcript = new TranscriptView();
   transcript.setEntries([
     { kind: "person", text: "the collapse still rebuilds from the brain but the transcript loses the tool cards. look at how the cards are keyed.", handle: "C1" },
     {
@@ -135,12 +120,15 @@ export function previewTranscript(width = 110): string {
   };
 
   // The bands, in the order the app stacks them: header, the panes (sidebar
-  // beside the working area, prompt in it), key bar, context bar.
-  const rows = workspace(header, sidebar.render(sidebarWidth), (mainWidth) => transcript.render(mainWidth), width);
+  // beside the working area, prompt in it), context bar, key bar.
+  const rows = workspace(header, sidebar.render(sidebarWidth), (mainWidth) => [
+    ...boxed(transcript.render(mainWidth - 2), mainWidth, transcript.panelText(), false),
+    ...boxed([` ${tokens.faint("type to work · ⏎ sends · ⇧⇥ changes how it lands")}`], mainWidth, { title: tokens.bold(tokens.accent("message")), note: tokens.muted("steer") }, true),
+  ], width);
   return [
     ...rows,
-    frame(footer.render(width), width),
     frame(new TokenBarView(barState).render(width), width),
+    frame(footer.render(width), width),
   ].join("\n");
 }
 
@@ -149,10 +137,7 @@ export function previewArchive(width = 110): string {
     project: "cartographer",
     modelLabel: "llama-swap/ByteShape",
     session: { generation: "gen-9d40c1", state: { contextWindow: 32_768, readOnly: false, paused: false } },
-    view: "chat",
-    layer: "archive",
     running: false,
-    windowUnknown: false,
   });
   const sidebar = new Sidebar();
   sidebar.setCounts({
@@ -234,7 +219,7 @@ export function previewArchive(width = 110): string {
   };
 
   const sidebarLines = sidebar.render(sidebarWidth);
-  const rows = workspace(header, sidebarLines, (mainWidth) => archive.render(mainWidth), width);
+  const rows = workspace(header, sidebarLines, (mainWidth) => boxed(archive.render(mainWidth - 2), mainWidth, archive.panelText(), true), width);
   const footer = new FooterView(() => [
     { key: "↑↓", label: "move" },
     { key: "p", label: "pin" },
@@ -245,7 +230,7 @@ export function previewArchive(width = 110): string {
     { key: "!", label: "apply now" },
     { key: "^t", label: "context layer" },
   ]);
-  return [...rows, frame(footer.render(width), width), frame(new TokenBarView(barState).render(width), width)].join("\n");
+  return [...rows, frame(new TokenBarView(barState).render(width), width), frame(footer.render(width), width)].join("\n");
 }
 
 /** The context, over a small but complete Brain: all three sections, real handles. */
@@ -302,10 +287,7 @@ export function previewContext(width = 110): string {
     project: "cartographer",
     modelLabel: "llama-swap/ByteShape",
     session: { generation: "gen-7b21ee", state: { contextWindow: 32_768, readOnly: false, paused: false } },
-    view: "context",
-    layer: "context",
     running: false,
-    windowUnknown: false,
   });
   const sidebar = new Sidebar();
   sidebar.setCounts({ chat: 1, contextTokens: 14_220, atlas: 2, ledger: 1, marked: {}, stale: {}, staleTotal: 0, treeDirs: 4, treeFiles: 22, archive: 0, archivePinned: 0 });
@@ -324,23 +306,15 @@ export function previewContext(width = 110): string {
   // The app mounts the list and the detail side by side when the screen is wide
   // enough, and the single pane when it is not; the frame does the same.
   const main = (mainWidth: number): string[] => {
-    if (width < 120) return view.render(mainWidth);
-    const listWidth = 52;
-    const detailWidth = mainWidth - listWidth - 2;
-    const list = view.listPane.render(listWidth);
-    const detail = view.detailPane.render(detailWidth);
-    const out = [...view.headerPane.render(mainWidth)];
-    for (let row = 0; row < Math.max(list.length, detail.length); row += 1) {
-      out.push(`${list[row] ?? bandLine("", listWidth)}${canvasLine("", 2)}${detail[row] ?? surfaceLine("", detailWidth)}`);
-    }
-    return out;
+    if (width < 120) return boxed(view.render(mainWidth - 2), mainWidth, view.foldText(), true);
+    return beside(view, 58, mainWidth);
   };
   const barState: ContextBarState = {
     session: { state: { contextWindow: 32_768, lastReportedInput: 13_100, toolWorkAtLastReport: 0 } },
     parts: { system: 7_200, transcript: 3_400, toolWork: 2_600 },
   };
   const rows = workspace(header, sidebar.render(sidebarWidth), main, width);
-  return [...rows, frame(footer.render(width), width), frame(new TokenBarView(barState).render(width), width)].join("\n");
+  return [...rows, frame(new TokenBarView(barState).render(width), width), frame(footer.render(width), width)].join("\n");
 }
 
 /**
@@ -413,10 +387,7 @@ export function previewTree(width = 110): string {
     project: "cartographer",
     modelLabel: "llama-swap/ByteShape",
     session: { generation: "gen-7b21ee", state: { contextWindow: 32_768, readOnly: false, paused: false } },
-    view: "tree",
-    layer: "context",
     running: false,
-    windowUnknown: false,
   });
   const sidebar = new Sidebar();
   sidebar.setCounts({
@@ -440,13 +411,13 @@ export function previewTree(width = 110): string {
     { key: "f", label: "pinned" },
     { key: "/", label: "filter" },
   ]);
-  const rows = workspace(header, sidebar.render(sidebarWidth), (mainWidth) => view.render(mainWidth), width);
+  const rows = workspace(header, sidebar.render(sidebarWidth), (mainWidth) => beside(view, Math.min(54, Math.floor(mainWidth / 2)), mainWidth), width);
   const barState: ContextBarState = {
     session: { state: { contextWindow: 32_768, lastReportedInput: 13_100, toolWorkAtLastReport: 0 } },
     parts: { system: 7_200, transcript: 3_400, toolWork: 2_600 },
   };
   rmSync(root, { recursive: true, force: true });
-  return [...rows, frame(footer.render(width), width), frame(new TokenBarView(barState).render(width), width)].join("\n");
+  return [...rows, frame(new TokenBarView(barState).render(width), width), frame(footer.render(width), width)].join("\n");
 }
 
 export function previewHelp(width = 88): string {
@@ -477,24 +448,30 @@ export function previewPalette(width = 64): string {
  * The sidebar and the working column, stacked the way the app's HStack lays them
  * out: each line is the pane's line, and the panes are padded to their widths.
  */
-/**
- * The app's frame as text: the header across the top on the chrome, a seam of
- * chrome, then the sidebar's panel and the working pane side by side with a
- * column of chrome between them. Both panes are painted to the foot of the
- * tallest, as the app's `Fill` does.
- */
 function workspace(header: HeaderView, sidebarLines: string[], main: (width: number) => string[], width: number): string[] {
-  const mainWidth = width - sidebarWidth - 1;
+  const mainWidth = width - sidebarWidth;
   const mainLines = main(mainWidth);
   const count = Math.max(sidebarLines.length, mainLines.length);
-  const rows: string[] = [...header.render(width), chromeLine("", width)];
+  const rows: string[] = [...header.render(width)];
   for (let index = 0; index < count; index += 1) {
-    const left = sidebarLines[index] ?? bandLine("", sidebarWidth);
-    const right = mainLines[index];
-    const rightCell = right !== undefined && right.startsWith("\u001b[48") ? padLine(right, mainWidth) : canvasLine(right ?? "", mainWidth);
-    rows.push(frame([left], sidebarWidth) + chromeLine("", 1) + rightCell);
+    rows.push(`${sidebarLines[index] ?? canvasLine("", sidebarWidth)}${mainLines[index] ?? canvasLine("", mainWidth)}`);
   }
   return rows;
+}
+
+/** A view's list and detail side by side, each in its panel, to the foot of the taller one. */
+function beside(
+  view: { listPane: Component; detailPane: Component; listText(): PanelText; detailText(): PanelText },
+  listWidth: number,
+  width: number,
+): string[] {
+  const list = view.listPane.render(listWidth - 2);
+  const detail = view.detailPane.render(width - listWidth - 2);
+  const height = Math.max(list.length, detail.length);
+  const fill = (lines: readonly string[]): string[] => [...lines, ...new Array<string>(height - lines.length).fill("")];
+  const left = boxed(fill(list), listWidth, view.listText(), true);
+  const right = boxed(fill(detail), width - listWidth, view.detailText(), false);
+  return left.map((line, row) => `${line}${right[row] ?? ""}`);
 }
 
 /** Every preview, for `npm run ui` and for the tests. */

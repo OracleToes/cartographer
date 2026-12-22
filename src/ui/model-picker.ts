@@ -22,7 +22,8 @@ import {
 
 import type { IndexedModel } from "../runtime/model-catalog.js";
 import { selectTheme } from "./palette.js";
-import { padLine, ruleLine, tokens } from "./tokens.js";
+import { boxed } from "./frame.js";
+import { tokens } from "./tokens.js";
 
 export interface ModelPickerOptions {
   models: readonly IndexedModel[];
@@ -34,8 +35,10 @@ export interface ModelPickerOptions {
 }
 
 const MAX_VISIBLE = 10;
-/** Header rows rendered above the SelectList: top padding, title, status, input, rule. */
-const HEADER_ROWS = 5;
+/** Rows above the SelectList: the top edge, the status, the input, a blank. */
+const HEADER_ROWS = 4;
+/** Cells left of it: the border and one of air. */
+const LEFT_CELLS = 2;
 
 const pickerTheme: SelectListTheme = selectTheme;
 
@@ -168,7 +171,7 @@ export class ModelPicker implements Component, Focusable {
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.y < HEADER_ROWS) return undefined;
-    return this.list.handleMouse({ ...event, y: event.y - HEADER_ROWS });
+    return this.list.handleMouse({ ...event, x: event.x - LEFT_CELLS, y: event.y - HEADER_ROWS, width: event.width - LEFT_CELLS * 2 });
   }
 
   invalidate(): void {
@@ -188,20 +191,12 @@ export class ModelPicker implements Component, Focusable {
   }
 
   render(width: number): string[] {
-    const inner = width;
-    const lines: string[] = [];
-    const paint = (line: string) => tokens.panel(padLine(line, inner));
-    lines.push(tokens.panel(padLine("", inner)));
-    lines.push(paint(`  ${tokens.bold(tokens.text("Model"))} ${tokens.faint("· enter switches · ^r refreshes · esc closes")}`));
-    lines.push(paint(`  ${this.statusLine(Math.max(1, inner - 4))}`));
-    lines.push(paint(`  ${this.input.render(Math.max(1, inner - 4)).join("")}`));
-    lines.push(tokens.panel(ruleLine(inner)));
-
-    const listWidth = Math.max(1, inner - 2);
-    for (const row of this.list.render(listWidth)) {
-      lines.push(paint(` ${row}`));
-    }
-    lines.push(tokens.panel(padLine("", inner)));
-    return lines;
+    const inner = Math.max(1, width - LEFT_CELLS * 2);
+    return boxed(
+      [` ${this.statusLine(inner)}`, ` ${this.input.render(inner).join("")}`, "", ...this.list.render(inner).map((row) => ` ${row}`)],
+      width,
+      { title: tokens.bold(tokens.text("model")), keys: ["enter switches", "^r refreshes", "esc closes"] },
+      true,
+    );
   }
 }

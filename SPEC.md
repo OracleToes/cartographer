@@ -1606,17 +1606,41 @@ Neither the spec nor the runtime supplies a size limit to enforce in its place.
 
 ## 8. Workspace
 
-**The screen is surfaces, darkest outermost.** The chrome (the margin round the
-frame, the header row, the key bar and the context bar) sits on the deepest tone;
-the sidebar and the working area are raised out of it, each on its own step;
-the prompt, entry headers in the transcript and context views, and a selected
-row are raised again. The frame has a margin of two
-cells and one row, one cell on a narrow terminal and none on a very small one,
-with a breathing row between the bands only when the terminal has rows to
-spare. Every cell of the frame is painted: a pane that is shorter than its room
-is filled to its foot, never left to show the terminal's own background. Text
-runs on a three-step ramp (body, dim, faint) and a saturated colour always means
-something. None of this changes what a view shows or what a key does.
+**The screen is panels on black.** Every region (each group of the sidebar, the
+open view, its detail, the message box, the context bar, an overlay) is one kind
+of thing: a true black panel with a thin rounded border. The border carries what
+the panel says about itself, so no view spends rows on a header: what it is and
+any filter at the top left, a figure or a state at the top right, something about
+to happen (such as an armed `!`) at the bottom left, and keys that work in it at the bottom
+right. When a top border is too short, the title is cut first and then the figure
+goes; in a bottom border what is about to happen is shown in full, and of the keys
+only as many as fit, each whole.
+
+**One border is lit: the panel that has the keys.** The right border is also the
+scrollbar: its thumb shows only when there is something to scroll. Only three
+things are filled: an entry's header row in the transcript and context views, the
+selected row, and a small chip such as a transient notice. Every cell of the
+frame is painted, and a panel shorter than its room is filled to its foot, never
+left to show the terminal's own background. Text runs on a three-step ramp (body,
+dim, faint) and a saturated colour always means something. None of this changes
+what a view shows or what a key does.
+
+From top to bottom the screen is one header row, the sidebar and the open view,
+the context bar, and the footer. The header names the project, the mode, the
+model, its window and whether the agent is working; on a narrow terminal the
+model goes first and the window next, never the mode or the state. The footer
+lists the keys that work where the cursor is, whole or not at all, the plain keys
+first and each key once, for the command it runs. The shortcuts, the palette and
+the jump keep their place at its right end; on a phone's width only the shortcuts
+do.
+
+**The width decides the arrangement.** A terminal of 72 columns or more opens with
+the sidebar; a narrower one opens without it, and `ctrl+h` shows or hides it at any
+width. Atlas, Ledger, Jobs, the Tree and Skills are a list and a detail: side by side
+when the view has 72 columns beside the sidebar, and the list above the detail when
+it has less. Keys, scrolling and the mouse are the same in both. The Context view
+has its detail beside the list from 92 columns, and is one fold tree below that. On a terminal under 26 rows the context bar gives
+up its box and takes two rows instead of three.
 
 **The Context view is the real prompt**, in the order the model sees it, with a
 fold tree. A tool result and a person's message are drawn with the stamp the
@@ -1639,7 +1663,7 @@ they cost, and `enter` on it closes the section to that one line. `/` filters:
 an entry is shown when it holds every word typed, in its handle, kind, name or
 text, and while `/` takes text every key is a letter of it. `s` puts the largest
 entry first. A filter, a closed section and the size order are ways to look at
-the prompt; none of them changes it (§5.2), and the header names the one that is
+the prompt; none of them changes it (§5.2), and the border names the one that is
 on. A row spends its cells on what tells entries apart: an Atlas or Ledger row is
 its title, a result says how many lines it is, and of the state rows only the
 current one is marked, the older ones drawn faint.
@@ -1698,7 +1722,7 @@ unpins a pin whoever placed it, and the file's pin is keyed by the same path the
 agent's `keep` writes, so one file is one pin. In the Context view, Atlas, and
 Ledger, `a` marks the record for archive, `d` marks it for delete, `u` withdraws
 the person's mark, and `!` arms the next mark to apply at once; the books route
-these into the same code as the Context view, and the header says when `!` is
+these into the same code as the Context view, and the border says when `!` is
 armed. In the books `d` and `u` mark and withdraw in the detail pane too, and
 the detail pages with `ctrl+d` and `ctrl+u`. `c` collapses from the Context view,
 Atlas, Ledger, and the Tree, where the marks are applied. While `/` takes a
@@ -1783,8 +1807,9 @@ prompt, using the Context view's ordered entries and their type colours: frozen
 head at the top and the live body in occurrence order, kept state blocks and deltas
 included where they sit. It does not show unused capacity. Hovering a row shows its region,
 entry and estimated size; a row shared by several entries says so. Clicking a
-row provides the same detail when mouse motion is unavailable. On short screens
-the map yields to navigation. Hovering or clicking it does not change focus.
+row provides the same detail when mouse motion is unavailable. Beside the
+strip each stretch is named by its kind. On short screens the map yields to
+navigation. Hovering or clicking it does not change focus.
 
 **The transcript renders everything the model does.** The Chat the head holds is
 drawn first, in the head's order, before anything the generation did — after a
@@ -1795,7 +1820,7 @@ reasoning, plain model text, and tool calls render as foldable cards: dimmer tha
 Chat, in their own hues, never mistaken for Chat. A card streams while the run is
 in flight inside a limited-height window, and folds to a one-line header at the
 boundary. Consecutive work of one model round folds into a **turn card**: one
-row on the card surface naming what the round called, each name in its own hue,
+header row naming what the round called, each name in its own hue,
 with the results counted at the row's right edge; consecutive folded rounds
 stack with no row between them. Any Chat the round wrote sits under its row,
 open by default and foldable like a card, and an open round indents its cards
@@ -1810,7 +1835,7 @@ Chat and swept work disappear, while Chat and pinned work in the new head remain
 Session notifications are transient UI notices, not transcript messages.
 
 **The context bar spans the whole bottom of the application and is always
-visible.** Usage, progress and speeds occupy a separate status row above the
+visible.** Usage, progress and speeds are set into its top border, above the
 full-width track, so the figures never take space from the track or shift it.
 The track's width is the server's own context capacity: the total the server
 reports for its `-c` setting. Filling it is a picture of the context, not a
@@ -1837,7 +1862,8 @@ those earlier speeds are not used to estimate the current prefill ETA. When the
 server has not supplied a progress or speed figure, it is unknown, not zero or
 an invented live measurement. When supplied by the server, the status also shows
 the request's cached-token count; missing cache data remains unknown. On narrow
-terminals the bar may shorten its labels.
+terminals the bar may shorten its labels; its title and the cached-token count give
+way before the remaining time and the speeds do.
 
 The two prefill quantities are the point of the bar. Prefill is the slow half of
 a long context, and a bar that shows how far along the read is tells the person

@@ -10,7 +10,8 @@
 import { matchesKey, visibleWidth, wrapTextWithAnsi, type Component, type Focusable, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 
 import type { Skill } from "../runtime/skills.js";
-import { padLine, tokens } from "./tokens.js";
+import type { PanelText } from "./frame.js";
+import { canvasLine, selectedLine, tokens } from "./tokens.js";
 
 export interface SkillsViewData {
   skills: readonly Skill[];
@@ -40,6 +41,8 @@ export class SkillsView implements Component, Focusable {
    * scroll the cursor off screen.
    */
   onCursorLine?: (line: number) => void;
+  /** Called when a press lands inside a pane, so the host gives this view the keys. */
+  onFocus?: () => void;
   /** Set when the selection may have moved: the next render reports the cursor line once. */
   private revealCursor = true;
 
@@ -141,60 +144,97 @@ export class SkillsView implements Component, Focusable {
     if (hit === undefined) return undefined;
     this.selectedIndex = hit.index;
     this.revealCursor = true;
-    return { handled: true, focus: true, render: true };
+    return { handled: true, render: true };
   }
 
-  render(width: number): string[] {
-    const lines: string[] = [];
+  /** The split's list, mounted in its own scroll view. */
+  readonly listPane: Component = {
+    invalidate: () => {},
+    render: (width) => this.renderList(width),
+    handleMouse: (event) => {
+      if (event.type === "press") {
+        this.onFocus?.();
+        return { handled: true };
+      }
+      return this.handleMouse(event);
+    },
+  };
+
+  /** The split's detail: the selected skill's page. */
+  readonly detailPane: Component = {
+    invalidate: () => {},
+    render: (width) => this.renderPage(width),
+    handleMouse: (event) => {
+      if (event.type !== "press") return undefined;
+      this.onFocus?.();
+      return { handled: true };
+    },
+  };
+
+  /** What the list's panel says: how many skills are on, and the one the next message carries. */
+  listText(): PanelText {
+    const on = this.data.skills.filter((skill) => this.data.enabled.includes(skill.name)).length;
+    return {
+      title: tokens.bold(tokens.text("skills")),
+      note: tokens.muted(`${this.data.skills.length} found · ${on} on`),
+      ...(this.data.armed === undefined ? {} : { alert: tokens.warn(`next message carries ${this.data.armed}`) }),
+      keys: ["space on/off", "u use once", "h/l fold"],
+    };
+  }
+
+  detailText(): PanelText {
+    const skill = this.selectedSkill();
+    return {
+      title: skill === undefined ? tokens.muted("page") : tokens.bold(tokens.text(skill.name)),
+    };
+  }
+
+  private renderList(width: number): string[] {
     this.hits = [];
     const rows = this.rows();
-    const on = this.data.skills.filter((skill) => this.data.enabled.includes(skill.name)).length;
-    const left = ` ${tokens.bold(tokens.text("SKILLS"))} ${tokens.faint("·")} ${tokens.faint(`${this.data.skills.length} found · ${on} on`)}${this.data.armed === undefined ? "" : ` ${tokens.warn(`· next message carries ${this.data.armed}`)}`}`;
-    const right = tokens.faint("space on/off · u use once · j/k move · h/l fold ");
-    const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right));
-    lines.push(tokens.panel(padLine(`${left}${" ".repeat(gap)}${right}`, width)));
-    lines.push(padLine("", width));
-
     if (rows.length === 0) {
-      lines.push(padLine(`  ${tokens.muted("No skills found.")}`, width));
-      lines.push(padLine(`  ${tokens.faint("A skill is a folder with a SKILL.md. Carto looks in:")}`, width));
-      for (const root of this.data.roots) lines.push(padLine(`    ${tokens.faint(root)}`, width));
       this.reportCursor(0);
-      return lines;
+      return [
+        canvasLine(` ${tokens.muted("No skills found.")}`, width),
+        canvasLine(` ${tokens.faint("A skill is a folder with a SKILL.md. Carto looks in:")}`, width),
+        ...this.data.roots.map((root) => canvasLine(`   ${tokens.faint(root)}`, width)),
+      ];
     }
-
-    let cursorLine = 0;
-    rows.forEach((row, index) => {
+    const lines = rows.map((row, index) => {
       const selected = index === this.selectedIndex;
+      const cursor = selected ? tokens.accent("▌") : " ";
+      this.hits.push({ line: index, index });
       let text: string;
       if (row.skill === undefined) {
-        text = ` ${tokens.faint(this.folded.has(row.group) ? "▸" : "▾")} ${tokens.muted(groupLabel(row.group))}`;
+        text = `${cursor}${tokens.muted(this.folded.has(row.group) ? "▸" : "▾")} ${tokens.muted(groupLabel(row.group))}`;
       } else {
-        const isOn = this.data.enabled.includes(row.skill.name);
-        const dot = isOn ? tokens.accent("●") : tokens.faint("○");
-        const name = isOn ? tokens.bold(tokens.text(row.skill.name)) : tokens.text(row.skill.name);
-        const state = `${isOn ? tokens.accent("on") : tokens.faint("off")}${this.data.armed === row.skill.name ? tokens.warn(" · next message") : ""}`;
-        text = `     ${dot} ${name}  ${state}  ${tokens.faint(row.skill.description)}`;
+        const on = this.data.enabled.includes(row.skill.name);
+        const ink = on || selected ? tokens.text : tokens.muted;
+        const next = this.data.armed === row.skill.name ? tokens.warn(" · next message") : "";
+        text = `${cursor}  ${on ? tokens.agent("●") : tokens.faint("○")} ${on ? tokens.bold(ink(row.skill.name)) : ink(row.skill.name)}  ${on ? tokens.agent("on") : tokens.faint("off")}${next}`;
       }
-      const line = padLine(text, width);
-      if (selected) cursorLine = lines.length;
-      this.hits.push({ line: lines.length, index });
-      lines.push(selected && this.focused ? tokens.selectedBg(line) : selected ? tokens.panel(line) : line);
+      return selected ? selectedLine(text, width, this.focused) : canvasLine(text, width);
     });
-
-    const skill = rows[this.selectedIndex]?.skill;
-    if (skill !== undefined) {
-      const inner = Math.max(16, width - 4);
-      lines.push(padLine("", width));
-      lines.push(padLine(`  ${tokens.bold(tokens.text(skill.name))} ${tokens.faint(`· ${skill.path}`)}`, width));
-      if (skill.description !== "") for (const wrapped of wrapTextWithAnsi(skill.description, inner)) lines.push(padLine(`  ${tokens.muted(wrapped)}`, width));
-      lines.push(padLine("", width));
-      for (const text of skill.body.split("\n")) {
-        for (const wrapped of text === "" ? [""] : wrapTextWithAnsi(text, inner)) lines.push(padLine(`  ${tokens.text(wrapped)}`, width));
-      }
-    }
-    this.reportCursor(cursorLine);
+    this.reportCursor(this.selectedIndex);
     return lines;
+  }
+
+  private renderPage(width: number): string[] {
+    const skill = this.selectedSkill();
+    if (skill === undefined) return [canvasLine("", width)];
+    const inner = Math.max(16, width - 4);
+    const lines = ["", ...wrapTextWithAnsi(skill.path, inner).map((line) => tokens.faint(line))];
+    if (skill.description !== "") for (const wrapped of wrapTextWithAnsi(skill.description, inner)) lines.push(tokens.muted(wrapped));
+    lines.push("");
+    for (const text of skill.body.split("\n")) {
+      for (const wrapped of text === "" ? [""] : wrapTextWithAnsi(text, inner)) lines.push(tokens.text(wrapped));
+    }
+    return lines.map((line) => canvasLine(`  ${line}`, width));
+  }
+
+  /** The two panes as one column: a stand-alone frame. The app lays the panes out itself. */
+  render(width: number): string[] {
+    return [...this.renderList(width), ...this.renderPage(width)];
   }
 
   /** Tell the app where the cursor is, once per selection move: other renders leave the scroll alone. */

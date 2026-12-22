@@ -57,7 +57,8 @@ import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Compo
 
 import type { CartoBrain, Mark, PinnedEphemeral } from "../domain/records.js";
 import { parseProjection } from "./context-view.js";
-import { canvasLine, padLine, renderMarkdown, scrollbarStyles, statusLine, statusWarnLine, surfaceLine, tokens } from "./tokens.js";
+import type { PanelText } from "./frame.js";
+import { canvasLine, padLine, raisedLine, renderMarkdown, statusLine, statusWarnLine, tokens } from "./tokens.js";
 import { RecordControls, type RecordAction } from "./record-controls.js";
 
 /**
@@ -70,8 +71,6 @@ export type BlockTarget = { part: "chat" | "tool-work" | "ephemera"; id: string 
 /** A block the keys can select: where it was drawn, and what it is. */
 type Selectable = { key: string; target?: BlockTarget; text: string; start: number; end: number; /** A landed plain-text card can be promoted to Chat (§2.3). */ promotable?: boolean; /** An agent Chat block with no Chat record (not written yet, failed, or gone): its target is the `chat` call, which `p` must not pin (§3.2). */ unboundChat?: true };
 
-/** The stage's scrollbar, in the page's own glyphs and colours. */
-const stageScrollbar = scrollbarStyles();
 
 /** What `p` says on an agent Chat block or `chat` call row that has no Chat record: there is nothing to pin (§3.2). */
 export const NO_CHAT_RECORD = "this message has no Chat record, so it cannot be pinned";
@@ -691,6 +690,14 @@ export class TranscriptView implements Component, Focusable {
     for (const key of [...this.chatFolds.keys()]) if (!burgers.has(key)) this.chatFolds.delete(key);
   }
 
+  /** What the transcript's panel says. */
+  panelText(): PanelText {
+    return {
+      title: tokens.bold(tokens.text("transcript")),
+      ...(this.isSelecting() ? { keys: ["esc back to the prompt", "j/k walk", "enter opens", "y copies"] } : {}),
+    };
+  }
+
   /** Plain text of everything currently rendered, for `/copy` — cards in full, never folded. */
   toPlainText(): string {
     const lines: string[] = [];
@@ -933,10 +940,10 @@ export class TranscriptView implements Component, Focusable {
   /** The first thing a person sees: what this is, and the three keys that get them around. */
   private emptyState(width: number): string[] {
     const project = this.options.project ?? "this project";
-    const rule = tokens.faint("─".repeat(Math.max(1, Math.min(width - 4, 46))));
+    const rule = tokens.rule("─".repeat(Math.max(1, Math.min(width - 4, 46))));
     return [
       "",
-      `  ${tokens.bold(tokens.accent("carto"))} ${tokens.faint("·")} ${tokens.text(project)}`,
+      `  ${tokens.bold(tokens.accent("carto"))}  ${tokens.bold(tokens.text(project))}`,
       `  ${rule}`,
       "",
       `  ${tokens.muted("Your working attention on this project. The Brain holds what it")}`,
@@ -1053,7 +1060,7 @@ export class TranscriptView implements Component, Focusable {
       // truncated and the count follows them on the same row.
       const markText = marks.length > 0 ? ` ${marks.join(" ")}` : "";
       const markWidth = marks.length > 0 ? 1 + visibleWidth(marks.join(" ")) : 0;
-      const rowWidth = width - INSET;
+      const rowWidth = width - INSET - 1;
       const labelRoom = Math.max(1, rowWidth - visibleWidth(glyph) - markWidth - summary.length - 2);
       const labels = plainLabels.length === 0
         ? tokens.faint("no calls")
@@ -1064,11 +1071,10 @@ export class TranscriptView implements Component, Focusable {
       const room = rowWidth - visibleWidth(left) - summary.length;
       lines.push(room >= 2 ? `${left}${" ".repeat(room)}${tokens.faint(summary)}` : `${left} ${tokens.faint(`· ${summary}`)}`);
       if (folded) {
-        // The folded card is one row, painted on the card surface, and any Chat
-        // it carries sits under it at full weight. Stop-reason lines are not
-        // part of it; they arrive when the turn opens.
+        // The folded card is one row on the header band, and any Chat it carries
+        // sits under it, drawn as Chat is drawn everywhere. Stop-reason lines are
+        // not part of it; they arrive when the turn opens.
         for (const burger of burgers) pushChatBurger(burger, width);
-        for (let row = start; row < lines.length; row++) headers.add(row);
       } else {
         for (const entry of segment) {
           if (isCard(entry)) pushCard(entry, 1);
@@ -1187,7 +1193,7 @@ export class TranscriptView implements Component, Focusable {
     const thumbLength = Math.max(1, Math.round((capacity * capacity) / total));
     const thumbStart = max === 0 ? 0 : Math.round((top / max) * (capacity - thumbLength));
     const scrollbarAt = (row: number): string =>
-      row >= thumbStart && row < thumbStart + thumbLength ? stageScrollbar.thumb("┃") : stageScrollbar.track("│");
+      row >= thumbStart && row < thumbStart + thumbLength ? tokens.muted("┃") : tokens.rule("│");
     // Keep the window [top, top + capacity) of the live rows; everything the
     // cards recorded about their rows moves with it, and rows outside it go.
     lines.splice(bodyStart + top + capacity);
@@ -1246,8 +1252,8 @@ export class TranscriptView implements Component, Focusable {
       // The cursor is a bar in the margin, red when the next key archives.
       const inside = selected !== undefined && index >= selected.start && index < selected.end;
       const margin = inside ? `${armed ? tokens.danger("▌") : tokens.accent("▌")} ` : "  ";
-      if (line.length === 0) return headers?.has(index) ? surfaceLine(margin, width) : canvasLine("", width);
-      const paint = headers?.has(index) ? surfaceLine : canvasLine;
+      if (line.length === 0) return headers?.has(index) ? raisedLine(margin, width) : canvasLine("", width);
+      const paint = headers?.has(index) ? raisedLine : canvasLine;
       return paint(`${margin}${line}`, width);
     });
   }

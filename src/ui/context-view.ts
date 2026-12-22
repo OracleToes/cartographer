@@ -17,7 +17,7 @@
  * everything ephemeral.
  *
  * **The view has two forms, as the books have.** On a wide screen it is a list
- * and a detail (`headerPane`, `listPane`, `detailPane`, each mounted by the
+ * and a detail (`listPane`, `detailPane`, each mounted by the
  * host in its own scroll view): the list is one line an entry, and the detail
  * is the entry under the cursor in full, so reading a long entry never moves
  * the list. `enter` or `l` gives the detail the keys, and `h` or `esc` gives
@@ -64,7 +64,8 @@ import { handleOf } from "../domain/handles.js";
 import type { CartoBrain, ChatRecord, Mark, PinnedEphemeral } from "../domain/records.js";
 import { ATLAS_INDEX_TITLE, projectContext, type AtlasMode } from "../domain/projection.js";
 import { carriesPlainTextNudge } from "../domain/state-footer.js";
-import { canvasLine, padLine, surfaceLine, tokens } from "./tokens.js";
+import { filterText, type PanelText } from "./frame.js";
+import { canvasLine, raisedLine, selectedLine, tokens } from "./tokens.js";
 import type { PromptHandles } from "./prompt-handles.js";
 
 export interface ContextToolItem {
@@ -430,12 +431,6 @@ export class ContextView implements Component, Focusable {
   onReveal?: (start: number, end: number) => void;
   /** Called when a click lands inside a split pane, so the host keeps keyboard focus on this view. */
   onFocus?: () => void;
-
-  /** The two rows above the split panes. */
-  readonly headerPane: Component = {
-    invalidate: () => {},
-    render: (width) => this.renderHeader(width),
-  };
 
   /** The split's list, mounted in its own scroll view. */
   readonly listPane: Component = {
@@ -1415,51 +1410,70 @@ export class ContextView implements Component, Focusable {
     // Stateless.
   }
 
-  /** The two rows above the panes: what this is, how large, and which way of looking at it is on. */
-  private renderHeader(width: number): string[] {
-    const inner = Math.max(16, width - 2);
-    const query = this.filterInput.getValue();
-    let filter = "";
-    if (this.filtering) {
-      this.filterInput.focused = this.focused;
-      const filterWidth = Math.min(24, Math.max(6, visibleWidth(query) + 2));
-      filter = ` ${tokens.accent((this.filterInput.render(filterWidth)[0] ?? `/${query}`).trimEnd())}`;
-    } else if (query.length > 0) {
-      filter = ` ${tokens.accent(`/${query}`)}`;
-    }
+  /** What the list's panel says: how large the prompt is, and which way of looking at it is on. */
+  listText(): PanelText {
     let count = "";
     if (this.terms().length > 0) {
       const all = this.rows.filter((row) => "node" in row).length;
       const left = this.rows.filter((row) => "node" in row && this.matches(row.node, this.terms())).length;
-      count = ` ${tokens.faint(`· ${left} of ${all}`)}`;
+      count = ` ${tokens.muted(`${left} of ${all}`)}`;
     }
-    const order = this.bySize ? ` ${tokens.warn("· largest first")}` : "";
-    const left = `${tokens.bold(tokens.accent("CONTEXT"))} ${tokens.faint("· what the model reads")} ${tokens.faint(`· ~${this.totalTokens().toLocaleString("en-US")} tokens`)}${filter}${count}${order}`;
-    const mode = this.showReal ? tokens.warn("as the model receives it") : tokens.muted("as a person reads it");
-    // "Now" is a rebuild in place, not a collapse (§4.1), and the line says so:
-    // a key that turns out to be the most expensive operation there is would be
-    // worse than no key at all.
-    const armed = this.nowArmed ? ` ${tokens.danger("· next mark applies now, rebuilding in place")}` : "";
-    const right = `${mode}${armed}`;
-    const gap = Math.max(1, inner - visibleWidth(left) - visibleWidth(right));
-    return [tokens.panel(padLine(` ${left}${" ".repeat(gap)}${right}`, width)), canvasLine("", width)];
+    const order = this.bySize ? ` ${tokens.warn("largest first")}` : "";
+    return {
+      title: `${tokens.bold(tokens.text("context"))}${filterText(this.filterInput, this.filtering, this.focused)}${count}${order}`,
+      note: tokens.muted(`~${this.totalTokens().toLocaleString("en-US")} tokens`),
+      // "Now" is a rebuild in place, not a collapse (§4.1), and the line says so:
+      // a key that turns out to be the most expensive operation there is would be
+      // worse than no key at all.
+      ...(this.nowArmed ? { alert: tokens.danger("next mark applies now, rebuilding in place") } : {}),
+      mode: this.showReal ? tokens.warn("as the model receives it") : tokens.faint("as a person reads it"),
+    };
+  }
+
+  /** What the detail's panel says: the entry under the cursor, or its section on a heading. */
+  detailText(): PanelText {
+    const row = this.rows[this.cursor];
+    if (this.data === undefined || row === undefined) return { title: tokens.muted("entry") };
+    if (!("node" in row)) {
+      const section = this.sections[row.section];
+      return { title: section === undefined ? "" : `${tokens.bold(tokens.accent(section.title.toUpperCase()))} ${tokens.muted(section.subtitle)}` };
+    }
+    const { node } = row;
+    const ink = contextKindInk[node.kind];
+    return {
+      title: `${node.handle === "" ? "" : `${tokens.bold(ink(node.handle))} `}${tokens.bold(tokens.text(node.label))}`,
+      note: tokens.muted(formatTokenCost(node.tokens)),
+      ...(node.real !== undefined && node.real !== node.body
+        ? { mode: tokens.faint(`${this.showReal ? "as the model receives it" : "as a person reads it"} · ⇥ swaps`) }
+        : {}),
+    };
+  }
+
+  /** What the single panel says: the list's words, and the entry's own way of being read when it has two. */
+  foldText(): PanelText {
+    const { mode } = this.detailText();
+    return { ...this.listText(), ...(mode === undefined ? {} : { mode }) };
+  }
+
+  detailHasKeys(): boolean {
+    return this.split && this.focusedPane === "detail";
   }
 
   /** The single pane (a narrow terminal, a stand-alone frame, a test): the list, and each open entry's body under its row. */
   render(width: number): string[] {
     this.split = false;
-    const lines = this.renderHeader(width);
+    const lines: string[] = [];
     this.hits = [];
 
     if (this.data === undefined) {
-      lines.push(` ${tokens.muted("The context has not been read yet.")}`);
+      lines.push(canvasLine(` ${tokens.muted("The context has not been read yet.")}`, width));
       return lines;
     }
 
     for (const index of this.shown()) {
       const row = this.rows[index];
       if (row === undefined) continue;
-      if (!("node" in row)) lines.push(canvasLine("", width));
+      if (!("node" in row) && lines.length > 0) lines.push(canvasLine("", width));
       const start = lines.length;
       if ("node" in row) lines.push(...this.renderNode(row.node, width, index === this.cursor, false));
       else lines.push(canvasLine(this.headingText(row.section, width, index === this.cursor), width));
@@ -1471,21 +1485,19 @@ export class ContextView implements Component, Focusable {
   /** The split's list: one line a row, and never a body. */
   private renderListRows(width: number): string[] {
     this.split = true;
-    if (this.data === undefined) return [tokens.sidebarBg(padLine(`  ${tokens.muted("The context has not been read yet.")}`, width))];
+    if (this.data === undefined) return [canvasLine(` ${tokens.muted("The context has not been read yet.")}`, width)];
     return this.listLayout().map((index) => {
-      if (index === undefined) return tokens.sidebarBg(padLine("", width));
+      if (index === undefined) return canvasLine("", width);
       const row = this.rows[index];
-      if (row === undefined) return tokens.sidebarBg(padLine("", width));
+      if (row === undefined) return canvasLine("", width);
       if ("node" in row) return this.renderNode(row.node, width, index === this.cursor, true)[0] ?? "";
       return this.paintListRow(this.headingText(row.section, width, index === this.cursor), width, index === this.cursor);
     });
   }
 
-  /** A list row's colour: the panel, and the selection's own tint, quieter while the detail has the keys. */
+  /** A list row's colour: the page, and the selection's own tint, quieter while the detail has the keys. */
   private paintListRow(text: string, width: number, selected: boolean): string {
-    const line = padLine(text, width);
-    if (!selected) return tokens.sidebarBg(line);
-    return this.focusedPane === "list" ? tokens.selectedBg(line) : tokens.activeRowBg(line);
+    return selected ? selectedLine(text, width, this.focusedPane === "list") : canvasLine(text, width);
   }
 
   /**
@@ -1558,11 +1570,11 @@ export class ContextView implements Component, Focusable {
     const ink = confirmed ? tokens.danger : shape.history ? tokens.faint : contextKindInk[node.kind];
     const paint = inList
       ? (text: string): string => this.paintListRow(text, width, selected)
-      : (text: string): string => surfaceLine(text, width);
+      : (text: string): string => (selected ? selectedLine(text, width) : raisedLine(text, width));
     const cursor = selected ? (confirmed ? tokens.danger("▌") : tokens.accent("▌")) : " ";
     const glyph = inList ? "" : `${tokens.muted(open ? "▾" : "▸")} `;
     // Four cells: a three-character handle (`X12`, `F40`) still has its space.
-    const handle = ink(node.handle.padEnd(4));
+    const handle = ink(`${node.handle.padEnd(3)} `);
     const markText = node.marked === undefined ? "" : inList ? (node.marked.split(" ")[0] ?? "") : node.marked;
     const mark = markText === "" ? "" : `${tokens.warn(`◆ ${markText}`)} `;
     // One name column. The handle's prefix already says what kind of thing the
@@ -1682,31 +1694,24 @@ export class ContextView implements Component, Focusable {
 
   /** The split's detail: the entry under the cursor in full, or its section's figures on a heading. */
   private renderSelectedDetail(width: number): string[] {
-    if (this.data === undefined) return [surfaceLine(`  ${tokens.muted("The context has not been read yet.")}`, width)];
+    if (this.data === undefined) return [canvasLine(`  ${tokens.muted("The context has not been read yet.")}`, width)];
     const row = this.rows[this.cursor];
-    if (row === undefined) return [surfaceLine("", width)];
-    const focused = this.focusedPane === "detail" ? ` ${tokens.bold(tokens.accent("[FOCUSED]"))}` : "";
-    if (!("node" in row)) return this.renderSectionDetail(row.section, width, focused);
+    if (row === undefined) return [canvasLine("", width)];
+    if (!("node" in row)) return this.renderSectionDetail(row.section, width);
 
     const node = row.node;
     const who = this.data.person ?? "you";
-    const ink = contextKindInk[node.kind];
     const lines: string[] = [];
-    const title = ` ${tokens.bold(ink(`[${node.handle === "" ? "—" : node.handle}]`))} ${tokens.bold(node.label)} ${tokens.muted(formatTokenCost(node.tokens))}${focused}`;
-    lines.push(tokens.cardHeaderBg(padLine(title, width)));
-    if (node.marked !== undefined) lines.push(surfaceLine(` ${tokens.warn(`◆ ${node.marked}`)}`, width));
+    if (node.marked !== undefined) lines.push(canvasLine(` ${tokens.warn(`◆ ${node.marked}`)}`, width));
     if (node.target !== undefined && this.archiveConfirmation === `${node.target.part}:${String(node.target.id)}`) {
-      lines.push(surfaceLine(` ${tokens.danger("press a again to archive it now · u cancels")}`, width));
+      lines.push(canvasLine(` ${tokens.danger("press a again to archive it now · u cancels")}`, width));
     }
     if (node.pinned !== undefined) {
-      lines.push(surfaceLine(` ${tokens.pin(`P ${(node.pinHandle ?? node.handle).trim()} · placed by ${node.pinned === "user" ? who : "agent"}`)}`, width));
+      lines.push(canvasLine(` ${tokens.pin(`P ${(node.pinHandle ?? node.handle).trim()} · placed by ${node.pinned === "user" ? who : "agent"}`)}`, width));
     }
-    if (node.real !== undefined && node.real !== node.body) {
-      lines.push(surfaceLine(` ${tokens.faint(`${this.showReal ? "as the model receives it" : "as a person reads it"} · tab swaps`)}`, width));
-    }
-    lines.push(surfaceLine("", width));
+    lines.push(canvasLine("", width));
     lines.push(...this.detailBody(node, width));
-    lines.push(surfaceLine("", width));
+    lines.push(canvasLine("", width));
     return lines;
   }
 
@@ -1718,15 +1723,15 @@ export class ContextView implements Component, Focusable {
     const body = real ? node.real ?? "" : node.body;
     const lines: string[] = [];
     if (body.trim().length === 0) {
-      lines.push(surfaceLine(`  ${tokens.muted("(empty)")}`, width));
+      lines.push(canvasLine(`  ${tokens.muted("(empty)")}`, width));
     } else {
       const bodyWidth = Math.max(8, width - 3);
       for (const logical of body.split("\n")) {
         if (logical.trim().length === 0) {
-          lines.push(surfaceLine("", width));
+          lines.push(canvasLine("", width));
           continue;
         }
-        for (const line of wrapTextWithAnsi(logical, bodyWidth)) lines.push(surfaceLine(`  ${tokens.text(line)}`, width));
+        for (const line of wrapTextWithAnsi(logical, bodyWidth)) lines.push(canvasLine(`  ${tokens.text(line)}`, width));
       }
     }
     this.detailKept = { node, width, real, lines };
@@ -1734,35 +1739,34 @@ export class ContextView implements Component, Focusable {
   }
 
   /** A heading's detail: what the section costs, which kinds of entry spend it, and the largest entries. */
-  private renderSectionDetail(sectionIndex: number, width: number, focused: string): string[] {
+  private renderSectionDetail(sectionIndex: number, width: number): string[] {
     const section = this.sections[sectionIndex];
-    if (section === undefined) return [surfaceLine("", width)];
+    if (section === undefined) return [canvasLine("", width)];
     const cost = section.nodes.reduce((sum, node) => sum + node.tokens, 0);
     const whole = this.sections.reduce((sum, each) => sum + each.nodes.reduce((inner, node) => inner + node.tokens, 0), 0);
     const share = whole === 0 ? 0 : Math.round((cost / whole) * 100);
     const lines: string[] = [];
-    lines.push(tokens.cardHeaderBg(padLine(` ${tokens.bold(tokens.accent(`[${section.title.toUpperCase()}]`))} ${tokens.muted(section.subtitle)}${focused}`, width)));
-    lines.push(surfaceLine("", width));
-    lines.push(surfaceLine(` ${tokens.text(`${section.nodes.length} ${section.nodes.length === 1 ? "entry" : "entries"} · ${formatTokenCost(cost)} · ${share}% of the entries' cost`)}`, width));
-    lines.push(surfaceLine("", width));
+    lines.push(canvasLine("", width));
+    lines.push(canvasLine(` ${tokens.text(`${section.nodes.length} ${section.nodes.length === 1 ? "entry" : "entries"} · ${formatTokenCost(cost)} · ${share}% of the entries' cost`)}`, width));
+    lines.push(canvasLine("", width));
 
     const kinds = new Map<NodeKind, { count: number; tokens: number }>();
     for (const node of section.nodes) {
       const sum = kinds.get(node.kind) ?? { count: 0, tokens: 0 };
       kinds.set(node.kind, { count: sum.count + 1, tokens: sum.tokens + node.tokens });
     }
-    lines.push(surfaceLine(` ${tokens.bold(tokens.muted("By kind:"))}`, width));
+    lines.push(canvasLine(` ${tokens.faint("by kind")}`, width));
     for (const [kind, sum] of [...kinds].sort((left, right) => right[1].tokens - left[1].tokens)) {
-      lines.push(surfaceLine(`   ${contextKindInk[kind](kind.padEnd(10))} ${tokens.muted(String(sum.count).padStart(4))}  ${tokens.muted(formatTokenCost(sum.tokens))}`, width));
+      lines.push(canvasLine(`   ${contextKindInk[kind](kind.padEnd(10))} ${tokens.muted(String(sum.count).padStart(4))}  ${tokens.muted(formatTokenCost(sum.tokens))}`, width));
     }
-    lines.push(surfaceLine("", width));
-    lines.push(surfaceLine(` ${tokens.bold(tokens.muted("Largest:"))}`, width));
+    lines.push(canvasLine("", width));
+    lines.push(canvasLine(` ${tokens.faint("largest")}`, width));
     for (const node of [...section.nodes].sort((left, right) => right.tokens - left.tokens).slice(0, 5)) {
       const shape = this.shapeOf(node);
-      const text = `${node.handle.padEnd(4)}${shape.name === "" ? shape.summary : shape.name}`;
-      lines.push(surfaceLine(`   ${contextKindInk[node.kind](truncateToWidth(text, Math.max(8, width - 20), "…"))}  ${tokens.muted(formatTokenCost(node.tokens))}`, width));
+      const text = `${node.handle.padEnd(3)} ${shape.name === "" ? shape.summary : shape.name}`;
+      lines.push(canvasLine(`   ${contextKindInk[node.kind](truncateToWidth(text, Math.max(8, width - 20), "…"))}  ${tokens.muted(formatTokenCost(node.tokens))}`, width));
     }
-    lines.push(surfaceLine("", width));
+    lines.push(canvasLine("", width));
     return lines;
   }
 }

@@ -1,24 +1,18 @@
 /**
- * The chrome (§8, and Posting's layout).
+ * The chrome (§8, and Posting's layout): the two rows that are not panels.
  *
- * Posting's screen reads top to bottom as: one header row naming where you are,
- * the working area, and one footer row of the keys that matter *here*. That is
- * the whole of its chrome, and it is the whole of ours:
+ *   carto  project  9d40c1        READ ONLY        model · 32,768 · ● working
+ *   …the panels…
+ *   ^g edit  p pin  a archive                 f1 shortcuts  ^p palette  ^o jump
  *
- *   carto │ project · gen-… │ [READ ONLY]        model · 32,768   working…
- *   ────────────────────────────────────────────────────────────────────────
- *   …the working area…
- *
- *   ^x stop  ^v pause  ⇧tab steering  ^e fold  ^o jump  ^p palette  ^g editor  ^c quit
- *
- * The header states the mode in the spec's own words (§6.1) and nothing else
- * that can change on its own; the footer is context-sensitive, so the keys it
- * shows are the keys that work where the cursor is, and a key it does not show
- * is in the palette.
+ * The header states the mode in the spec's own words (§6.1). The view is not
+ * named here: its panel's border names it. The footer puts the keys that work
+ * where the cursor is on the left, because they are what changes, and the three
+ * that work everywhere on the right, where they never move.
  */
 import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 
-import { chromeLine, tokens } from "./tokens.js";
+import { canvasLine, tokens } from "./tokens.js";
 
 /** The archive is a layer (§3.3), not a screen: the same UI over a different layer. */
 export type Layer = "context" | "archive";
@@ -30,22 +24,8 @@ export interface HeaderState {
   project: string;
   readonly session: { generation: string; state: { contextWindow: number; readOnly: boolean; paused: boolean; pathScope?: "strict" | "relaxed"; sleep?: boolean; sleepSetting?: boolean } };
   modelLabel: string;
-  view: ViewMode;
-  layer: Layer;
   running: boolean;
-  /** Set when the last provider report is missing, so the window is an advertisement, not a measurement. */
-  windowUnknown: boolean;
 }
-
-const VIEW_TITLES: Record<ViewMode, string> = {
-  chat: "chat",
-  jobs: "jobs",
-  atlas: "atlas",
-  ledger: "ledger",
-  tree: "tree",
-  context: "context",
-  skills: "skills",
-};
 
 /**
  * The sleep flag (§10): nothing while the agent has `sleep` and keeps it; else
@@ -66,36 +46,38 @@ export class HeaderView implements Component {
   }
 
   render(outer: number): string[] {
-    // One cell of inset either side: the header is chrome, and chrome is not flush to the pane edge.
     const width = Math.max(1, outer - 2);
     // Three zones, so a long project name can never push the figures around:
-    // the mark and where you are on the left, the mode in the middle, the model
+    // the mark and the project on the left, the mode in the middle, the model
     // and its capacity on the right. Each zone is cut to fit; nothing overlaps.
-    const view = this.state.layer === "archive" ? "archive" : VIEW_TITLES[this.state.view];
     const capacity = this.state.session.state.contextWindow;
     const window = capacity > 0 ? capacity.toLocaleString("en-US") : "window unknown";
 
-    const left = `${tokens.bold(tokens.accent("carto"))}${tokens.faint(" ▏ ")}${tokens.bold(tokens.text(this.state.project))}${tokens.faint(` · ${view} · ${this.state.session.generation.slice(-6)}`)}`;
-    // The view name already says `archive` when the other layer is showing, so
-    // the middle zone carries the states that change what the agent may do: the
+    const left = `${tokens.bold(tokens.accent("carto"))}  ${tokens.bold(tokens.text(this.state.project))}  ${tokens.faint(this.state.session.generation.slice(-6))}`;
+    // The middle zone carries the states that change what the agent may do: the
     // mode, and the pause (§9). A pause holds the run where it is, so the header
-    // says so rather than leaving `working…` to imply progress that is not
-    // happening. Both fit; neither is invented when it does not apply.
+    // says so rather than leaving `working` to imply progress that is not
+    // happening.
     const paused = this.state.session.state.paused;
     const middle = [
       this.state.session.state.readOnly ? tokens.warn(tokens.bold("READ ONLY")) : "",
       this.state.session.state.pathScope === "relaxed" ? tokens.warn(tokens.bold("RELAXED")) : "",
       sleepLabel(this.state.session.state.sleep !== false, this.state.session.state.sleepSetting ?? this.state.session.state.sleep !== false),
       paused ? tokens.accent(tokens.bold("PAUSED")) : "",
-    ].filter((part) => part !== "").join(" ");
+    ].filter((part) => part !== "").join("  ");
     const status = paused
-      ? tokens.accent(this.state.running ? "held" : "paused")
+      ? tokens.accent(this.state.running ? "● held" : "● paused")
       : this.state.running
-        ? tokens.warn("working…")
-        : tokens.faint("idle");
-    const right = `${tokens.muted(this.state.modelLabel)}${tokens.faint(" · ")}${tokens.muted(window)}${tokens.faint(" · ")}${status}`;
+        ? tokens.agent("● working")
+        : tokens.faint("○ idle");
+    const dot = tokens.faint(" · ");
 
+    // On a narrow terminal the model goes first, then its window: whether the
+    // agent is working, and in which mode, is never what is cut.
     const middleWidth = visibleWidth(middle);
+    const least = Math.min(24, visibleWidth(left));
+    const right = [[tokens.muted(this.state.modelLabel), tokens.muted(window), status].join(dot), [tokens.muted(window), status].join(dot)]
+      .find((text) => least + middleWidth + visibleWidth(text) + 4 <= width) ?? status;
     const rightWidth = visibleWidth(right);
     const room = Math.max(8, width - rightWidth - middleWidth - 4);
     const clippedLeft = truncateToWidth(left, room, tokens.faint("…"));
@@ -103,13 +85,15 @@ export class HeaderView implements Component {
     const beforeMiddle = middle.length === 0 ? "" : middle;
     const leftPart = clippedLeft + " ".repeat(gapLeft) + beforeMiddle;
     const pad = Math.max(1, width - visibleWidth(leftPart) - rightWidth);
-    return [chromeLine(` ${leftPart}${" ".repeat(pad)}${right}`, outer)];
+    return [canvasLine(` ${leftPart}${" ".repeat(pad)}${right}`, outer)];
   }
 }
 
 export interface FooterHint {
   key: string;
   label: string;
+  /** Works everywhere: it keeps its place at the right end. */
+  always?: boolean;
 }
 
 export const SEND_MODES: SendMode[] = ["steer", "after run", "now"];
@@ -132,9 +116,21 @@ export class FooterView implements Component {
 
   render(width: number): string[] {
     const hints = this.hints();
+    const draw = (hint: FooterHint): string => `${tokens.accent(hint.key)} ${tokens.muted(hint.label)}`;
     const inner = Math.max(1, width - 2);
-    // Posting's footer: the key in the accent, the verb in dim grey, two spaces between pairs.
-    const rendered = hints.map((hint) => `${tokens.accent(hint.key)} ${tokens.faint(hint.label)}`);
-    return [chromeLine(` ${truncateToWidth(rendered.join(tokens.faint("  ")), inner, tokens.faint(" …"))}`, width)];
+    // On a phone's width only the first of them stays: it lists all the others,
+    // and the row is for the keys of the view that is open.
+    const always = hints.filter((hint) => hint.always === true).slice(0, width < 60 ? 1 : undefined).map(draw).join("  ");
+    const here = hints.filter((hint) => hint.always !== true).map(draw);
+    const room = inner - visibleWidth(always) - 3;
+    // Whole hints only: a key whose verb is cut off says nothing.
+    let left = "";
+    for (const hint of here) {
+      const next = left === "" ? hint : `${left}  ${hint}`;
+      if (visibleWidth(next) > room) break;
+      left = next;
+    }
+    const gap = Math.max(1, inner - visibleWidth(left) - visibleWidth(always));
+    return [canvasLine(` ${truncateToWidth(`${left}${" ".repeat(gap)}${always}`, inner, tokens.faint("…"))}`, width)];
   }
 }

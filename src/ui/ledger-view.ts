@@ -3,7 +3,7 @@
  * Navigable via vim motions (j/k, gg/G, / to filter, enter/space to expand,
  * h/l or left/right to switch between list and detail, esc to return to Chat).
  *
- * Exposes `headerPane`, `listPane`, and `detailPane` so the host mounts the
+ * Exposes `listPane` and `detailPane` so the host mounts the
  * list and detail inside real per-pane `ScrollView`s (no manual `scrollOffset`
  * or fixed line cap), while still rendering standalone for narrow viewports
  * and tests.
@@ -23,7 +23,8 @@ import {
 
 import { handleOf } from "../domain/handles.js";
 import type { CartoBrain, LedgerEntry } from "../domain/records.js";
-import { padLine, renderMarkdown, surfaceLine, tokens } from "./tokens.js";
+import { filterText, type PanelText } from "./frame.js";
+import { canvasLine, renderMarkdown, selectedLine, shortTime, statusMark, tokens } from "./tokens.js";
 import { RecordControls } from "./record-controls.js";
 
 export class LedgerView implements Component, Focusable {
@@ -40,15 +41,8 @@ export class LedgerView implements Component, Focusable {
   private selectedIndex = 0;
   private readonly filterInput = new Input({ prompt: "/" });
   private filtering = false;
-  private detailExpanded = true;
   private listScroll: ScrollView | undefined;
   private detailScroll: ScrollView | undefined;
-
-  /** Fixed 2-row header above the split panes. */
-  readonly headerPane: Component = {
-    invalidate: () => {},
-    render: (width) => this.renderHeader(width),
-  };
 
   /** Scrollable left list pane mounted in its own `ScrollView`. */
   readonly listPane: Component = {
@@ -173,10 +167,6 @@ export class LedgerView implements Component, Focusable {
         this.selectIndex(filtered.length - 1);
         return;
       }
-      if (matchesKey(data, "space")) {
-        this.detailExpanded = !this.detailExpanded;
-        return;
-      }
     } else {
       // Detail pane focused — drive the detail ScrollView directly.
       if (matchesKey(data, "h") || matchesKey(data, "left") || matchesKey(data, "escape")) {
@@ -240,38 +230,6 @@ export class LedgerView implements Component, Focusable {
     return undefined;
   }
 
-  /** Mouse handling for standalone / narrow stacked rendering. */
-  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.type === "wheel" && event.wheelDelta) {
-      if (this.focusedPane === "detail") {
-        this.detailScroll?.scrollBy(event.wheelDelta > 0 ? 3 : -3);
-      } else {
-        const delta = event.wheelDelta > 0 ? 1 : -1;
-        this.selectIndex(this.selectedIndex + delta);
-      }
-      return { handled: true, render: true };
-    }
-    if (event.type === "press") {
-      return { handled: true, focus: true };
-    }
-    if (event.type === "click") {
-      const listWidth = Math.min(38, Math.floor(event.width * 0.42));
-      if (event.x < listWidth) {
-        const listIdx = event.y - 2;
-        const filtered = this.getFilteredEntries();
-        if (listIdx >= 0 && listIdx < filtered.length) {
-          this.focusedPane = "list";
-          this.selectIndex(listIdx);
-          return { handled: true, render: true };
-        }
-      } else {
-        this.focusedPane = "detail";
-        return { handled: true, render: true };
-      }
-    }
-    return undefined;
-  }
-
   invalidate(): void {
     // Stateless.
   }
@@ -285,137 +243,83 @@ export class LedgerView implements Component, Focusable {
     });
   }
 
-  private renderHeader(width: number): string[] {
+  /** What the list's panel says: how many records, how many are open, and the filter that is on. */
+  listText(): PanelText {
     const filtered = this.getFilteredEntries();
-    const name = tokens.bold(tokens.ledger("LEDGER"));
-    const figure = `${tokens.text(String(filtered.length))} ${tokens.faint("entries")}`;
-    const query = this.filterInput.getValue();
-    let filter = "";
-    if (this.filtering) {
-      this.filterInput.focused = this.focused;
-      const filterWidth = Math.min(24, Math.max(6, visibleWidth(query) + 2));
-      filter = ` ${tokens.accent((this.filterInput.render(filterWidth)[0] ?? `/${query}`).trimEnd())}`;
-    } else if (query.length > 0) {
-      filter = ` ${tokens.accent(`/${query}`)}`;
-    }
-    const left = ` ${name} ${tokens.faint("·")} ${figure}${filter}`;
-    const right = `${tokens.faint(this.controls.nowArmed ? "next mark applies NOW " : "a/d mark · u withdraw · ! now · / filter ")}`;
-    const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right));
-    return [tokens.panel(padLine(left + " ".repeat(gap) + right, width)), padLine("", width)];
+    const open = filtered.filter((entry) => entry.status === "open").length;
+    return {
+      title: `${tokens.bold(tokens.ledger("ledger"))} ${tokens.muted(String(filtered.length))}${filterText(this.filterInput, this.filtering, this.focused)}`,
+      note: tokens.muted(`${open} open`),
+      ...(this.controls.nowArmed ? { alert: tokens.danger("next mark applies now") } : {}),
+      keys: ["l read", "/ filter", "u withdraw a mark"],
+    };
+  }
+
+  /** What the detail's panel says: the record, its status, when it was written, and the keys. */
+  detailText(): PanelText {
+    const entry = this.selectedEntry();
+    const keys = ["h back", "j/k scroll", "^d/^u half a page"];
+    if (entry === undefined) return { title: tokens.muted("record"), keys };
+    const status = statusMark(entry.status);
+    return {
+      title: `${tokens.bold(tokens.ledger(this.entryHandle(entry)))} ${tokens.bold(tokens.text(entry.kind))}`,
+      note: `${status.mark} ${status.word} ${tokens.muted(`· ${shortTime(entry.updatedAt)}`)}`,
+      keys,
+    };
+  }
+
+  detailHasKeys(): boolean {
+    return this.focusedPane === "detail";
+  }
+
+  private selectedEntry(): LedgerEntry | undefined {
+    const filtered = this.getFilteredEntries();
+    return filtered[this.selectedIndex] ?? filtered[0];
+  }
+
+  private entryHandle(entry: LedgerEntry): string {
+    return (this.brain ? handleOf(this.brain.handles, "ledger", entry.id) : undefined) ?? "L?";
   }
 
   private renderListRows(width: number): string[] {
     const filtered = this.getFilteredEntries();
-    if (filtered.length === 0) {
-      return [tokens.sidebarBg(padLine(`  ${tokens.muted("No Ledger entries.")}`, width))];
-    }
-    return filtered.map((entry, idx) => {
-      const handle = (this.brain ? handleOf(this.brain.handles, "ledger", entry.id) : "") ?? `L${idx + 1}`;
-      const isSelected = idx === this.selectedIndex;
-      const prefix = isSelected ? tokens.accent("▸ ") : "  ";
-      const handleStr = `[${handle}]`.padEnd(6);
-      const statusStr = entry.status === "open" ? tokens.statusBadge("open") : tokens.closedBadge(entry.status);
-      const kindStr = tokens.muted(`[${entry.kind}]`);
+    if (filtered.length === 0) return [canvasLine(` ${tokens.muted("No Ledger entries.")}`, width)];
+    return filtered.map((entry, idx) => this.renderRow(entry, idx === this.selectedIndex, width));
+  }
 
-      const badgeStr = statusStr;
-      const mark = entry.mark === undefined ? "" : `${tokens.warn(`◆ ${entry.mark.action}`)} `;
-      const previewSpace = Math.max(1, width - 14 - visibleWidth(badgeStr) - visibleWidth(mark));
-      const preview = truncateToWidth(entry.text.replace(/\s+/g, " "), previewSpace, "…");
-
-      const rowText = `${prefix}${isSelected ? tokens.bold(tokens.accent(handleStr)) : tokens.muted(handleStr)} ${mark}${kindStr} ${preview} ${badgeStr}`;
-      return isSelected
-        ? (this.focusedPane === "list" ? tokens.selectedBg(padLine(rowText, width)) : tokens.activeRowBg(padLine(rowText, width)))
-        : tokens.sidebarBg(padLine(rowText, width));
-    });
+  /** Status first, as one mark in a column of its own: which records are open is what the list is read for. */
+  private renderRow(entry: LedgerEntry, selected: boolean, width: number): string {
+    const mark = entry.mark === undefined ? "" : `${tokens.warn(`◆ ${entry.mark.action}`)} `;
+    const head = `${selected ? tokens.accent("▌") : " "}${tokens.ledger(this.entryHandle(entry).padEnd(3))} ${statusMark(entry.status).mark} ${mark}${tokens.muted(entry.kind)} `;
+    const text = truncateToWidth(entry.text.replace(/\s+/g, " "), Math.max(1, width - visibleWidth(head) - 1), "…");
+    const ink = entry.status === "open" || selected ? tokens.text : tokens.muted;
+    const row = `${head}${selected ? tokens.bold(ink(text)) : ink(text)}`;
+    return selected ? selectedLine(row, width, this.focusedPane === "list") : canvasLine(row, width);
   }
 
   private renderSelectedDetail(width: number): string[] {
-    const filtered = this.getFilteredEntries();
-    const selectedEntry = filtered[this.selectedIndex] ?? filtered[0];
-    if (!selectedEntry) {
-      return [surfaceLine(`  ${tokens.muted("The Ledger is empty. The agent opens goals, notes and questions with the ledger tool.")}`, width)];
-    }
-    const selectedHandle = (this.brain ? handleOf(this.brain.handles, "ledger", selectedEntry.id) : undefined) ?? "L?";
-    return this.renderDetail(selectedEntry, selectedHandle, width);
+    const entry = this.selectedEntry();
+    if (entry === undefined) return [canvasLine("", width), canvasLine(` ${tokens.muted("The Ledger is empty. The agent opens goals, notes and questions with the ledger tool.")}`, width)];
+    return this.renderDetail(entry, width);
   }
 
-  private renderDetail(entry: LedgerEntry, handle: string, width: number): string[] {
-    const rawLines: string[] = [];
-    const isoDate = new Date(entry.updatedAt).toISOString();
-
-    const titlePrefix = `${tokens.bold(tokens.accent(`[${handle}]`))} ${tokens.kindBadge(entry.kind)} ${entry.status === "open" ? tokens.statusBadge("open") : tokens.closedBadge(entry.status)}`;
-    const badges: string[] = [];
-    badges.push(tokens.muted(isoDate));
-    if (this.focusedPane === "detail") badges.push(tokens.bold(tokens.accent("[FOCUSED]")));
-
-    rawLines.push(tokens.cardHeaderBg(padLine(` ${titlePrefix} ${badges.join(" ")}`, width)));
-    if (entry.mark !== undefined) {
-      rawLines.push(surfaceLine(` ${tokens.warn(`◆ ${entry.mark.action} on collapse · ${entry.mark.author === "user" ? "you" : "agent"}`)}`, width));
-    }
-    rawLines.push(surfaceLine("", width));
-
-    // Body text (rendered as Markdown via pi-tui)
-    rawLines.push(surfaceLine(` ${tokens.bold(tokens.muted("Content:"))}`, width));
-    const textLines = renderMarkdown(entry.text, Math.max(1, width - 4), tokens.text);
-    for (const tl of textLines) {
-      rawLines.push(surfaceLine(`   ${tl}`, width));
-    }
-    rawLines.push(surfaceLine("", width));
-
-    // Answer / Outcome (rendered as Markdown via pi-tui)
+  private renderDetail(entry: LedgerEntry, width: number): string[] {
+    const lines: string[] = [];
+    const put = (line: string): void => { lines.push(canvasLine(line, width)); };
+    if (entry.mark !== undefined) put(` ${tokens.warn(`◆ ${entry.mark.action} on collapse · ${entry.mark.author === "user" ? "you" : "agent"}`)}`);
+    put("");
+    for (const line of renderMarkdown(entry.text, Math.max(1, width - 4), tokens.text)) put(`  ${line}`);
+    put("");
     if (entry.answer !== null) {
-      rawLines.push(surfaceLine(` ${tokens.bold(tokens.muted("Answer / Outcome:"))}`, width));
-      const answerLines = renderMarkdown(entry.answer.text, Math.max(1, width - 4), tokens.agent);
-      for (const al of answerLines) {
-        rawLines.push(surfaceLine(`   ${al}`, width));
-      }
-      rawLines.push(surfaceLine("", width));
+      put(`  ${tokens.faint("answer")}`);
+      for (const line of renderMarkdown(entry.answer.text, Math.max(1, width - 4), tokens.agent)) put(`  ${line}`);
+      put("");
     }
-    return rawLines;
+    return lines;
   }
 
-  /** Standalone / narrow stacked render (used on narrow terminals and in direct unit tests). */
+  /** The two panes as one column: a stand-alone frame. The app lays the panes out itself. */
   render(width: number): string[] {
-    const lines = this.renderHeader(width);
-    const filtered = this.getFilteredEntries();
-
-    if (filtered.length === 0) {
-      lines.push(padLine(`  ${tokens.muted("The Ledger is empty. The agent opens goals, notes and questions with the ledger tool.")}`, width));
-      return lines;
-    }
-
-    const selectedEntry = filtered[this.selectedIndex] ?? filtered[0];
-    if (!selectedEntry) return lines;
-    const selectedHandle = (this.brain ? handleOf(this.brain.handles, "ledger", selectedEntry.id) : undefined) ?? "L?";
-
-    if (width >= 72) {
-      const listWidth = Math.min(38, Math.floor(width * 0.42));
-      const detailWidth = Math.max(30, width - listWidth - 2);
-      const listLines = this.renderListRows(listWidth);
-      const detailLines = this.renderDetail(selectedEntry, selectedHandle, detailWidth);
-      const rowCount = Math.max(listLines.length, detailLines.length);
-
-      for (let r = 0; r < rowCount; r++) {
-        const left = listLines[r] ?? tokens.sidebarBg(" ".repeat(listWidth));
-        const right = detailLines[r] ?? surfaceLine("", detailWidth);
-        lines.push(`${left}  ${right}`);
-      }
-    } else {
-      filtered.forEach((entry, idx) => {
-        const handle = (this.brain ? handleOf(this.brain.handles, "ledger", entry.id) : "") ?? `L${idx + 1}`;
-        const isSelected = idx === this.selectedIndex;
-        const prefix = isSelected ? tokens.accent("▸ ") : "  ";
-        const statusStr = entry.status === "open" ? tokens.statusBadge("open") : tokens.closedBadge(entry.status);
-        const mark = entry.mark === undefined ? "" : `${tokens.warn(`◆ ${entry.mark.action} on collapse`)} `;
-        const rowText = `${prefix}${tokens.bold(tokens.accent(`[${handle}]`))} ${mark}[${entry.kind}] ${entry.text} ${statusStr}`;
-        lines.push(isSelected ? tokens.selectedBg(padLine(rowText, width)) : padLine(rowText, width));
-
-        if (isSelected && this.detailExpanded) {
-          lines.push(...this.renderDetail(entry, handle, width));
-        }
-      });
-    }
-
-    return lines;
+    return [...this.listPane.render(width), ...this.detailPane.render(width)];
   }
 }

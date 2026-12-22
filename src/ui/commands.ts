@@ -27,6 +27,8 @@ export interface Command {
   group: string;
   /** What the command does, worded to read under a key in the footer. */
   label: string;
+  /** The label in a word or two, for the footer, where the row is shared; the label itself when left out. */
+  brief?: string;
   /** `undefined` for a palette-only command. */
   key?: KeyId;
   /** Shown in `f1` and the palette between the key and the label when it is not obvious. */
@@ -38,9 +40,11 @@ export interface Command {
   run(): void;
 }
 
+const isGeneral = (command: Command): boolean => command.key === "escape" || command.key?.startsWith("ctrl+") === true;
+
 /** Stop must remain dispatchable even before an autonomous run's watch arrives. */
 export function stopCommand(run: () => void): Command {
-  return { id: "stop", group: "the run", label: "stop the run", key: "ctrl+x", run, available: () => true };
+  return { id: "stop", group: "the run", label: "stop the run", brief: "stop", key: "ctrl+x", run, available: () => true };
 }
 
 /** The documented copy slash commands are local actions, not messages to the agent. */
@@ -53,7 +57,7 @@ export function copySlashCommand(message: string): "transcript" | "session" | un
 /** Copy a semantic selection, leaving text entry and empty views to their own keys. */
 export function copySelectionCommand(selection: () => string | undefined, copy: (text: string) => void): Command {
   return {
-    id: "copy-selection", group: "the record", label: "copy selected item",
+    id: "copy-selection", group: "the record", label: "copy selected item", brief: "copy",
     hint: "full selected item, even when folded; tree copies its path", key: "y",
     available: () => selection() !== undefined,
     run: () => { const text = selection(); if (text !== undefined) copy(text); },
@@ -82,9 +86,19 @@ export class Registry {
     });
   }
 
-  /** The footer: the active commands that want to be in it. */
+  /**
+   * The footer: the active commands that want to be in it. Where two share a
+   * key, only the first is listed, because it is the one the key runs. A plain
+   * key acts on what is under the cursor, so plain keys come before the
+   * `ctrl` ones, which mostly work anywhere: the row is cut at its end.
+   */
   footer(): Command[] {
-    return this.active().filter((command) => command.quiet !== true && command.key !== undefined);
+    const taken = new Set<KeyId>();
+    return this.active().filter((command) => {
+      if (command.key === undefined || taken.has(command.key)) return false;
+      taken.add(command.key);
+      return command.quiet !== true;
+    }).sort((left, right) => Number(isGeneral(left)) - Number(isGeneral(right)));
   }
 
   /** Match a keystroke. Returns true when a command consumed it. */

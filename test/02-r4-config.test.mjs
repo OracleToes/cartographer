@@ -1249,7 +1249,7 @@ try:
     read_until(b'editor draft', start)
     os.write(fd, b'\x03')  # Clear the returned draft without quitting.
     os.write(fd, b'\x0f')
-    read_until(b'one key, then a letter')
+    read_until(b'one letter lands')
     start = len(output)
     os.write(fd, b't')
     read_until(b'entry-00.txt', start)

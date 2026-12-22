@@ -11,6 +11,7 @@ import {
   Input,
   matchesKey,
   SelectList,
+  wrapTextWithAnsi,
   type Component,
   type Focusable,
   type SelectItem,
@@ -20,7 +21,8 @@ import {
 } from "@earendil-works/pi-tui";
 
 import { keyText } from "./help-panel.js";
-import { padLine, ruleLine, tokens } from "./tokens.js";
+import { boxed } from "./frame.js";
+import { tokens } from "./tokens.js";
 
 export interface PaletteCommand {
   /** A stable id; the palette never shows it. */
@@ -43,8 +45,10 @@ export const selectTheme: SelectListTheme = {
 };
 
 const MAX_VISIBLE = 9;
-/** Header rows rendered above the SelectList: top padding, title, input, rule. */
-const HEADER_ROWS = 4;
+/** Rows above the SelectList: the top edge, the input, a blank. */
+const HEADER_ROWS = 3;
+/** Cells left of it: the border and one of air. */
+const LEFT_CELLS = 2;
 
 export class Palette implements Component, Focusable {
   focused = false;
@@ -73,7 +77,7 @@ export class Palette implements Component, Focusable {
     }));
     const list = new SelectList(items, MAX_VISIBLE, selectTheme, {
       minPrimaryColumnWidth: 20,
-      maxPrimaryColumnWidth: 34,
+      maxPrimaryColumnWidth: 44,
     });
     list.onSelect = (item) => {
       this.onClose?.();
@@ -117,7 +121,7 @@ export class Palette implements Component, Focusable {
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.y < HEADER_ROWS) return undefined;
-    return this.list.handleMouse({ ...event, y: event.y - HEADER_ROWS });
+    return this.list.handleMouse({ ...event, x: event.x - LEFT_CELLS, y: event.y - HEADER_ROWS, width: event.width - LEFT_CELLS * 2 });
   }
 
   invalidate(): void {
@@ -125,23 +129,30 @@ export class Palette implements Component, Focusable {
   }
 
   render(width: number): string[] {
-    const inner = width;
-    const lines: string[] = [];
-    const paint = (line: string) => tokens.panel(padLine(line, inner));
-    lines.push(tokens.panel(padLine("", inner)));
-    lines.push(paint(`  ${tokens.bold(tokens.text("Commands"))} ${tokens.faint("· enter runs · esc closes")}`));
-    lines.push(paint(`  ${this.input.render(Math.max(1, inner - 4)).join("")}`));
-    lines.push(tokens.panel(ruleLine(inner)));
-
-    const listWidth = Math.max(1, inner - 2);
-    for (const row of this.list.render(listWidth)) {
-      lines.push(paint(` ${row}`));
-    }
-    lines.push(tokens.panel(padLine("", inner)));
-    return lines;
+    const inner = Math.max(1, width - LEFT_CELLS * 2);
+    return boxed(
+      [` ${this.input.render(inner).join("")}`, "", ...this.list.render(inner).map((row) => ` ${row}`)],
+      width,
+      { title: tokens.bold(tokens.text("commands")), keys: ["enter runs", "esc closes"] },
+      true,
+    );
   }
 }
 
+/**
+ * A question that waits for a typed word, in a panel whose title is the
+ * question. What is lost or kept is wrapped, never cut: the end of the sentence
+ * can be the part that says what stays.
+ */
+function confirmation(question: string, lines: readonly string[], input: Input, invalid: string | undefined, width: number): string[] {
+  const inner = Math.max(1, width - 4);
+  return boxed(
+    ["", ...lines.flatMap((line) => wrapTextWithAnsi(line, inner)), "", input.render(inner).join(""), ...(invalid === undefined ? [] : [tokens.danger(invalid)]), ""].map((line) => ` ${line}`),
+    width,
+    { title: tokens.bold(tokens.danger(question)), keys: ["enter confirms", "esc cancels"] },
+    true,
+  );
+}
 
 /** Confirm that the editor will write to an actual source file. */
 export class SourceEditConfirmation implements Component, Focusable {
@@ -163,16 +174,12 @@ export class SourceEditConfirmation implements Component, Focusable {
   invalidate(): void { this.input.invalidate(); }
   render(width: number): string[] {
     this.input.focused = this.focused;
-    const paint = (line: string) => tokens.panel(padLine(`  ${line}`, width));
-    return [
-      paint(tokens.danger("Edit the underlying source file?")),
-      paint(this.path),
-      paint("Changes in your editor affect the source, not a copy."),
-      paint("Carto source changes may need a rebuild or reinstall and restart."),
-      paint("Type EDIT and press enter; escape cancels."),
-      paint(this.input.render(Math.max(1, width - 4)).join("")),
-      ...(this.invalid ? [paint(tokens.danger("Type EDIT exactly, or press escape to cancel."))] : []),
-    ];
+    return confirmation("Edit the underlying source file?", [
+      tokens.bold(this.path),
+      "Changes in your editor affect the source, not a copy.",
+      "Carto source changes may need a rebuild or reinstall and restart.",
+      "Type EDIT and press enter; escape cancels.",
+    ], this.input, this.invalid ? "Type EDIT exactly, or press escape to cancel." : undefined, width);
   }
 }
 
@@ -200,17 +207,13 @@ export class WipeConfirmation implements Component, Focusable {
   invalidate(): void { this.input.invalidate(); }
   render(width: number): string[] {
     this.input.focused = this.focused;
-    const paint = (line: string) => tokens.panel(padLine(`  ${line}`, width));
-    return [
-      paint(tokens.danger("Permanently wipe this project's Carto session?")),
-      paint(`Project: ${this.project}`),
-      paint("Deletes all .brain data: Brain, archive, history, project settings and"),
-      paint("the scratch folder .scratch/carto. Project files and global config stay."),
-      paint("A fresh session opens. Close other Carto instances for this project first."),
-      paint("Cannot be undone. Type WIPE and press enter; esc cancels."),
-      paint(this.input.render(Math.max(1, width - 4)).join("")),
-      ...(this.invalid ? [paint(tokens.danger("Type WIPE exactly, or press esc to cancel."))] : []),
-    ];
+    return confirmation("Permanently wipe this project's Carto session?", [
+      `Project: ${tokens.bold(this.project)}`,
+      "Deletes all .brain data: Brain, archive, history, project settings and",
+      "the scratch folder .scratch/carto. Project files and global config stay.",
+      "A fresh session opens. Close other Carto instances for this project first.",
+      "Cannot be undone. Type WIPE and press enter; esc cancels.",
+    ], this.input, this.invalid ? "Type WIPE exactly, or press esc to cancel." : undefined, width);
   }
 }
 
@@ -237,15 +240,12 @@ export class ClearScratchConfirmation implements Component, Focusable {
   invalidate(): void { this.input.invalidate(); }
   render(width: number): string[] {
     this.input.focused = this.focused;
-    const paint = (line: string) => tokens.panel(padLine(`  ${line}`, width));
-    return [
-      paint(tokens.danger("Clear the agent's scratch folder?")),
-      paint(`Project: ${this.project}`),
-      paint("Deletes everything in .scratch/carto — the agent's probes, captured"),
-      paint("output and spill files — and recreates the folder empty. Project files stay."),
-      paint("Type CLEAR and press enter; esc cancels."),
-      paint(this.input.render(Math.max(1, width - 4)).join("")),
-      ...(this.invalid ? [paint(tokens.danger("Type CLEAR exactly, or press esc to cancel."))] : []),
-    ];
+    return confirmation("Clear the agent's scratch folder?", [
+      `Project: ${tokens.bold(this.project)}`,
+      "Deletes everything in .scratch/carto — the agent's probes, captured",
+      "output and spill files — and recreates the folder empty.",
+      "Project files stay.",
+      "Type CLEAR and press enter; esc cancels.",
+    ], this.input, this.invalid ? "Type CLEAR exactly, or press esc to cancel." : undefined, width);
   }
 }

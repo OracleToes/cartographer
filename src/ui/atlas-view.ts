@@ -4,7 +4,7 @@
  * Navigable via vim motions (j/k, gg/G, / to filter, enter/space to expand,
  * h/l or left/right to switch between list and detail, esc to return to Chat).
  *
- * Exposes `headerPane`, `listPane`, and `detailPane` so the host mounts the
+ * Exposes `listPane` and `detailPane` so the host mounts the
  * list and detail inside real per-pane `ScrollView`s (no manual `scrollOffset`
  * or fixed line cap), while still rendering standalone for narrow viewports
  * and tests.
@@ -24,7 +24,8 @@ import {
 
 import { handleOf } from "../domain/handles.js";
 import type { AtlasNode, CartoBrain } from "../domain/records.js";
-import { padLine, renderMarkdown, surfaceLine, tokens } from "./tokens.js";
+import { filterText, type PanelText } from "./frame.js";
+import { canvasLine, renderMarkdown, selectedLine, shortTime, tokens } from "./tokens.js";
 import { RecordControls } from "./record-controls.js";
 
 export class AtlasView implements Component, Focusable {
@@ -41,16 +42,9 @@ export class AtlasView implements Component, Focusable {
   private selectedIndex = 0;
   private readonly filterInput = new Input({ prompt: "/" });
   private filtering = false;
-  private detailExpanded = true;
   private staleHandles = new Set<string>();
   private listScroll: ScrollView | undefined;
   private detailScroll: ScrollView | undefined;
-
-  /** Fixed 2-row header above the split panes. */
-  readonly headerPane: Component = {
-    invalidate: () => {},
-    render: (width) => this.renderHeader(width),
-  };
 
   /** Scrollable left list pane mounted in its own `ScrollView`. */
   readonly listPane: Component = {
@@ -181,10 +175,6 @@ export class AtlasView implements Component, Focusable {
         this.selectIndex(filtered.length - 1);
         return;
       }
-      if (matchesKey(data, "space")) {
-        this.detailExpanded = !this.detailExpanded;
-        return;
-      }
     } else {
       // Detail pane focused — drive the detail ScrollView directly.
       if (matchesKey(data, "h") || matchesKey(data, "left") || matchesKey(data, "escape")) {
@@ -248,38 +238,6 @@ export class AtlasView implements Component, Focusable {
     return undefined;
   }
 
-  /** Mouse handling for standalone / narrow stacked rendering. */
-  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.type === "wheel" && event.wheelDelta) {
-      if (this.focusedPane === "detail") {
-        this.detailScroll?.scrollBy(event.wheelDelta > 0 ? 3 : -3);
-      } else {
-        const delta = event.wheelDelta > 0 ? 1 : -1;
-        this.selectIndex(this.selectedIndex + delta);
-      }
-      return { handled: true, render: true };
-    }
-    if (event.type === "press") {
-      return { handled: true, focus: true };
-    }
-    if (event.type === "click") {
-      const listWidth = Math.min(36, Math.floor(event.width * 0.4));
-      if (event.x < listWidth) {
-        const listIdx = event.y - 2;
-        const filtered = this.getFilteredNodes();
-        if (listIdx >= 0 && listIdx < filtered.length) {
-          this.focusedPane = "list";
-          this.selectIndex(listIdx);
-          return { handled: true, render: true };
-        }
-      } else {
-        this.focusedPane = "detail";
-        return { handled: true, render: true };
-      }
-    }
-    return undefined;
-  }
-
   invalidate(): void {
     // Stateless rendering from brain data.
   }
@@ -293,167 +251,101 @@ export class AtlasView implements Component, Focusable {
     });
   }
 
-  private renderHeader(width: number): string[] {
+  /** What the list's panel says: how many nodes, the filter that is on, and what is stale. */
+  listText(): PanelText {
+    const stale = this.staleHandles.size;
+    return {
+      title: `${tokens.bold(tokens.atlas("atlas"))} ${tokens.muted(String(this.getFilteredNodes().length))}${filterText(this.filterInput, this.filtering, this.focused)}`,
+      ...(stale === 0 ? {} : { note: tokens.warn(`${stale} stale`) }),
+      ...(this.controls.nowArmed ? { alert: tokens.danger("next mark applies now") } : {}),
+      keys: ["l read", "/ filter", "u withdraw a mark"],
+    };
+  }
+
+  /** What the detail's panel says: the node, when it was written, and the keys. */
+  detailText(): PanelText {
+    const node = this.selectedNode();
+    const keys = ["h back", "j/k scroll", "^d/^u half a page"];
+    if (node === undefined) return { title: tokens.muted("node"), keys };
+    const handle = this.nodeHandle(node);
+    return {
+      title: `${tokens.bold(tokens.atlas(handle))} ${tokens.bold(tokens.text(node.title))}`,
+      note: `${this.staleHandles.has(handle) ? `${tokens.warn("stale")} ${tokens.faint("·")} ` : ""}${tokens.muted(shortTime(node.updatedAt))}`,
+      keys,
+    };
+  }
+
+  detailHasKeys(): boolean {
+    return this.focusedPane === "detail";
+  }
+
+  private selectedNode(): AtlasNode | undefined {
     const filtered = this.getFilteredNodes();
-    const name = tokens.bold(tokens.atlas("ATLAS"));
-    const figure = `${tokens.text(String(filtered.length))} ${tokens.faint("nodes")}`;
-    const query = this.filterInput.getValue();
-    let filter = "";
-    if (this.filtering) {
-      this.filterInput.focused = this.focused;
-      const filterWidth = Math.min(24, Math.max(6, visibleWidth(query) + 2));
-      filter = ` ${tokens.accent((this.filterInput.render(filterWidth)[0] ?? `/${query}`).trimEnd())}`;
-    } else if (query.length > 0) {
-      filter = ` ${tokens.accent(`/${query}`)}`;
-    }
-    const stale = this.staleHandles.size > 0 ? ` ${tokens.warn(`!${this.staleHandles.size} stale`)}` : "";
-    const left = ` ${name} ${tokens.faint("·")} ${figure}${filter}${stale}`;
-    const right = `${tokens.faint(this.controls.nowArmed ? "next mark applies NOW " : "a/d mark · u withdraw · ! now · / filter ")}`;
-    const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right));
-    return [tokens.panel(padLine(left + " ".repeat(gap) + right, width)), padLine("", width)];
+    return filtered[this.selectedIndex] ?? filtered[0];
+  }
+
+  private nodeHandle(node: AtlasNode): string {
+    return (this.brain ? handleOf(this.brain.handles, "atlas", node.id) : undefined) ?? "A?";
   }
 
   private renderListRows(width: number): string[] {
     const filtered = this.getFilteredNodes();
-    if (filtered.length === 0) {
-      return [tokens.sidebarBg(padLine(`  ${tokens.muted("No Atlas nodes.")}`, width))];
-    }
-    return filtered.map((node, idx) => {
-      const handle = (this.brain ? handleOf(this.brain.handles, "atlas", node.id) : "") ?? `A${idx + 1}`;
-      const isSelected = idx === this.selectedIndex;
-      const isStale = this.staleHandles.has(handle);
+    if (filtered.length === 0) return [canvasLine(` ${tokens.muted("No Atlas nodes.")}`, width)];
+    return filtered.map((node, idx) => this.renderRow(node, idx === this.selectedIndex, width));
+  }
 
-      const prefix = isSelected ? tokens.accent("▸ ") : "  ";
-      const handleStr = `[${handle}]`.padEnd(6);
-      const staleStr = isStale ? tokens.staleBadge("!") : "";
-      const badges = staleStr;
-      const mark = node.mark === undefined ? "" : `${tokens.warn(`◆ ${node.mark.action}`)} `;
-      const titleSpace = Math.max(1, width - 10 - visibleWidth(badges) - visibleWidth(mark));
-      const titleStr = truncateToWidth(node.title, titleSpace, "…");
-
-      const rowText = `${prefix}${isSelected ? tokens.bold(tokens.accent(handleStr)) : tokens.muted(handleStr)} ${mark}${titleStr} ${badges}`;
-      return isSelected
-        ? (this.focusedPane === "list" ? tokens.selectedBg(padLine(rowText, width)) : tokens.activeRowBg(padLine(rowText, width)))
-        : tokens.sidebarBg(padLine(rowText, width));
-    });
+  private renderRow(node: AtlasNode, selected: boolean, width: number): string {
+    const handle = this.nodeHandle(node);
+    const stale = this.staleHandles.has(handle) ? ` ${tokens.warn("!")}` : "";
+    const mark = node.mark === undefined ? "" : `${tokens.warn(`◆ ${node.mark.action}`)} `;
+    const head = `${selected ? tokens.accent("▌") : " "}${tokens.atlas(handle.padEnd(3))} ${mark}`;
+    const title = truncateToWidth(node.title, Math.max(1, width - visibleWidth(head) - visibleWidth(stale) - 1), "…");
+    const row = `${head}${selected ? tokens.bold(tokens.text(title)) : tokens.text(title)}${stale}`;
+    return selected ? selectedLine(row, width, this.focusedPane === "list") : canvasLine(row, width);
   }
 
   private renderSelectedDetail(width: number): string[] {
-    const filtered = this.getFilteredNodes();
-    const selectedNode = filtered[this.selectedIndex] ?? filtered[0];
-    if (!selectedNode) {
-      return [surfaceLine(`  ${tokens.muted("The Atlas is empty. The agent creates nodes with the atlas tool.")}`, width)];
-    }
-    const selectedHandle = (this.brain ? handleOf(this.brain.handles, "atlas", selectedNode.id) : undefined) ?? "A?";
-    return this.renderDetail(selectedNode, selectedHandle, width);
+    const node = this.selectedNode();
+    if (node === undefined) return [canvasLine("", width), canvasLine(` ${tokens.muted("The Atlas is empty. The agent creates nodes with the atlas tool.")}`, width)];
+    return this.renderDetail(node, width);
   }
 
-  private renderDetail(node: AtlasNode, handle: string, width: number): string[] {
-    const rawLines: string[] = [];
-    const isStale = this.staleHandles.has(handle);
-    const isoDate = new Date(node.updatedAt).toISOString();
+  /** A node in full. Its links and attachments are listed only when it has some. */
+  private renderDetail(node: AtlasNode, width: number): string[] {
+    const lines: string[] = [];
+    const put = (line: string): void => { lines.push(canvasLine(line, width)); };
+    if (node.mark !== undefined) put(` ${tokens.warn(`◆ ${node.mark.action} on collapse · ${node.mark.author === "user" ? "you" : "agent"}`)}`);
+    put("");
+    for (const line of renderMarkdown(node.text, Math.max(1, width - 4), tokens.text)) put(`  ${line}`);
+    put("");
 
-    const titlePrefix = `${tokens.bold(tokens.accent(`[${handle}]`))} ${tokens.bold(node.title)}`;
-    const badges: string[] = [];
-    if (isStale) badges.push(tokens.staleBadge("!stale"));
-    badges.push(tokens.muted(isoDate));
-    if (this.focusedPane === "detail") badges.push(tokens.bold(tokens.accent("[FOCUSED]")));
-
-    rawLines.push(tokens.cardHeaderBg(padLine(` ${titlePrefix} ${badges.join(" ")}`, width)));
-    if (node.mark !== undefined) {
-      rawLines.push(surfaceLine(` ${tokens.warn(`◆ ${node.mark.action} on collapse · ${node.mark.author === "user" ? "you" : "agent"}`)}`, width));
-    }
-    rawLines.push(surfaceLine("", width));
-
-    // Text entry (rendered as Markdown via pi-tui)
-    rawLines.push(surfaceLine(` ${tokens.bold(tokens.muted("Text:"))}`, width));
-    const textLines = renderMarkdown(node.text, Math.max(1, width - 4), tokens.text);
-    for (const tl of textLines) {
-      rawLines.push(surfaceLine(`   ${tl}`, width));
-    }
-    rawLines.push(surfaceLine("", width));
-
-    // Links
-    rawLines.push(surfaceLine(` ${tokens.bold(tokens.muted(`Links (${node.links.length}):`))}`, width));
-    if (node.links.length === 0) {
-      rawLines.push(surfaceLine(`   ${tokens.muted("(none)")}`, width));
-    } else {
+    const gone = tokens.danger("(gone)");
+    if (node.links.length > 0) {
+      put(`  ${tokens.faint("links")}`);
       for (const link of node.links) {
-        let targetHandle = "(gone)";
-        if (this.brain) {
-          const hit = this.brain.handles.entries.find((e) => e.id === link && e.kind === "atlas");
-          if (hit) targetHandle = hit.handle;
-        }
-        const targetText = targetHandle === "(gone)" ? tokens.danger("(gone)") : tokens.accent(targetHandle);
-        rawLines.push(surfaceLine(`   ${tokens.accent("▎")} ${targetText}`, width));
+        const handle = this.brain?.handles.entries.find((entry) => entry.id === link && entry.kind === "atlas")?.handle;
+        const title = this.nodes.find((candidate) => candidate.id === link)?.title ?? "";
+        put(`  ${handle === undefined ? gone : `${tokens.atlas(handle.padEnd(3))} ${tokens.muted(title)}`}`);
       }
+      put("");
     }
-    rawLines.push(surfaceLine("", width));
-
-    // Attachments
-    rawLines.push(surfaceLine(` ${tokens.bold(tokens.muted(`Attachments (${node.attachments.length}):`))}`, width));
-    if (node.attachments.length === 0) {
-      rawLines.push(surfaceLine(`   ${tokens.muted("(none)")}`, width));
-    } else {
+    if (node.attachments.length > 0) {
+      put(`  ${tokens.faint("attachments")}`);
       for (const attachment of node.attachments) {
         if (attachment.kind === "file") {
-          rawLines.push(surfaceLine(`   ${tokens.accent("▎")} ${tokens.muted(attachment.path)}`, width));
-        } else {
-          let recordHandle = "(gone)";
-          if (this.brain) {
-            const hit = this.brain.handles.entries.find((e) => e.id === attachment.id);
-            if (hit) recordHandle = hit.handle;
-          }
-          const targetText = recordHandle === "(gone)" ? tokens.danger("(gone)") : tokens.accent(recordHandle);
-          rawLines.push(surfaceLine(`   ${tokens.accent("▎")} ${targetText}`, width));
+          put(`  ${tokens.muted(attachment.path)}`);
+          continue;
         }
+        const handle = this.brain?.handles.entries.find((entry) => entry.id === attachment.id)?.handle;
+        put(`  ${handle === undefined ? gone : tokens.accent(handle)}`);
       }
+      put("");
     }
-    rawLines.push(surfaceLine("", width));
-    return rawLines;
+    return lines;
   }
 
-  /** Standalone / narrow stacked render (used on narrow terminals and in direct unit tests). */
+  /** The two panes as one column: a stand-alone frame. The app lays the panes out itself. */
   render(width: number): string[] {
-    const lines = this.renderHeader(width);
-    const filtered = this.getFilteredNodes();
-
-    if (filtered.length === 0) {
-      lines.push(padLine(`  ${tokens.muted("The Atlas is empty. The agent creates nodes with the atlas tool.")}`, width));
-      return lines;
-    }
-
-    const selectedNode = filtered[this.selectedIndex] ?? filtered[0];
-    if (!selectedNode) return lines;
-    const selectedHandle = (this.brain ? handleOf(this.brain.handles, "atlas", selectedNode.id) : undefined) ?? "A?";
-
-    if (width >= 72) {
-      const listWidth = Math.min(36, Math.floor(width * 0.4));
-      const detailWidth = Math.max(30, width - listWidth - 2);
-      const listLines = this.renderListRows(listWidth);
-      const detailLines = this.renderDetail(selectedNode, selectedHandle, detailWidth);
-      const rowCount = Math.max(listLines.length, detailLines.length);
-
-      for (let r = 0; r < rowCount; r++) {
-        const left = listLines[r] ?? tokens.sidebarBg(" ".repeat(listWidth));
-        const right = detailLines[r] ?? surfaceLine("", detailWidth);
-        lines.push(`${left}  ${right}`);
-      }
-    } else {
-      filtered.forEach((node, idx) => {
-        const handle = (this.brain ? handleOf(this.brain.handles, "atlas", node.id) : "") ?? `A${idx + 1}`;
-        const isSelected = idx === this.selectedIndex;
-        const prefix = isSelected ? tokens.accent("▸ ") : "  ";
-        const mark = node.mark === undefined ? "" : `${tokens.warn(`◆ ${node.mark.action} on collapse`)} `;
-        const rowText = `${prefix}${tokens.bold(tokens.accent(`[${handle}]`))} ${mark}${node.title}`;
-        lines.push(isSelected ? tokens.selectedBg(padLine(rowText, width)) : padLine(rowText, width));
-
-        if (isSelected && this.detailExpanded) {
-          lines.push(...this.renderDetail(node, handle, width));
-        }
-      });
-    }
-
-    return lines;
+    return [...this.listPane.render(width), ...this.detailPane.render(width)];
   }
 }

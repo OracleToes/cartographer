@@ -24,15 +24,12 @@ import {
 } from "@earendil-works/pi-tui";
 
 import { formatExit, type JobLine, type JobSnapshot } from "../runtime/jobs.js";
-import { canvasLine, padLine, surfaceLine, tokens } from "./tokens.js";
+import { boxed, type PanelText } from "./frame.js";
+import { canvasLine, selectedLine, tokens } from "./tokens.js";
 
 export type JobsInputMode = "browse" | "send" | "start";
 
-const GUTTER = "  ";
-
-function keyBadge(key: string): string {
-  return tokens.handleBadge(` ${key} `);
-}
+const GUTTER = " ";
 
 function statusBadge(job: JobSnapshot): string {
   if (job.status === "running") {
@@ -80,7 +77,6 @@ export class JobsView implements Component, Focusable {
   private rowHandles: Array<string | undefined> = [];
   private lastOutputKey = "";
 
-  readonly headerPane: Component;
   readonly listPane: Component;
   readonly detailPane: Component;
   readonly inputPane: Component;
@@ -109,10 +105,6 @@ export class JobsView implements Component, Focusable {
       this.exitTyping();
     };
 
-    this.headerPane = {
-      invalidate: () => undefined,
-      render: (width: number) => this.renderHeader(width),
-    };
     this.listPane = {
       invalidate: () => undefined,
       render: (width: number) => this.renderList(width),
@@ -341,30 +333,27 @@ export class JobsView implements Component, Focusable {
     return undefined;
   }
 
-  private renderHeader(width: number): string[] {
+  /** What the list's panel says: how many jobs run and how many have ended. */
+  listText(): PanelText {
     const running = this.jobs.filter((job) => job.status === "running").length;
-    const total = this.jobs.length;
-    const count =
-      total === 0
+    const ended = this.jobs.length - running;
+    return {
+      title: tokens.bold(tokens.text("jobs")),
+      note: this.jobs.length === 0
         ? tokens.faint("none")
-        : running === total
-          ? tokens.agent(`${running} running`)
-          : `${tokens.agent(`${running} running`)}${tokens.faint(` · ${total - running} exited`)}`;
-    const hint =
-      this.mode === "send"
-        ? tokens.accent("typing stdin · enter send · esc done")
-        : this.mode === "start"
-          ? tokens.accent("start command · enter run · esc cancel")
-          : tokens.faint("n start · i send · s sigint · d stop");
-    const left = `${GUTTER}${tokens.bold(tokens.text("jobs"))}  ${count}`;
-    const gap = Math.max(2, width - visibleWidth(left) - visibleWidth(hint) - 2);
-    const line = visibleWidth(left) + visibleWidth(hint) + 4 <= width
-      ? `${left}${" ".repeat(gap)}${hint}`
-      : truncateToWidth(left, width, tokens.faint("…"));
-    return [
-      canvasLine(line, width),
-      canvasLine(tokens.rule(`${GUTTER}${"─".repeat(Math.max(1, width - GUTTER.length * 2))}`), width),
-    ];
+        : [running === 0 ? "" : tokens.agent(`${running} running`), ended === 0 ? "" : tokens.muted(`${ended} exited`)].filter((part) => part !== "").join(tokens.faint(" · ")),
+    };
+  }
+
+  /** What the detail's panel says: the job, its state, and the keys that act on it. */
+  detailText(): PanelText {
+    const job = this.selectedJob();
+    if (job === undefined) return { title: tokens.muted("output"), keys: ["n new job"] };
+    return {
+      title: `${tokens.bold(tokens.accent(job.handle))} ${tokens.bold(tokens.text(job.label))}`,
+      note: `${statusBadge(job)}${job.pid === undefined ? "" : tokens.faint(` · pid ${job.pid}`)}`,
+      keys: job.status === "running" ? ["^d/^u scroll", "i type into it", "s SIGINT", "d stop", "n new job"] : ["^d/^u scroll", "d remove", "n new job"],
+    };
   }
 
   private renderList(width: number): string[] {
@@ -385,12 +374,12 @@ export class JobsView implements Component, Focusable {
       const badge = shortStatus(job);
       const handleText = isSelected ? tokens.bold(tokens.accent(job.handle)) : tokens.accent(job.handle);
       const badgeWidth = visibleWidth(badge);
-      const prefix = `${GUTTER}${handleText} `;
+      const prefix = `${isSelected ? tokens.accent("▌") : " "}${handleText} `;
       const labelRoom = Math.max(4, width - visibleWidth(prefix) - badgeWidth - 3);
       const label = truncateToWidth(job.label, labelRoom, "…");
       const gap = Math.max(1, width - visibleWidth(prefix) - visibleWidth(label) - badgeWidth - 1);
       const row = `${prefix}${isSelected ? tokens.bold(tokens.text(label)) : tokens.text(label)}${" ".repeat(gap)}${badge}`;
-      lines.push(isSelected ? tokens.selectedBg(padLine(row, width)) : canvasLine(row, width));
+      lines.push(isSelected ? selectedLine(row, width) : canvasLine(row, width));
     }
     return lines;
   }
@@ -406,14 +395,10 @@ export class JobsView implements Component, Focusable {
       ];
     }
 
-    const pidText = job.pid === undefined ? "" : tokens.faint(` · pid ${job.pid}`);
-    const head = `${GUTTER}${tokens.bold(tokens.accent(job.handle))} ${tokens.bold(tokens.text(job.label))}  ${statusBadge(job)}${pidText}`;
-    const cmdLine = `${GUTTER}${tokens.faint("$")} ${tokens.muted(truncateToWidth(job.command, Math.max(8, inner - 2), "…"))}`;
-    const divider = `${GUTTER}${tokens.rule("─".repeat(inner))}`;
     const out: string[] = [
-      canvasLine(truncateToWidth(head, width, "…"), width),
-      canvasLine(truncateToWidth(cmdLine, width, "…"), width),
-      canvasLine(divider, width),
+      canvasLine("", width),
+      canvasLine(`${GUTTER}${tokens.faint("$")} ${tokens.muted(truncateToWidth(job.command, Math.max(8, inner - 2), "…"))}`, width),
+      canvasLine("", width),
     ];
 
     if (job.lines.length === 0 && job.pendingPartial.length === 0) {
@@ -435,46 +420,22 @@ export class JobsView implements Component, Focusable {
     return out;
   }
 
+  /** The line being typed, in a panel of its own; nothing while nothing is. */
   private renderInputBar(width: number): string[] {
-    const inner = Math.max(10, width - 2);
     const job = this.selectedJob();
-
-    if (this.mode === "start") {
-      const prompt = tokens.bold(tokens.accent("start $ "));
-      const promptWidth = visibleWidth(prompt);
-      const rendered = this.input.render(Math.max(8, inner - promptWidth))[0] ?? "";
-      return [
-        surfaceLine(` ${tokens.faint("new job in project root")}  ${keyBadge("enter")} ${tokens.faint("run")}  ${keyBadge("esc")} ${tokens.faint("cancel")}`, width),
-        surfaceLine(` ${prompt}${rendered}`, width),
-      ];
-    }
-
-    if (this.mode === "send" && job !== undefined) {
-      const prompt = tokens.bold(tokens.accent(`${job.handle} > `));
-      const promptWidth = visibleWidth(prompt);
-      const rendered = this.input.render(Math.max(8, inner - promptWidth))[0] ?? "";
-      return [
-        surfaceLine(` ${tokens.faint(`stdin → ${job.handle} "${job.label}"`)}  ${keyBadge("enter")} ${tokens.faint("send line")}  ${keyBadge("esc")} ${tokens.faint("done")}`, width),
-        surfaceLine(` ${prompt}${rendered}`, width),
-      ];
-    }
-
-    const hint =
-      job === undefined
-        ? `${keyBadge("n")} ${tokens.muted("start a job")}`
-        : job.status === "running"
-          ? `${keyBadge("i")} ${tokens.muted(`send stdin to ${job.handle}`)}   ${keyBadge("s")} ${tokens.muted("SIGINT")}   ${keyBadge("d")} ${tokens.muted("stop")}   ${keyBadge("n")} ${tokens.muted("new job")}`
-          : `${keyBadge("d")} ${tokens.muted(`remove ${job.handle}`)}   ${keyBadge("n")} ${tokens.muted("new job")}`;
-    return [surfaceLine(` ${truncateToWidth(hint, inner, "…")}`, width)];
+    const start = this.mode === "start";
+    if (!start && (this.mode !== "send" || job === undefined)) return [];
+    const prompt = start ? tokens.accent("$ ") : tokens.accent("> ");
+    const rendered = this.input.render(Math.max(8, width - 6))[0] ?? "";
+    return boxed([` ${prompt}${rendered}`], width, {
+      title: start ? tokens.bold(tokens.accent("new job")) : `${tokens.bold(tokens.accent(`type into ${job?.handle ?? ""}`))} ${tokens.muted(job?.label ?? "")}`,
+      note: start ? tokens.faint("in the project root") : "",
+      keys: start ? ["enter run", "esc cancel"] : ["enter send line", "esc done"],
+    }, true);
   }
 
-  /** Narrow-terminal fallback: header + job list + selected detail stacked. */
+  /** The two panes as one column: a stand-alone frame. The app lays the panes out itself. */
   render(width: number): string[] {
-    return [
-      ...this.renderHeader(width),
-      ...this.renderList(width),
-      canvasLine("", width),
-      ...this.renderDetail(width),
-    ];
+    return [...this.renderList(width), ...this.renderDetail(width)];
   }
 }
