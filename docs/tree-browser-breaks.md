@@ -16,7 +16,7 @@ builder's estimates. None of these was tried, unless the row says so.
 | 6 | A folder changes after it was counted for the question: the count is then a moment old, and the delete takes what is there now. The same for the whole-project figures in the sidebar and the header, which are up to about 30 s old | low | builder, verifier |
 | 7 | A folder that holds a `.git` further down is deleted whole. The question says so once the walk has reached it; before that it says "and everything in it" | low | builder |
 | 8 | A delete for good that fails halfway (a folder without write permission inside) leaves part of the folder gone; the status line gives the error | low | builder |
-| 9 | `gio trash` waits (a slow mount, a session bus that does not answer): the status says nothing until it ends or its time limit stops it | low | builder |
+| 9 | `gio trash` waits (a slow mount, a session bus that does not answer): the status says "moving to the trash" for 3 s and then nothing until it ends or its time limit stops it. A `d` pressed meanwhile can start `gio` a second time for the same file | low | builder, verifier |
 | 10 | A UTF-16 text is shown as "not text", and a Latin-1 text with replacement signs | low | builder |
 | 11 | A file of one very long line, or of many short ones, near the 256 KiB limit takes 50 to 85 ms to wrap at the first draw and again after a change of width (measured 2026-12-22). A phone is slower | medium on the phone | builder |
 | 12 | One folder of 40,000 entries takes about 20 ms to open and a search key up to about 28 ms on the desktop (measured). A phone is slower | medium on the phone | builder |
@@ -28,6 +28,8 @@ builder's estimates. None of these was tried, unless the row says so.
 | 18 | On a phone's width the footer has no room for every key; `f1` lists them | medium, seen at 50 columns | builder |
 | 19 | An editor that returns at once and keeps its window open (`code` without `--wait`): Carto reads the text again before the person has saved | medium with such an editor | builder |
 | 20 | No test covers the lines of `src/ui/app.ts` that start the walk, ask git and put the editor's result back. They were seen working in the real app only | open gap | builder |
-| 21 | A file whose name is not valid UTF-8 is listed, and can be neither read, pinned nor deleted from the Tree by itself; deleting its folder takes it | low | verifier |
+| 21 | A name that is not valid UTF-8. A file is listed, and can be neither read, pinned nor deleted by itself; `e` on it opens a new file under a similar name. A folder is listed as one file, and what is in it is not counted in the question about the folder above it, whose delete takes it | low, seen | verifier |
 | 22 | A person who presses `dd` quickly, as in vim, sees nothing deleted. The panel says "one moment, then d" | medium, seen | verifier |
 | 23 | U+2028 and U+200F in a file's text reach the terminal | very low | verifier |
+| 24 | The trash refuses, and the person goes on pressing `d` about once every 0.9 s: the question about a delete for good has then stood long enough, and is answered. Fix idea: a longer wait for that one question | low, seen | verifier |
+| 25 | After a delete, "moving to the trash" and "moved to the trash" stand together for about 3 s and cover part of the detail's title | certain, cosmetic | verifier |
