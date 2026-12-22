@@ -5,44 +5,48 @@ description: Use before you search a project, change the same thing in several f
 
 # cli-tools
 
-These programs may be installed. If one gives `command not found`, use the
-plain tool in the last column. Do not install anything yourself: tell the person.
+These programs may be missing. The message is then `command not found`,
+`No such file or directory` for the program's name, or `no such command`. Use
+the plain tool in the last column. Do not install anything: tell the person.
 
-| Job | Use | Instead of |
+| Job | Use | Plain tool |
 |---|---|---|
-| Find text in files | `rg -n 'drawWorld' src/` | `grep -rn` |
-| Find files by name | `fd -e rs . src` | `find` |
-| List the project's files | `rg --files` | `ls -R` |
-| Replace text in files | `sd -F 'old' 'new' src/a.rs` | `sed -i` |
-| Change a code pattern | `ast-grep run -p '<pattern>' -r '<new>' -l rust src/` | many `edit` calls |
+| Find text in files | `rg -nF -- 'drawWorld(' src/` | `grep -rnF` |
+| Find files by name | `fd 'config' src` | `find` |
+| List the project's files | `rg --files` | `git ls-files` |
+| Replace text in files | `sd`, see below | `edit` |
+| Change a code pattern | `ast-grep`, see below | `edit` |
 | Read JSON | `jq -r '.items[].name' data.json` | `python3` |
-| Read YAML | `yq '.server.port' config.yaml` | `python3` |
-| Query CSV, JSON or Parquet | `duckdb -c "SELECT name, sum(n) FROM 't.csv' GROUP BY name"` | `python3` |
-| Size of a project | `scc src` | `wc -l` |
-| Time a command | `hyperfine --warmup 2 '<command>'` | `time` |
+| Read YAML | `yq -r '.server.port' config.yaml` | `python3` |
+| Query CSV or JSON | `duckdb -c "SELECT name, sum(n) FROM 't.csv' GROUP BY name"` | `python3` |
+| Time a command | `hyperfine --runs 5 '<command>'` | `time` |
 | Check a shell script | `shellcheck run.sh` | `bash -n` |
-| Run Rust tests | `cargo nextest run`, then `cargo test --doc` | `cargo test` |
+| Run Rust tests | `cargo nextest run` | `cargo test` |
 
 ## Rules
 
-- Always give `rg` a path. With no path it can wait for input.
-- `rg` and `fd` skip hidden files and files in `.gitignore`. To see them too,
-  add `--hidden --no-ignore`.
+- Always give `rg`, `sd`, `jq` and `yq` a path, or they can wait for input.
+- `-F` means plain text. Without it the text is a regex.
 - Put patterns in single quotes, so the shell does not change `$` or `\`.
-- `cargo nextest run` does not run doctests. A library with doctests also needs
-  `cargo test --doc`.
+- `rg` skips hidden files and files in `.gitignore`. To search hidden files,
+  add `--hidden -g '!.git'`. Add `--no-ignore` only to search, never to change files.
+- `hyperfine` runs the command many times. Never time a command that writes,
+  deletes or sends something.
+- `cargo nextest run` does not run doctests. For a library, run
+  `cargo test --doc` too. `no tests to run` is not a failed test.
 
 ## Change several files at once
 
-1. List the files first: `rg -l 'oldName' src/`. Read the matches.
-2. Change them: `rg -l 'oldName' src/ | xargs sd -F 'oldName' 'newName'`.
-   `-F` takes the text as it is. Without it the pattern is a regex, and `$1`
-   is the first group.
-3. For code, `ast-grep` is safer: `$X` stands for any expression.
-   See the matches: `ast-grep run -p '$X.unwrap()' -l rust src/`.
-   Show the change: add `-r '$X?'`. Write it: add `-U` too.
-4. Check: `git diff --stat`, then `git diff` on a few files. `sd` with no match
-   changes nothing and still says `exited (0)`.
+1. Look at the matches: `rg -nw 'oldName' src/`. `-w` finds whole words only, so
+   `oldNameLonger` is not a match.
+2. Rename a whole word:
+   `rg -l0w 'oldName' src/ | xargs -0r sd '\boldName\b' 'newName'`
+   Replace any plain text (this also changes longer names that contain it):
+   `rg -l0F -- 'old(' src/ | xargs -0r sd -F -- 'old(' 'new('`
+3. For code, use `ast-grep`. `$X` is one expression, `$$$A` is any number of arguments.
+   Show the change: `ast-grep run -p 'foo($$$A)' -r 'bar($$$A)' -l rust src/`.
+   Write it: add `-U`. Run it again until there is no match.
+4. Check with `git diff`. No match changes nothing and can still say `exited (0)`.
 5. Run the build or the tests.
 
 For one exact change in one file, use `edit`: it refuses when the text does not match.
