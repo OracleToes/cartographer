@@ -14,7 +14,8 @@
 import { matchesKey, wrapTextWithAnsi, type Component, type Focusable } from "@earendil-works/pi-tui";
 
 import type { Command } from "./commands.js";
-import { padLine, tokens } from "./tokens.js";
+import { boxed } from "./frame.js";
+import { tokens } from "./tokens.js";
 
 export interface HelpExtra {
   group: string;
@@ -32,6 +33,8 @@ export class HelpPanel implements Component, Focusable {
   constructor(
     private readonly commands: readonly Command[],
     private readonly extras: () => HelpExtra[],
+    /** Rows the panel may take, borders included: an overlay is cut at its height, and a cut panel has no foot. */
+    private readonly height: () => number = () => Number.MAX_SAFE_INTEGER,
   ) {}
 
   handleInput(data: string): void {
@@ -50,10 +53,7 @@ export class HelpPanel implements Component, Focusable {
   }
 
   render(width: number): string[] {
-    const inner = Math.max(30, Math.min(width, 84));
     const body: string[] = [];
-    body.push(padLine(` ${tokens.bold(tokens.text("Keyboard shortcuts"))} ${tokens.faint("· f1 or esc closes")}`, inner));
-    body.push(padLine("", inner));
 
     // Grouped by name, in the order the groups first appear: the registry is
     // written screen by screen, but a person reads the panel group by group.
@@ -74,26 +74,29 @@ export class HelpPanel implements Component, Focusable {
       for (const extra of extraGroup) rows.push({ key: extra.key, label: extra.label });
     }
 
-    // Overlays in pi-tui are rendered via `render(width)` directly rather than
-    // through `ScrollView` layout, so HelpPanel clamps its own scroll offset.
-    this.offset = Math.max(0, Math.min(this.offset, Math.max(0, rows.length - 1)));
-    const visible = rows.slice(this.offset);
-    for (const row of visible) {
+    for (const row of rows) {
       if (row.group !== undefined) {
-        body.push(padLine(`  ${tokens.faint(tokens.bold(row.group.toUpperCase()))}`, inner));
+        if (body.length > 0) body.push("");
+        body.push(` ${tokens.bold(tokens.muted(row.group))}`);
         continue;
       }
-      const key = row.key.padEnd(HINT_WIDTH);
       const label = row.hint === undefined ? tokens.text(row.label) : `${tokens.text(row.label)}  ${tokens.faint(`(${row.hint})`)}`;
-      const widthLimit = Math.max(8, inner - 4 - HINT_WIDTH);
-      const wrapped = wrapTextWithAnsi(label, widthLimit);
-      const indent = " ".repeat(HINT_WIDTH);
+      const wrapped = wrapTextWithAnsi(label, Math.max(8, width - 5 - HINT_WIDTH));
       wrapped.forEach((line, index) => {
-        const lead = index === 0 ? tokens.accent(key) : indent;
-        body.push(padLine(`  ${lead}${line}`, inner));
+        body.push(` ${index === 0 ? tokens.accent(keyText(row.key).padEnd(HINT_WIDTH)) : " ".repeat(HINT_WIDTH)}${line}`);
       });
     }
-    return body.map((line) => tokens.panel(line));
+
+    // Overlays in pi-tui are rendered via `render(width)` directly rather than
+    // through `ScrollView` layout, so HelpPanel clamps its own scroll offset.
+    const room = Math.max(1, Math.min(body.length, this.height() - 2));
+    this.offset = Math.max(0, Math.min(this.offset, body.length - room));
+    const shown = body.slice(this.offset, this.offset + room);
+    return boxed(shown, width, {
+      title: tokens.bold(tokens.text("shortcuts")),
+      ...(room < body.length ? { note: tokens.muted(`${this.offset + 1}–${this.offset + room} of ${body.length}`) } : {}),
+      keys: tokens.faint("j/k scroll · f1 or esc closes"),
+    }, true);
   }
 }
 

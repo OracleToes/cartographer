@@ -39,7 +39,8 @@ import type { CartoBrain } from "../domain/records.js";
 import { liveStaleMarks } from "../runtime/carto-extension.js";
 import { assignShownHandles, formatTreeSize, projectTreeView, type TreeEntry, type TreeMove, type TreePlace, type TreeProjection } from "../runtime/project-tree.js";
 import type { ProjectHandles } from "../runtime/tree-handles.js";
-import { padLine, tokens } from "./tokens.js";
+import { filterText, type PanelText } from "./frame.js";
+import { canvasLine, padLine, selectedLine, shortTime, tokens } from "./tokens.js";
 
 /** Where the view looks: a directory, how many levels below it, and the page. */
 export type TreeAnchor = TreePlace;
@@ -162,6 +163,8 @@ export class TreeView implements Component, Focusable {
   private noticed: string | undefined;
   private filling = false;
   private refill = false;
+  /** Called when a press lands inside a pane, so the host gives this view the keys. */
+  onFocus?: () => void;
   /** Called when handles arrive after a keypress, so the host redraws. */
   onHandles?: () => void;
   /** Called (once per distinct message) when the project's handle table cannot be read. */
@@ -620,19 +623,16 @@ export class TreeView implements Component, Focusable {
     }
     const head = truncateToWidth(leftWith(compactBranch), headWidth, "…");
     const gap = Math.max(1, width - visibleWidth(head) - visibleWidth(tail));
-    const line = padLine(`${head}${" ".repeat(gap)}${tail}`, width);
-    return [selected ? tokens.selectedBg(line) : line];
+    const line = `${head}${" ".repeat(gap)}${tail}`;
+    return [selected ? selectedLine(line, width) : canvasLine(line, width)];
   }
 
   private renderDetail(entry: TreeEntry, width: number): string[] {
     const lines: string[] = [];
     const handle = this.handles.get(entry.path);
-    const shownHandle = handle ?? "—";
-    const rel = this.data === undefined ? entry.path : relative(resolve(this.data.root), entry.path);
     const mtime = this.mtimeOf(entry.path);
-
-    lines.push(padLine(` ${tokens.bold(tokens.accent(`[${shownHandle}]`))} ${tokens.bold(entry.directory ? `${rel}/` : rel)}`, width));
-    lines.push(padLine(` ${tokens.faint(`${entry.directory ? "directory" : "file"} · ${formatTreeSize(entry)}${mtime === undefined ? "" : ` · ${new Date(mtime).toISOString()}`}`)}`, width));
+    lines.push(padLine("", width));
+    lines.push(padLine(` ${tokens.muted(`${entry.directory ? "directory" : "file"} · ${formatTreeSize(entry)}${mtime === undefined ? "" : ` · ${shortTime(mtime)}`}`)}`, width));
 
     // The live pin can be newer than the frozen head; it promises a reread at
     // collapse, not that the current head already contains the file (§5.1).
@@ -653,12 +653,8 @@ export class TreeView implements Component, Focusable {
       for (const noteHandle of attached) {
         const node = this.data?.brain.atlas.find((candidate) => this.handleOfNode(candidate.id) === noteHandle);
         const drifted = this.staleNotes.has(noteHandle);
-        lines.push(
-          padLine(
-            ` ${tokens.atlas(noteHandle)} ${tokens.text(node?.title ?? "(note)")}${drifted ? ` ${tokens.warn("· stale: the file changed after this note")}` : ""}`,
-            width,
-          ),
-        );
+        const text = `${tokens.atlas(noteHandle)} ${tokens.text(node?.title ?? "(note)")}${drifted ? ` ${tokens.warn("· stale: the file changed after this note")}` : ""}`;
+        for (const line of wrapTextWithAnsi(text, Math.max(8, width - 2))) lines.push(padLine(` ${line}`, width));
       }
     }
 
@@ -678,7 +674,8 @@ export class TreeView implements Component, Focusable {
       usable.push(`\`read ${name(entry.path, handle)}\``);
       usable.push("`collapse` `keep` holds it", "`p` pins or unpins it as you");
     }
-    lines.push(padLine(` ${tokens.faint(usable.join(" · "))}`, width));
+    lines.push(padLine("", width));
+    for (const line of usable) lines.push(padLine(` ${tokens.faint(line)}`, width));
     return lines;
   }
 
@@ -686,108 +683,103 @@ export class TreeView implements Component, Focusable {
     const node = this.data?.brain.atlas.find((candidate) => this.handleOfNode(candidate.id) === handle);
     if (node === undefined) return [];
     const lines: string[] = [];
-    lines.push(padLine(` ${tokens.atlas(handle)} ${tokens.bold(node.title)}${this.staleNotes.has(handle) ? ` ${tokens.warn("· stale")}` : ""}`, width));
+    lines.push(padLine("", width));
     for (const line of wrapTextWithAnsi(node.text, Math.max(8, width - 3))) lines.push(padLine(`  ${tokens.text(line)}`, width));
     for (const link of node.links) {
       const linked = link;
       lines.push(padLine(`  ${tokens.faint("link")} ${tokens.atlas(linked)}`, width));
     }
-    const createdAt = new Date(node.createdAt).toISOString();
-    const updatedAt = new Date(node.updatedAt).toISOString();
-    lines.push(padLine(`  ${tokens.faint(`created ${createdAt} · updated ${updatedAt}`)}`, width));
+    lines.push(padLine(`  ${tokens.faint(`created ${shortTime(node.createdAt)} · updated ${shortTime(node.updatedAt)}`)}`, width));
     return lines;
   }
 
-  render(width: number): string[] {
-    const lines: string[] = [];
+  /** The split's list, mounted in its own scroll view. */
+  readonly listPane: Component = {
+    invalidate: () => {},
+    render: (width) => this.renderList(width, []),
+    handleMouse: (event) => {
+      if (event.type === "press") {
+        this.onFocus?.();
+        return { handled: true };
+      }
+      return this.handleMouse(event);
+    },
+  };
+
+  /** The split's detail, mounted in its own scroll view. */
+  readonly detailPane: Component = {
+    invalidate: () => {},
+    render: (width) => this.renderSelected(width),
+    handleMouse: (event) => {
+      if (event.type !== "press") return undefined;
+      this.onFocus?.();
+      return { handled: true };
+    },
+  };
+
+  /** What the list's panel says: the anchor as the state block states it, because the agent and the person look at the same thing. */
+  listText(): PanelText {
+    const rows = this.visibleRows();
+    const files = rows.filter((row) => !row.entry.directory).length;
+    const folders = rows.length - files;
+    const page = this.projection?.page;
+    const paged = page !== undefined && (page.offset > 0 || page.end < page.total);
+    const ways = [
+      paged ? tokens.warn(`${page.end === page.offset ? "empty" : `${page.offset + 1}–${page.end}`}/${page.total} scanned`) : "",
+      this.projection?.entry.incomplete ? tokens.warn("partial (>= sizes)") : "",
+      this.showPinnedOnly ? tokens.pin("pinned only") : "",
+    ].filter((part) => part !== "");
+    return {
+      title: `${tokens.bold(tokens.text("tree"))} ${tokens.muted(`${this.anchorLabel()} · depth ${this.projection?.depth ?? 1}`)}${filterText(this.filterInput, this.filtering, this.focused)}`,
+      note: tokens.muted(`${folders} ${folders === 1 ? "dir" : "dirs"} · ${files} ${files === 1 ? "file" : "files"}`),
+      ...(ways.length === 0 ? {} : { alert: ways.join(tokens.faint(" · ")) }),
+    };
+  }
+
+  /** What the detail's panel says: the entry, or the note `t` opened over it. */
+  detailText(): PanelText {
+    const keys = tokens.faint("h/l fold · t note · f pinned · [/] page · / filter");
+    const note = this.shownNote();
+    const node = note === undefined ? undefined : this.data?.brain.atlas.find((candidate) => this.handleOfNode(candidate.id) === note.handle);
+    if (note !== undefined && node !== undefined) {
+      return { title: `${tokens.bold(tokens.atlas(note.handle))} ${tokens.bold(tokens.text(node.title))}`, ...(this.staleNotes.has(note.handle) ? { note: tokens.warn("stale") } : {}), keys };
+    }
+    const entry = this.selectedRow()?.entry ?? this.projection?.entry;
+    if (entry === undefined || this.data === undefined) return { title: tokens.muted("entry"), keys };
+    const rel = relative(resolve(this.data.root), entry.path) || ".";
+    const handle = this.handles.get(entry.path);
+    return { title: `${handle === undefined ? "" : `${tokens.bold(tokens.accent(handle))} `}${tokens.bold(tokens.text(entry.directory ? `${rel}/` : rel))}`, keys };
+  }
+
+  private renderSelected(width: number): string[] {
+    if (this.projection === undefined || this.data === undefined) return [canvasLine("", width)];
+    const note = this.shownNote();
+    const lines = note === undefined ? this.renderDetail(this.selectedRow()?.entry ?? this.projection.entry, width) : this.renderNote(note.handle, width);
+    return lines.map((line) => canvasLine(line, width));
+  }
+
+  /** The tree's rows under `above`, noting where each one landed. */
+  private renderList(width: number, above: string[]): string[] {
     this.hits = [];
     this.rows = this.visibleRows();
-
-    // The header states the anchor the way the block does, because the agent and
-    // the person are looking at the same thing.
-    const name = tokens.bold(tokens.text("TREE"));
-    const anchor = `${tokens.text(this.anchorLabel())} ${tokens.faint(`depth ${this.projection?.depth ?? 1}`)}`;
-    const files = this.rows.filter((row) => !row.entry.directory).length;
-    const folders = this.rows.filter((row) => row.entry.directory).length;
-    const figure = `${tokens.faint(`${folders} ${folders === 1 ? "dir" : "dirs"} · ${files} ${files === 1 ? "file" : "files"}`)}`;
-    const query = this.filterInput.getValue();
-    let filter = "";
-    if (this.filtering) {
-      this.filterInput.focused = this.focused;
-      const filterWidth = Math.min(24, Math.max(6, visibleWidth(query) + 2));
-      filter = ` ${tokens.accent((this.filterInput.render(filterWidth)[0] ?? `/${query}`).trimEnd())}`;
-    } else if (query.length > 0) {
-      filter = ` ${tokens.accent(`/${query}`)}`;
-    }
-    const page = this.projection?.page;
-    const paging = page !== undefined && (page.offset > 0 || page.end < page.total) ? ` ${tokens.warn(`· ${page.end === page.offset ? "empty" : `${page.offset + 1}–${page.end}`}/${page.total} scanned`)}` : "";
-    const partial = this.projection?.entry.incomplete ? ` ${tokens.warn("· partial (>= sizes)")}` : "";
-    const pinnedOnly = this.showPinnedOnly ? ` ${tokens.pin("· pinned only")}` : "";
-    const left = ` ${name} ${tokens.faint("·")} ${anchor} ${figure}${paging}${partial}${filter}${pinnedOnly}`;
-    const right = `${tokens.faint("p pin · +/- depth · </> anchor · [/] page · j/k move · h/l fold · t note · f pinned · / filter ")}`;
-    const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right));
-    lines.push(tokens.panel(padLine(`${left}${" ".repeat(gap)}${right}`, width)));
-    lines.push(padLine("", width));
-
     if (this.projection === undefined || this.data === undefined) {
-      lines.push(`  ${tokens.muted("No project tree yet.")}`);
       this.reportCursor(0);
-      return lines;
+      return [canvasLine(` ${tokens.muted("No project tree yet.")}`, width)];
     }
     if (this.rows.length === 0) {
-      lines.push(
-        `  ${tokens.muted(
-          query.length > 0
-            ? `Nothing here matches “${query}”.`
-            : this.showPinnedOnly
-              ? "No pinned files on this page at this depth."
-              : this.projection.page.offset > 0
-                ? "This page is empty; use [ to go back."
-                : "This directory is empty, or everything in it is ignored.",
-        )}`,
-      );
+      const query = this.filterInput.getValue();
+      const why = query.length > 0
+        ? `Nothing here matches “${query}”.`
+        : this.showPinnedOnly
+          ? "No pinned files on this page at this depth."
+          : this.projection.page.offset > 0
+            ? "This page is empty; use [ to go back."
+            : "This directory is empty, or everything in it is ignored.";
       this.cursorLine = 0;
       this.reportCursor(0);
-      return lines;
+      return [canvasLine(` ${tokens.muted(why)}`, width)];
     }
-
-    const selected = this.selectedRow();
-    const note = this.shownNote();
-
-    // Two panes where there is room, one where there is not: the project may
-    // narrow the terminal, and a tree that loses its hierarchy is not a tree.
-    if (width >= 72) {
-      const listWidth = Math.min(46, Math.floor(width * 0.46));
-      const detailWidth = Math.max(24, width - listWidth - 2);
-      const listLines: string[] = [];
-      const listStart = lines.length;
-      this.rows.forEach((row, index) => {
-        const start = lines.length + listLines.length;
-        const rendered = this.renderRow(row, listWidth, index === this.selectedIndex);
-        if (index === this.selectedIndex) this.cursorLine = listStart + listLines.length;
-        listLines.push(...rendered);
-        this.hits.push({ start, end: start + rendered.length, index });
-      });
-
-      const detail = note === undefined ? this.renderDetail(selected?.entry ?? this.projection.entry, detailWidth) : this.renderNote(note.handle, detailWidth);
-      const height = Math.max(listLines.length, detail.length);
-      for (let row = 0; row < height; row += 1) {
-        const leftCell = listLines[row] ?? padLine("", listWidth);
-        const rightCell = detail[row] ?? padLine("", detailWidth);
-        lines.push(`${padLine(leftCell, listWidth)}${tokens.seam("│")}${padLine(rightCell, detailWidth)}`);
-      }
-      this.reportCursor(this.cursorLine);
-      return lines;
-    }
-
-    // One pane: what the cursor is on, then the tree. The details go above the
-    // list because below it they are past the end of a real directory — the row
-    // you selected, and the facts about it, should not be at opposite ends of
-    // the pane. The tree is the thing with a cursor, so it scrolls.
-    if (selected !== undefined) {
-      lines.push(...this.renderDetail(selected.entry, width));
-      lines.push(padLine("", width));
-    }
+    const lines = [...above];
     for (const [index, row] of this.rows.entries()) {
       const start = lines.length;
       const rendered = this.renderRow(row, width, index === this.selectedIndex);
@@ -797,6 +789,16 @@ export class TreeView implements Component, Focusable {
     }
     this.reportCursor(this.cursorLine);
     return lines;
+  }
+
+  /**
+   * One panel, for a narrow terminal: what the cursor is on, then the tree. The
+   * details go above the list because below it they are past the end of a real
+   * directory. The tree is the thing with a cursor, so it scrolls.
+   */
+  render(width: number): string[] {
+    const { title } = this.detailText();
+    return this.renderList(width, [canvasLine(` ${title}`, width), ...this.renderSelected(width).slice(1), canvasLine("", width)]);
   }
 
   /** Tell the app where the cursor is, once per selection move: other renders leave the scroll alone. */

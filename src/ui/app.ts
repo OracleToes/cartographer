@@ -42,8 +42,7 @@ import {
   TuiAltScreen,
   type Component,
   type OverlayHandle,
-  type ScrollView,
-} from "@earendil-works/pi-tui";
+  type ScrollView, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ConversationTranscript, LiveDoc, type LiveState } from "@earendil-works/pi-durable";
 
@@ -103,7 +102,7 @@ import { handleOf } from "../domain/handles.js";
 import { FooterView, HeaderView, nextSendMode, sendModeLabel, type Layer, type SendMode, type ViewMode } from "./chrome.js";
 import { Registry, copySelectionCommand, copySlashCommand, stopCommand, type Command } from "./commands.js";
 import { RunActivity } from "./run-activity.js";
-import { TokenBarView, type ContextBarState } from "./context-bar.js";
+import { barRows, TokenBarView, type ContextBarState } from "./context-bar.js";
 import { copyWithFallback, createSelectionCopier, describeFallback } from "./clipboard.js";
 import { composeInEditor, ctrlC, editSourceFile, resumeAfterEditor, CTRL_C_ARM_WINDOW_MS, type EditorOutcome } from "./compose.js";
 import { flattenEntry } from "./dump.js";
@@ -119,8 +118,8 @@ import { JobsView } from "./jobs-view.js";
 import { ContextView, type ContextDialogueMessage, type ContextStateMessage, type ContextToolItem, type ContextWorkItem } from "./context-view.js";
 import { ArchiveView } from "./archive-view.js";
 import { TreeView } from "./tree-view.js";
-import { rawPalette, surfaceLine, tokens } from "./tokens.js";
-import { Column, Fill, Inset, margin, PaneScrollView, Row, type Viewport } from "./frame.js";
+import { toast, tokens } from "./tokens.js";
+import { Column, edgeLine, panel, PaneScrollView, Row, sided, singlePanel, topEdge, type PanelText, type Viewport } from "./frame.js";
 import { contextResultRows, transcriptResultText, ephemeralHandleOf, lastNumbers, promptHandles, promptItemsOf, wireOrdered, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
 import type { HandleBase } from "../domain/item-handles.js";
 import { enablePromptPathCompletion } from "./prompt-completion.js";
@@ -461,6 +460,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     scrollToEndIndicator: () => tokens.selectedBg(` ${tokens.accent("↓")} ${tokens.text("jump to latest")} `),
   });
 
+  const flash = (message: string, ms?: number): void => tui.flash(toast(message), ms);
+
   const project = basename(options.root.replace(/[/\\]+$/, ""));
   const modelLabel = () => formatModelRef(state.model);
   const sessionOptions = (): LiveSessionOptions => ({ ...options, model: state.model, jobs });
@@ -468,14 +469,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     project,
     modelLabel: modelLabel(),
     session: state.session,
-    view: state.view,
-    layer: state.layer,
     running: state.running,
-    windowUnknown: state.session.state.contextWindow <= 0,
   };
   const header = new HeaderView(headerState);
   const barState: ContextBarState = { session: headerState.session, parts: { system: 0, transcript: 0, toolWork: 0 } };
-  const tokenBar = new TokenBarView(barState);
+  const tokenBar = new TokenBarView(barState, () => terminal.rows);
   // Pi reports raw llama.cpp progress between durable transcript updates.
   // Repaint the bar on those events, without rebuilding the whole transcript;
   // when a cold server first answers and the window is still unknown, re-query
@@ -490,34 +488,52 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
   bindTelemetry(state.session);
   const transcript = new TranscriptView({ project });
-  const sidebar = new Sidebar(() => Math.max(0, terminal.rows - 4
-    - (terminal.rows >= 20 ? 2 : 0) - (terminal.rows >= 26 ? 2 : 0)));
-  const transcriptScroll = new PaneScrollView(transcript, { follow: "end", primary: true, overscroll: "chain" });
+  const sidebar = new Sidebar(() => Math.max(0, terminal.rows - 2 - barRows(terminal.rows)));
+  /** A pane has the keys when it is where they go and nothing is open over it. */
+  const lit = (where: () => boolean) => (): boolean => !state.overlayOpen && where();
+  const transcriptLit = lit(() => transcript.isSelecting());
+  const transcriptScroll = new PaneScrollView(transcript, { follow: "end", primary: true, overscroll: "chain", focused: transcriptLit });
   /**
-   * The prompt's frame: Posting puts the name of the thing at the top of it, so
-   * the box says what it is for. One rule above, `message` in it, one rule below.
+   * The prompt is a panel like the others. pi-tui's editor draws a rule above
+   * and below its text and leaves the sides open, so the border is put on here;
+   * the completion list goes inside it, under a divider.
    */
   class PromptEditor extends Editor {
-    /** The prompt is a raised surface: its own step, so the cells the text does not cover are not the terminal's. */
+    private above = 0;
+    private below = 0;
+
+    protected override renderTopBorder(_width: number, hiddenLineCount: number): string {
+      this.above = hiddenLineCount;
+      return "";
+    }
+
+    protected override renderBottomBorder(_width: number, hiddenLineCount: number): string {
+      this.below = hiddenLineCount;
+      return "";
+    }
+
     override render(width: number): string[] {
-      return super.render(width).map((line) => surfaceLine(line, width));
+      const lines = super.render(Math.max(1, width - 2));
+      const focused = promptLit();
+      const completions = this.isShowingAutocomplete() ? lines.lastIndexOf("") : lines.length - 1;
+      const title = focused ? tokens.bold(tokens.accent("message")) : tokens.muted("message");
+      const hidden = [this.above > 0 ? `↑${this.above}` : "", this.below > 0 ? `↓${this.below}` : ""].filter((part) => part !== "").join(" ");
+      return [
+        topEdge({ title, note: `${tokens.faint("⇧⇥")} ${tokens.muted(sendModeLabel(state.sendMode))}` }, width, focused),
+        ...lines.slice(1, completions).map((line) => sided(line, width, focused)),
+        ...(completions === lines.length - 1 ? [] : [edgeLine("middle", width, "", "", focused), ...lines.slice(completions + 1).map((line) => sided(line, width, focused))]),
+        edgeLine("bottom", width, tokens.faint(hidden), "", focused),
+      ];
     }
 
-    protected override renderTopBorder(width: number, hiddenLineCount: number): string {
-      const label = " message ";
-      const filler = Math.max(0, width - label.length - 1);
-      const scroll = hiddenLineCount > 0 ? `↑${hiddenLineCount} ` : "";
-      return `${tokens.rule("─")}${tokens.faint(` ${scroll}${label.trim()} `)}${tokens.rule("─".repeat(Math.max(0, filler - scroll.length)))}`;
-    }
-
-    protected override renderBottomBorder(width: number, hiddenLineCount: number): string {
-      const scroll = hiddenLineCount > 0 ? `↓${hiddenLineCount} ` : "";
-      return tokens.rule("─".repeat(width - scroll.length)) + tokens.faint(scroll);
+    override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+      return super.handleMouse({ ...event, x: event.x - 1, width: Math.max(1, event.width - 2) });
     }
   }
+  const promptLit = lit(() => state.view === "chat" && state.layer === "context" && !transcript.isSelecting());
 
   const editorTheme = { borderColor: (line: string) => tokens.rule(line), selectList: selectTheme };
-  const editor = new PromptEditor(tui, editorTheme, { paddingX: 2 });
+  const editor = new PromptEditor(tui, editorTheme, { paddingX: 1 });
   enablePromptPathCompletion(editor, options.root);
 
   const atlasView = new AtlasView();
@@ -527,52 +543,61 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const treeView = new TreeView();
   const archiveView = new ArchiveView();
 
-  // Each pannable view gets its own scroll view with a dynamic-size scrollbar
-  // matching its surface; Atlas, Ledger, and Jobs mount their list and detail
-  // panes in independent ScrollViews on wide viewports.
-  const atlasListScroll = new PaneScrollView(atlasView.listPane, { primary: false, overscroll: "contain", backgroundHex: rawPalette.panel });
-  const atlasDetailScroll = new PaneScrollView(atlasView.detailPane, { primary: false, overscroll: "contain", backgroundHex: rawPalette.surface });
-  const atlasNarrowScroll = new PaneScrollView(atlasView, { primary: false, overscroll: "contain" });
+  // Each view has a list and a detail in scroll views of their own on a wide
+  // terminal, and one scroll view on a narrow one. The scrollbar is the panel's
+  // right border, so it takes the panel's colour.
+  const atlasListScroll = new PaneScrollView(atlasView.listPane, { primary: false, overscroll: "contain", focused: lit(() => !atlasView.detailHasKeys()) });
+  const atlasDetailScroll = new PaneScrollView(atlasView.detailPane, { primary: false, overscroll: "contain", focused: lit(() => atlasView.detailHasKeys()) });
+  const atlasNarrowScroll = new PaneScrollView(atlasView, { primary: false, overscroll: "contain", focused: lit(() => true) });
   atlasView.attachScrolls(atlasListScroll, atlasDetailScroll);
   atlasView.onFocus = () => tui.setFocus(atlasView);
 
-  const ledgerListScroll = new PaneScrollView(ledgerView.listPane, { primary: false, overscroll: "contain", backgroundHex: rawPalette.panel });
-  const ledgerDetailScroll = new PaneScrollView(ledgerView.detailPane, { primary: false, overscroll: "contain", backgroundHex: rawPalette.surface });
-  const ledgerNarrowScroll = new PaneScrollView(ledgerView, { primary: false, overscroll: "contain" });
+  const ledgerListScroll = new PaneScrollView(ledgerView.listPane, { primary: false, overscroll: "contain", focused: lit(() => !ledgerView.detailHasKeys()) });
+  const ledgerDetailScroll = new PaneScrollView(ledgerView.detailPane, { primary: false, overscroll: "contain", focused: lit(() => ledgerView.detailHasKeys()) });
+  const ledgerNarrowScroll = new PaneScrollView(ledgerView, { primary: false, overscroll: "contain", focused: lit(() => true) });
   ledgerView.attachScrolls(ledgerListScroll, ledgerDetailScroll);
   ledgerView.onFocus = () => tui.setFocus(ledgerView);
 
-  const jobsListScroll = new PaneScrollView(jobsView.listPane, { primary: false, overscroll: "contain" });
+  const jobsListScroll = new PaneScrollView(jobsView.listPane, { primary: false, overscroll: "contain", focused: lit(() => !jobsView.isTyping()) });
   const jobsDetailScroll = new PaneScrollView(jobsView.detailPane, { primary: false, follow: "end", overscroll: "contain" });
-  const jobsNarrowScroll = new PaneScrollView(jobsView, { primary: false, overscroll: "contain" });
+  const jobsNarrowScroll = new PaneScrollView(jobsView, { primary: false, overscroll: "contain", focused: lit(() => !jobsView.isTyping()) });
   jobsView.attachScrolls(jobsListScroll, jobsDetailScroll);
   jobsView.onFocus = () => tui.setFocus(jobsView);
   jobsView.onChange = () => tui.requestRender();
 
-  const contextListScroll = new PaneScrollView(contextView.listPane, { primary: false, overscroll: "contain", backgroundHex: rawPalette.panel });
-  const contextDetailScroll = new PaneScrollView(contextView.detailPane, { primary: false, overscroll: "contain", backgroundHex: rawPalette.surface });
-  const contextScroll = new PaneScrollView(contextView, { primary: false, overscroll: "contain" });
+  const contextListScroll = new PaneScrollView(contextView.listPane, { primary: false, overscroll: "contain", focused: lit(() => !contextView.detailHasKeys()) });
+  const contextDetailScroll = new PaneScrollView(contextView.detailPane, { primary: false, overscroll: "contain", focused: lit(() => contextView.detailHasKeys()) });
+  const contextScroll = new PaneScrollView(contextView, { primary: false, overscroll: "contain", focused: lit(() => true) });
   contextView.attachScrolls(contextListScroll, contextDetailScroll);
   contextView.onFocus = () => tui.setFocus(contextView);
-  const treeScroll = new PaneScrollView(treeView, { primary: false, overscroll: "contain" });
-  // A ScrollView does not follow a child's cursor, and the tree is taller than
+  // A ScrollView does not follow a child's cursor, and a list is taller than
   // the pane in any real project: keep the selected row in view, with a row of
   // context on either side rather than the cursor pinned to an edge.
-  treeView.onCursorLine = (line) => {
-    const viewport = treeScroll.viewportHeight;
+  const followCursor = (scroll: ScrollView, line: number): void => {
+    const viewport = scroll.viewportHeight;
     if (viewport <= 0) return;
-    const top = treeScroll.scrollTop;
-    if (line < top + 1) treeScroll.scrollTo(line - 1);
-    else if (line >= top + viewport - 1) treeScroll.scrollTo(line - (viewport - 2));
+    const top = scroll.scrollTop;
+    if (line < top + 1) scroll.scrollTo(line - 1);
+    else if (line >= top + viewport - 1) scroll.scrollTo(line - (viewport - 2));
+  };
+  const treeListScroll = new PaneScrollView(treeView.listPane, { primary: false, overscroll: "contain", focused: lit(() => true) });
+  const treeDetailScroll = new PaneScrollView(treeView.detailPane, { primary: false, overscroll: "contain" });
+  const treeNarrowScroll = new PaneScrollView(treeView, { primary: false, overscroll: "contain", focused: lit(() => true) });
+  treeView.onFocus = () => tui.setFocus(treeView);
+  treeView.onCursorLine = (line) => {
+    followCursor(treeListScroll, line);
+    followCursor(treeNarrowScroll, line);
+    treeDetailScroll.scrollToStart();
   };
   const skillsView = new SkillsView();
-  const skillsScroll = new PaneScrollView(skillsView, { primary: false, overscroll: "contain" });
+  const skillsListScroll = new PaneScrollView(skillsView.listPane, { primary: false, overscroll: "contain", focused: lit(() => true) });
+  const skillsDetailScroll = new PaneScrollView(skillsView.detailPane, { primary: false, overscroll: "contain" });
+  const skillsNarrowScroll = new PaneScrollView(skillsView, { primary: false, overscroll: "contain", focused: lit(() => true) });
+  skillsView.onFocus = () => tui.setFocus(skillsView);
   skillsView.onCursorLine = (line) => {
-    const viewport = skillsScroll.viewportHeight;
-    if (viewport <= 0) return;
-    const top = skillsScroll.scrollTop;
-    if (line < top + 1) skillsScroll.scrollTo(line - 1);
-    else if (line >= top + viewport - 1) skillsScroll.scrollTo(line - (viewport - 2));
+    followCursor(skillsListScroll, line);
+    followCursor(skillsNarrowScroll, line);
+    skillsDetailScroll.scrollToStart();
   };
   /** The skill the person armed for a one-off call: the next message carries its page. */
   let armedSkill: string | undefined;
@@ -582,7 +607,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     skillsView.setData({ skills: found, enabled: state.session.state.skills ?? [], armed: armedSkill, roots: skillRoots() });
     return found;
   };
-  const archiveScroll = new PaneScrollView(archiveView, { primary: false, overscroll: "contain" });
+  const archiveScroll = new PaneScrollView(archiveView, { primary: false, overscroll: "contain", focused: lit(() => true) });
   archiveView.onFocus = () => tui.setFocus(archiveView);
   archiveView.onReveal = (line) => {
     const height = archiveScroll.viewportHeight;
@@ -628,7 +653,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   // A UI notice is not a message in the conversation. Pi owns the transient
   // display; repeated keypresses do not create a pile of identical flashes.
-  const pushStatus = createStatusNotifier((text, duration) => tui.flash(text, duration));
+  const pushStatus = createStatusNotifier((text, duration) => flash(text, duration));
 
   const frozenItemsOf = async (): Promise<ReadonlyMap<string, import("../domain/records.js").PinnedEphemeral>> => {
     const sidecar = await readFile(snapshotPaths(options.root, state.session.generation).sidecar, "utf8")
@@ -854,7 +879,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (view !== "chat") transcript.stopSelecting();
     if (view !== "jobs") jobsView.exitTyping();
     state.view = view;
-    headerState.view = view;
     sidebar.setActiveBook(view);
     focusCurrent();
     const brainState = await brain.read();
@@ -890,7 +914,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const switchLayer = async (layer: Layer) => {
     if (layer === "archive") transcript.stopSelecting();
     state.layer = layer;
-    headerState.layer = layer;
     sidebar.setLayer(layer);
     if (layer === "archive") {
       await refreshArchive();
@@ -1420,162 +1443,73 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     });
   };
   // ── The screen ────────────────────────────────────────────────────────────
-  // Surfaces, darkest outermost (frame.ts): the chrome — margin, header row,
-  // key bar, context bar — then the two panes raised out of it, the sidebar and
-  // the working area, then the prompt. Posting's map of a screen: a header row
-  // across the top, the panes under it, the keys that work here, and a bar
-  // along the very bottom.
-  //
-  // pi-tui paints only what a component renders, so every gap is a `Fill`: the
-  // margin, the seam between the panes, each pane's floor below a short list.
-  // A pane that is shorter than its room would otherwise show the terminal's
-  // own background through it.
+  // Panels edge to edge (frame.ts): one header row across the top, the sidebar
+  // and the open view under it, the context bar across the bottom, and the keys
+  // that work here on the last row. There is no margin: the borders do that
+  // work, and a terminal's rows are for the content.
   const rows = () => terminal.rows;
-  const chrome = (size: number, visible?: (viewport: Viewport) => boolean) => ({
-    component: new Fill(rawPalette.chrome, rows),
-    basis: size,
-    ...(visible === undefined ? {} : { visible }),
-  });
-  const pane = (size: number, hex: string = rawPalette.background) => ({ component: new Fill(hex, rows), basis: size });
   const footer = new FooterView(() => footerHints());
-  // A scrolling view takes the height of its content, up to the room there is,
-  // and the pane's own colour fills the rest.
-  const scrolled = (component: Component, visible: () => boolean) => ({ component, basis: "auto" as const, shrink: 1, minSize: 3, visible });
-  const bookSplit = (
-    headerPane: Component,
-    listScroll: ScrollView,
-    detailScroll: ScrollView,
-    narrowScroll: ScrollView,
+  /** A scrolling view takes the height of its content, up to the room there is; the panel's floor fills the rest. */
+  const scrolling = (component: Component) => ({ component, basis: "auto" as const, shrink: 1, minSize: 1 });
+  const filling = { basis: 0, grow: 1, minSize: 3 };
+  interface SplitView {
+    listText(): PanelText;
+    detailText(): PanelText;
+    /** Whether the detail has the keys; a view whose detail never takes them leaves this out. */
+    detailHasKeys?(): boolean;
+  }
+  /** A view as a list and a detail side by side, or as one panel on a narrow terminal. */
+  const splitView = (
+    view: SplitView,
+    scrolls: { list: ScrollView; detail: ScrollView; narrow: ScrollView },
     listBasis: number,
-    listFloorHex: string = rawPalette.panel,
-    detailFloorHex: string = rawPalette.surface,
-    splitFrom: number = 72,
-  ) =>
-    new Column([
+    { from = 72, holdsKeys = () => true }: { from?: number; holdsKeys?: () => boolean } = {},
+  ) => {
+    const inDetail = () => view.detailHasKeys?.() === true;
+    return new Column([
       {
-        component: new Column([
-          { component: headerPane, basis: 2 },
-          {
-            component: new Row([
-              {
-                component: new Column([
-                  { component: listScroll, basis: "auto", shrink: 1, minSize: 1 },
-                  { ...pane(0, listFloorHex), grow: 1 },
-                ]),
-                basis: listBasis,
-                minSize: 24,
-                shrink: 1,
-              },
-              pane(2),
-              {
-                component: new Column([
-                  { component: detailScroll, basis: "auto", shrink: 1, minSize: 1 },
-                  { ...pane(0, detailFloorHex), grow: 1 },
-                ]),
-                basis: 0,
-                grow: 1,
-                minSize: 30,
-              },
-            ]),
-            basis: 0,
-            grow: 1,
-            minSize: 3,
-          },
+        component: new Row([
+          { component: panel({ text: () => view.listText(), focused: lit(() => holdsKeys() && !inDetail()), body: [scrolling(scrolls.list)], rows }), basis: listBasis, minSize: 26, shrink: 1 },
+          { component: panel({ text: () => view.detailText(), focused: lit(() => holdsKeys() && inDetail()), body: [scrolling(scrolls.detail)], rows }), basis: 0, grow: 1, minSize: 30 },
         ]),
-        basis: 0,
-        grow: 1,
-        minSize: 3,
-        visible: (viewport: Viewport) => viewport.width >= splitFrom,
+        ...filling,
+        visible: (viewport: Viewport) => viewport.width >= from,
       },
       {
-        component: new Column([
-          { component: narrowScroll, basis: "auto", shrink: 1, minSize: 3 },
-          { ...pane(0), grow: 1 },
-        ]),
-        basis: 0,
-        grow: 1,
-        minSize: 3,
-        visible: (viewport: Viewport) => viewport.width < splitFrom,
+        component: panel({ text: () => singlePanel(view), focused: lit(holdsKeys), body: [scrolling(scrolls.narrow)], rows }),
+        ...filling,
+        visible: (viewport: Viewport) => viewport.width < from,
       },
     ]);
-  const atlasSplit = bookSplit(atlasView.headerPane, atlasListScroll, atlasDetailScroll, atlasNarrowScroll, 36);
-  const ledgerSplit = bookSplit(ledgerView.headerPane, ledgerListScroll, ledgerDetailScroll, ledgerNarrowScroll, 38);
-  const jobsSplit = bookSplit(
-    jobsView.headerPane,
-    jobsListScroll,
-    jobsDetailScroll,
-    jobsNarrowScroll,
-    32,
-    rawPalette.background,
-    rawPalette.background,
-  );
-  const contextSplit = bookSplit(contextView.headerPane, contextListScroll, contextDetailScroll, contextScroll, 52, rawPalette.panel, rawPalette.surface, 120);
-  const inSplitBook = () => state.layer === "context" && (state.view === "atlas" || state.view === "ledger" || state.view === "jobs" || state.view === "context");
-  const workArea = new Column([
-    scrolled(transcriptScroll, () => state.view === "chat" && state.layer === "context"),
-    { component: jobsSplit, basis: 0, grow: 1, minSize: 3, visible: () => state.view === "jobs" && state.layer === "context" },
-    { component: atlasSplit, basis: 0, grow: 1, minSize: 3, visible: () => state.view === "atlas" && state.layer === "context" },
-    { component: ledgerSplit, basis: 0, grow: 1, minSize: 3, visible: () => state.view === "ledger" && state.layer === "context" },
-    scrolled(treeScroll, () => state.view === "tree" && state.layer === "context"),
-    scrolled(skillsScroll, () => state.view === "skills" && state.layer === "context"),
-    { component: contextSplit, basis: 0, grow: 1, minSize: 3, visible: () => state.view === "context" && state.layer === "context" },
-    scrolled(archiveScroll, () => state.layer === "archive"),
-    { ...pane(0), grow: 1, visible: () => !inSplitBook() },
-  ]);
-  const inChatLayer = () => state.view === "chat" && state.layer === "context";
-  const inJobsLayer = () => state.view === "jobs" && state.layer === "context";
-  // The working pane: a row of air above the content, the prompt (only where
-  // you type) across its foot, and a row below it where there is no prompt. The
-  // views indent themselves, so there is no column of air either side: every
-  // extra column is another box composited onto every row of every frame.
+  };
+  const onView = (view: ViewMode) => () => state.view === view && state.layer === "context";
   const workPane = new Column([
-    pane(1),
-    { component: workArea, basis: 0, grow: 1, minSize: 3 },
-    { component: editor, basis: "auto", minSize: 3, visible: inChatLayer },
-    { component: jobsView.inputPane, basis: "auto", minSize: 1, visible: inJobsLayer },
-    { ...pane(1), visible: () => !inChatLayer() && !inJobsLayer() },
+    { component: panel({ text: () => transcript.panelText(), focused: transcriptLit, body: [scrolling(transcriptScroll)], rows }), ...filling, visible: onView("chat") },
+    { component: editor, basis: "auto", minSize: 3, visible: onView("chat") },
+    {
+      component: splitView(jobsView, { list: jobsListScroll, detail: jobsDetailScroll, narrow: jobsNarrowScroll }, 36, { holdsKeys: () => !jobsView.isTyping() }),
+      ...filling,
+      visible: onView("jobs"),
+    },
+    { component: jobsView.inputPane, basis: 3, visible: () => onView("jobs")() && jobsView.isTyping() },
+    { component: splitView(atlasView, { list: atlasListScroll, detail: atlasDetailScroll, narrow: atlasNarrowScroll }, 42), ...filling, visible: onView("atlas") },
+    { component: splitView(ledgerView, { list: ledgerListScroll, detail: ledgerDetailScroll, narrow: ledgerNarrowScroll }, 46), ...filling, visible: onView("ledger") },
+    { component: splitView(treeView, { list: treeListScroll, detail: treeDetailScroll, narrow: treeNarrowScroll }, 54), ...filling, visible: onView("tree") },
+    { component: splitView(skillsView, { list: skillsListScroll, detail: skillsDetailScroll, narrow: skillsNarrowScroll }, 38), ...filling, visible: onView("skills") },
+    { component: splitView(contextView, { list: contextListScroll, detail: contextDetailScroll, narrow: contextScroll }, 58, { from: 120 }), ...filling, visible: onView("context") },
+    { component: panel({ text: () => archiveView.panelText(), focused: lit(() => true), body: [scrolling(archiveScroll)], rows }), ...filling, visible: () => state.layer === "archive" },
   ]);
-  // The panes' row, margins included: one cell of chrome either side on a
-  // narrow terminal, two on a wide one. The sidebar's margin, its panel below the
-  // list and the seam to the working pane are drawn by one `Inset`, because each
-  // separate box in this row is another composite of every one of its rows on
-  // every frame, and the working pane's lines are the costly ones to re-read.
-  const sidebarIn = (cells: number, visible: (viewport: Viewport) => boolean) => ({
-    component: new Inset(sidebar, cells, 1, rawPalette.panel, rawPalette.chrome, rows),
-    basis: cells + sidebarWidth + 1,
-    visible: (viewport: Viewport) => state.sidebarVisible && visible(viewport),
-  });
-  const bareIn = (cells: number, visible: (viewport: Viewport) => boolean) => ({
-    ...chrome(cells),
-    visible: (viewport: Viewport) => !state.sidebarVisible && visible(viewport),
-  });
   const panes = new Row([
-    sidebarIn(2, margin.wide),
-    sidebarIn(1, margin.narrow),
-    sidebarIn(0, margin.none),
-    bareIn(2, margin.wide),
-    bareIn(1, margin.narrow),
+    { component: sidebar, basis: sidebarWidth, visible: () => state.sidebarVisible },
     { component: workPane, basis: 0, grow: 1, minSize: 20 },
-    { ...chrome(2), visible: margin.wide },
-    { ...chrome(1), visible: margin.narrow },
   ]);
-  // The header and bottom bands take the same horizontal margin.
-  const framed = (inner: Component) =>
-    new Row([
-      { ...chrome(2), visible: margin.wide },
-      { ...chrome(1), visible: margin.narrow },
-      { component: inner, basis: 0, grow: 1, minSize: 20 },
-      { ...chrome(2), visible: margin.wide },
-      { ...chrome(1), visible: margin.narrow },
-    ]);
+  const boxedBar = (viewport: Viewport) => barRows(viewport.height) === 3;
   const screen = new Column([
-    chrome(1, margin.edge),
-    { component: framed(header), basis: 1 },
-    chrome(1, margin.gap),
+    { component: header, basis: 1 },
     { component: panes, basis: 0, grow: 1, minSize: 6 },
-    chrome(1, margin.gap),
-    { component: framed(new Column([{ component: footer, basis: 1 }, { component: tokenBar, basis: 2 }])), basis: 3 },
-    chrome(1, margin.edge),
+    { component: tokenBar, basis: 3, visible: boxedBar },
+    { component: tokenBar, basis: 2, visible: (viewport: Viewport) => !boxedBar(viewport) },
+    { component: footer, basis: 1 },
   ]);
 
   tui.setLayoutRoot(screen);
@@ -1858,7 +1792,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           orderTranscript(head, live),
           state.pending.map((item) => ({ text: item.text, mode: item.mode })),
         );
-        headerState.windowUnknown = state.session.state.contextWindow <= 0;
         tui.requestRender();
       }
 
@@ -2120,7 +2053,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       });
       await applyCapacityRefresh(state.session, refresh, options.models, state.model.provider, state.model.modelId, sink);
       if (shutdownRequested) return;
-      headerState.windowUnknown = state.session.state.contextWindow <= 0;
       tui.requestRender();
       await rebuildTranscript();
     })();
@@ -2184,14 +2116,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const toggleReadOnly = () => {
     try {
       const settings = setProjectModes(state.session, { readOnly: !state.session.state.readOnly });
-      tui.flash(settings.readOnly ? "read only mode — create and edit will refuse" : "edit mode — the agent may change files", 1_800);
+      flash(settings.readOnly ? "read only mode — create and edit will refuse" : "edit mode — the agent may change files", 1_800);
       tui.requestRender();
     } catch (error) { pushStatus(`mode not changed: ${errorText(error)}`); }
   };
   const togglePathScope = () => {
     try {
       const settings = setProjectModes(state.session, { pathScope: state.session.state.pathScope === "relaxed" ? "strict" : "relaxed" });
-      tui.flash(settings.pathScope === "relaxed" ? "relaxed scope — read and edit may access outside the project" : "strict scope — file tools stay inside the project", 1_800);
+      flash(settings.pathScope === "relaxed" ? "relaxed scope — read and edit may access outside the project" : "strict scope — file tools stay inside the project", 1_800);
       tui.requestRender();
     } catch (error) { pushStatus(`scope not changed: ${errorText(error)}`); }
   };
@@ -2202,7 +2134,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const toggleSleep = () => {
     try {
       const settings = setProjectModes(state.session, { sleep: !state.session.state.sleepSetting });
-      tui.flash(settings.sleep ? "sleep on — the agent gets it at the next collapse" : "sleep off — the agent loses it at the next collapse", 2_400);
+      flash(settings.sleep ? "sleep on — the agent gets it at the next collapse" : "sleep off — the agent loses it at the next collapse", 2_400);
       tui.requestRender();
     } catch (error) { pushStatus(`sleep not changed: ${errorText(error)}`); }
   };
@@ -2210,7 +2142,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const toggleSkill = (name: string) => {
     try {
       const on = setProjectModes(state.session, { skills: toggledSkills(state.session.state.skills, name) }).skills.includes(name);
-      tui.flash(on ? `skill ${name} on — the agent sees it at its next step` : `skill ${name} off`, 1_800);
+      flash(on ? `skill ${name} on — the agent sees it at its next step` : `skill ${name} off`, 1_800);
       syncSkillsView();
       void refreshSidebar();
     } catch (error) { pushStatus(`skill not changed: ${errorText(error)}`); }
@@ -2219,8 +2151,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const armSkill = (name: string) => {
     armedSkill = armedSkill === name ? undefined : name;
     syncSkillsView();
-    if (armedSkill === undefined) { tui.flash(`skill ${name} let go — your next message goes alone`, 1_800); tui.requestRender(); return; }
-    tui.flash(`your next message carries the ${name} page`, 2_400);
+    if (armedSkill === undefined) { flash(`skill ${name} let go — your next message goes alone`, 1_800); tui.requestRender(); return; }
+    flash(`your next message carries the ${name} page`, 2_400);
     void switchToView("chat");
   };
   skillsView.onBack = () => void switchToView("chat");
@@ -2376,7 +2308,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       activeModel = { ...next };
       state.model = activeModel;
       headerState.modelLabel = modelLabel();
-      headerState.windowUnknown = state.session.state.contextWindow <= 0;
       try {
         await options.onModelChange?.(next);
       } catch (persistError) {
@@ -2475,7 +2406,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       return;
     }
     if (decision.outcome.action === "armed") {
-      tui.flash(
+      flash(
         state.running ? "press ^c again to leave — the run stops with the session" : "press ^c again to leave",
         Math.min(decision.outcome.windowMs, CTRL_C_ARM_WINDOW_MS),
       );
@@ -2514,7 +2445,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
     }
     if (!outcome.ok) {
-      tui.flash(`no editor: ${outcome.error}`, 4_000);
+      flash(`no editor: ${outcome.error}`, 4_000);
       tui.requestRender();
       return;
     }
@@ -2884,6 +2815,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "jump",
+      brief: "jump",
       group: "anywhere",
       label: "jump to a view",
       key: "ctrl+o",
@@ -2896,6 +2828,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       // same key, so both are one command; `^c stop` is `ctrl+x` and is not
       // this (§9: stopping is an interrupt, leaving is leaving).
       id: "ctrl-c",
+      brief: "clear, twice leaves",
       group: "the message",
       label: "clear the line, twice to leave",
       key: "ctrl+c",
@@ -2904,6 +2837,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "compose",
+      brief: "editor",
       group: "the message",
       label: "write the message in your editor",
       hint: "$VISUAL, else $EDITOR",
@@ -2915,6 +2849,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "edit-record",
+      brief: "edit",
       group: "the record",
       label: "edit selected record",
       hint: "$VISUAL, else $EDITOR; JSON",
@@ -2932,6 +2867,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "edit-archived-ephemeral",
+      brief: "edit",
       group: "the record",
       label: "edit selected archived item",
       hint: "tool-call arguments use JSON",
@@ -2941,6 +2877,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "edit-live-work",
+      brief: "edit",
       group: "the record",
       label: "edit selected live work",
       hint: "tool-call arguments use JSON",
@@ -2950,6 +2887,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "edit-source",
+      brief: "edit source",
       group: "the record",
       label: "edit selected source file",
       hint: "confirmation required",
@@ -2959,6 +2897,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "edit-scratch",
+      brief: "open a copy",
       group: "the record",
       label: "open a scratch copy",
       hint: "does not change runtime state",
@@ -2968,6 +2907,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "edit-unavailable",
+      brief: "open a copy",
       group: "the record",
       label: "open selected item as a scratch copy",
       hint: "does not change the original",
@@ -3031,6 +2971,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "pause",
+      brief: "pause",
       group: "the run",
       // The label says what pressing it does, so the palette reads as an act
       // and the footer reads as one line (§9).
@@ -3048,7 +2989,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       key: "shift+tab",
       run: () => {
         state.sendMode = nextSendMode(state.sendMode);
-        tui.flash(`send mode: ${sendModeLabel(state.sendMode)}`, 1_200);
+        flash(`send mode: ${sendModeLabel(state.sendMode)}`, 1_200);
         tui.requestRender();
       },
       available: () => inChat(),
@@ -3072,6 +3013,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "prompt-fold",
+      brief: "fold all",
       group: "the context",
       label: "fold every entry",
       hint: "in the split it folds every section to its heading; enter on a heading folds that one",
@@ -3084,6 +3026,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "fold-all",
+      brief: "fold",
       group: "the transcript",
       label: "fold the cards",
       key: "ctrl+e",
@@ -3099,6 +3042,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // them; the cursor keys are the view's own.
     {
       id: "block-select",
+      brief: "select",
       group: "the transcript",
       label: "select a block",
       hint: "walk with j/k; enter or space folds or opens the selection; y copies; escape leaves",
@@ -3109,6 +3053,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "block-leave",
+      brief: "back",
       group: "the transcript",
       label: "back to the prompt",
       key: "escape",
@@ -3117,6 +3062,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "block-pin",
+      brief: "pin",
       group: "the transcript",
       label: "pin or unpin the block",
       hint: "a pinned card goes on into the next collapse; a pinned Chat block cannot be archived or deleted by the agent",
@@ -3149,6 +3095,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "block-mark-archive",
+      brief: "mark archive",
       group: "the transcript",
       label: "mark for archive",
       hint: "the next collapse moves it to the archive; `!` first applies it now",
@@ -3158,6 +3105,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "block-mark-delete",
+      brief: "mark delete",
       group: "the transcript",
       label: "mark for delete",
       hint: "the next collapse removes it for good; `!` first applies it now",
@@ -3167,6 +3115,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "block-apply-now",
+      brief: "now",
       group: "the transcript",
       label: "apply now",
       hint: "the next mark is applied at once, rebuilding in place",
@@ -3224,6 +3173,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "pin-context-row",
+      brief: "pin",
       group: "the workspace",
       label: "pin or unpin the entry under the cursor",
       hint: "a pinned item in the live context goes on into the next collapse; a pinned Chat record cannot be archived or deleted by the agent; Atlas and Ledger are pinned only in the archive",
@@ -3239,6 +3189,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // view is taking a `/` filter, because then the key is a letter of it.
     {
       id: "pin-tree-file",
+      brief: "pin",
       group: "the workspace",
       label: "pin or unpin the file under the cursor",
       hint: "a pinned file is read again at every collapse, so the head holds it as it stands",
@@ -3248,6 +3199,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "tree-deeper",
+      brief: "deeper",
       group: "the workspace",
       label: "show one level more of the tree",
       key: "+",
@@ -3256,6 +3208,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "tree-shallower",
+      brief: "shallower",
       group: "the workspace",
       label: "show one level less of the tree",
       key: "-",
@@ -3264,6 +3217,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "tree-anchor-here",
+      brief: "start here",
       group: "the workspace",
       label: "start the tree at the directory under the cursor",
       key: ">",
@@ -3272,6 +3226,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "tree-anchor-up",
+      brief: "up",
       group: "the workspace",
       label: "start the tree one directory up",
       key: "<",
@@ -3280,6 +3235,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "book-mark-archive",
+      brief: "mark archive",
       group: "the context",
       label: "mark for archive",
       hint: "the next collapse moves it to the archive; `!` first applies it now",
@@ -3289,6 +3245,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "book-mark-delete",
+      brief: "mark delete",
       group: "the context",
       label: "mark for delete",
       hint: "the next collapse removes it for good; `!` first applies it now",
@@ -3298,6 +3255,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "book-apply-now",
+      brief: "now",
       group: "the context",
       label: "apply now",
       hint: "the next mark is applied at once, rebuilding in place",
@@ -3319,6 +3277,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "collapse-from-view",
+      brief: "collapse",
       group: "the run",
       label: "collapse now (applies the marks)",
       hint: "the same collapse the Context view's `c` runs",
@@ -3405,6 +3364,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // the person can find every operation the agent has.
     {
       id: "context-mark-archive",
+      brief: "mark archive",
       group: "the context",
       label: "mark for archive",
       hint: "the next collapse moves it to the archive; `!` first applies it now",
@@ -3414,6 +3374,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "context-mark-delete",
+      brief: "mark delete",
       group: "the context",
       label: "mark for delete",
       hint: "the next collapse removes it for good; `!` first applies it now",
@@ -3423,6 +3384,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "context-apply-now",
+      brief: "now",
       group: "the context",
       label: "apply now",
       hint: "the next mark is applied at once, rebuilding in place",
@@ -3446,6 +3408,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "archive",
+      brief: "layer",
       group: "the workspace",
       label: "the archive layer",
       hint: "the person's, never the agent's",
@@ -3457,6 +3420,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // is named: the footer, `f1` and the palette all read this list.
     {
       id: "archive-filter",
+      brief: "filter",
       group: "the archive",
       label: "filter the archive",
       hint: "search content and metadata; enter or escape ends editing",
@@ -3466,6 +3430,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "archive-detail",
+      brief: "open",
       group: "the archive",
       label: "open or close full item",
       hint: "scroll to read the complete content and stored fields",
@@ -3475,6 +3440,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "archive-now",
+      brief: "now",
       group: "the archive",
       label: "apply restore now",
       hint: "then r; deleting now always takes two d presses",
@@ -3484,6 +3450,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "archive-pin",
+      brief: "pin",
       group: "the archive",
       label: "pin or unpin the item",
       hint: "a pinned item is never dropped",
@@ -3496,6 +3463,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "archive-restore",
+      brief: "restore",
       group: "the archive",
       label: "mark it for restore",
       hint: "at the next collapse; `!r` restores it now",
@@ -3508,6 +3476,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "archive-withdraw",
+      brief: "withdraw",
       group: "the archive",
       label: "withdraw the mark",
       key: "u",
@@ -3519,6 +3488,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "archive-delete",
+      brief: "delete",
       group: "the archive",
       label: "mark it for delete",
       hint: "takes a second press to delete now",
@@ -3548,6 +3518,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "jobs-send",
+      brief: "type into it",
       group: "jobs",
       label: "send stdin",
       key: "i",
@@ -3559,6 +3530,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "jobs-start",
+      brief: "new job",
       group: "jobs",
       label: "start job",
       key: "n",
@@ -3581,6 +3553,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "jobs-stop",
+      brief: "stop job",
       group: "jobs",
       label: "stop job",
       key: "d",
@@ -3622,6 +3595,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "skill-toggle",
+      brief: "on/off",
       group: "skills",
       label: "turn on or off",
       key: "space",
@@ -3630,6 +3604,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "skill-use",
+      brief: "use once",
       group: "skills",
       label: "use once, with your next message",
       key: "u",
@@ -3647,6 +3622,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     copySelectionCommand(selectedText, (text) => void copySelected(text)),
     {
       id: "copy",
+      brief: "copy all",
       group: "the record",
       label: "copy the transcript",
       key: "ctrl+y",
@@ -3662,6 +3638,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     {
       id: "back",
+      brief: "back",
       group: "anywhere",
       label: "back to the transcript",
       key: "escape",
@@ -3673,7 +3650,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   function footerHints(): Array<{ key: string; label: string }> {
     return commands.footer().map((command) => ({
       key: keyText(command.key ?? ""),
-      label: command.key === "shift+tab" ? `${command.label}: ${sendModeLabel(state.sendMode)}` : command.label,
+      label: command.key === "shift+tab" ? sendModeLabel(state.sendMode) : command.brief ?? command.label,
+      always: command.id === "help" || command.id === "palette" || command.id === "jump",
     }));
   }
 
@@ -3692,10 +3670,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const showHelp = () => {
     if (state.overlayOpen) return;
     state.overlayOpen = true;
-    const panel = new HelpPanel(commands.all(), helpExtras);
-    panel.onClose = closeOverlay;
-    state.overlayHandle = tui.showOverlay(panel, { width: "70%", maxHeight: "80%", anchor: "center" });
-    tui.setFocus(panel);
+    const shortcuts = new HelpPanel(commands.all(), helpExtras, () => Math.floor(terminal.rows * 0.8));
+    shortcuts.onClose = closeOverlay;
+    state.overlayHandle = tui.showOverlay(shortcuts, { width: 88, maxHeight: "80%", anchor: "center" });
+    tui.setFocus(shortcuts);
     tui.requestRender();
   };
 
@@ -3779,7 +3757,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     state.overlayOpen = true;
     const palette = new Palette(paletteCommands());
     palette.onClose = closeOverlay;
-    state.overlayHandle = tui.showOverlay(palette, { width: 64, anchor: "bottom-center", offsetY: -3 });
+    state.overlayHandle = tui.showOverlay(palette, { width: 76, anchor: "bottom-center", offsetY: -5 });
     tui.setFocus(palette);
     tui.requestRender();
   };
@@ -3846,7 +3824,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     picker.onSelect = (picked) => {
       void switchModel({ provider: picked.provider, modelId: picked.modelId });
     };
-    state.overlayHandle = tui.showOverlay(picker, { width: 72, anchor: "bottom-center", offsetY: -3 });
+    state.overlayHandle = tui.showOverlay(picker, { width: 76, anchor: "bottom-center", offsetY: -5 });
     tui.setFocus(picker);
     refreshCatalog();
   };
@@ -3862,7 +3840,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       if (state.layer === "archive") void switchLayer("context");
       void switchToView(target.view);
     };
-    state.overlayHandle = tui.showOverlay(jump, { width: 52, anchor: "center" });
+    state.overlayHandle = tui.showOverlay(jump, { width: 62, anchor: "center" });
     tui.setFocus(jump);
     tui.requestRender();
   };
@@ -3897,6 +3875,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   void startLiveWatch();
   await rebuildTranscript();
-  if (options.startupNotice !== undefined) tui.flash(options.startupNotice, 6_000);
+  if (options.startupNotice !== undefined) flash(options.startupNotice, 6_000);
   return runDone;
 }

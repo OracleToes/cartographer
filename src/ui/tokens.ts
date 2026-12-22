@@ -8,9 +8,11 @@
  * thing: a person, the agent's voice, its reasoning, a tool, a pin, each book
  * of the Brain, and the three quantities in the context bar.
  *
- * Nothing here is decoration. The page is a cool near-black canvas; a raised
- * surface is a step lighter; a selection is a step lighter still. Text is one
- * warm-grey ramp, so a saturated colour always means something.
+ * Nothing here is decoration. The page is true black, so on an OLED screen an
+ * empty cell is an unlit one, and regions are told apart by thin borders rather
+ * than by fills. The only fills are a header band and the selected row. Every
+ * hue has close to the same lightness and strength (OKLCH), so none of them
+ * shouts and a saturated colour always means something.
  *
  * Colours are hex, converted once at first use (after the terminal is up).
  */
@@ -46,32 +48,23 @@ const both = (fgHex: string, bgHex: string, extra: Omit<TextStyle, "fg" | "bg"> 
   return (text: string): string => styleText(text, { fg, bg, ...extra }, mode());
 };
 
-const badge = (fgHex: string, bgHex: string) => both(fgHex, bgHex, { bold: true });
-
 /**
- * The canvas. Every frame the app draws is painted edge to edge, because a
- * colour scheme that only inks the glyphs leaves the terminal's own background
- * showing through, and the result reads as the terminal's look with some coloured
- * text on top. The one exception is an overlay: a modal paints its own.
- */
-export const page = (text: string): string => tokens.canvas(text);
-
-/**
- * A line of the page: padded to the pane's width and filled with the canvas,
- * edge to edge. A child's own colour resets its background when it ends, so the
- * canvas is re-armed after every reset it leaves behind — otherwise a coloured
- * fragment would punch a hole in the page and the terminal's own background
- * would show through the middle of a row.
+ * A line of a pane: padded to the pane's width and painted black, edge to edge.
+ * A child's own colour resets its background when it ends, so the background is
+ * re-armed after every reset it leaves behind — otherwise a coloured fragment
+ * would punch a hole in the page and the terminal's own background would show
+ * through the middle of a row.
  */
 export const canvasLine = (line: string, width: number): string => fillLine(line, width, palette.background);
 
-/** A line of the chrome (header, key bar, context bar): the deepest tone, around the panes. */
-export const chromeLine = (line: string, width: number): string => fillLine(line, width, palette.chrome);
+/** A header band: an entry's first line, one quiet step above its body. */
+export const raisedLine = (line: string, width: number): string => fillLine(line, width, palette.raised);
 
-/** A line of a raised surface: the prompt, and entry headers above their bodies. */
-export const surfaceLine = (line: string, width: number): string => fillLine(line, width, palette.surface);
+/** The selected row: its full tint where the keys are, a quieter one where they are not. */
+export const selectedLine = (line: string, width: number, focused = true): string =>
+  fillLine(line, width, focused ? palette.selection : palette.selectionQuiet);
 
-/** Any band's line, filled to the width: the sidebar uses it for its own colour. */
+/** A line filled to the width in any one colour. */
 export const fillLine = (line: string, width: number, hex: string): string => {
   const bg = backgroundAnsi(parseColor(hex), mode());
   // `ESC[0m` clears the background as well: the editor's cursor ends with one,
@@ -86,17 +79,6 @@ export const fillLine = (line: string, width: number, hex: string): string => {
 /** A horizontal rule in the seam colour: a hairline, never a box. */
 export const ruleLine = (width: number): string => tokens.rule("─".repeat(Math.max(0, width)));
 
-/**
- * The sidebar is a band: one flat colour, quieter than the working surface,
- * with a single seam on its right. It was a gradient before, which made the
- * pane read as a rounded decoration and pulled the eye off the rows it exists
- * to carry.
- */
-export const band = (text: string): string => tokens.sidebarBg(text);
-
-/** A line of the sidebar: its own colour, out to the pane's edge. */
-export const bandLine = (line: string, width: number): string => fillLine(line, width, palette.panel);
-
 export { visibleWidth, truncateToWidth };
 /**
  * Fit a line to the width: truncate with ellipsis when wider than `width`,
@@ -104,7 +86,7 @@ export { visibleWidth, truncateToWidth };
  * Delegates to pi-tui's `truncateToWidth(..., pad = true)`.
  */
 export function padLine(str: string, width: number): string {
-  return truncateToWidth(str, width, "...", true);
+  return truncateToWidth(str, width, "…", true);
 }
 
 /**
@@ -112,54 +94,48 @@ export function padLine(str: string, width: number): string {
  * this file names a role.
  */
 const palette = {
-  /** The chrome: the margin, the header row, the key bar and the context bar. The deepest tone. */
-  chrome: "#06080b",
-  /** The working pane: raised out of the chrome. */
-  background: "#0d1219",
-  /** Inputs and cards: a step above the working pane. */
-  surface: "#131a23",
-  /** Raised regions: the sidebar, panels, overlays. */
-  panel: "#171f2a",
-  /** A header inside a raised region. */
-  panelRaised: "#1d2733",
+  /** Every pane, margin and overlay: unlit. */
+  background: "#000000",
+  /** A header band inside a pane: an entry's first line in the transcript and the context. */
+  raised: "#0e0e13",
+  /** A small chip on the page or on a band. */
+  chip: "#1c1c26",
   /** The selected row's tint. */
-  selection: "#26344a",
-  /** A row under the cursor in an unfocused pane. */
-  selectionQuiet: "#1c2738",
-  /** Seams, borders, the editor's frame. */
-  rule: "#2a3646",
-  /** A band's far edge: one column lighter than the surface it separates from. */
-  seam: "#344254",
+  selection: "#292040",
+  /** The selected row in a pane that does not have the keys. */
+  selectionQuiet: "#1a1726",
+  /** Borders and rules. */
+  rule: "#31313f",
 
   /** Body text. */
-  text: "#d7dee8",
+  text: "#dddde5",
   /** Secondary text: labels, hints, counts. */
-  textDim: "#8c99aa",
-  /** Tertiary: rules, placeholders, the unfocused rail. */
-  textFaint: "#5a6776",
+  textDim: "#9797a5",
+  /** Tertiary: placeholders, key hints, what is history. */
+  textFaint: "#6d6d7e",
 
   /** The person. */
-  you: "#7dd3fc",
+  you: "#7bd0f9",
   /** The agent's deliberate voice — Chat, and nothing else. */
-  agent: "#86e1a8",
+  agent: "#7ce0a2",
   /** Reasoning: the agent at work, never addressing the person. */
-  reasoning: "#b2a4f6",
+  reasoning: "#d59cc8",
   /** Non-chat model text: visible, quieter than either voice. */
-  output: "#9aa8ba",
+  output: "#a9a9b8",
   /** The machinery: calls and their results. */
-  tool: "#e9a06a",
+  tool: "#f5ab77",
 
-  /** A pin, and the warning tone: the same warm gold, because both mean "look here". */
-  gold: "#f2c14e",
+  /** A pin, and the warning tone: the same gold, because both mean "look here". */
+  gold: "#f2cd64",
   /** Errors, refusals, a failed call. */
-  red: "#f07070",
+  red: "#fd7277",
   /** Focus, keys, and the primary accent. */
-  focus: "#7aa2f7",
+  focus: "#b794fc",
 
   /** Each book of the Brain has one hue, used wherever that book appears. */
-  atlas: "#79a6f2",
-  ledger: "#f0b429",
-  chat: "#86e1a8",
+  atlas: "#86a9f7",
+  ledger: "#6ed9d2",
+  chat: "#7ce0a2",
 } as const;
 
 export const tokens = {
@@ -193,35 +169,17 @@ export const tokens = {
   ledger: style(palette.ledger),
   chat: style(palette.chat),
 
-  /** Seams and frames. */
+  /** Borders and rules. */
   rule: style(palette.rule),
-  /** The lighter edge between two bands. */
-  seam: style(palette.seam),
 
-  /** Surfaces, by role. */
-  canvas: background(palette.background),
-  surface: background(palette.surface),
-  panel: background(palette.panel),
-  panelRaised: background(palette.panelRaised),
   selectedBg: background(palette.selection),
-  activeRowBg: background(palette.selectionQuiet),
-  /** The sidebar keeps its old name: it is a panel with a gradient (see `sidebarRow`). */
-  sidebarBg: background(palette.panel),
-  /** Cards sit on the transcript's surface, one step above it. */
-  cardBg: background(palette.surface),
-  cardHeaderBg: background(palette.panel),
 
   /** Badges: a tinted chip, never a solid block of colour. */
-  handleBadge: both(palette.text, palette.selection, { bold: true }),
-  staleBadge: badge("#1a1303", palette.gold),
-  kindBadge: both(palette.atlas, palette.panelRaised, { bold: true }),
-  statusBadge: badge("#06210f", palette.agent),
-  closedBadge: both(palette.textDim, palette.panelRaised),
-  chip: (label: string, fgHex: string, bgHex: string) => badge(fgHex, bgHex)(label),
+  handleBadge: both(palette.text, palette.chip, { bold: true }),
 
   /** Search highlights for TuiAltScreen's built-in viewport search. */
-  searchMatch: both(palette.text, "#3d3217"),
-  searchCurrentMatch: both("#12151a", palette.gold, { bold: true }),
+  searchMatch: both(palette.text, "#3a3210"),
+  searchCurrentMatch: both(palette.background, palette.gold, { bold: true }),
 
   bold: (text: string) => styleText(text, { bold: true }, mode()),
   italic: (text: string) => styleText(text, { italic: true }, mode()),
@@ -229,6 +187,13 @@ export const tokens = {
   underline: (text: string) => styleText(text, { underline: true }, mode()),
   strikethrough: (text: string) => styleText(text, { strikethrough: true }, mode()),
 } as const;
+
+/**
+ * A transient message, as the text handed to pi-tui's `flash`. pi-tui draws a
+ * flash in reverse video; this turns that off after its first cell, which is
+ * left as the message's bright edge, and puts the message on the chip colour.
+ */
+export const toast = (message: string): string => `\u001b[27m${tokens.handleBadge(` ${message} `)}`;
 
 /** Shared Markdown theme using Carto's semantic palette. */
 export const markdownTheme: MarkdownTheme = {
@@ -266,49 +231,33 @@ export const kindTint = {
   chat: tokens.chat,
 } as const;
 
-/**
- * The sidebar is a band, not a gradient. Posting paints its pane one flat
- * colour quieter than the working surface, with a single seam between them;
- * a gradient that fades toward the page made the pane read as a rounded-off
- * decoration and took the eye away from the rows it exists to carry.
- */
-
-/** A one-cell accent spine: the selected row's left edge, a card's kind, a quote. */
-export const spine = (tint: (text: string) => string): string => tint("▌");
-
 export const statusLine = (text: string): string => tokens.faint(tokens.italic(text));
 export const statusWarnLine = (text: string): string => tokens.warn(tokens.italic(text));
 
 /** Context bar colours distinguish status, not the contents of the context. */
 export const barTokens = {
   fill: style(palette.focus),
+  /** Occupancy before the server has measured it. */
+  estimate: style(palette.textDim),
   prefilled: style(palette.gold),
-  pending: style(palette.textDim),
+  pending: style(palette.textFaint),
+  track: style(palette.rule),
 } as const;
 
 /** Raw palette read, for the bar's blended cells and for anything drawing a track. */
 export const rawPalette = palette;
 
-/**
- * Scrollbar cell styles for a given pane background: a hairline track, a quiet
- * thumb that steps up in weight and accent when hovered or dragged, and a blank
- * gutter cell painted in the pane's own background when the pane fits without
- * scrolling.
- */
-export function scrollbarStyles(bgHex: string = palette.background): {
-  track: (glyph: string) => string;
-  thumb: (glyph: string) => string;
-  activeThumb: (glyph: string) => string;
-  blank: () => string;
-} {
-  const track = both(palette.rule, bgHex);
-  const thumb = both(palette.textFaint, bgHex);
-  const activeThumb = both(palette.focus, bgHex);
-  const blank = background(bgHex);
-  return {
-    track,
-    thumb,
-    activeThumb,
-    blank: () => blank(" "),
-  };
+/** A Ledger record's status, as a mark and a word. The mark alone tells rows apart in a list. */
+export const statusMark = (status: "open" | "answered" | "closed"): { mark: string; word: string } =>
+  status === "open"
+    ? { mark: tokens.agent("●"), word: tokens.agent("open") }
+    : status === "answered"
+      ? { mark: tokens.ledger("✓"), word: tokens.ledger("answered") }
+      : { mark: tokens.faint("○"), word: tokens.faint("closed") };
+
+/** A time as a person reads it: local, to the minute. */
+export function shortTime(at: number): string {
+  const date = new Date(at);
+  const two = (value: number): string => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }

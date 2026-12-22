@@ -21,7 +21,8 @@ import {
 } from "@earendil-works/pi-tui";
 
 import type { Archive, ArchivedItem } from "../domain/archive.js";
-import { canvasLine, padLine, tokens, visibleWidth } from "./tokens.js";
+import { filterText, type PanelText } from "./frame.js";
+import { canvasLine, selectedLine, tokens } from "./tokens.js";
 import { pinHandle } from "./prompt-handles.js";
 
 /**
@@ -257,29 +258,25 @@ export class ArchiveView implements Component, Focusable {
     return undefined;
   }
 
+  /** What the layer's panel says. It names whose this is, so the person always knows which layer they look at. */
+  panelText(): PanelText {
+    return {
+      title: `${tokens.bold(tokens.warn("archive"))} ${tokens.muted("the person's, never the agent's")}${filterText(this.filterInput, this.filtering, this.focused)}`,
+      note: tokens.muted(`${this.items.length}/${this.allItems.length} items`),
+      ...(this.nowArmed ? { alert: tokens.danger("! armed: r restores now · delete still requires d twice") } : {}),
+      keys: tokens.faint("/ filter · enter full content"),
+    };
+  }
+
   render(width: number): string[] {
     const lines: string[] = [];
     const inner = Math.max(20, width - 2);
-    // A layer wears the same header as the working area it covers, so the person
-    // always knows which layer they are looking at.
-    const left = `${tokens.bold(tokens.warn("ARCHIVE"))} ${tokens.faint("· the person's, never the agent's")}`;
-    const right = tokens.faint(`${this.items.length}/${this.allItems.length} items `);
-    const gap = Math.max(1, inner - visibleWidth(left) - visibleWidth(right));
-    lines.push(tokens.panel(padLine(` ${left}${" ".repeat(gap)}${right}`, width)));
-    if (this.filtering) {
-      this.filterInput.focused = this.focused;
-      lines.push(canvasLine(`  ${this.filterInput.render(Math.max(1, width - 2))[0] ?? ""}`, width));
-    } else {
-      const query = this.filterInput.getValue();
-      lines.push(canvasLine(`  ${tokens.faint(query ? `filter: ${query} · / edit` : "/ filter · enter full content · j/k select")}`, width));
-    }
     if (this.items.length === 0) {
       lines.push(canvasLine(`  ${tokens.muted(this.allItems.length === 0 ? "Nothing is archived." : "No matching items.")}`, width));
-      lines.push(canvasLine(`  ${tokens.faint("Unpinned items expire at next collapse; Chat and pins stay.")}`, width));
+      lines.push(canvasLine(`  ${tokens.faint("Unpinned items expire at the next collapse; Chat and pins stay.")}`, width));
       return lines;
     }
-    lines.push(canvasLine(`  ${tokens.faint("expires next collapse · Chat, pinned: kept")}`, width));
-    if (this.nowArmed) lines.push(canvasLine(`  ${tokens.warn("! armed: r restores now · delete still requires d twice")}`, width));
+    lines.push(canvasLine(`  ${tokens.faint("unpinned items expire at the next collapse · Chat and pins stay")}`, width));
     lines.push(canvasLine("", width));
     const start = Math.floor(this.selectedIndex / ArchiveView.pageSize) * ArchiveView.pageSize;
     this.rowLines.clear();
@@ -290,7 +287,7 @@ export class ArchiveView implements Component, Focusable {
       const index = start + offset;
       const rowStart = lines.length;
       const selected = index === this.selectedIndex;
-      const marker = selected ? tokens.warn("▸") : tokens.faint("▸");
+      const marker = selected ? tokens.warn("▌") : " ";
       // §5.4: a pin is named by the handle of the entry it marks, so an
       // archived item shows `P` and its own handle, and nothing else does.
       const pin =
@@ -313,12 +310,11 @@ export class ArchiveView implements Component, Focusable {
       // The pending action must remain visible even when the kind or pin is long.
       const pending = item.restorePending === true ? ` ${tokens.warn("restore pending")}` : "";
       const head = `${marker}${mark} ${selected ? tokens.bold(tokens.text(kind)) : tokens.muted(kind)}${pin}${armed}${pending}`;
-      lines.push(canvasLine(`  ${head}`, width));
+      lines.push(selected ? selectedLine(head, width) : canvasLine(head, width));
       const summary = from === undefined ? summaryOf(item) : `read of ${from} — ${summaryOf(item)}`;
       const body = wrapTextWithAnsi(summary, Math.max(16, inner - 6)).slice(0, 3);
-      body.forEach((line, lineIndex) => {
-        const lead = lineIndex === 0 ? `${tokens.rule("│")} ` : "  ";
-        lines.push(canvasLine(`    ${lead}${tokens.faint(line)}`, width));
+      body.forEach((line) => {
+        lines.push(canvasLine(`  ${tokens.muted(line)}`, width));
       });
       lines.push(canvasLine("", width));
       for (let line = rowStart; line < lines.length; line++) this.rowLines.set(line, index);
@@ -326,7 +322,7 @@ export class ArchiveView implements Component, Focusable {
     const selected = this.selectedItem();
     if (this.detailOpen && selected !== undefined) {
       this.detailLine = lines.length;
-      lines.push(canvasLine(`  ${tokens.bold(tokens.text("FULL ITEM"))} ${tokens.faint("· enter closes · scroll to read")}`, width));
+      lines.push(canvasLine(`  ${tokens.bold(tokens.text("full item"))} ${tokens.faint("· enter closes · scroll to read")}`, width));
       if (this.detailCache?.item !== selected || this.detailCache.width !== width) {
         // JSON preserves every record field and ephemeral payload, not just the summary.
         const value = selected.record?.value as { text?: string } | undefined;

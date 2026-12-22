@@ -1,25 +1,19 @@
 /**
- * The sidebar: where you are in the workspace (§8), built like Posting's
- * collection pane.
+ * The sidebar: where you are in the workspace (§8).
  *
- * It occupies the full height on the left as one flat band, a step darker than
- * the working surface, with a single seam on its right. Not a gradient: a fade
- * made the pane read as a decoration and pulled the eye off its rows.
+ * Four small panels down the left, in btop's manner: the workspace's views, the
+ * Brain's books, the layer, and a map of the prompt. Rows are body ink with
+ * their figures right-aligned in one column, so a column of numbers can be read
+ * down rather than scanned along. The view you are in is the lit row.
  *
- * The type scale does the work, in three steps:
- *
- * 1. the product mark, in the accent, once;
- * 2. two quiet group labels, upper-case and small;
- * 3. rows in body ink with their figures right-aligned in a fixed column, so a
- *    column of numbers can be read down rather than scanned along.
- *
- * The active row is a full-width tint with a two-cell accent spine. Beneath
- * the navigation, a compact ordered map shows the prompt's composition.
+ * A short terminal loses the map first, then the borders between the groups:
+ * the rows themselves are always there.
  */
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 
 import { contextKindInk, type NodeKind, type PromptSection } from "./context-view.js";
-import { bandLine, padLine, tokens } from "./tokens.js";
+import { bottomEdge, sided, topEdge } from "./frame.js";
+import { padLine, selectedLine, tokens } from "./tokens.js";
 
 export type BookKind = "chat" | "jobs" | "context" | "atlas" | "ledger" | "tree" | "skills";
 export type SidebarLayer = "context" | "archive";
@@ -64,13 +58,21 @@ const EMPTY: SidebarCounts = {
 };
 
 /**
- * 28 cells: wide enough for `transcript` and its figure together with room to
- * spare, because a pane that truncates its own row labels at 22 looks broken.
+ * 28 cells: wide enough inside its border for `transcript` and its figure with
+ * room to spare, because a pane that truncates its own labels looks broken.
  */
 export const sidebarWidth = 28;
 
 /** The right-hand column the figures line up in. */
-const FIGURE_GUTTER = 10;
+const FIGURE_GUTTER = 9;
+
+/** Rows the four panels need around their content before the map gets any. */
+const BOXED_ROWS = 14;
+
+/** The map's strip: its first column in the pane, and its width. */
+const MAP_X = 2;
+const MAP_WIDTH = 3;
+const inStrip = (x: number): boolean => x >= MAP_X && x < MAP_X + MAP_WIDTH;
 
 interface MapEntry {
   region: string;
@@ -82,6 +84,8 @@ interface MapEntry {
 
 interface MapCell {
   entries: MapEntry[];
+  /** The kind that fills most of this row. */
+  kind: NodeKind | undefined;
   ink: (text: string) => string;
 }
 
@@ -101,7 +105,7 @@ function contextCells(entries: readonly MapEntry[], height: number): MapCell[] {
     }
     let cursor = start;
     let dominant = 0;
-    let ink = tokens.muted;
+    let kind: NodeKind | undefined;
     const contributors: MapEntry[] = [];
     for (let at = index; at < entries.length && cursor < to; at += 1) {
       const entry = entries[at]!;
@@ -110,12 +114,12 @@ function contextCells(entries: readonly MapEntry[], height: number): MapCell[] {
         contributors.push(entry);
         if (overlap > dominant) {
           dominant = overlap;
-          ink = contextKindInk[entry.kind];
+          kind = entry.kind;
         }
       }
       cursor += entry.tokens;
     }
-    cells.push({ entries: contributors, ink });
+    cells.push({ entries: contributors, kind, ink: kind === undefined ? tokens.muted : contextKindInk[kind] });
   }
   return cells;
 }
@@ -158,7 +162,7 @@ export class Sidebar implements Component {
     if (this.hoveredRow === undefined || origin === undefined) return false;
     const x = screenX - origin.x;
     const y = screenY - origin.y;
-    if (x >= 3 && x < 6 && y >= this.mapStart && y < this.mapStart + this.mapCells.length) return false;
+    if (inStrip(x) && y >= this.mapStart && y < this.mapStart + this.mapCells.length) return false;
     this.hoveredRow = undefined;
     return true;
   }
@@ -182,7 +186,7 @@ export class Sidebar implements Component {
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    const inMap = event.x >= 3 && event.x < 6 && event.y >= this.mapStart && event.y < this.mapStart + this.mapCells.length;
+    const inMap = inStrip(event.x) && event.y >= this.mapStart && event.y < this.mapStart + this.mapCells.length;
     if (inMap && (event.type === "move" || event.type === "press" || event.type === "click")) {
       this.mapOrigin = { x: event.screenX - event.x, y: event.screenY - event.y };
       const changed = this.hoveredRow !== event.y;
@@ -238,27 +242,19 @@ export class Sidebar implements Component {
     return parts.join(" ");
   }
 
-  /** One row: spine, label, and the figure column. Always exactly `width` cells. */
+  /** One row's inside: label, and the figure column. Always exactly `width` cells. */
   private row(kind: BookKind, label: string, active: boolean, width: number): string {
     const marks = this.marksOf(kind);
-    const right = `${this.figure(kind)}${marks.length > 0 ? ` ${marks}` : ""}`;
-    const spine = active ? tokens.accent("▌") : " ";
-    const name = active ? tokens.bold(tokens.text(label)) : tokens.text(label);
-    // Eight cells of figure column on the right, whatever the label's length;
-    // a column of numbers is read down, so it has to line up.
-    const room = Math.max(4, width - 2 - FIGURE_GUTTER);
-    const head = truncateToWidth(`${spine}  ${name}`, room, "…");
-    const rightInk = this.figureInk(active, right);
-    const gap = Math.max(1, width - 1 - visibleWidth(head) - visibleWidth(rightInk));
-    const line = padLine(`${head}${" ".repeat(gap)}${rightInk}`, width);
-    return active ? tokens.selectedBg(line) : bandLine(line, width);
+    const figure = active ? tokens.text(this.figure(kind)) : tokens.muted(this.figure(kind));
+    const right = marks === "" ? figure : `${figure} ${marks}`;
+    const name = active ? tokens.bold(tokens.accent(label)) : tokens.text(label);
+    const head = truncateToWidth(` ${name}`, Math.max(4, width - FIGURE_GUTTER), "…");
+    const gap = Math.max(1, width - 1 - visibleWidth(head) - visibleWidth(right));
+    return this.lit(`${head}${" ".repeat(gap)}${right}`, width, active);
   }
 
-  /** Figures are quiet; the marks after them are not, because they ask for a look. */
-  private figureInk(active: boolean, right: string): string {
-    const [figure = "", ...rest] = right.split(" ");
-    const painted = active ? tokens.text(figure) : tokens.muted(figure);
-    return rest.length > 0 ? `${painted} ${rest.join(" ")}` : painted;
+  private lit(line: string, width: number, active: boolean): string {
+    return active ? selectedLine(line, width) : padLine(line, width);
   }
 
   render(width: number): string[] {
@@ -266,103 +262,101 @@ export class Sidebar implements Component {
     this.hitRows = new Map();
     this.hitIndex = new Map();
     this.renderedRows = [];
-    const fill = (text: string): string => bandLine(text, width);
-    // Reclaim decorative air on ordinary short terminals before hiding the map.
-    const compact = this.availableRows() > 0 && this.availableRows() < 24;
-    const blank = (): void => {
-      if (!compact) lines.push(fill(""));
-    };
+    const inner = Math.max(1, width - 2);
+    const available = Math.max(0, Math.floor(this.availableRows()));
+    // Without a height (a preview) every panel is drawn and the map is not.
+    const boxes = available === 0 || available >= BOXED_ROWS;
+    const put = (line: string): void => { lines.push(sided(line, width, false)); };
+    const top = (title: string, note = ""): void => { lines.push(topEdge({ title: tokens.muted(title), note }, width, false)); };
+    const bottom = (alert = ""): void => { lines.push(bottomEdge({ title: "", alert }, width, false)); };
     const book = (kind: BookKind, label: string): void => {
       this.hitRows.set(lines.length, "book");
       this.hitIndex.set(lines.length, this.renderedRows.length);
       this.renderedRows.push({ kind });
       // On the archive layer no book is current: the layer covers the workspace,
       // so a lit book row would say you are somewhere you are not.
-      lines.push(this.row(kind, label, this.layer === "context" && this.activeItem === kind, width));
+      put(this.row(kind, label, this.layer === "context" && this.activeItem === kind, inner));
     };
+    const stale = this.counts.staleTotal > 0 ? tokens.warn(`${this.counts.staleTotal} stale`) : "";
 
-    // No second product mark: the header already says whose workspace this is,
-    // and a second one a few cells below it is just noise in the same corner.
-    blank();
-    lines.push(fill(`   ${tokens.faint("WORKSPACE")}`));
-    lines.push(fill(""));
+    top("workspace");
     book("chat", "transcript");
     book("jobs", "jobs");
     book("context", "context");
     book("skills", "skills");
-
-    blank();
-    lines.push(fill(`   ${tokens.faint("BRAIN")}`));
+    if (boxes) {
+      bottom();
+      top("brain");
+    }
     book("atlas", "atlas");
     book("ledger", "ledger");
     book("tree", "tree");
-
-    if (this.counts.staleTotal > 0) {
-      blank();
-      lines.push(fill(`   ${tokens.warn(`${this.counts.staleTotal} stale`)}`));
+    if (boxes) {
+      bottom(stale);
+      top("layer", tokens.faint(this.layer === "archive" ? "^t back" : "^t swap"));
     }
-
-    // The layer sits at the foot of the pane, on the far side of a seam: it is
-    // not a fourth book, it is the other half of the same workspace (§3.3).
-    blank();
-    lines.push(fill(`   ${tokens.faint("─".repeat(Math.max(0, width - 7)))}`));
-    blank();
-
-    const archiveActive = this.layer === "archive";
-    const label = archiveActive ? "archive" : "context";
-    const spine = archiveActive ? tokens.warn("▌") : " ";
-    const name = archiveActive ? tokens.bold(tokens.warn(label)) : tokens.text(label);
-    const figure = archiveActive ? String(this.counts.archive) : "—";
-    const pinMark = archiveActive && this.counts.archivePinned > 0 ? ` ${tokens.pin("P")}` : "";
-    const head = `${spine}  ${tokens.faint("layer")} ${name}`;
-    const right = `${tokens.muted(figure)}${pinMark}`;
-    const gap = Math.max(1, width - 1 - visibleWidth(head) - visibleWidth(right));
-    const layerLine = archiveActive
-      ? tokens.selectedBg(padLine(`${head}${" ".repeat(gap)}${right}`, width))
-      : fill(`${head}${" ".repeat(gap)}${right}`);
+    // The layer is not a fourth book: it is the other half of the same
+    // workspace (§3.3), so it has a panel of its own.
+    const archived = this.layer === "archive";
+    const name = archived ? tokens.bold(tokens.warn("archive")) : tokens.text("context");
+    const figure = `${tokens.muted(archived ? String(this.counts.archive) : "—")}${archived && this.counts.archivePinned > 0 ? ` ${tokens.pin("P")}` : ""}`;
+    const head = ` ${boxes ? "" : tokens.faint("layer ")}${name}`;
+    const gap = Math.max(1, inner - 1 - visibleWidth(head) - visibleWidth(figure));
     this.hitRows.set(lines.length, "layer");
-    lines.push(layerLine);
-    lines.push(fill(`     ${tokens.faint(archiveActive ? "^t back" : "^t swap")}`));
+    put(this.lit(`${head}${" ".repeat(gap)}${figure}`, inner, archived));
 
-    // Leave the navigation untouched on short terminals. The map is one
-    // vertical strip; a row may cover multiple ordered prompt entries. Reserve
-    // a row below it as well as the optional gap above it.
-    const mapHeight = Math.max(0, Math.floor(this.availableRows()) - lines.length - (compact ? 0 : 1) - 1);
-    this.mapCells = width >= 12 && mapHeight >= 3 ? contextCells(this.mapEntries, mapHeight) : [];
-    if (this.mapCells.length > 0) {
-      blank();
-      this.mapStart = lines.length;
-      if (this.hoveredRow !== undefined && (this.hoveredRow < this.mapStart || this.hoveredRow >= this.mapStart + this.mapCells.length)) {
-        this.hoveredRow = undefined;
-      }
-      const selected = this.hoveredRow === undefined ? undefined : this.mapCells[this.hoveredRow - this.mapStart];
-      let tooltip: string[] = [];
-      let tipStart = 0;
-      if (selected !== undefined && selected.entries.length > 0) {
-        const entries = selected.entries;
-        const regions = [...new Set(entries.map((entry) => entry.region))].join(" + ");
-        const estimated = Math.round(entries.reduce((sum, entry) => sum + entry.tokens, 0)).toLocaleString("en-US");
-        const describe = (entry: MapEntry) => entry.label.toLowerCase().startsWith(entry.kind)
-          ? entry.label : `${entry.kind} ${entry.label}`;
-        const detail = entries.length === 1
-          ? `${regions} · ${entries[0]!.handle} · ~${estimated} tok · ${describe(entries[0]!)}`
-          : `${regions} · ${entries.length} entries · ~${estimated} tok · ${[...new Set(entries.map(describe))].join(", ")}`;
-        const wrapped = wrapTextWithAnsi(detail, Math.max(1, width - 8));
-        const limit = Math.min(4, this.mapCells.length);
-        tooltip = wrapped.slice(0, limit);
-        if (wrapped.length > limit && limit > 0) tooltip[limit - 1] = truncateToWidth(`${tooltip[limit - 1] ?? ""}…`, width - 8, "…");
-        tipStart = Math.min(this.hoveredRow! - this.mapStart, this.mapCells.length - tooltip.length);
-      }
-      for (let row = 0; row < this.mapCells.length; row += 1) {
-        const cell = this.mapCells[row]!;
-        const hint = tooltip[row - tipStart] ?? "";
-        lines.push(fill(`   ${cell.ink("███")}  ${tokens.muted(hint)}`));
-      }
-      lines.push(fill(""));
-    } else {
+    // The map takes what is left. It needs its two edges and a few rows to say
+    // anything; when it does not have them the last panel runs to the foot.
+    const mapHeight = available - lines.length - 3;
+    this.mapCells = boxes && width >= 12 && mapHeight >= 3 ? contextCells(this.mapEntries, mapHeight) : [];
+    if (this.mapCells.length === 0) {
+      while (lines.length < available - 1) put("");
+      bottom(boxes ? "" : stale);
       this.mapStart = lines.length;
       this.hoveredRow = undefined;
+      return lines;
     }
+    bottom();
+    top("prompt");
+    this.mapStart = lines.length;
+    if (this.hoveredRow !== undefined && (this.hoveredRow < this.mapStart || this.hoveredRow >= this.mapStart + this.mapCells.length)) {
+      this.hoveredRow = undefined;
+    }
+    const beside = this.hoveredRow === undefined ? this.mapNames() : this.mapHint(this.hoveredRow - this.mapStart, inner - MAP_X - MAP_WIDTH - 2);
+    for (const [row, cell] of this.mapCells.entries()) put(` ${cell.ink("█".repeat(MAP_WIDTH))}  ${beside[row] ?? ""}`);
+    bottom();
     return lines;
+  }
+
+  /** The kind each stretch of the strip is, named where it starts. */
+  private mapNames(): string[] {
+    let last: NodeKind | undefined;
+    return this.mapCells.map((cell) => {
+      if (cell.kind === last || cell.kind === undefined) return "";
+      last = cell.kind;
+      return tokens.faint(cell.kind);
+    });
+  }
+
+  /** What the row under the pointer holds, beside it. */
+  private mapHint(at: number, width: number): string[] {
+    const entries = this.mapCells[at]?.entries ?? [];
+    if (entries.length === 0) return [];
+    const regions = [...new Set(entries.map((entry) => entry.region))].join(" + ");
+    const estimated = Math.round(entries.reduce((sum, entry) => sum + entry.tokens, 0)).toLocaleString("en-US");
+    const describe = (entry: MapEntry) => entry.label.toLowerCase().startsWith(entry.kind)
+      ? entry.label : `${entry.kind} ${entry.label}`;
+    const detail = entries.length === 1
+      ? `${regions} · ${entries[0]!.handle} · ~${estimated} tok · ${describe(entries[0]!)}`
+      : `${regions} · ${entries.length} entries · ~${estimated} tok · ${[...new Set(entries.map(describe))].join(", ")}`;
+    const room = Math.max(1, width);
+    const wrapped = wrapTextWithAnsi(detail, room);
+    const limit = Math.min(4, this.mapCells.length);
+    const hint = wrapped.slice(0, limit);
+    if (wrapped.length > limit && limit > 0) hint[limit - 1] = truncateToWidth(`${hint[limit - 1] ?? ""}…`, room, "…");
+    const start = Math.min(at, this.mapCells.length - hint.length);
+    const out: string[] = [];
+    hint.forEach((line, index) => { out[start + index] = tokens.muted(line); });
+    return out;
   }
 }

@@ -12,7 +12,8 @@
  */
 import { matchesKey, type Component, type Focusable } from "@earendil-works/pi-tui";
 
-import { padLine, tokens } from "./tokens.js";
+import { boxed } from "./frame.js";
+import { tokens } from "./tokens.js";
 
 export interface JumpTarget {
   /** Single lowercase letter. */
@@ -57,17 +58,7 @@ export class JumpOverlay implements Component, Focusable {
   }
 
   render(width: number): string[] {
-    const inner = Math.max(20, Math.min(width, 58));
-    const lines: string[] = [];
-    lines.push(padLine(` ${tokens.bold(tokens.text("Jump"))} ${tokens.faint("· one key, then a letter")}`, inner));
-    lines.push(padLine("", inner));
-    for (const target of this.targets) {
-      const key = tokens.accent(tokens.bold(` ${target.key} `));
-      const name = tokens.text(target.label.padEnd(11));
-      lines.push(padLine(`  ${key} ${name}${tokens.faint(target.description)}`, inner));
-    }
-    lines.push(padLine("", inner));
-    lines.push(padLine(`  ${tokens.faint("esc stays where you are")}`, inner));
-    return lines.map((line) => tokens.panel(line));
+    const rows = this.targets.map((target) => ` ${tokens.accent(tokens.bold(target.key))}  ${tokens.text(target.label.padEnd(11))}${tokens.muted(target.description)}`);
+    return boxed(rows, width, { title: tokens.bold(tokens.text("jump")), keys: tokens.faint("one letter lands · esc stays") }, true);
   }
 }
