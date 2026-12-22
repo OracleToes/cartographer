@@ -1,7 +1,7 @@
 import "./agent-reminder.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,6 +114,7 @@ for (const script of ["install.sh", "scripts/install.sh"]) {
       for (const folder of ["mine", "cli-tools"]) mkdirSync(join(home, "skills", folder), { recursive: true });
       writeFileSync(join(home, "skills", "mine", "SKILL.md"), "mine");
       writeFileSync(join(home, "skills", "cli-tools", "SKILL.md"), "old");
+      writeFileSync(join(home, "skills", "cli-tools", "stale.md"), "old");
       writeFileSync(join(home, "config.json"), "{}");
 
       const run = spawnSync(join(repo, script), [], {
@@ -129,12 +130,51 @@ for (const script of ["install.sh", "scripts/install.sh"]) {
       }
       assert.equal(readFileSync(join(home, "skills", "mine", "SKILL.md"), "utf8"), "mine");
       assert.equal(readFileSync(join(home, "config.json"), "utf8"), "{}");
+      assert.ok(!existsSync(join(home, "skills", "cli-tools", "stale.md")), "a shipped skill is replaced whole");
+      assert.ok(existsSync(join(home, "dist", "cli.js")), "the program is installed");
       assert.ok(statSync(join(home, "bin", "carto")).mode & 0o100, "the launcher can be run");
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
   });
 }
+
+test("an install never deletes the checkout it copies from", () => {
+  const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const base = mkdtempSync(join(tmpdir(), "carto-install-"));
+  try {
+    // A small stand-in checkout: a failure here must not delete the real one.
+    const checkout = join(base, "checkout");
+    for (const folder of ["src", "dist", "bin", "scripts", "skills/one"]) mkdirSync(join(checkout, folder), { recursive: true });
+    for (const file of ["package.json", "package-lock.json", "tsconfig.json", "src/kept", "skills/one/SKILL.md"]) writeFileSync(join(checkout, file), "{}");
+    cpSync(join(repo, "scripts", "install-home.mjs"), join(checkout, "scripts", "install-home.mjs"));
+    const stubs = join(base, "stubs");
+    mkdirSync(stubs);
+    writeFileSync(join(stubs, "npm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const install = (home) => spawnSync(process.execPath, [join(checkout, "scripts", "install-home.mjs")], {
+      cwd: checkout,
+      encoding: "utf8",
+      env: { ...process.env, HOME: base, CARTO_HOME: home, PATH: `${stubs}:${process.env.PATH}` },
+    });
+
+    const home = join(base, "home");
+    mkdirSync(home);
+    symlinkSync(join(checkout, "skills"), join(home, "skills"));
+    const linked = install(home);
+    assert.equal(linked.status, 0, linked.stderr);
+    assert.ok(existsSync(join(checkout, "skills", "one", "SKILL.md")), "a linked skills folder is left alone");
+
+    // An empty CARTO_HOME resolves to the working directory, which is the checkout.
+    for (const same of [checkout, ""]) {
+      const refused = install(same);
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /CARTO_HOME is this checkout/);
+      assert.ok(existsSync(join(checkout, "src", "kept")));
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
 
 test("the skills view groups by repository, toggles, arms and folds", async () => {
   const { SkillsView } = await import("../dist/ui/skills-view.js");

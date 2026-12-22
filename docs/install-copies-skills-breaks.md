@@ -12,3 +12,8 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 4 | An install while Carto is open replaces the program files and `node_modules` under it (as before the fix) | medium | builder |
 | 5 | The install stops part way (for example `npm ci` with no network): new code, but old or missing packages (as before the fix) | low | builder |
 | 6 | The test replaces `npm` with a stub, so it does not check the build or `npm ci` | — | builder |
+| 7 | A relative `CARTO_HOME` is resolved against the checkout, not the folder the command runs from, so Carto is installed inside the checkout (as before the fix) | low | verifier |
+| 8 | A failure during the skill copy (permissions, full disk) stops the install before `npm ci`: new code, old packages | low | verifier |
+| 9 | The person's skill in another folder has the same `name:` as a shipped one; one hides the other, by folder order | low | verifier |
+
+Fixed after the first check: a `skills` folder in `CARTO_HOME` that links to the checkout's, and a `CARTO_HOME` that is the checkout, made the install delete its own source.
