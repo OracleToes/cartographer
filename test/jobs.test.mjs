@@ -782,7 +782,7 @@ test("bash: a job whose output goes through `tail` says that nothing shows befor
     const tool = bashTool(0.3, jobs, undefined, undefined, 5);
     const go = join(root, "go");
     const started = (await bash(tool, { command: `(echo done; until test -f ${go}; do sleep 0.05; done; exit 3) | tail -5` })).text;
-    assert.match(started, /^still running as J1 \(not an error: it keeps running\)\. Its output goes through `tail`, which prints nothing until its input ends: what goes through it shows only at the end, and `until` cannot see a text in it\. The exit code will be `tail`'s, not the command's\. Leave `tail` out of a long command: /);
+    assert.match(started, /^still running as J1 \(not an error: it keeps running\)\. Its output goes through `tail`, which prints nothing until its input ends: what goes through it shows only at the end, and `until` cannot see a text in it\. An exit code of 0 will be `tail`'s, and says nothing about the command before it\. Leave `tail` out of a long command: /);
     assert.doesNotMatch(started, /waiting for input/, "the silence is explained");
     jobs.waitsRefused.add("J1");
     const missed = (await bash(tool, { job: "J1", until: "done", wait: 0.4 })).text;
@@ -802,18 +802,22 @@ test("bash: a job whose output goes through `tail` says that nothing shows befor
     assert.match((await bash(tool, { command: "true | tail -3; sleep 30" })).text, /\. A part of it goes through `tail`: that part shows nothing until it ends/);
     // At the command's end it holds back what is still to come, whatever was printed before it.
     const header = (await bash(tool, { command: "echo === build ===; sleep 30 | tail -15" })).text;
-    assert.match(header, /^=== build ===\nstill running as J5 .*Its output goes through `tail`/);
+    assert.match(header, /^=== build ===\nstill running as J5 .*The end of it goes through `tail`/);
     jobs.waitsRefused.add("J5");
-    assert.match((await bash(tool, { job: "J5", until: "done", wait: 0.4 })).text, /"done" did not appear within the 0\.4 s wait\. Its output goes through `tail`/);
+    assert.match((await bash(tool, { job: "J5", until: "done", wait: 0.4 })).text, /"done" did not appear within the 0\.4 s wait\. The end of it goes through `tail`/);
     // Errors that print live do not hide it either.
     const warn = join(root, "warn");
     const live = (await bash(tool, { command: `(until test -f ${warn}; do sleep 0.05; done; echo careful >&2; sleep 30) | tail -3` })).text.match(/J\d+/)[0];
     writeFileSync(warn, "");
     await eventually(() => summarizeJobs(jobs).find((job) => job.handle === live).unreadLines === 1, "the error line");
     jobs.waitsRefused.add(live);
-    assert.match((await bash(tool, { job: live, until: "done", wait: 0.4 })).text, /careful\n.*"done" did not appear .* Its output goes through `tail`/);
+    assert.match((await bash(tool, { job: live, until: "done", wait: 0.4 })).text, /careful\n.*"done" did not appear .* The end of it goes through `tail`/);
     // The advice is for `tail`: `sort` is there for its result.
     assert.doesNotMatch((await bash(tool, { command: "sleep 30 | sort" })).text, /Leave/);
+    // A failure is not `tail`'s: the pipe was never reached, or something around it ended.
+    const failed = (await bash(tool, { command: "(sleep 0.6; exit 101) && echo tests | tail -3" })).text.match(/J\d+/)[0];
+    jobs.waitsRefused.add(failed);
+    assert.match((await bash(tool, { job: failed, until: "exit" })).text, /exited \(101\)$/);
     // A signal is no exit code of `tail`.
     const cut = (await bash(tool, { command: "sleep 30 | tail -3" })).text.match(/J\d+/)[0];
     assert.match((await bash(tool, { job: cut, command: "^C", until: "exit" })).text, /exited \(signal SIGINT\)$/);

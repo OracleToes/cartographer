@@ -601,7 +601,7 @@ export function noteOtherWork(table: JobTable, tool: string, args: unknown): voi
 const HOLDS_BACK = /(?<!\|)\|&?\s*(tail(?![^|;&\n]*\s(?:-[a-zA-Z0-9]*[fF]|--follow|(?:-n\s*|-c\s*)?\+\d))|sort|wc)\b((?:>&|[^|;&\n])*)/g;
 
 /** A here-document; the rest of its first line is part of the command, and its body is not. */
-const HERE_DOCUMENT = /(?<!<)<<-?\s*(['"]?)(\w+)\1([^\n]*)[\s\S]*?\n[ \t]*\2(?=\s|$)/g;
+const HERE_DOCUMENT = /(?<!<)<<-?\s*(['"]?)(\w+)\1([^\n]*)\n(?:[\s\S]*?\n)?[ \t]*\2(?=\s|$)/g;
 
 /** A command given to a shell in quotes, which is a command all the same. */
 const SHELL_COMMAND = /\b(?:ba|da|z)?sh\s+-[a-z]*c\s+(?:'([^']*)'|"((?:\\[\s\S]|[^"\\])*)")/g;

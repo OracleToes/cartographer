@@ -776,13 +776,14 @@ export function bashTool(
         && (held.ends ? fresh || until !== undefined || result.output.trim() === "" : started?.printed === false);
       const heldBack = !says ? undefined : [
         held.ends
-          ? `Its output goes through \`${held.by}\`, which prints nothing until its input ends: what goes through it shows only at the end, and \`until\` cannot see a text in it.`
+          ? `${started?.printed === true ? "The end of it" : "Its output"} goes through \`${held.by}\`, which prints nothing until its input ends: what goes through it shows only at the end, and \`until\` cannot see a text in it.`
           : `A part of it goes through \`${held.by}\`: that part shows nothing until it ends, and \`until\` cannot see a text in it.`,
-        ...(!fresh || held.exit === undefined ? [] : [held.exit === "command" ? `The exit code will be \`${held.by}\`'s, not the command's.` : `\`$?\` after it is \`${held.by}\`'s exit code, not the command's.`]),
+        ...(!fresh || held.exit === undefined ? [] : [held.exit === "command" ? `An exit code of 0 will be \`${held.by}\`'s, and says nothing about the command before it.` : `\`$?\` after it is \`${held.by}\`'s exit code, not the command's.`]),
         ...(fresh && held.by === "tail" ? ["Leave `tail` out of a long command: long output is cut to its end here anyway."] : []),
       ].join(" ");
-      // The status line shows only the number, and 0 from `tail` reads as success.
-      const exitNote = fresh || result.status !== "exited" || result.exitSignal !== null || held?.exit === undefined ? ""
+      // The status line shows only the number, and 0 from `tail` reads as success. Another code is seldom
+      // `tail`'s: a build before the pipe failed, or `timeout` ended it.
+      const exitNote = fresh || result.status !== "exited" || result.exitCode !== 0 || held?.exit === undefined ? ""
         : held.exit === "command" ? ` (the exit code of \`${held.by}\`, not of the command before it)`
         : ` (\`$?\` after the pipe was the exit code of \`${held.by}\`, not of the command before it)`;
       const status = refused !== undefined

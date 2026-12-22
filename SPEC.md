@@ -1545,11 +1545,10 @@ shell line may hold any markup, so `read`, `edit`, `create` and `bash`'s
   `wc`, the line says instead, at the start, after a missed `until` and at a read that finds
   nothing, that what goes through it shows only at the end and that `until` cannot see a text in
   it. Of such a pipe in the middle of a command it says so of a part, and only while the job has
-  printed nothing. For a new command it adds that the exit code (or a `$?` asked for after the
+  printed nothing. For a new command it adds that an exit code of 0 (or a `$?` asked for after the
   pipe) will be that program's. Not counted:
   `tail -f`, `tail -n +2`, a pipe in quotes (but for `sh -c '…'`), in `$(…)` or in the body of a here-document, and one whose
-  result goes to a file while the command goes on. When such a job exits with a code, the line adds
-  whose code it is: `exited (<code>) (the exit code of `tail`, not of the command before it)`.
+  result goes to a file while the command goes on. When such a job exits with 0, the line adds whose code it is: `exited (0) (the exit code of `tail`, not of the command before it)`.
   The description says not to pipe a long command through `tail`.
   A process still running at the wait is never
   killed: it is spawned into the job table and stays there as its `J`; one
