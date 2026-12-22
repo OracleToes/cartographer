@@ -159,6 +159,10 @@ export class TreeView implements Component, Focusable {
   private textBusy = false;
   private painted: { content: FileText; width: number; lines: string[] } | undefined;
   private pending: PendingDelete | undefined;
+  /** How long `d` must be quiet, before the second press and after it, for that press to delete. A held key is never quiet. */
+  quietMs = 150;
+  private lastDelete = Number.NEGATIVE_INFINITY;
+  private confirming: ReturnType<typeof setTimeout> | undefined;
   /** The note `t` opened in the detail. */
   private detailNote: string | undefined;
 
@@ -494,8 +498,18 @@ export class TreeView implements Component, Focusable {
 
   // ── Delete ───────────────────────────────────────────────────────────────
 
-  /** `d`: the first press asks, the second one over the same entry deletes. */
+  /**
+   * `d`: the first press asks, the second one over the same entry deletes.
+   *
+   * Few terminals tell a held key from one pressed again, so the second press
+   * acts only when no other `d` follows it at once: a held key goes on, and
+   * then none of its repeats counts.
+   */
   deleteSelected(): void {
+    const now = performance.now();
+    const held = now - this.lastDelete < this.quietMs;
+    this.lastDelete = now;
+    clearTimeout(this.confirming);
     const row = this.selectedRow();
     if (row === undefined || row.more !== undefined) return;
     const pending = this.pending;
@@ -507,8 +521,13 @@ export class TreeView implements Component, Focusable {
       this.onChange?.();
       return;
     }
-    this.pending = undefined;
-    this.onDelete?.(pending.path, pending.permanent);
+    if (held) return;
+    this.confirming = setTimeout(() => {
+      // Another key, a click or a refresh may have taken the question back.
+      if (this.pending !== pending) return;
+      this.pending = undefined;
+      this.onDelete?.(pending.path, pending.permanent);
+    }, this.quietMs);
   }
 
   /** The trash did not take it: ask again, for a delete that cannot be undone. */

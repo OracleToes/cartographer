@@ -1289,7 +1289,8 @@ the cursor on the best one. The best 500 are shown, and the header says how many
 characters and escape sequences in a file are never sent to the terminal.
 
 **Deleting.** The first `d` changes nothing on the disk: it asks, and says what will
-happen. The second `d` deletes. Any other key, a moved cursor or a held key does not.
+happen. The second `d` deletes, when no other `d` comes within 150 ms before or after it: a
+held key repeats, and few terminals say so. Any other key, a moved cursor or a held key does not.
 The entry goes to the trash through `gio trash`. When there is no trash, the
 question says that the delete is for good. When the trash refuses, nothing is
 deleted, and the person is asked again, this time about a delete for good. For a

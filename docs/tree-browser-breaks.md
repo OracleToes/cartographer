@@ -8,7 +8,7 @@ builder's estimates. None of these was tried, unless the row says so.
 
 | # | Way it could break | Likelihood | Source |
 |---|---|---|---|
-| 1 | A held `d` counts as two presses in a terminal that does not report key repeats (no Kitty keyboard protocol; tmux by default). The file goes to the trash, or for good where there is no trash. A short time limit does not help, because the first repeat comes after 200 to 600 ms. Fix idea: act on the second `d` only when no third follows within about 100 ms | medium | builder |
+| 1 | A held `d` whose repeats come more than 150 ms apart (a keyboard set very slow, a bad line that holds keys back) counts as two presses. Until 2026-12-22 every held `d` did, in tmux; now the second press waits to see that no other follows | very low | builder |
 | 2 | A pinned file is deleted in the Tree and its pin stays in the Brain, naming a file that is gone | medium | builder |
 | 3 | A folder on a slow or hung network filesystem: each folder is opened and read with synchronous calls, so one slow call blocks the screen however short the slices are | low on a local disk, high on a hung mount | builder |
 | 4 | Search uses what the last walk found. A file made a few seconds ago can be missing until the next walk ends | medium, short-lived | builder |
