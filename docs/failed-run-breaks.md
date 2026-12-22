@@ -19,3 +19,6 @@ Items are for the breaking phase, which runs only when Momo asks. Likelihoods ar
 | 9 | The error of a context that overflowed is not cleaned of control codes: with a plain-text body that holds them, "Collapse stopped" and the collapse's own line break the frame. Older behaviour, seen on `main` too | very low | verifier |
 | 10 | An emoji at the 300th character is cut in half, and of some rare control sequences the harmless rest is shown | very low | verifier |
 | 11 | A pause that ended a run with nothing queued behind it: `^v` again says "the agent may work again", and nothing starts until the person writes or presses `^r` | medium, older behaviour | builder |
+| 12 | Two `^v` that arrive in one read (a lagging ssh connection): the second looks for queued messages while the first is still ending the run, and finds a live run. The message stays queued until `^x` or the next message. Never seen with two separate presses, 0 to 300 ms apart | very low by hand | verifier |
+| 13 | A timed rest that ends during a pause wakes the agent, and a request goes out while the screen says "paused". Older behaviour, seen on `main` too | low, seen | verifier |
+| 14 | Line driver: `/pause` typed while a line is being answered is read only after the answer. Older behaviour | medium there | verifier |

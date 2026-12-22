@@ -1999,8 +1999,8 @@ The person types in the input box normally, unpauses, and the run continues
 unaffected. Nothing is committed or discarded by a pause, and the agent is not
 told it happened. A pause that is never released leaves the run stopped; it is
 not a cancel. Where there is no stream to hold (a round of tool calls, the wait
-before a failed request is tried again), the pause ends the run, and unpausing
-sends what the person had queued behind it.
+for a reply to begin or for a failed request to be tried again), the pause ends
+the run, and unpausing sends what the person had queued behind it.
 
 **Send while paused** behaves as if the run had not been paused:
 
