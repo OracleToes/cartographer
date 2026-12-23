@@ -16,6 +16,8 @@ new context starts nearly full, and you cannot work.
    waits for input. Example: `rg -n "drawWorld" src/`
 3. In `bash`, always limit what you print: `sed -n '1820,1900p' src/app.ts`, or
    `| head -80`. Never `cat` a large file: it costs as much as reading it whole.
+   A list that `head` cut can miss the match you need: do not conclude "there is
+   no other use" from it.
 4. No output and `exited (1)` means no match. Try another name. The result may
    be flagged as an error. Ignore that.
 5. Read only the part you need: `read` with `offset` and `limit`, or `sed -n` as above. Example:
@@ -31,8 +33,8 @@ new context starts nearly full, and you cannot work.
 - Keeping the R of a small `read` slice keeps only that slice. Carto reads the same
   lines again at each collapse, so their content can shift if the file changed.
 - In `collapse` `keep`, list only what the next step needs, not the last list.
-- Instead of keeping a large file, write in the Ledger or in `next` the file, the
-  symbols and their line ranges. Example:
+- Instead of keeping a large file, write in its Atlas node or in `next` the file,
+  the symbols and their line ranges. Example:
   `F12 src/app.ts: drawWorld ~1840-1920, handleKey ~2310-2400.`
   After the collapse, read those ranges again.
 

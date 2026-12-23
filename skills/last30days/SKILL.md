@@ -16,8 +16,13 @@ last30days "<topic>"
 ```
 
 A run can take minutes. If the result says `still running as J<n>`, it is a
-job: read its output later with `bash`, `job` J<n> and an empty command. If it
-says `exited (<code>)`, the output is already there.
+job. Go on with other work: the state names the job when it exits, and then you
+read it with `bash` and `job` J<n>. With nothing else to do, wait for it with
+`job` J<n> and `until: "exit"`. If the result says `exited (<code>)`, the output
+is already there.
+
+The report leaves your context at the next `collapse`. Write what you need from
+it in Atlas first, each finding with its link.
 
 Every run also prints `[Planner] No --plan passed … YOU ARE the planner`.
 Ignore it: the run went on, and the report follows. Never pass `--plan`.
@@ -74,5 +79,5 @@ clone at `<dir>`, this is the same command:
 python3 <dir>/skills/last30days/scripts/last30days.py "<topic>"
 ```
 
-If there is no clone on this machine, the person needs to know that before any
-research can run.
+If there is no clone on this machine, tell the person in `chat`. Do not install
+it yourself.
