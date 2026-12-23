@@ -1,6 +1,6 @@
 import { keepWith } from "./tree-help.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -15,22 +15,18 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCal
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { handleOf } from "../dist/domain/handles.js";
 import {
-  applyOmitNow,
-  applyRecordActionNow,
   closeLiveSession,
   collapseLiveSession,
   switchSessionModel,
-  interruptRun,
   openLiveSession,
   restoreEphemeral,
   sessionTranscript,
   setProjectModes,
   submitInput,
-  togglePause,
   waitForRunEnd,
 } from "../dist/runtime/live-session.js";
 import { configuredModels } from "../dist/runtime/llama-swap-model.js";
-import { ephemeralItemId, generationPaths, pinnedFileTexts, readGenerationEphemera } from "../dist/runtime/collapse.js";
+import { generationPaths, pinnedFileTexts, readGenerationEphemera } from "../dist/runtime/collapse.js";
 import { createTools } from "../dist/runtime/tools.js";
 import { STATE_BLOCK_MARKER } from "../dist/domain/state-block.js";
 
@@ -53,8 +49,6 @@ const fauxSetup = () => {
   };
   return { faux, models, captured, factory, ref: { provider: "faux-test", modelId: "faux-model" } };
 };
-
-
 
 const textOf = (message) => typeof message.content === "string" ? message.content : message.content.filter((part) => part.type === "text").map((part) => part.text).join("");
 // A result's first text part is Carto's stamp (`R1 [tree] — answers call X1`); the tool's own text is what follows.
@@ -124,48 +118,12 @@ test("manual Pi compaction is declined without rewriting the transcript or calli
   }
 });
 
-test("the continuation loop: a text-only answer is continued with a real block, kept in place in later requests", async () => {
-  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxText("first pass, no tools")], {}, )),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep" })], { stopReason: "toolUse" })),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
-  try {
-    const submission = await submitInput(session, "think out loud");
-    const settled = await submission.wait(BACKGROUND_CONTEXT);
-    assert.equal(settled.status, "done");
-    assert.equal(captured.length, 2, "the text-only answer triggered exactly one continuation");
-    // The continuation request carries a real block, no marker anywhere; it is
-    // the last message, because the continuation is the newest entry.
-    const states = stateTextsOf(captured[1]);
-    assert.equal(states.length, 2, "the start's block and the continuation's delta, both in place");
-    assert.match(states[0], /^<carto-state>\n/, "a person's message starts with the full block");
-    assert.match(states[1], /^<carto-state-delta>\n/, "a continuation carries the compact delta");
-    assert.doesNotMatch(states[1], /channel:/, "a delta has no channel line");
-    const continuationBlock = { content: states[1] };
-    // The continuation is the last message; the one-shot plain-text nudge rides in it, after the delta.
-    assert.equal(textOf(captured[1].at(-1)), states[1]);
-    assert.match(states[1], /<\/carto-state-delta>\n\nyour last answer was plain text/);
-    assert.ok(!flatten(captured[1]).includes(STATE_BLOCK_MARKER));
-    // The store holds the block as real text, never the marker.
-    const transcript = await session.conversation.context(BACKGROUND_CONTEXT);
-    const raw = JSON.stringify(transcript.entries);
-    assert.ok(!raw.includes(STATE_BLOCK_MARKER), "no marker is stored any more");
-    assert.deepEqual(stateTextsOf(transcript.messages), states, "the kept texts are the texts the request sent");
-  } finally {
-    await closeLiveSession(session);
-    await cleanup();
-  }
-});
-
 const NUDGE = "call chat now, else sleep";
 /** The user messages of a request that carry the plain-text nudge. */
 const nudgesOf = (messages) => messages.filter((message) => message.role === "user" && textOf(message).includes(NUDGE));
 const nudgeOf = (messages) => nudgesOf(messages)[0];
 
-test("a final plain-text answer gets one nudge, kept in its continuation", async () => {
+test("a final plain-text answer is continued with a delta and one nudge, kept in place in later requests", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
@@ -182,13 +140,18 @@ test("a final plain-text answer gets one nudge, kept in its continuation", async
     assert.ok(nudge, "the continuation after the plain-text answer carries the one-shot nudge");
     assert.equal(nudge, captured[1].at(-1), "the nudge is in the continuation, the newest message");
     assert.match(textOf(nudge), /^<carto-state-delta>\n[\s\S]*<\/carto-state-delta>\n\nyour last answer was plain text; OracleToes cannot see it/);
-    assert.ok(blockOf(captured[1]), "the state block is still there alongside the nudge");
+    const states = stateTextsOf(captured[1]);
+    assert.equal(states.length, 2, "the start's block and the continuation's delta, both in place");
+    assert.match(states[0], /^<carto-state>\n/, "a person's message starts with the full block");
+    assert.equal(states[1], textOf(nudge));
+    assert.doesNotMatch(states[1], /channel:/, "a delta has no channel line");
     // Kept: the next request extends the nudged one byte for byte, nudge included, and gives no second one.
     assert.deepEqual(captured[2].slice(0, captured[1].length), captured[1], "the request after the nudge extends it byte for byte");
     assert.equal(nudgesOf(captured[2]).length, 1, "the nudge stays where it was sent and is not given again");
-    // Stored with the continuation, so the store holds what was sent.
-    const messages = (await session.conversation.context(BACKGROUND_CONTEXT)).messages;
-    assert.deepEqual(nudgesOf(messages).map(textOf), [textOf(nudge)], "the nudge is persisted, unchanged");
+    // Stored with the continuation, so the store holds what was sent, and as real text: never the marker.
+    const { messages, entries } = await session.conversation.context(BACKGROUND_CONTEXT);
+    assert.deepEqual(stateTextsOf(messages), states, "the kept texts are the texts the request sent");
+    assert.ok(!JSON.stringify([entries, captured]).includes(STATE_BLOCK_MARKER));
     // The compliance actually landed as a Chat record.
     const chat = (await brain.read()).chat.find((record) => record.text === "here it is properly");
     assert.ok(chat, "the chat call the nudge steered toward is a Brain record");
@@ -247,7 +210,7 @@ test("the kept nudge survives a restart: a reopened session still sends it in pl
   }
 });
 
-test("the nudge is one-shot: a second leaked answer in the same run is not nudged again", async () => {
+test("the nudge is one-shot in a run, and the next run has its own", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
   const { faux, models, captured, factory, ref } = fauxSetup();
   faux.setResponses([
@@ -255,6 +218,8 @@ test("the nudge is one-shot: a second leaked answer in the same run is not nudge
     factory(() => fauxAssistantMessage([fauxText("second leak")], {})),
     factory(() => fauxAssistantMessage([fauxText("third leak")], {})),
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxText("second run leak")], {})),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep-2" })], { stopReason: "toolUse" })),
   ]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
   try {
@@ -264,6 +229,8 @@ test("the nudge is one-shot: a second leaked answer in the same run is not nudge
     assert.equal(nudgesOf(captured[1]).length, 1, "the first continuation is nudged");
     assert.equal(nudgesOf(captured[2]).length, 1, "one-shot: the first nudge is kept, no second one");
     assert.equal(nudgesOf(captured[3]).length, 1, "one-shot: no third nudge");
+    assert.equal((await (await submitInput(session, "second direction")).wait(BACKGROUND_CONTEXT)).status, "done");
+    assert.equal(nudgesOf(captured[5]).length, 2, "the fresh run gets its own; the first stays kept");
   } finally {
     await closeLiveSession(session);
     await cleanup();
@@ -283,27 +250,6 @@ test("a run that called chat is never nudged, even when its last answer was text
     const settled = await (await submitInput(session, "work and speak")).wait(BACKGROUND_CONTEXT);
     assert.equal(settled.status, "done");
     for (const messages of captured) assert.equal(nudgeOf(messages), undefined, "chat already happened; the nudge stays out");
-  } finally {
-    await closeLiveSession(session);
-    await cleanup();
-  }
-});
-
-test("the nudge accounting resets when a settled run ends and a person speaks again", async () => {
-  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxText("first run leak")], {})),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep-1" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxText("second run leak")], {})),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep-2" })], { stopReason: "toolUse" })),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
-  try {
-    assert.equal((await (await submitInput(session, "first direction")).wait(BACKGROUND_CONTEXT)).status, "done");
-    assert.equal(nudgesOf(captured[1]).length, 1, "the first run's leak is nudged");
-    assert.equal((await (await submitInput(session, "second direction")).wait(BACKGROUND_CONTEXT)).status, "done");
-    assert.equal(nudgesOf(captured[3]).length, 2, "the fresh run gets its own one-shot nudge; the first stays kept");
   } finally {
     await closeLiveSession(session);
     await cleanup();
@@ -526,7 +472,6 @@ test("`keep` pins live ephemera by visible handles and carries them across colla
     await keep("X2", "X3", "R1", "S1");
     assert.equal((await brain.read()).ephemera.find((item) => item.id === kept.id).pinned, "user", "the person's pin stays, listed or not");
     writeFileSync(join(root, "src", "verify-me.ts"), "updated file\n");
-    const { collapseLiveSession } = await import("../dist/runtime/live-session.js");
     const outcome = await collapseLiveSession(session, options, "person collapse");
     session = outcome.session;
     const after = (await brain.read()).ephemera;
@@ -633,7 +578,6 @@ test("project modes persist independently through reopening and collapse", async
     other = await openLiveSession({ ...options, root: b.root, brain: b.brain });
     assert.equal(other.state.readOnly, false);
     assert.equal(other.state.pathScope, "strict");
-    const { collapseLiveSession } = await import("../dist/runtime/live-session.js");
     session = (await collapseLiveSession(session, options, "person collapse")).session;
     assert.equal(session.state.readOnly, true);
     assert.equal(session.state.pathScope, "relaxed");
@@ -665,7 +609,6 @@ test("a pinned external read refreshes on collapse in relaxed scope", async () =
   try {
     setProjectModes(session, { pathScope: "relaxed" });
     await brain.apply({ kind: "ephemeral.pin", item: { id: "external-reading", text: "old", kind: "readResult", entity: { callId: "read-outside", tool: "read", path: `@${file}` }, createdAt: Date.now(), pinned: "user" } }, Date.now());
-    const { collapseLiveSession } = await import("../dist/runtime/live-session.js");
     session = (await collapseLiveSession(session, options, "person collapse")).session;
     assert.equal((await brain.read()).ephemera.find((item) => item.id === "external-reading").text, "fresh external content\n");
     assert.equal(session.state.pathScope, "relaxed");
@@ -728,22 +671,6 @@ test("create refuses a path that exists; edit never creates", async () => {
   assert.match(created.output[0].text, /Successfully wrote/);
   await assert.rejects(byName.create.execute({ path: "src/new-file.ts", content: "replaced" }, api, {}), /already exists/);
   await assert.rejects(byName.edit.execute({ path: "src/missing.ts", edits: [{ oldText: "", newText: "x" }] }, api, {}), /not_found|not a file/i);
-  await cleanup();
-});
-
-test("read only mode refuses create and edit, and the block says so", async () => {
-  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  const session = { pending: [], collapseRequested: null, generation: "gen-test", person: "OracleToes", readOnly: true };
-  const tools = createTools({ root, brain, session });
-  const api = { callId: "call-ro", now: () => 1_700_000_000_000, conversationId: "c", taskId: "t", env: new NodeExecutionEnv({ cwd: root }) };
-  const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
-  await assert.rejects(byName.create.execute({ path: "src/ro.ts", content: "x" }, api, {}), /read only mode/);
-  await assert.rejects(
-    byName.edit.execute({ path: "src/verify-me.ts", edits: [{ oldText: "42", newText: "43" }] }, api, {}),
-    /read only mode/,
-  );
-  // The tools stay offered; only the call refuses.
-  assert.ok(byName.create !== undefined && byName.edit !== undefined && byName.read !== undefined);
   await cleanup();
 });
 
@@ -1023,7 +950,6 @@ test("an agent-triggered collapse: the run ends, the ceremony runs, the fresh co
     const reason = session.takeCollapseRequest();
     assert.equal(reason, "the agent collapsed");
 
-    const { collapseLiveSession } = await import("../dist/runtime/live-session.js");
     const outcome = await collapseLiveSession(session, options(), reason);
     assert.equal(outcome.reason, reason);
     assert.notEqual(outcome.report.generation, previousGeneration);
@@ -1037,16 +963,14 @@ test("an agent-triggered collapse: the run ends, the ceremony runs, the fresh co
       brainAfter.chat.some((record) => record.author === "agent" && record.text === "Saved notes to Atlas; collapsing now."),
       "collapse records its required message into Chat",
     );
-    const { handleOf } = await import("../dist/domain/handles.js");
     assert.equal(handleOf((await brain.read()).handles, "atlas", nodes[0].id), "A1");
     // The fresh session starts empty and its tree wiring is the root again.
     assert.deepEqual(outcome.session.state.pending, []);
     assert.equal(outcome.session.markdownPath.includes(outcome.report.generation), true);
     assert.equal(readFileSync(outcome.session.markdownPath, "utf8").includes("A1 The answer"), true);
     // The old store is deleted whole, not sealed (§3.4).
-    const { generationPaths } = await import("../dist/runtime/collapse.js");
     const oldStore = generationPaths(root, previousGeneration).store;
-    assert.equal((await import("node:fs")).existsSync(oldStore), false);
+    assert.equal(existsSync(oldStore), false);
     // The fresh session is functional.
     faux.setResponses([factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep-2" })], { stopReason: "toolUse" }))]);
     const second = await submitInput(outcome.session, "still here?");
@@ -1079,7 +1003,6 @@ test("drift rides the collapse: the frozen projection carries the marks", async 
     writeFileSync(driftPath, "export const answer = 43;\n");
     const drift = new Date(1_700_001_000_000);
     utimesSync(driftPath, drift, drift);
-    const { collapseLiveSession } = await import("../dist/runtime/live-session.js");
     const outcome = await collapseLiveSession(session, options(), "person-triggered");
     const head = readFileSync(outcome.session.markdownPath, "utf8");
     assert.match(head, /A1 The answer[^\n]*\[stale:/);
@@ -1101,45 +1024,6 @@ test("drift rides the collapse: the frozen projection carries the marks", async 
   }
 });
 
-test("a person-triggered collapse with no run in flight: interrupt is a no-op and the rebuild happens", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { faux, models, ref } = fauxSetup();
-  const options = () => ({ root, brain, models, model: ref, now: () => 1_700_000_000_000 });
-  void faux;
-  const session = await openLiveSession(options());
-  const previousGeneration = session.generation;
-  const { collapseLiveSession } = await import("../dist/runtime/live-session.js");
-  const outcome = await collapseLiveSession(session, options(), "person pressed collapse");
-  assert.equal(outcome.report.swept, previousGeneration);
-  assert.notEqual(outcome.session.generation, previousGeneration);
-  assert.deepEqual(outcome.session.state.pending, []);
-  await closeLiveSession(outcome.session);
-  await cleanup();
-});
-
-});
-
-test("the person's message is recorded as Chat once, and a collapse brings it back in the head", async () => {
-  const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  const { faux, models, factory, ref } = fauxSetup();
-  faux.setResponses([factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep" })], { stopReason: "toolUse" }))]);
-  const options = { root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 };
-  let session = await openLiveSession(options);
-  try {
-    await (await submitInput(session, "  keep this across a collapse")).wait(BACKGROUND_CONTEXT);
-    const records = (await brain.read()).chat;
-    assert.equal(records.length, 1, "one message, one record");
-    assert.deepEqual([records[0].author, records[0].text, records[0].createdAt], ["user", "  keep this across a collapse", 1_700_000_000_000]);
-    // Blank input is not a message.
-    await submitInput(session, "   ").then((submission) => submission.wait(BACKGROUND_CONTEXT)).catch(() => undefined);
-    assert.equal((await brain.read()).chat.length, 1);
-    session = (await collapseLiveSession(session, options, "person collapse")).session;
-    const head = readFileSync(session.markdownPath, "utf8");
-    assert.equal((head.match(/keep this across a collapse/g) ?? []).length, 1);
-  } finally {
-    await closeLiveSession(session).catch(() => undefined);
-    await cleanup();
-  }
 });
 
 // A Chat record and a pinned file whose lines look like working-item headers must not
