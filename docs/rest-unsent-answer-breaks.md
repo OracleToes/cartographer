@@ -36,7 +36,7 @@ What each test catches (`test/rest-unsent-answer.test.mjs`; whole sessions with 
 - "a closing word shorter than the least length beside `sleep` rests, and the least length itself does not": the least length off by one; the spaces around a text counted.
 - "lines of narration before tool calls do not add up to an answer": parts added up.
 - "the person has their chat reply: a long closing remark beside `sleep` is not taken for an answer": the reply condition dropped, which is the length-alone rule.
-- "text beside the `chat` call that answers, then `sleep`, rests": the same, for text in the answering message.
+- (Removed on 2026-12-22: "text beside the `chat` call that answers, then `sleep`, rests"; the test that the person has their chat reply catches the same break.)
 - "a timed rest is not the rest until the person writes: text beside `sleep` with seconds rests": a timed rest refused.
 - "after the agent's own collapse its message is the newest in Chat: a closing remark beside `sleep` in the new context rests": a refusal in the context after a collapse, where "no chat in this run" is always true.
 - "a new message starts clean: text of the run before is not an answer to it, and the one refusal is there again": a count or a spent refusal carried into the next message's run.
