@@ -19,7 +19,7 @@ const call = (res, name, args) => {
 async function carto(scenario) {
   const root = mkdtempSync(join(tmpdir(), "carto-lines-"));
   mkdirSync(join(root, ".brain"));
-  const brain = await openBrain(":memory:");
+  let brain = await openBrain(":memory:");
   const requests = [];
   let wake = () => undefined;
   const server = createServer((req, res) => {
@@ -48,7 +48,11 @@ async function carto(scenario) {
   const input = new PassThrough();
   const model = { provider: "llama-swap", modelId: "Lines" };
   const models = configuredModels({ version: 1, model: "llama-swap/Lines", llamaSwapEndpoint: `http://127.0.0.1:${server.address().port}/v1` }, model);
-  const done = runHeadless({ root, brain, models, model, input, output: sink(), error: sink() });
+  const done = runHeadless({ root, brain, models, model, input, output: sink(), error: sink(), resetProjectBrain: async () => {
+    await brain.close();
+    brain = await openBrain(":memory:");
+    return { brain };
+  } });
   let taken = 0;
   try {
     await scenario({
@@ -94,7 +98,7 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
 
   // Break caught: `/pause` is read when nothing is left to pause, or what waited goes out during the pause.
   test("`/pause` holds a reply in its stream, keeps what waits, and `/pause off` lets both go on", async () => {
-    await carto(async ({ send, request, sees, text, requests, ended }) => {
+    await carto(async ({ send, request, sees, requests, ended }) => {
       send("start the work");
       const first = await request();
       first.res.write(chunk({ role: "assistant", content: "Part one " }));
@@ -102,6 +106,7 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
       await new Promise((resolve) => { setTimeout(resolve, 100); });
       send("/pause on", "/jobs");
       await sees("/pause off lets it continue");
+      await sees("no persistent jobs");
       send("/pause off");
       await sees("on again");
       call(first.res, "sleep", {});
@@ -112,7 +117,6 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
       send("/quit");
       assert.equal(await ended(), 0);
       assert.equal(requests(), 2);
-      assert.match(text(), /no persistent jobs/);
     });
   });
 
@@ -177,8 +181,52 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
     });
   });
 
+  // Breaks caught: a message ends a pause, but the next `/pause` says it is on already; what was steered before the pause
+  // is lost when `/quit` ends it.
+  test("a message ends a pause for good, and a steer sent before a pause is answered before `/quit`", async () => {
+    await carto(async ({ send, request, sees, ended }) => {
+      const part = async () => {
+        const next = await request();
+        next.res.write(chunk({ role: "assistant", content: "Part one " }));
+        await new Promise((resolve) => { setTimeout(resolve, 100); });
+        return next;
+      };
+      send("start the work");
+      await part();
+      send("/pause on", "NEW_LINE");
+      await sees("the held reply ends here");
+      const second = await part();
+      assert.match(second.body, /NEW_LINE/);
+      send("/steer STEER_LINE", "/pause", "/quit");
+      const third = await request();
+      assert.match(third.body, /STEER_LINE/);
+      call(third.res, "chat", { text: "answered the steer" });
+      call((await request()).res, "sleep", {});
+      await sees("carto: answered the steer");
+      assert.equal(await ended(), 0);
+    });
+  });
+
+  // Break caught: `/wipe` during a pause is cancelled by a message that waited, which then goes to the fresh session.
+  test("a wipe during a pause is carried out at once and drops what waited", async () => {
+    await carto(async ({ send, request, sees, requests, ended }) => {
+      send("start the work", "WAITING_LINE");
+      (await request()).res.write(chunk({ role: "assistant", content: "Part one " }));
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+      send("/pause on", "/wipe", "/wipe confirm", "NEW_LINE", "/quit");
+      await sees("1 waiting line is dropped");
+      await sees("fresh session ready");
+      const fresh = await request();
+      assert.match(fresh.body, /NEW_LINE/);
+      assert.doesNotMatch(fresh.body, /WAITING_LINE/);
+      call(fresh.res, "sleep", {});
+      assert.equal(await ended(), 0);
+      assert.equal(requests(), 2);
+    });
+  });
+
   // Break caught: a steer with no run to steer is lost, or `/quit` ends Carto before it is answered.
-  test("`/steer` with nothing running is an ordinary message", async () => {
+  test("`/steer` with nothing running starts a run, and `/quit` waits for it", async () => {
     await carto(async ({ send, request, sees, ended }) => {
       send("/steer", "/steer STEER_LINE", "/quit");
       const first = await request();

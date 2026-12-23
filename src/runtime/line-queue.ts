@@ -22,8 +22,8 @@ export interface LineQueue {
   hold(): void;
   release(): void;
   held(): boolean;
-  /** How many lines wait. */
-  size(): number;
+  /** Throw away the lines that wait; says how many there were. */
+  drop(): number;
   /** No line comes any more; the ones that wait are still carried out. */
   end(): void;
   /** Drop what waits and send the worker home. */
@@ -73,7 +73,7 @@ export function createLineQueue(): LineQueue {
     hold() { holding = true; },
     release() { holding = false; pump(); },
     held: () => holding,
-    size: () => waiting.length,
+    drop: () => waiting.splice(0).length,
     end() { ended = true; holding = false; pump(); },
     stop() { first = []; waiting = []; ended = true; holding = false; pump(); },
   };

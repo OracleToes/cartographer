@@ -15,7 +15,7 @@
  *                (§9): nothing is committed or discarded, and the agent is not
  *                told. What waited when the pause came goes on waiting until
  *                /pause off. A message, /collapse or /quit typed during the pause
- *                lets go of a held reply and of the lines that wait.
+ *                ends it, and drops a held reply; /resume ends it and goes on.
  *   /help      — the commands.
  *   /quit      — end the session (also on stdin EOF).
  *   anything else — a person message to the agent.
@@ -102,8 +102,8 @@ const HELP = [
   "  /quit      end the session",
 ].join("\n");
 
-/** Lines that ask or set something and leave the run alone: typed during a pause, they do not end it. */
-const LEAVES_PAUSE = /^\/(help|jobs|mode|model|skills?|scratch|wipe)$|^\/(mode|model|skill|scratch) /;
+/** Lines that are not for the agent: typed during a pause, they are carried out at once and do not end it. */
+const LEAVES_PAUSE = /^\/(help|jobs|mode|model|skills?|scratch|wipe)( |$)/;
 
 /** The message of a `/steer <message>` line; undefined when the line is not one. */
 function steerMessageOf(line: string): string | undefined {
@@ -367,11 +367,17 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       }).catch((err: unknown) => writeLine(error, `(the run failed: ${err instanceof Error ? err.message : String(err)})`));
     });
   };
+  /** Steers sent during a pause that left no run to give them to; they go out when the pause ends. */
+  const pausedSteers: string[] = [];
+
   const wipeSession = async (): Promise<void> => {
     if (options.resetProjectBrain === undefined) {
       writeLine(error, "(wipe unavailable: this host cannot replace the project Brain)");
       return;
     }
+    // What waited behind the pause was meant for the session that goes.
+    const waited = pausedSteers.splice(0).length + (lines.held() ? lines.drop() : 0);
+    if (waited > 0) writeLine(output, `(${waited} waiting line${waited === 1 ? " is" : "s are"} dropped with the session)`);
     // Prevent wake/watch callbacks from scheduling another collapse while we
     // interrupt and drain any work already admitted against the old session.
     closing = true;
@@ -409,46 +415,159 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       await replacing;
     }
   };
-  /** A steer that comes as its run ends starts one of its own: the next line waits for that too. */
-  let steered = false;
-  const letHeldReplyGo = async (): Promise<void> => {
-    if (!session.freeze.frozen()) return;
-    writeLine(output, "(the held reply ends here)");
-    // Stopping the run, not only its stream: a stream that breaks off is asked for again.
-    await interruptRun(session);
+  /** A steer or the end of a pause can have started a run that no line waits for: the next line does. */
+  let owed = false;
+  const sendSteer = async (message: string): Promise<void> => {
+    const reported = endsReported;
+    const sent = submitInput(session, message, "steer");
+    acting = sent;
+    const submission = await sent;
+    // With nothing running it starts a run of its own, and the next line waits for that too.
+    owed = true;
+    void submission.wait(BACKGROUND_CONTEXT).then((settled) => reportEnd(settled, reported)).catch(() => undefined);
+  };
+
+  /** End the pause: the held reply goes on, or what was sent to the agent meanwhile starts it. */
+  const unpause = async (): Promise<string> => {
+    const toggled = togglePause(session, false);
+    acting = toggled;
+    const { line } = await toggled;
+    owed = true;
+    for (const message of pausedSteers.splice(0)) await sendSteer(message);
+    return line;
+  };
+  /** The same for a line that does not let a held reply go on. */
+  const endPause = async (): Promise<void> => {
+    if (session.freeze.frozen()) {
+      writeLine(output, "(the held reply ends here)");
+      // Stopping the run, not only its stream: a stream that breaks off is asked for again.
+      acting = interruptRun(session);
+      await acting;
+    }
+    await unpause();
   };
 
   const pause = async (to: boolean | undefined): Promise<void> => {
     await agentReachable();
     if (closing) return;
     const want = to ?? !session.state.paused;
-    // Before the pause itself: it can end the run, and then the next line would go out.
-    if (want) lines.hold();
-    const toggled = togglePause(session, want);
-    acting = toggled;
     try {
-      writeLine(output, (await toggled).line.replaceAll("^v", "/pause off"));
+      if (want) {
+        // Before the pause itself: it can end the run, and then the next line would go out.
+        lines.hold();
+        const toggled = togglePause(session, true);
+        acting = toggled;
+        writeLine(output, (await toggled).line.replaceAll("^v", "/pause off").replace("a line or command you send ends it", "a message you send ends it"));
+      } else {
+        writeLine(output, await unpause());
+      }
     } catch (err) {
       writeLine(error, `(the pause failed: ${err instanceof Error ? err.message : String(err)})`);
     }
     if (!session.state.paused) lines.release();
   };
 
-  const steer = async (line: string, message: string): Promise<void> => {
+  const steer = async (message: string): Promise<void> => {
     await agentReachable();
     if (closing) return;
-    const target = session;
-    const reported = endsReported;
-    const sent = (async () => {
-      const live = await target.harness.snapshot(LiveDoc, target.conversation.id, BACKGROUND_CONTEXT);
-      return live?.run === undefined ? undefined : submitInput(target, message, "steer");
-    })();
-    acting = sent;
-    const submission = await sent;
-    // Nothing to steer: it is an ordinary message, and the next one.
-    if (submission === undefined) return lines.addFirst(line);
-    steered = true;
-    void submission.wait(BACKGROUND_CONTEXT).then((settled) => reportEnd(settled, reported)).catch(() => undefined);
+    if (session.state.paused && !session.freeze.frozen()) {
+      pausedSteers.push(message);
+      return writeLine(output, "(the agent is paused: it gets this at /pause off)");
+    }
+    await sendSteer(message);
+  };
+
+  const resumeFromPause = async (): Promise<void> => {
+    const goesOn = session.freeze.frozen();
+    const line = await unpause();
+    const live = goesOn || (await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT))?.run !== undefined;
+    if (live) writeLine(output, line);
+    // Nothing goes on by itself: start the agent, before the lines that wait.
+    else lines.addFirst("/resume");
+    lines.release();
+  };
+
+  /** Carry out a line that is not for the agent; false when it is one of the others. */
+  const command = async (line: string): Promise<boolean> => {
+    if (line === "/wipe") {
+      wipeArmed = true;
+      writeLine(output, `Wipe ${options.root}/.brain? This permanently deletes the Brain, archive, history and project settings, and removes the scratch folder .scratch/carto; project files and global config remain. Type /wipe confirm to delete and start fresh; any other line cancels.`);
+      return true;
+    }
+    if (line === "/wipe confirm") {
+      if (!wipeArmed) { writeLine(error, "(run /wipe first; confirmation was not armed)"); return true; }
+      wipeArmed = false;
+      await wipeSession();
+      return true;
+    }
+    if (line === "/scratch clear") {
+      scratchClearArmed = true;
+      writeLine(output, `Clear ${options.root}/.scratch/carto? This deletes everything in the agent's scratch folder — probes, captured output and spill files — and recreates the folder empty. Project files stay. Type /scratch confirm to delete; any other line cancels.`);
+      return true;
+    }
+    if (line === "/scratch confirm") {
+      if (!scratchClearArmed) { writeLine(error, "(run /scratch clear first; confirmation was not armed)"); return true; }
+      scratchClearArmed = false;
+      const result = await clearScratch(options.root, options.scratch);
+      if (result.error !== undefined) writeLine(error, `(clear scratch: ${result.error})`);
+      else writeLine(output, `carto: cleared ${options.root}/.scratch/carto; the folder is empty again.`);
+      return true;
+    }
+    if (wipeArmed) { wipeArmed = false; writeLine(output, "(wipe cancelled)"); }
+    if (scratchClearArmed) { scratchClearArmed = false; writeLine(output, "(scratch clear cancelled)"); }
+    if (line === "/help") {
+      writeLine(output, HELP);
+      return true;
+    }
+    if (line === "/jobs") {
+      const list = summarizeJobs(jobs);
+      if (list.length === 0) {
+        writeLine(output, "(no persistent jobs)");
+      } else {
+        for (const job of list) {
+          const state =
+            job.status === "exited"
+              ? `exited(${formatExit(job.exitCode, job.exitSignal)})${job.leftovers > 0 ? ` · ${job.leftovers} program${job.leftovers === 1 ? "" : "s"} left` : ""}`
+              : job.unreadLines > 0
+                ? `running · ${job.unreadLines} unread`
+                : "running · idle";
+          writeLine(output, `${job.handle} "${job.label}" · ${state}`);
+        }
+      }
+      return true;
+    }
+    if (line === "/mode" || line.startsWith("/mode ")) {
+      const argument = line.slice("/mode".length).trim();
+      try {
+        if (argument === "edit" || argument === "read-only") setProjectModes(session, { readOnly: argument === "read-only" });
+        else if (argument === "strict" || argument === "relaxed") setProjectModes(session, { pathScope: argument });
+        else if (argument === "sleep-on" || argument === "sleep-off") {
+          // Saved now; the agent's tools and prompt change at the next collapse (§10).
+          const on = setProjectModes(session, { sleep: argument === "sleep-on" }).sleep;
+          writeLine(output, on ? "sleep on — the agent gets it at the next collapse" : "sleep off — the agent loses it at the next collapse");
+        } else if (argument !== "") { writeLine(error, "(/mode edit, read-only, strict, relaxed, sleep-on, or sleep-off)"); return true; }
+        const sleepNow = session.state.sleep !== false;
+        const sleepNext = session.state.sleepSetting !== false;
+        writeLine(output, `mode: ${session.state.readOnly ? "read-only" : "edit"} · file scope: ${session.state.pathScope ?? "strict"} · sleep: ${sleepNow ? "on" : "off"}${sleepNow === sleepNext ? "" : ` (${sleepNext ? "on" : "off"} at the next collapse)`}`);
+      } catch (err) { writeLine(error, `(mode not changed: ${err instanceof Error ? err.message : String(err)})`); }
+      return true;
+    }
+    if (line === "/skill" || line === "/skills" || line.startsWith("/skill ")) {
+      const name = line.startsWith("/skill ") ? line.slice("/skill".length).trim() : "";
+      const known = scanSkills();
+      try {
+        if (name !== "") {
+          if (!known.some((skill) => skill.name === name)) { writeLine(error, `(no skill named ${name}; /skill lists them)`); return true; }
+          const on = setProjectModes(session, { skills: toggledSkills(session.state.skills, name) }).skills.includes(name);
+          writeLine(output, `skill ${name}: ${on ? "on" : "off"}`);
+          return true;
+        }
+        if (known.length === 0) writeLine(output, `(no skills found in ${skillRoots().join(" or ")})`);
+        for (const skill of known) writeLine(output, `${session.state.skills?.includes(skill.name) === true ? "on " : "off"} ${skill.name}${skill.description === "" ? "" : ` · ${skill.description}`}`);
+      } catch (err) { writeLine(error, `(skill not changed: ${err instanceof Error ? err.message : String(err)})`); }
+      return true;
+    }
+    return false;
   };
 
   /** One line, as it is read: what must reach a run acts here, the rest waits its turn. */
@@ -465,13 +584,14 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     }
     const steered = steerMessageOf(line);
     if (steered === "") return writeLine(error, "(/steer <message>)");
-    if (steered !== undefined) return steer(line, steered);
+    if (steered !== undefined) return steer(steered);
     if (lines.held()) {
-      if (LEAVES_PAUSE.test(line)) return lines.addFirst(line);
-      if (line === "/resume" && (session.freeze.frozen() || lines.size() > 0)) return pause(false);
-      if (line === "/resume") return lines.addFirst(line);
+      await agentReachable();
+      // Here, not with the lines that wait: a held reply keeps those waiting.
+      if (LEAVES_PAUSE.test(line)) return void await command(line);
+      if (line === "/resume") return resumeFromPause();
+      await endPause();
       lines.add(line);
-      await letHeldReplyGo();
       return lines.release();
     }
     lines.add(line);
@@ -485,14 +605,17 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   rl.on("line", (raw) => takeIn(() => accept(raw)));
   // Nobody is left to end a pause.
   rl.on("close", () => takeIn(async () => {
-    if (failure === undefined) await letHeldReplyGo().catch(() => undefined);
+    if (failure === undefined && lines.held()) {
+      await agentReachable();
+      if (lines.held()) await endPause().catch(() => undefined);
+    }
     lines.end();
   }));
 
   const nextLine = async (): Promise<string | undefined> => {
     const line = await lines.next();
-    if (steered) {
-      steered = false;
+    if (owed) {
+      owed = false;
       await exclusiveLine(async () => {
         lines.waitsForRun();
         await settle();
@@ -506,85 +629,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   try {
     for (let line = await nextLine(); line !== undefined; line = await nextLine()) {
       if (failure !== undefined) break;
-      if (line === "/wipe") {
-        wipeArmed = true;
-        writeLine(output, `Wipe ${options.root}/.brain? This permanently deletes the Brain, archive, history and project settings, and removes the scratch folder .scratch/carto; project files and global config remain. Type /wipe confirm to delete and start fresh; any other line cancels.`);
-        continue;
-      }
-      if (line === "/wipe confirm") {
-        if (!wipeArmed) { writeLine(error, "(run /wipe first; confirmation was not armed)"); continue; }
-        wipeArmed = false;
-        await wipeSession();
-        continue;
-      }
-      if (line === "/scratch clear") {
-        scratchClearArmed = true;
-        writeLine(output, `Clear ${options.root}/.scratch/carto? This deletes everything in the agent's scratch folder — probes, captured output and spill files — and recreates the folder empty. Project files stay. Type /scratch confirm to delete; any other line cancels.`);
-        continue;
-      }
-      if (line === "/scratch confirm") {
-        if (!scratchClearArmed) { writeLine(error, "(run /scratch clear first; confirmation was not armed)"); continue; }
-        scratchClearArmed = false;
-        const result = await clearScratch(options.root, options.scratch);
-        if (result.error !== undefined) writeLine(error, `(clear scratch: ${result.error})`);
-        else writeLine(output, `carto: cleared ${options.root}/.scratch/carto; the folder is empty again.`);
-        continue;
-      }
-      if (wipeArmed) { wipeArmed = false; writeLine(output, "(wipe cancelled)"); }
-      if (scratchClearArmed) { scratchClearArmed = false; writeLine(output, "(scratch clear cancelled)"); }
+      if (await command(line)) continue;
       if (line === "/quit" || line === "/exit") break;
-      if (line === "/help") {
-        writeLine(output, HELP);
-        continue;
-      }
-      if (line === "/jobs") {
-        const list = summarizeJobs(jobs);
-        if (list.length === 0) {
-          writeLine(output, "(no persistent jobs)");
-        } else {
-          for (const job of list) {
-            const state =
-              job.status === "exited"
-                ? `exited(${formatExit(job.exitCode, job.exitSignal)})${job.leftovers > 0 ? ` · ${job.leftovers} program${job.leftovers === 1 ? "" : "s"} left` : ""}`
-                : job.unreadLines > 0
-                  ? `running · ${job.unreadLines} unread`
-                  : "running · idle";
-            writeLine(output, `${job.handle} "${job.label}" · ${state}`);
-          }
-        }
-        continue;
-      }
-      if (line === "/mode" || line.startsWith("/mode ")) {
-        const argument = line.slice("/mode".length).trim();
-        try {
-          if (argument === "edit" || argument === "read-only") setProjectModes(session, { readOnly: argument === "read-only" });
-          else if (argument === "strict" || argument === "relaxed") setProjectModes(session, { pathScope: argument });
-          else if (argument === "sleep-on" || argument === "sleep-off") {
-            // Saved now; the agent's tools and prompt change at the next collapse (§10).
-            const on = setProjectModes(session, { sleep: argument === "sleep-on" }).sleep;
-            writeLine(output, on ? "sleep on — the agent gets it at the next collapse" : "sleep off — the agent loses it at the next collapse");
-          } else if (argument !== "") { writeLine(error, "(/mode edit, read-only, strict, relaxed, sleep-on, or sleep-off)"); continue; }
-          const sleepNow = session.state.sleep !== false;
-          const sleepNext = session.state.sleepSetting !== false;
-          writeLine(output, `mode: ${session.state.readOnly ? "read-only" : "edit"} · file scope: ${session.state.pathScope ?? "strict"} · sleep: ${sleepNow ? "on" : "off"}${sleepNow === sleepNext ? "" : ` (${sleepNext ? "on" : "off"} at the next collapse)`}`);
-        } catch (err) { writeLine(error, `(mode not changed: ${err instanceof Error ? err.message : String(err)})`); }
-        continue;
-      }
-      if (line === "/skill" || line === "/skills" || line.startsWith("/skill ")) {
-        const name = line.startsWith("/skill ") ? line.slice("/skill".length).trim() : "";
-        const known = scanSkills();
-        try {
-          if (name !== "") {
-            if (!known.some((skill) => skill.name === name)) { writeLine(error, `(no skill named ${name}; /skill lists them)`); continue; }
-            const on = setProjectModes(session, { skills: toggledSkills(session.state.skills, name) }).skills.includes(name);
-            writeLine(output, `skill ${name}: ${on ? "on" : "off"}`);
-            continue;
-          }
-          if (known.length === 0) writeLine(output, `(no skills found in ${skillRoots().join(" or ")})`);
-          for (const skill of known) writeLine(output, `${session.state.skills?.includes(skill.name) === true ? "on " : "off"} ${skill.name}${skill.description === "" ? "" : ` · ${skill.description}`}`);
-        } catch (err) { writeLine(error, `(skill not changed: ${err instanceof Error ? err.message : String(err)})`); }
-        continue;
-      }
       if (line === "/resume") {
         // Strict non-action when already running.
         const live = await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT).catch(() => undefined);
@@ -646,7 +692,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         continue;
       }
       // `/use <skill> <message>`: the message goes in with that skill's page in front of it.
-      let message = steerMessageOf(line) ?? line;
+      let message = line;
       let called: ReturnType<typeof scanSkills>[number] | undefined;
       if (line === "/use" || line.startsWith("/use ")) {
         const [, name = "", rest = ""] = /^\/use\s+(\S+)\s*([\s\S]*)$/.exec(line) ?? [];
