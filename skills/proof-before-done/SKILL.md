@@ -30,6 +30,9 @@ description: Use before you tell the person that a fix, feature or task is done,
 
 - A result proves only what ran. To say that one test passes, find its name in
   the output.
+- A result is about the code and the check as they were when it ran. If you
+  changed either one after that, run it again before you quote it. A check that
+  now finds 0 may still look for the old value.
 - An old note is not a result. "It passes now" in Chat or the Ledger can be
   wrong: run it again.
 - When your result differs from the reference picture or the plan, your result
