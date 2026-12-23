@@ -138,6 +138,8 @@ export interface JobTable {
   longWaits: AbortController;
   /** Handles of the jobs a wait was already refused for (`refuseJobWaitOnce`): the next wait on one is made. */
   readonly waitsRefused: Set<string>;
+  /** Carto is closing (`stopAllJobs`): no command starts any more. */
+  ended: boolean;
 }
 
 /**
@@ -582,6 +584,7 @@ export function createJobTable(options: JobTableOptions): JobTable {
     listeners: new Set(),
     longWaits: new AbortController(),
     waitsRefused: new Set(),
+    ended: false,
   };
 }
 
@@ -740,6 +743,7 @@ export const OUT_OF_MEMORY = "out of memory: the system ended this command, beca
 
 /** Spawn `command` in the project root as the next `J` and put it in the table. */
 function spawnRecord(table: JobTable, command: string, options: { label?: string; scratchDir?: string; pending?: boolean }): JobRecord {
+  if (table.ended) throw new Error("Carto is closing: this command was not run.");
   const handle = `J${table.nextNumber}`;
   table.nextNumber += 1;
   const label = options.label?.trim() ? options.label.trim() : defaultLabel(command);
@@ -1226,7 +1230,10 @@ export async function sendJob(
 }
 
 export async function stopJob(table: JobTable, handle: string): Promise<JobActionResult> {
-  const record = getRecord(table, handle);
+  return stopRecord(table, getRecord(table, handle));
+}
+
+async function stopRecord(table: JobTable, record: JobRecord): Promise<JobActionResult> {
   if (record.status === "running") {
     signalJob(record, "SIGTERM");
     await new Promise<void>((resolve) => {
@@ -1316,11 +1323,15 @@ export function sweepExitedJobs(table: JobTable, keep: Iterable<string> = []): s
   return removed;
 }
 
-/** Tear down every job owned by the host (called on Carto shutdown, never on collapse). */
+/**
+ * Tear down every job owned by the host (called on Carto shutdown, never on
+ * collapse), also a command whose call still waits for it: the session cannot
+ * close before that call ends. The table starts nothing after this.
+ */
 export async function stopAllJobs(table: JobTable): Promise<void> {
+  table.ended = true;
   activeTables.delete(table);
-  const handles = [...table.entries.keys()];
-  await Promise.all(handles.map((handle) => stopJob(table, handle).catch(() => undefined)));
+  await Promise.all([...table.entries.values()].map((record) => stopRecord(table, record).catch(() => undefined)));
 }
 
 /**

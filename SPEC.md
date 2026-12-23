@@ -1181,6 +1181,10 @@ the project is free at once. After a wipe the project still belongs to the Carto
 that wiped it, and one that tried to start meanwhile is refused. The reason: a store has one writer, and a second Carto takes over
 the unfinished run, answers it too, and makes the first one fail.
 
+Closing does not wait for the agent's work. A command that still runs is stopped
+with the jobs, and when Carto is opened again the agent reads that the call was
+interrupted and may have partly run.
+
 ### Wiping a project session
 
 The person may permanently wipe all Cartographer state for this project using the
