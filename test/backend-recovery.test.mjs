@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 
 import { backendFailed, markServerFailure, unloadUrl, withBackendRecovery } from "../dist/runtime/backend-recovery.js";
-import { saveGlobalConfig } from "../dist/runtime/config.js";
+import { openBrain } from "../dist/runtime/brain-store.js";
+import { closeLiveSession, openLiveSession, submitInput } from "../dist/runtime/live-session.js";
+import { configuredModels } from "../dist/runtime/llama-swap-model.js";
 
 const failed = (errorMessage) => ({ stopReason: "error", errorMessage });
 
@@ -142,15 +144,12 @@ test("an engine death reported inside a stream is a server failure, and is marke
   }
 });
 
-test("headless: an engine death in the middle of a stream is unloaded and retried, and the run goes on", async () => {
-  const home = mkdtempSync(join(tmpdir(), "carto-recover-home-"));
+test("an engine death in the middle of a stream is unloaded and retried, and the run goes on", async () => {
   const root = mkdtempSync(join(tmpdir(), "carto-recover-project-"));
+  mkdirSync(join(root, ".brain"));
   const order = [];
   const server = createServer((req, res) => {
-    if (req.method === "GET" && req.url === "/v1/models") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ data: [{ id: "Swift", context_length: 32000 }] }));
-    } else if (req.method === "POST" && req.url === "/api/models/unload/Swift") {
+    if (req.method === "POST" && req.url === "/api/models/unload/Swift") {
       order.push("unload");
       res.end("OK");
     } else if (req.method === "POST" && req.url === "/v1/chat/completions") {
@@ -175,18 +174,20 @@ test("headless: an engine death in the middle of a stream is unloaded and retrie
     }
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const model = { provider: "llama-swap", modelId: "Swift" };
+  const models = configuredModels({ version: 1, model: "llama-swap/Swift", llamaSwapEndpoint: `http://127.0.0.1:${server.address().port}/v1` }, model);
+  const brain = await openBrain(":memory:");
+  // pi waits two seconds before it tries again; here that time passes at once.
+  let clock = Date.now();
+  const setTimer = (callback, delay) => { const timer = setImmediate(() => { clock += delay; callback(); }); return () => clearImmediate(timer); };
+  const session = await openLiveSession({ root, brain, models, model, now: () => clock, setTimer });
   try {
-    await saveGlobalConfig({ version: 1, model: "llama-swap/Swift", llamaSwapEndpoint: `http://127.0.0.1:${server.address().port}/v1` }, home);
-    await new Promise((resolve, reject) => {
-      const child = execFile(process.execPath, ["bin/carto.mjs", "--headless", "--root", root], {
-        cwd: process.cwd(), env: { ...process.env, CARTO_HOME: home }, encoding: "utf8",
-      }, (error, _stdout, stderr) => error ? reject(new Error(`${error.message}\n${stderr}`)) : resolve());
-      child.stdin.end("hello\n");
-    });
+    assert.equal((await (await submitInput(session, "hello")).wait(BACKGROUND_CONTEXT)).status, "done");
     assert.deepEqual(order, ["request", "unload", "request"], "the failed request, the unload, then the retry that the run goes on with");
   } finally {
-    await new Promise((resolve) => server.close(resolve));
-    rmSync(home, { recursive: true, force: true });
+    await closeLiveSession(session);
+    await brain.close();
+    await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
     rmSync(root, { recursive: true, force: true });
   }
 });

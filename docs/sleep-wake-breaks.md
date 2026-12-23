@@ -34,7 +34,7 @@ What each test catches:
   - "a rest on a job whose seconds pass first wakes then and leaves no watch on the job": the cap not working; a watch left after the wake; the cap line not naming the text.
   - "a message ends a rest on a job: one turn, the rest is aborted, and the job is no longer watched": two turns for one message; a watch left after an abort; a `woke:` line on the person's turn.
   - "a rest on a job wakes at once when Carto is reopened without the job": after a restart the agent resting out its seconds on a job that is gone; a watch left on the old table at close.
-  - "the wake of a rest on a job tells its renderer what ended the rest; a plain rest tells nothing": the wake not reading the signal; a plain timed rest reading one.
+  - (removed on 2026-12-22: it used mocks; the "a rest on a job…" tests with a real session catch the same) the wake not reading the signal; a plain timed rest reading one.
   - "the wake's reason line: each ending in its own words, a long line cut, and placed inside the block's tags": the words of each ending; "1 seconds"; a long job line filling the turn; the line placed before the opening tag, where the collapse and the UI would take it for the person's text.
   - "a timed rest is durable: it sleeps in the store, survives a reopen, and the agent goes on" gained: no `woke:` line anywhere in a plain rest's request.
   Ten mutations of the wiring (`mutate-i3.sh`) and nine of the words (`mutate-i4.sh`) are each caught.

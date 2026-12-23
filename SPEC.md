@@ -1620,7 +1620,8 @@ cloned repository of skills works as it is) and in the `skills/` folder it ships
 with; when two have the same name, the person's is used. The person turns a
 skill on or off per project, from the palette or with `/skill <name>` in
 headless; the names are kept in the project settings. A skill that is on has one
-line in the full block and a change is a line in the next footer (§5.3); the agent reads its page with `skill`.
+line in the full block and a change is a line in the next footer (§5.3); the agent reads its page with `skill`. The system prompt tells it to look at
+the skills before it starts a step, because a list alone does not say when to use it.
 Nothing about a skill is in the frozen head, so a toggle takes effect at the
 agent's next request and rebuilds nothing. A skill's page is an ordinary tool
 result in the context. The agent cannot turn a skill on or off.

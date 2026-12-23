@@ -21,3 +21,6 @@ not confirmed.
 | 6 | A script that starts Carto again whenever it ends will loop while the store stays broken | low | builder |
 | 7 | `/quit` and `/exit` wait until the whole run has ended; with a model that never finishes Carto does not end. On purpose, so that a script gets its answer: `/pause on` and then `/quit` ends it at once | medium | verifier |
 | 8 | A `/collapse` that fails before the old session is closed ends headless Carto, though the session still works. The same before this branch | low | verifier |
+| 10 | The catch for a key that still asks a failed session (`askedTheDead` in `app.ts`) has no test: each of about 15 keys tried after a failure gives its own note, and none reached the catch | low | tests audit |
+| 11 | No test starts Carto again on a store that is already broken; it was tried by hand and ends with the error alone | low | tests audit |
+| 12 | A session that fails while a person's message is being answered in the workspace has no test of its own any more; the test uses a run the agent started itself. Three separate places end the workspace in that case, and only a break of all three together would go unseen | very low | tests audit |

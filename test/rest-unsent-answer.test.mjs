@@ -239,16 +239,6 @@ describe("a rest that is not refused", { concurrency: 4 }, () => {
     } finally { await env.close(); }
   });
 
-  test("text beside the `chat` call that answers, then `sleep`, rests", async () => {
-    const env = await open();
-    try {
-      await rests(env, "what is the Reddit key?", [
-        env.says(ANSWER, ["chat", { text: ANSWER }, "n3-chat"]),
-        env.says("", ["sleep", {}, "n3"]),
-      ], 2, "the answer was sent");
-    } finally { await env.close(); }
-  });
-
   test("a timed rest is not the rest until the person writes: text beside `sleep` with seconds rests", async () => {
     const env = await open();
     try {

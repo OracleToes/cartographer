@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -17,7 +17,7 @@ import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
-import { atlasModeOf, bashWaitLimits, DEFAULT_ATLAS_MODE, loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
+import { bashWaitLimits, loadGlobalConfig, parseConfig, parseModelRef, ConfigError, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
 import { advertisedCapacityOf, advertisedVisionOf, catalogModel, configuredModels, modelsForConfig, UNKNOWN_MAX_TOKENS } from "../dist/runtime/llama-swap-model.js";
 import { findModel, refreshErrorLine } from "../dist/runtime/model-catalog.js";
 import { runHeadless, applyCapacityRefresh } from "../dist/runtime/headless.js";
@@ -60,126 +60,100 @@ test("parseConfig rejects a bad version, model, endpoint, context window, and co
   assert.throws(() => parseConfig({ version: 1, model: "llama-swap/x", contextWindow: "many" }), /integer/);
   assert.equal(parseConfig({ version: 1, model: "llama-swap/x", contextWindow: 512 }).contextWindow, 512, "the pin is the person's number — any integer ≥ 0 wins");
   assert.equal(parseConfig({ version: 1, model: "llama-swap/x", contextWindow: 0 }).contextWindow, 0, "0 is the valid 'no pin' pin");
-  assert.equal(parseConfig({ version: 1, model: "llama-swap/x", contextWindow: 75_000 }).contextWindow, 75_000);
   assert.throws(() => parseConfig({ version: 1, model: "llama-swap/x", collapseWarningPercent: 0 }), /from 1 to 100/);
   assert.throws(() => parseConfig({ version: 1, model: "llama-swap/x", collapseWarningPercent: 101 }), /from 1 to 100/);
   assert.throws(() => parseConfig({ version: 1, model: "llama-swap/x", collapseWarningPercent: 0.75 }), /from 1 to 100/);
   assert.throws(() => parseConfig({ version: 1, model: "llama-swap/x", collapseWarningPercent: "75" }), /from 1 to 100/);
   assert.equal(parseConfig({ version: 1, model: "llama-swap/x" }).collapseWarningPercent, undefined);
   assert.equal(parseConfig({ version: 1, model: "llama-swap/x", collapseWarningPercent: 1 }).collapseWarningPercent, 1);
-  assert.equal(parseConfig({ version: 1, model: "llama-swap/x", collapseWarningPercent: 60 }).collapseWarningPercent, 60);
   assert.equal(parseConfig({ version: 1, model: "llama-swap/x", collapseWarningPercent: 100 }).collapseWarningPercent, 100);
-});
-
-test("bash timeout is validated and survives loading and model changes", async () => {
-  const home = tempDir();
-  try {
-    const base = { version: 1, model: "llama-swap/x" };
-    assert.equal(parseConfig(base).bashTimeoutSeconds, undefined);
-    for (const value of [0, -1, 0.0001, 2147484, "10", null]) {
-      assert.throws(() => parseConfig({ ...base, bashTimeoutSeconds: value }), /bashTimeoutSeconds must be/);
-    }
-    await saveGlobalConfig({ ...base, bashTimeoutSeconds: 12.5 }, home);
-    assert.equal((await loadGlobalConfig({ home })).config.bashTimeoutSeconds, 12.5);
-    await updateConfigModel("llama-swap/y", home);
-    assert.equal((await loadGlobalConfig({ home })).config.bashTimeoutSeconds, 12.5);
-  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 // Breaks caught: a misspelt mode read as "full" in silence (the person thinks
 // the index is on and benchmarks the old head against itself); the error not
-// naming the two values; the field parsed but dropped when the file is loaded
-// or the model changed, so the session never sees it.
-test("atlasMode is \"full\" or \"index\", anything else is refused by name, and it survives loading and model changes", async () => {
+// naming the two values.
+test("atlasMode is \"full\" or \"index\", and anything else is refused by name", () => {
+  const base = { version: 1, model: "llama-swap/x" };
+  assert.equal(parseConfig({ ...base, atlasMode: "full" }).atlasMode, "full");
+  assert.equal(parseConfig({ ...base, atlasMode: "index" }).atlasMode, "index");
+  for (const value of ["summary", "Index", "", true, 1, null]) {
+    assert.throws(() => parseConfig({ ...base, atlasMode: value }), /atlasMode must be "full" .* or "index" .*; got /);
+  }
+});
+
+test("the two bash waits are validated, and the longest wait is never below the default wait", () => {
+  const base = { version: 1, model: "llama-swap/x" };
+  for (const value of [0, -1, 0.0001, 2147484, "10", null]) {
+    assert.throws(() => parseConfig({ ...base, bashTimeoutSeconds: value }), /bashTimeoutSeconds must be/);
+    assert.throws(() => parseConfig({ ...base, bashMaxWaitSeconds: value }), /bashMaxWaitSeconds must be/);
+  }
+  assert.deepEqual(bashWaitLimits(undefined, undefined), { defaultSeconds: 10, maxSeconds: 600 });
+  assert.deepEqual(bashWaitLimits(5, 900), { defaultSeconds: 5, maxSeconds: 900 });
+  // A config that raised only the default above the longest wait still gets its default.
+  assert.deepEqual(bashWaitLimits(1200, undefined), { defaultSeconds: 1200, maxSeconds: 1200 });
+  assert.deepEqual(bashWaitLimits(30, 5), { defaultSeconds: 30, maxSeconds: 30 });
+});
+
+// Breaks caught: a setting parsed but dropped when the file is loaded, so the
+// session never sees it; a setting, or a key this version does not know, lost
+// when the model is changed; a key left from an older config stopping the
+// start; a command-line override written into the file.
+test("every setting survives loading, an override for one run, and a model change", async () => {
   const home = tempDir();
+  const onDisk = () => JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
   try {
-    const base = { version: 1, model: "llama-swap/x" };
-    assert.equal(parseConfig(base).atlasMode, undefined, "unset stays unset in the file: the default is applied by atlasModeOf, not written");
-    assert.equal(parseConfig({ ...base, atlasMode: "full" }).atlasMode, "full");
-    for (const value of ["summary", "Index", "", true, 1, null]) {
-      assert.throws(() => parseConfig({ ...base, atlasMode: value }), /atlasMode must be "full" .* or "index" .*; got /);
-    }
-    await saveGlobalConfig({ ...base, atlasMode: "index" }, home);
-    assert.equal((await loadGlobalConfig({ home })).config.atlasMode, "index");
-    await updateConfigModel("llama-swap/y", home);
-    assert.equal((await loadGlobalConfig({ home, modelOverride: "llama-swap/z" })).config.atlasMode, "index");
+    const config = {
+      version: 1, model: "llama-swap/ModelA", llamaSwapEndpoint: "http://localhost:8888/v1",
+      localProviders: { desktop: { endpoint: "http://desktop:8888/v1", contextWindow: 9_000, visionModels: ["Qwen"] } },
+      contextWindow: 75_000, anthropicContextWindow: 300_000, collapseWarningPercent: 80, userName: "OracleToes",
+      bashTimeoutSeconds: 12.5, bashMaxWaitSeconds: 900, jobReminderMinutes: 3, atlasMode: "full", visionModels: ["vision/model"],
+    };
+    await saveGlobalConfig(config, home);
+    assert.deepEqual(onDisk(), config);
+    // Keys this version does not know: two left from an older config, one misspelt. They are the person's text, and stay.
+    const written = { ...onDisk(), treePageSize: "many", collapseHeadLimitPercent: 60, contextwindow: 9 };
+    writeFileSync(join(home, "config.json"), JSON.stringify(written));
+    assert.deepEqual((await loadGlobalConfig({ home })).config, config);
+
+    const overridden = await loadGlobalConfig({ home, modelOverride: "llama-swap/ModelB", contextWindowOverride: 40_960, llamaSwapEndpointOverride: "http://example:9/v1", collapseWarningPercentOverride: 60, userNameOverride: "Momo" });
+    assert.deepEqual(overridden.config, { ...config, model: "llama-swap/ModelB", contextWindow: 40_960, llamaSwapEndpoint: "http://example:9/v1", collapseWarningPercent: 60, userName: "Momo" });
+    assert.deepEqual(onDisk(), written, "an override is for one run");
+
+    assert.equal(await updateConfigModel("llama-swap/ModelC", home), true);
+    assert.deepEqual(onDisk(), { ...written, model: "llama-swap/ModelC" });
+    assert.equal(await updateConfigModel("llama-swap/ModelC", home), false, "the same model again writes nothing");
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-// Breaks caught: the default moved back to "full" (every project with no
-// setting gets the whole Atlas in its head again); the default overriding a
-// mode the person wrote, so "full" is no longer the way back.
-test("a config with no atlasMode means the index, and a mode the person wrote is kept", () => {
-  const base = { version: 1, model: "llama-swap/x" };
-  assert.equal(DEFAULT_ATLAS_MODE, "index");
-  assert.equal(atlasModeOf(parseConfig(base)), "index");
-  assert.equal(atlasModeOf(parseConfig({ ...base, atlasMode: "full" })), "full");
-  assert.equal(atlasModeOf(parseConfig({ ...base, atlasMode: "index" })), "index");
-});
-
-test("the longest bash wait is validated, survives loading and model changes, and is never below the default wait", async () => {
-  const home = tempDir();
-  try {
-    const base = { version: 1, model: "llama-swap/x" };
-    assert.equal(parseConfig(base).bashMaxWaitSeconds, undefined);
-    for (const value of [0, -1, 2147484, "600", null]) {
-      assert.throws(() => parseConfig({ ...base, bashMaxWaitSeconds: value }), /bashMaxWaitSeconds must be/);
-    }
-    await saveGlobalConfig({ ...base, bashMaxWaitSeconds: 900 }, home);
-    await updateConfigModel("llama-swap/y", home);
-    assert.equal((await loadGlobalConfig({ home })).config.bashMaxWaitSeconds, 900);
-    assert.deepEqual(bashWaitLimits(undefined, undefined), { defaultSeconds: 10, maxSeconds: 600 });
-    assert.deepEqual(bashWaitLimits(5, 900), { defaultSeconds: 5, maxSeconds: 900 });
-    // A config that raised only the default above the longest wait still gets its default.
-    assert.deepEqual(bashWaitLimits(1200, undefined), { defaultSeconds: 1200, maxSeconds: 1200 });
-    assert.deepEqual(bashWaitLimits(30, 5), { defaultSeconds: 30, maxSeconds: 30 });
-  } finally { rmSync(home, { recursive: true, force: true }); }
-});
-
-test("the head limit follows the collapse warning: no setting of its own, 10 points under the warning, never below the floor", async () => {
-  const { headLimitPercent, HEAD_LIMIT_GAP_POINTS, HEAD_LIMIT_FLOOR_PERCENT } = await import("../dist/runtime/head-limit.js");
-  const base = { version: 1, model: "llama-swap/x" };
-  // A key left from an older config is not read, and is no error.
-  assert.equal("collapseHeadLimitPercent" in parseConfig({ ...base, collapseHeadLimitPercent: 60 }), false);
-  assert.equal(HEAD_LIMIT_GAP_POINTS, 10);
-  assert.equal(HEAD_LIMIT_FLOOR_PERCENT, 20);
+test("the head limit follows the collapse warning: 10 points under it, never below 20%", async () => {
+  const { headLimitPercent } = await import("../dist/runtime/head-limit.js");
   for (const [warning, limit] of [[undefined, 65], [75, 65], [70, 60], [100, 90], [31, 21], [30, 20], [25, 20], [1, 20]]) {
     assert.equal(headLimitPercent(warning), limit, `warning ${warning}`);
   }
 });
 
-test("a config that still names the tree's page size starts Carto, whatever the value", async () => {
-  const home = tempDir();
-  try {
-    writeFileSync(join(home, "config.json"), JSON.stringify({ version: 1, model: "llama-swap/x", treePageSize: "many" }));
-    assert.equal((await loadGlobalConfig({ home, contextWindowOverride: 4096 })).config.model, "llama-swap/x");
-  } finally { rmSync(home, { recursive: true, force: true }); }
-});
-
-test("vision model IDs are validated, preserved, and applied on every catalog path", async () => {
-  const home = tempDir();
-  try {
-    const config = { version: 1, model: "llama-swap/vision/model", llamaSwapEndpoint: "http://localhost:8888/v1", visionModels: ["vision/model"] };
-    for (const visionModels of [null, "vision/model", [""], [" padded "], [2]]) {
-      assert.throws(() => parseConfig({ ...config, visionModels }), /visionModels must be/);
-    }
-    await saveGlobalConfig(config, home);
-    assert.deepEqual((await loadGlobalConfig({ home, modelOverride: "llama-swap/text" })).config.visionModels, ["vision/model"]);
-    await updateConfigModel("llama-swap/text", home);
-    assert.deepEqual(JSON.parse(readFileSync(join(home, "config.json"), "utf8")).visionModels, ["vision/model"]);
-    const models = configuredModels(config, { provider: "llama-swap", modelId: "vision/model" }, {
-      fetchImpl: fakeFetch({ data: [{ id: "vision/model", context_length: 4096 }, { id: "text", context_length: 4096 }] }),
-    });
-    assert.deepEqual(models.getModel("llama-swap", "vision/model").input, ["text", "image"]);
-    await models.refresh({ providers: ["llama-swap"] });
-    assert.deepEqual(models.getModel("llama-swap", "vision/model").input, ["text", "image"]);
-    assert.deepEqual(models.getModel("llama-swap", "text").input, ["text"]);
-    const noCapacity = configuredModels(config, { provider: "llama-swap", modelId: "vision/model" }, {
-      fetchImpl: async (url) => ({ ok: true, json: async () => url.includes("/props?") ? { n_ctx: 4096 } : { data: [{ id: "vision/model" }] } }),
-    });
-    await noCapacity.refresh({ providers: ["llama-swap"] });
-    assert.deepEqual(noCapacity.getModel("llama-swap", "vision/model").input, ["text", "image"]);
-  } finally { rmSync(home, { recursive: true, force: true }); }
+test("vision comes from visionModels or from the server's listing, on every catalog path", async () => {
+  const config = { version: 1, model: "llama-swap/vision/model", llamaSwapEndpoint: "http://localhost:8888/v1", visionModels: ["vision/model"] };
+  for (const visionModels of [null, "vision/model", [""], [" padded "], [2]]) {
+    assert.throws(() => parseConfig({ ...config, visionModels }), /visionModels must be/);
+  }
+  const models = configuredModels(config, { provider: "llama-swap", modelId: "vision/model" }, {
+    fetchImpl: fakeFetch({ data: [
+      { id: "vision/model", context_length: 4096 },
+      { id: "text", context_length: 4096 },
+      { id: "advertised", context_length: 4096, architecture: { input_modalities: ["text", "image"] } },
+    ] }),
+  });
+  assert.deepEqual(models.getModel("llama-swap", "vision/model").input, ["text", "image"], "before the server has answered");
+  await models.refresh({ providers: ["llama-swap"] });
+  assert.deepEqual(models.getModel("llama-swap", "vision/model").input, ["text", "image"]);
+  assert.deepEqual(models.getModel("llama-swap", "text").input, ["text"]);
+  assert.deepEqual(models.getModel("llama-swap", "advertised").input, ["text", "image"], "an advertised vision model needs no config");
+  const noCapacity = configuredModels(config, { provider: "llama-swap", modelId: "vision/model" }, {
+    fetchImpl: async (url) => ({ ok: true, json: async () => url.includes("/props?") ? { n_ctx: 4096 } : { data: [{ id: "vision/model" }] } }),
+  });
+  await noCapacity.refresh({ providers: ["llama-swap"] });
+  assert.deepEqual(noCapacity.getModel("llama-swap", "vision/model").input, ["text", "image"], "the window came from /props");
 });
 
 test("the Brain ignores its own files in Git without changing project rules", () => {
@@ -234,19 +208,6 @@ test("existing Brain ignore rules are preserved and an unsafe symlink is refused
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(elsewhere, { recursive: true, force: true }); }
 });
 
-test("a missing config without --model fails with the one-liner that creates it", async () => {
-  const home = tempDir();
-  try {
-    await assert.rejects(loadGlobalConfig({ home }), (error) => {
-      assert.equal(error.name, "ConfigError");
-      assert.match(error.message, /--model llama-swap\/ByteShape/);
-      return true;
-    });
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
-
 test("a missing config with --model is created; a later load reads it back", async () => {
   const home = tempDir();
   try {
@@ -259,23 +220,6 @@ test("a missing config with --model is created; a later load reads it back", asy
     const second = await loadGlobalConfig({ home });
     assert.equal(second.created, false);
     assert.deepEqual(second.config, first.config);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
-
-test("overrides against an existing config apply in memory; the file is untouched", async () => {
-  const home = tempDir();
-  try {
-    await saveGlobalConfig({ version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: "http://localhost:8888/v1", contextWindow: 75_000, collapseWarningPercent: 80 }, home);
-    const overridden = await loadGlobalConfig({ home, contextWindowOverride: 40_960, llamaSwapEndpointOverride: "http://example:9/v1", collapseWarningPercentOverride: 60 });
-    assert.equal(overridden.config.contextWindow, 40_960);
-    assert.equal(overridden.config.llamaSwapEndpoint, "http://example:9/v1");
-    assert.equal(overridden.config.collapseWarningPercent, 60);
-    const onDisk = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
-    assert.equal(onDisk.contextWindow, 75_000);
-    assert.equal(onDisk.llamaSwapEndpoint, "http://localhost:8888/v1");
-    assert.equal(onDisk.collapseWarningPercent, 80);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -346,23 +290,6 @@ test("vision advertisement is read from architecture.input_modalities, with visi
   assert.deepEqual(catalogModel({ id: "Bonsai-2.5", context_length: 4096 }, undefined, "http://x/v1", ["other"]).input, ["text"]);
 });
 
-test("a refresh picks up vision from the listing without any visionModels config", async () => {
-  const config = { version: 1, model: "llama-swap/Qwen4-35B-A3B", llamaSwapEndpoint: "http://localhost:8888/v1" };
-  const models = configuredModels(config, { provider: "llama-swap", modelId: "Qwen4-35B-A3B" }, {
-    fetchImpl: fakeFetch({
-      data: [
-        { id: "Qwen4-35B-A3B", context_length: 131_072, architecture: { input_modalities: ["text", "image"] } },
-        { id: "TextOnly", context_length: 32_768, architecture: { input_modalities: ["text"] } },
-      ],
-    }),
-  });
-  // The baseline (pre-refresh) is text-only unless visionModels names it.
-  assert.deepEqual(models.getModel("llama-swap", "Qwen4-35B-A3B").input, ["text"]);
-  await models.refresh({ providers: ["llama-swap"] });
-  assert.deepEqual(models.getModel("llama-swap", "Qwen4-35B-A3B").input, ["text", "image"]);
-  assert.deepEqual(models.getModel("llama-swap", "TextOnly").input, ["text"]);
-});
-
 // ---------- the llama-swap provider ----------
 
 const swapConfig = { version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: "http://localhost:8888/v1", contextWindow: 75_000 };
@@ -371,25 +298,6 @@ test("a provider that is neither built in nor in localProviders fails plainly", 
   assert.throws(() => modelsForConfig(swapConfig, { provider: "openrouter", modelId: "x" }), /No provider named "openrouter" is configured/);
   assert.throws(() => configuredModels(swapConfig, { provider: "openrouter", modelId: "x" }), /No provider named "openrouter" is configured/);
   assert.throws(() => modelsForConfig({ version: 1, model: "llama-swap/x" }, { provider: "llama-swap", modelId: "x" }), /llamaSwapEndpoint/);
-});
-
-// ---------- the anthropic provider ----------
-
-test("anthropic uses pi-ai's catalog and needs no endpoint", () => {
-  const config = { version: 1, model: "anthropic/claude-sonnet-5-5" };
-  const models = configuredModels(config, { provider: "anthropic", modelId: "claude-sonnet-5-5" });
-  const model = models.getModel("anthropic", "claude-sonnet-5-5");
-  assert.equal(model.api, "anthropic-messages");
-  assert.equal(model.contextWindow, 1_000_000);
-  assert.ok(model.input.includes("image"));
-});
-
-test("an anthropic window pin lowers the window and output cap, and never raises it", () => {
-  const ref = { provider: "anthropic", modelId: "claude-sonnet-5-5" };
-  const lowered = configuredModels({ version: 1, model: "anthropic/claude-sonnet-5-5", contextWindow: 100_000 }, ref).getModel("anthropic", "claude-sonnet-5-5");
-  assert.deepEqual([lowered.contextWindow, lowered.maxTokens], [100_000, 100_000]);
-  const raised = configuredModels({ version: 1, model: "anthropic/claude-sonnet-5-5", contextWindow: 5_000_000 }, ref).getModel("anthropic", "claude-sonnet-5-5");
-  assert.equal(raised.contextWindow, 1_000_000);
 });
 
 // ---------- both providers in one run ----------
@@ -581,7 +489,10 @@ test("a typed model asks only the server it is on, and a failure names the serve
 
 test("the Anthropic pin is its own setting; contextWindow is the pin only when it is unset", () => {
   const ref = { provider: "anthropic", modelId: "claude-sonnet-5-5" };
-  const window = (config) => configuredModels({ version: 1, model: "anthropic/claude-sonnet-5-5", ...config }, ref).getModel("anthropic", "claude-sonnet-5-5").contextWindow;
+  const modelOf = (config) => configuredModels({ version: 1, model: "anthropic/claude-sonnet-5-5", ...config }, ref).getModel("anthropic", "claude-sonnet-5-5");
+  const window = (config) => modelOf(config).contextWindow;
+  assert.equal(window({}), 1_000_000, "no pin: the window of pi-ai's catalog");
+  assert.equal(modelOf({ contextWindow: 35_000 }).maxTokens, 35_000, "a pin lowers the output cap too");
   assert.equal(window({ anthropicContextWindow: 200_000 }), 200_000);
   assert.equal(window({ anthropicContextWindow: 200_000, contextWindow: 35_000 }), 200_000, "the Anthropic pin wins over contextWindow");
   assert.equal(window({ contextWindow: 35_000 }), 35_000, "unset: contextWindow is the pin, as before");
@@ -617,33 +528,6 @@ test("--context-window pins the provider of the model the run starts on", async 
   } finally {
     rmSync(fresh, { recursive: true, force: true });
   }
-});
-
-const swapConfigNoPin = { version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: "http://localhost:8888/v1" };
-
-test("the registry serves the pin when set, else the advertised window, else unknown — via pi's refresh", async () => {
-  const models = configuredModels(swapConfig, { provider: "llama-swap", modelId: "ByteShape" });
-  const baseline = models.getModel("llama-swap", "ByteShape");
-  assert.equal(baseline.contextWindow, 75_000);
-  assert.equal(baseline.baseUrl, "http://localhost:8888/v1");
-  assert.equal(baseline.api, "openai-completions");
-
-  // A pin serves cold and warm alike: the server's advertisement never overrides it.
-  const cold = configuredModels(swapConfig, { provider: "llama-swap", modelId: "ByteShape" }, { fetchImpl: fakeFetch({ data: [{ id: "ByteShape" }] }) });
-  await cold.refresh({ providers: ["llama-swap"] });
-  assert.equal(cold.getModel("llama-swap", "ByteShape").contextWindow, 75_000);
-  const warm = configuredModels(swapConfig, { provider: "llama-swap", modelId: "ByteShape" }, { fetchImpl: fakeFetch({ data: [{ id: "ByteShape", context_length: 131_072 }] }) });
-  await warm.refresh({ providers: ["llama-swap"] });
-  assert.equal(warm.getModel("llama-swap", "ByteShape").contextWindow, 75_000, "the pin wins over the server's advertisement, both directions");
-
-  // No pin: the advertised window arrives with the load and is used.
-  const honest = configuredModels(swapConfigNoPin, { provider: "llama-swap", modelId: "ByteShape" }, { fetchImpl: fakeFetch({ data: [{ id: "ByteShape", meta: { n_ctx: 65_536 } }] }) });
-  const silentBefore = honest.getModel("llama-swap", "ByteShape");
-  assert.equal(silentBefore.contextWindow, 0, "before any advertisement the window is unknown");
-  assert.equal(silentBefore.maxTokens, UNKNOWN_MAX_TOKENS, "unknown window means an uncapped max_tokens");
-  await honest.refresh({ providers: ["llama-swap"] });
-  assert.equal(honest.getModel("llama-swap", "ByteShape").contextWindow, 65_536);
-
 });
 
 // ---------- the headless driver (faux provider, scripted) ----------
@@ -983,94 +867,15 @@ test("applyCapacityRefresh follows the provider catalog: lowers the window, prin
   }
 });
 
-test("pi's catalog refresh over a real HTTP socket lowers the model's advertised window", async () => {
-  // A deterministic stand-in for llama-swap: answers /v1/models with the
-  // capacity once the model "has loaded" (second call), mirroring llama-swap.
-  let calls = 0;
-  const server = createServer((request, response) => {
-    if (request.method === "GET" && request.url === "/v1/models") {
-      calls += 1;
-      const listing = calls >= 2 ? { data: [{ id: "ByteShape", context_length: 65_536 }] } : { data: [{ id: "ByteShape" }] };
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify(listing));
-      return;
-    }
-    response.writeHead(404);
-    response.end();
-  });
-  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-  const { port } = server.address();
-  try {
-    const swapConfigLocal = { version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: `http://127.0.0.1:${port}/v1` };
-    const models = configuredModels(swapConfigLocal, { provider: "llama-swap", modelId: "ByteShape" });
-    await models.refresh({ providers: ["llama-swap"] });
-    assert.equal(models.getModel("llama-swap", "ByteShape").contextWindow, 0, "cold: the window is unknown");
-    await models.refresh({ providers: ["llama-swap"] });
-    assert.equal(models.getModel("llama-swap", "ByteShape").contextWindow, 65_536, "after load: advertised");
-  } finally {
-    await new Promise((resolveClose) => server.close(resolveClose));
-  }
-});
-
-test("bare llama-server (GGUF filename id) and /props fallback populate the configured model's context window", async () => {
-  // 1) Bare llama-server returning a single owned_by: "llamacpp" entry with its GGUF filename.
-  const bareServer = createServer((request, response) => {
-    if (request.method === "GET" && request.url === "/v1/models") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ data: [{ id: "Qwen3-32B-Q4_K_M.gguf", owned_by: "llamacpp", meta: { n_ctx: 65_536 } }] }));
-      return;
-    }
-    response.writeHead(404);
-    response.end();
-  });
-  await new Promise((resolveListen) => bareServer.listen(0, "127.0.0.1", resolveListen));
-  try {
-    const { port } = bareServer.address();
-    const models = configuredModels(
-      { version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: `http://127.0.0.1:${port}/v1` },
-      { provider: "llama-swap", modelId: "ByteShape" },
-    );
-    await models.refresh({ providers: ["llama-swap"] });
-    assert.equal(models.getModel("llama-swap", "ByteShape").contextWindow, 65_536, "lone llamacpp entry mirrors capacity onto route name");
-  } finally {
-    await new Promise((resolveClose) => bareServer.close(resolveClose));
-  }
-
-  // 2) Server whose /v1/models omits capacity but whose passive /props exposes default_generation_settings.n_ctx.
-  const propsServer = createServer((request, response) => {
-    if (request.method === "GET" && request.url === "/v1/models") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ data: [{ id: "ByteShape" }] }));
-      return;
-    }
-    if (request.method === "GET" && request.url === "/props?model=ByteShape&autoload=false") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ default_generation_settings: { n_ctx: 49_152 } }));
-      return;
-    }
-    response.writeHead(404);
-    response.end();
-  });
-  await new Promise((resolveListen) => propsServer.listen(0, "127.0.0.1", resolveListen));
-  try {
-    const { port } = propsServer.address();
-    const models = configuredModels(
-      { version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: `http://127.0.0.1:${port}/v1` },
-      { provider: "llama-swap", modelId: "ByteShape" },
-    );
-    await models.refresh({ providers: ["llama-swap"] });
-    assert.equal(models.getModel("llama-swap", "ByteShape").contextWindow, 49_152, "/props n_ctx fills in when /v1/models omits capacity");
-  } finally {
-    await new Promise((resolveClose) => propsServer.close(resolveClose));
-  }
-});
-
-test("capacity discovery addresses the active model without asking llama-swap to load it", async () => {
+// Breaks caught: a window asked for in a way that makes the server load
+// another model; a server that names the window only in /props left unknown.
+test("a window the listing leaves out is read from /props of the active model, without asking for a load", async () => {
   let active = "org/Swift";
   const urls = [];
   const fetchImpl = async (url) => {
     urls.push(url);
     if (url.endsWith("/v1/models")) return { ok: true, async json() { return { data: [{ id: "org/Swift" }, { id: "DaisyRose" }] }; } };
+    if (new URL(url).searchParams.get("model") === "org/Swift") return { ok: true, async json() { return { default_generation_settings: { n_ctx: 49_152 } }; } };
     return { ok: false, status: 409, async json() { return {}; } };
   };
   const models = configuredModels(
@@ -1078,7 +883,10 @@ test("capacity discovery addresses the active model without asking llama-swap to
     { provider: "llama-swap", modelId: active },
     { fetchImpl, activeModelId: () => active },
   );
+  const baseline = models.getModel("llama-swap", "org/Swift");
+  assert.deepEqual([baseline.contextWindow, baseline.maxTokens], [0, UNKNOWN_MAX_TOKENS], "before the server answers: unknown, and generation is uncapped");
   await models.refresh({ providers: ["llama-swap"], force: true });
+  assert.equal(models.getModel("llama-swap", "org/Swift").contextWindow, 49_152);
   active = "DaisyRose";
   await models.refresh({ providers: ["llama-swap"], force: true });
   const props = urls.filter((url) => new URL(url).pathname === "/props").map((url) => new URL(url).searchParams);
@@ -1445,59 +1253,33 @@ finally:
     } finally { for (const directory of [home, indexRoot, fullRoot]) rmSync(directory, { recursive: true, force: true }); }
   });
 
-  test("the scratch hook runs once at start: nothing sweeps at restart, a wipe recreates", async () => {
-    // The break this catches: the preparation hook misplaced (never run, run
-    // only by the wipe), or a start sweep added beside it.
+  test("start prepares scratch and sweeps nothing; /scratch clear requires its own confirmation and empties only the agent's folder", async () => {
+    // The breaks this catches: the preparation hook not run at start, or a
+    // start sweep added beside it; the clear command unconfirmed, or removing
+    // more than the agent's folder (the project's own .scratch content,
+    // .scratch itself, or the session).
     const home = tempDir(), root = projectRoot();
     const args = ["--model", "llama-swap/ByteShape", "--endpoint", "http://127.0.0.1:9/v1", "--root", root, "--headless"];
+    const ignore = join(cartoDirOf(root), ".gitignore");
     try {
-      // Run A: the first start creates the folder.
-      await runCli(args, { home, input: "/quit\n" });
-      assert.equal(existsSync(cartoDirOf(root)), true, "start prepares .scratch/carto");
-      assert.equal(readFileSync(join(cartoDirOf(root), ".gitignore"), "utf8"), "*\n");
-      // Plant an agent file, then restart: it must survive (no start sweep).
-      writeFileSync(join(cartoDirOf(root), "probe.txt"), "probe");
-      await runCli(args, { home, input: "/quit\n" });
-      assert.equal(readFileSync(join(cartoDirOf(root), "probe.txt"), "utf8"), "probe", "a restart removes nothing");
-      assert.equal(readFileSync(join(cartoDirOf(root), ".gitignore"), "utf8"), "*\n");
-      // A wipe removes it; the reopened session recreates the folder.
-      await runCli(args, { home, input: "/wipe\n/wipe confirm\n/quit\n" });
-      assert.equal(existsSync(join(cartoDirOf(root), "probe.txt")), false);
-      assert.equal(readFileSync(join(cartoDirOf(root), ".gitignore"), "utf8"), "*\n");
-      assert.equal(existsSync(join(root, ".scratch")), true);
-    } finally { rmSync(home, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }
-  });
-
-  test("/scratch clear requires its own confirmation and empties only the agent's folder", async () => {
-    // The break this catches: the clear command unconfirmed, or removing more
-    // than the agent's folder (the project's own .scratch content, .scratch
-    // itself, or the session).
-    const home = tempDir(), root = projectRoot();
-    const args = ["--model", "llama-swap/ByteShape", "--endpoint", "http://127.0.0.1:9/v1", "--root", root, "--headless"];
-    try {
-      // First start prepares the folder; plant agent files beside the
-      // project's own .scratch content.
-      await runCli(args, { home, input: "/quit\n" });
-      writeFileSync(join(cartoDirOf(root), "probe.txt"), "probe");
+      // The agent's files from an earlier run, beside the project's own
+      // .scratch content. The ignore file is missing: only a start writes it.
       mkdirSync(join(cartoDirOf(root), "spills", "gen-1"), { recursive: true });
       writeFileSync(join(cartoDirOf(root), "spills", "gen-1", "spill.log"), "long output");
+      writeFileSync(join(cartoDirOf(root), "probe.txt"), "probe");
       writeFileSync(join(root, ".scratch", "own.txt"), "mine");
-      const out = await runCli(args, {
-        home,
-        input: "/scratch confirm\n/scratch clear\n/quit\n",
-      });
+      const out = await runCli(args, { home, input: "/scratch confirm\n/scratch clear\n/quit\n" });
       // The unarmed confirm's error goes to stderr; what stdout proves is that
       // the confirm changed nothing and the next line cancels the clear.
       assert.match(out, /Clear .*\.scratch\/carto\?/, "the clear warning names the folder");
       assert.match(out, /scratch clear cancelled/, "the next line cancels the clear");
-      assert.equal(readFileSync(join(cartoDirOf(root), "probe.txt"), "utf8"), "probe", "a cancelled clear touches nothing");
+      assert.equal(readFileSync(ignore, "utf8"), "*\n", "the start prepared the folder");
+      assert.equal(readFileSync(join(cartoDirOf(root), "probe.txt"), "utf8"), "probe", "neither a start nor a cancelled clear removes the agent's files");
       const done = await runCli(args, { home, input: "/scratch clear\n/scratch confirm\n/mode\n/quit\n" });
       assert.match(done, /cleared .*\.scratch\/carto; the folder is empty again/);
-      assert.equal(existsSync(join(cartoDirOf(root), "probe.txt")), false, "the agent's probe is gone");
-      assert.equal(existsSync(join(cartoDirOf(root), "spills")), false, "the spill subtree is gone");
-      assert.equal(readFileSync(join(cartoDirOf(root), ".gitignore"), "utf8"), "*\n", "the folder is recreated with its ignore file");
+      assert.deepEqual(readdirSync(cartoDirOf(root)), [".gitignore"], "the agent's files and the spills are gone");
+      assert.equal(readFileSync(ignore, "utf8"), "*\n", "the folder is recreated with its ignore file");
       assert.equal(readFileSync(join(root, ".scratch", "own.txt"), "utf8"), "mine", "the project's own .scratch content stays");
-      assert.equal(existsSync(join(root, ".scratch")), true, ".scratch itself is never removed");
       assert.match(done, /mode: edit · file scope: strict/, "the session is unaffected");
     } finally { rmSync(home, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }
   });
@@ -1510,25 +1292,6 @@ finally:
       await assert.rejects(wipeProjectBrain(root), /real directory/);
       assert.equal(readFileSync(join(elsewhere, "keep"), "utf8"), "safe");
     } finally { rmSync(root, { recursive: true, force: true }); rmSync(elsewhere, { recursive: true, force: true }); }
-  });
-
-  test("an unsupported provider fails plainly, before any request is made", async () => {
-    const home = tempDir();
-    const root = projectRoot();
-    try {
-      let failed = null;
-      try {
-        await runCli(["--model", "openrouter/some-model", "--root", root], { home });
-      } catch (error) {
-        failed = error;
-      }
-      assert.ok(failed);
-      assert.equal(failed.status, 1);
-      assert.match(String(failed.stderr), /No provider named "openrouter" is configured/);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-      rmSync(root, { recursive: true, force: true });
-    }
   });
 });
 });

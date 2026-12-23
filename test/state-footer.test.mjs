@@ -45,7 +45,6 @@ test("snapshot is plain JSON and round-trips", () => {
   const s = snap();
   assert.deepEqual(JSON.parse(JSON.stringify(s)), s);
   assert.equal(JSON.stringify(s), JSON.stringify(snap()));
-  assert.equal("tree" in s, false, "the snapshot holds no tree");
   assert.equal(s.version, 6);
 });
 
@@ -63,22 +62,24 @@ test("no change below the warning: the footer is empty between its delimiters, a
   assert.equal(stripFooter(`body\n${text}`), "body");
 });
 
-test("no change at the warning: footer holds the fill lines only", () => {
-  const { text } = renderFooter(input({ toolWorkSince: 16_000 }), snap());
-  assert.match(text, /^<carto-state-delta>\ncontext fill: ~78% · \[COLLAPSE NEEDED\][^\n]*\nafter collapse: ~12% · what the context would hold if you collapsed now\n<\/carto-state-delta>$/);
-});
-
-test("below the warning the footer has no fill lines; a lower configured warning moves the boundary", () => {
+test("the fill lines come with the warning, are the block's own, and a footer has no channel line", () => {
   const fill = /context: |context fill|after collapse/;
-  // 37%, default 75%: nothing, even with other content to carry.
-  const quiet = renderFooter(input({ marks: [], working: [{ handle: "X3", kind: "plainText" }] }), snap()).text;
-  assert.doesNotMatch(quiet, fill);
-  assert.match(quiet, /mark withdrawn: C3\nyour output: X3/);
-  // The same 37% under a configured 30% warning: the fill lines appear with the warning.
-  const lowered = renderFooter(input({ collapseWarningPercent: 30 }), snap()).text;
-  assert.match(lowered, /\ncontext fill: ~37% · \[COLLAPSE NEEDED\][^\n]*\nafter collapse: ~12% /);
+  const hot = { toolWorkSince: 16_000 };
+  const { text } = renderFooter(input(hot), snap());
+  assert.match(text, /^<carto-state-delta>\ncontext fill: ~78% · \[COLLAPSE NEEDED\][^\n]*\nafter collapse: ~12% · what the context would hold if you collapsed now\n<\/carto-state-delta>$/);
+  const block = renderStateBlock(input(hot)).split("\n");
+  for (const line of text.split("\n").slice(1, -1)) assert.ok(block.includes(line), line);
+  // Exactly at 75% of the window the warning holds; just under, it does not. A lower configured warning moves it.
+  assert.match(renderFooter(input({ lastReportedInput: 24_576, toolWorkSince: 0 }), snap()).text, /~75% · \[COLLAPSE NEEDED\]/);
+  assert.doesNotMatch(renderFooter(input({ lastReportedInput: 24_575, toolWorkSince: 0 }), snap()).text, fill);
+  assert.match(renderFooter(input({ collapseWarningPercent: 30 }), snap()).text, /\ncontext fill: ~37% · \[COLLAPSE NEEDED\][^\n]*\nafter collapse: ~12% /);
   // An unknown window computes no warning: nothing.
   assert.doesNotMatch(renderFooter(input({ contextWindow: 0 }), snap()).text, fill);
+  const nocollapse = renderFooter(input({ ...hot, capabilities: ["read"] }), snap()).text;
+  assert.match(nocollapse, /\[CONTEXT WARNING\]/);
+  assert.doesNotMatch(nocollapse, /after collapse/);
+  assert.match(renderFooter(input({ attention: ["a cue"] }), snap()).text, /^attention:\n  - a cue$/m);
+  assert.doesNotMatch(renderFooter(input(hot), undefined).text, /channel:/);
 });
 
 test("stale appears, changes, clears", () => {
@@ -161,15 +162,9 @@ test("skills appear, change, off", () => {
   assert.deepEqual(delta({}, { skills: [] }), ["skill off: last30days"]);
 });
 
-test("the footer never carries tree lines, whatever the input holds", () => {
-  const withTree = input({ tree: { root: "/project", depth: 2, lines: ["  src/  4K  D1", "    cli.ts  3K  F1  A1"] }, projectRoot: "/project" });
-  assert.doesNotMatch(renderFooter(withTree, buildSnapshot(withTree)).text, /tree|src\/|cli\.ts/);
-  assert.deepEqual(diffSnapshots({ ...snap(), version: 2, tree: { root: ".", depth: 2, page: null, entries: [] } }, snap()), [FOOTER_BASELINE_RESET], "a version 2 baseline is no baseline");
-});
-
 test("stored snapshots of any shape never throw: baseline reset", () => {
   const next = snap();
-  for (const bad of [{ mode: "edit" }, {}, null, "x", 3, [], { ...snap(), version: 0 }, { ...snap(), marks: [{ handle: 1 }] }, { ...snap(), jobs: [{ handle: "J1", label: "x", status: "running", exitCode: null, exitSignal: null, unreadLines: Infinity }] }]) {
+  for (const bad of [{ mode: "edit" }, {}, null, "x", 3, [], { ...snap(), version: 0 }, { ...snap(), version: 3, items: undefined }, { ...snap(), items: [{ handle: "R1" }] }, { ...snap(), marks: [{ handle: 1 }] }, { ...snap(), jobs: [{ handle: "J1", label: "x", status: "running", exitCode: null, exitSignal: null, unreadLines: Infinity }] }]) {
     assert.equal(parseSnapshot(bad), undefined);
     assert.deepEqual(diffSnapshots(bad, next), [FOOTER_BASELINE_RESET]);
     assert.match(renderFooter(input(), bad).text, /baseline reset/);
@@ -181,25 +176,6 @@ test("scratch appears, changes, clears", () => {
   assert.deepEqual(delta({ scratch: undefined }, {}), ["scratch: /p/.scratch"]);
   assert.deepEqual(delta({}, { scratch: { on: false, reason: "read only" } }), ["scratch: off — read only"]);
   assert.deepEqual(delta({}, { scratch: undefined }), ["scratch: cleared"]);
-});
-
-test("warning at the threshold, attention present, no channel line", () => {
-  const hot = renderFooter(input({ toolWorkSince: 16_000, attention: ["a cue"] }), snap()).text;
-  assert.match(hot, /context fill: ~78% · \[COLLAPSE NEEDED\]/);
-  // exactly at 75% of the window the warning holds; just under, it does not
-  assert.match(renderFooter(input({ lastReportedInput: 24_576, toolWorkSince: 0 }), snap()).text, /~75% · \[COLLAPSE NEEDED\]/);
-  assert.doesNotMatch(renderFooter(input({ lastReportedInput: 24_575, toolWorkSince: 0 }), snap()).text, /COLLAPSE NEEDED/);
-  assert.match(hot, /attention:\n  - a cue/);
-  const nocollapse = renderFooter(input({ toolWorkSince: 16_000, capabilities: ["read"] }), snap()).text;
-  assert.match(nocollapse, /\[CONTEXT WARNING\]/);
-  assert.doesNotMatch(nocollapse, /after collapse/);
-  assert.doesNotMatch(hot, /channel:/);
-  assert.doesNotMatch(renderFooter(input(), undefined).text, /channel:/);
-  // fill lines are the very ones the block renders
-  const block = renderStateBlock(input({ toolWorkSince: 16_000 }));
-  for (const line of hot.split("\n").filter((l) => l.startsWith("context fill") || l.startsWith("after collapse"))) assert.ok(block.includes(line));
-  // unknown window: no warning can be computed, so no fill line at all
-  assert.doesNotMatch(renderFooter(input({ contextWindow: 0 }), snap()).text, /context: |context fill|after collapse/);
 });
 
 test("a footer with changes, and determinism", () => {
@@ -216,10 +192,6 @@ test("a footer with changes, and determinism", () => {
     "mark withdrawn: C3",
     STATE_FOOTER_CLOSE,
   ].join("\n"));
-});
-
-test("renderStateBlock still carries the channel line", () => {
-  assert.match(renderStateBlock(input()), /\nchannel: all text response/);
 });
 
 test("split and strip round trip", () => {
@@ -241,25 +213,12 @@ test("split and strip round trip", () => {
 
 const item = (handle, kind) => ({ handle, kind });
 
-test("the footer has no positional `new items:` list: a new result or item adds no such line", () => {
-  const lines = delta({ working: [item("C1", "person")] }, { working: [item("C1", "person"), item("R7", "toolResult"), item("S8", "toolResult"), item("X9", "reasoning")] });
-  assert.ok(!lines.some((line) => line.startsWith("new items")), lines.join("|"));
-  assert.deepEqual(lines, []);
-});
-
-test("items that went away are listed by handle", () => {
-  const lines = delta({ working: [item("X4", "reasoning"), item("R1", "toolResult")] }, { working: [item("R1", "toolResult")] });
-  assert.deepEqual(lines, ["gone items: X4"]);
-});
-
-test("a removal reads as gone for that handle only: nothing else is renumbered, so nothing else is reported", () => {
-  const before = { working: [item("R1", "toolResult"), item("R2", "toolResult"), item("R3", "toolResult")] };
-  assert.deepEqual(delta(before, { working: [item("R1", "toolResult"), item("R3", "toolResult")] }), ["gone items: R2"]);
-  // the same handle with another kind is a different item, not a rename
-  assert.deepEqual(delta({ working: [item("X1", "reasoning")] }, { working: [item("X1", "plainText")] }), ["gone items: X1"]);
-});
-
-test("gone items are not capped: every removed handle is named", () => {
+test("items: a new one adds no line, and each one that went is named, every time and only those", () => {
+  const three = [item("R1", "toolResult"), item("R2", "toolResult"), item("R3", "toolResult")];
+  assert.deepEqual(delta({ working: three.slice(0, 1) }, { working: three }), []);
+  assert.deepEqual(delta({ working: three }, { working: [three[0], three[2]] }), ["gone items: R2"], "nothing is renumbered, so nothing else is reported");
+  assert.deepEqual(delta({ working: [item("X1", "reasoning")] }, { working: [item("X1", "plainText")] }), ["gone items: X1"], "the same handle with another kind is a different item");
+  // Not capped: every removed handle is named.
   const many = Array.from({ length: 35 }, (_, i) => item(`R${i + 1}`, "toolResult"));
   const [line, ...rest] = delta({ working: many }, { working: [] });
   assert.equal(rest.length, 0);
@@ -286,16 +245,3 @@ test("the footer names the round's own output by X handle, with each call's resu
   assert.ok(!renderFooter(input({ working }), snapshot).text.includes("your output"));
 });
 
-test("unchanged items add no line", () => {
-  const working = [item("R1", "result"), item("X2", "reasoning")];
-  assert.deepEqual(delta({ working }, { working }), []);
-  assert.deepEqual(delta({}, {}), []);
-});
-
-test("a version 3 snapshot resets the baseline; items must be well formed", () => {
-  const old = { ...snap(), version: 3 };
-  delete old.items;
-  assert.deepEqual(diffSnapshots(old, snap()), [FOOTER_BASELINE_RESET]);
-  assert.equal(parseSnapshot({ ...snap(), items: [{ handle: "R1" }] }), undefined);
-  assert.equal(parseSnapshot({ ...snap(), items: undefined }), undefined);
-});

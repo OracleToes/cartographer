@@ -32,13 +32,15 @@ test("a command runs in a group that is not Carto's, and is otherwise the comman
 // No memory is filled here, and no limit is set: on a group that is not the command's own, either would hit the
 // terminal the tests run in. A stand-in for systemctl gives the answer that systemd gives after such an end.
 test("a command the system ended for its memory says so, also when a pipe makes the exit code 0", { skip }, async (t) => {
-  const { root, run } = rig(t);
+  // The table's clock goes on a second at each look: systemd is asked only about a command that ran that long.
+  let time = 0;
+  const { root, run } = rig(t, { now: () => (time += 1_000) });
   const path = process.env.PATH;
   t.after(() => { process.env.PATH = path; });
   const answer = (text) => writeFileSync(join(root, "systemctl"), `#!/bin/sh\necho "$@" >> ${root}/asked\necho ${text}\n`, { mode: 0o755 });
   process.env.PATH = `${root}:${path}`;
   answer("oom-kill");
-  const { output, exitCode } = await run("sleep 1.1 | tail -3");
+  const { output, exitCode } = await run("true | tail -3");
   assert.match(output, /^out of memory: the system ended this command/m);
   assert.equal(exitCode, 0);
   const asked = () => readFileSync(join(root, "asked"), "utf8");
@@ -46,7 +48,7 @@ test("a command the system ended for its memory says so, also when a pipe makes 
   assert.match(asked(), /^--user show -p Result --value carto-\S+\.scope\n--user reset-failed carto-\S+\.scope\n$/, "and the group's failure is forgotten");
   // One that is only slow, or that fails, is not called that.
   answer("success");
-  assert.doesNotMatch((await run("sleep 1.1; exit 1")).output, /out of memory/);
+  assert.doesNotMatch((await run("exit 1")).output, /out of memory/);
 });
 
 test("a command stopped as it starts leaves no group behind", { skip }, async (t) => {

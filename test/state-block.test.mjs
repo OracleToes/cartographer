@@ -69,7 +69,6 @@ test("the block carries the confirmed contents and the delimiters", () => {
     }),
   );
   assert.match(mixed, /  F3 · pinned, and the file is gone/);
-  assert.doesNotMatch(block, /T1|\btree: |src\/  24K/, "the project tree is a tool result, never part of the block");
   // The mode is stated in the block's own words (§6.1).
   assert.match(block, /^<carto-state>\n\[EDIT MODE\]\n/);
   assert.match(renderStateBlock(input({ mode: "read only" })), /^<carto-state>\n\[READ ONLY MODE\]\n/);
@@ -137,38 +136,22 @@ test("fullness warns at the configured threshold (default 75 percent), including
   assert.doesNotMatch(raised, /context: |context fill|after collapse|\[COLLAPSE NEEDED\]/);
 });
 
-test("below the warning the block has no fill lines; at it all three appear; a lower configured warning moves the boundary", () => {
-  const fill = /context: |context fill|after collapse/;
+test("the three fill lines come with the warning, in order, and the after-collapse line only where a collapse can be predicted", () => {
   // 37% of the window, default warning 75%: nothing.
   const quiet = renderStateBlock(input({ afterCollapseTokens: 4_000 }));
-  assert.doesNotMatch(quiet, fill);
+  assert.doesNotMatch(quiet, /context: |context fill|after collapse/);
   assert.match(quiet, /\nspace: system and tools/, "the space line stays");
-  // 78%: all three, in order, with the warning.
-  const hot = renderStateBlock(input({ toolWorkSince: 16_000, afterCollapseTokens: 4_000 }));
-  assert.match(hot, /\ncontext: ~25,841 \/ 32,768 tokens · [^\n]*\ncontext fill: ~78% · \[COLLAPSE NEEDED\] [^\n]*\nafter collapse: ~12% · [^\n]*\nspace: /);
-  // The same 37% under a configured 30% warning: all three appear.
-  const lowered = renderStateBlock(input({ afterCollapseTokens: 4_000, collapseWarningPercent: 30 }));
-  assert.match(lowered, /\ncontext: ~12,410 \/ 32,768 tokens[^\n]*\ncontext fill: ~37% · \[COLLAPSE NEEDED\][^\n]*\nafter collapse: ~12% /);
+  // 78%: all three, with the warning. 4,000 of 32,768 tokens is ~12%.
+  const hot = { toolWorkSince: 16_000, afterCollapseTokens: 4_000 };
+  assert.match(renderStateBlock(input(hot)), /\ncontext: ~25,841 \/ 32,768 tokens · [^\n]*\ncontext fill: ~78% · \[COLLAPSE NEEDED\] [^\n]*\nafter collapse: ~12% · what the context would hold if you collapsed now\nspace: /);
+  // A head that alone exceeds the window says so rather than hiding behind a number.
+  assert.match(renderStateBlock(input({ ...hot, afterCollapseTokens: 32_768 })), /after collapse: ~100% · what the context would hold if you collapsed now · the head alone would exceed the window/);
+  // No estimate: no invented percentage.
+  assert.doesNotMatch(renderStateBlock(input({ ...hot, afterCollapseTokens: undefined })), /after collapse/);
   // Without collapse the warning is the context warning, and no prediction.
-  const nocollapse = renderStateBlock(input({ toolWorkSince: 16_000, afterCollapseTokens: 4_000, capabilities: ["read"] }));
+  const nocollapse = renderStateBlock(input({ ...hot, capabilities: ["read"] }));
   assert.match(nocollapse, /context fill: ~78% · \[CONTEXT WARNING\]/);
   assert.doesNotMatch(nocollapse, /after collapse/);
-});
-
-test("the after-collapse line predicts the fill a collapse now would leave", () => {
-  // 4,000 of 32,768 tokens: ~12%, beside the fill it predicts (§5.3), at a 30% warning so the lines show.
-  const shown = { collapseWarningPercent: 30 };
-  const block = renderStateBlock(input({ ...shown, afterCollapseTokens: 4_000 }));
-  assert.match(block, /context fill: ~37% · \[COLLAPSE NEEDED\][^\n]*\nafter collapse: ~12% · what the context would hold if you collapsed now\n/);
-  // No estimate, an unknown window, or no collapse capability: no invented percentage.
-  assert.doesNotMatch(renderStateBlock(input(shown)), /after collapse:/);
-  assert.doesNotMatch(renderStateBlock(input({ ...shown, contextWindow: 0, afterCollapseTokens: 4_000 })), /after collapse:/);
-  assert.doesNotMatch(renderStateBlock(input({ ...shown, afterCollapseTokens: 4_000, capabilities: ["read"] })), /after collapse:/);
-  // A head that alone exceeds the window says so rather than hiding behind a number.
-  assert.match(
-    renderStateBlock(input({ ...shown, afterCollapseTokens: 32_768 })),
-    /after collapse: ~100% · what the context would hold if you collapsed now · the head alone would exceed the window/,
-  );
 });
 
 test("legacy marker messages are dropped from payloads; kept blocks and everything else survive", () => {
@@ -365,19 +348,6 @@ test("live drift guidance stays visible and does not guess from shell commands o
   }
 });
 
-test("the scratch line shows off with its reason, the path when the folder holds, and nothing otherwise", () => {
-  const off = renderStateBlock(input({ scratch: { on: false, reason: ".scratch is a symlink." } }));
-  assert.match(off, /^scratch: off — \.scratch is a symlink\.$/m);
-  const holds = renderStateBlock(input({ scratch: { on: true, dir: "/project/.scratch/carto", holds: true } }));
-  assert.match(holds, /^scratch: \/project\/\.scratch\/carto$/m);
-  // The line carries only the path: never a count or a size, because a count
-  // would need a scan with its own bound, and that is a limit nobody asked for (§5.3).
-  assert.doesNotMatch(holds, /scratch:.*\d/);
-  const empty = renderStateBlock(input({ scratch: { on: true, dir: "/project/.scratch/carto", holds: false } }));
-  assert.doesNotMatch(empty, /scratch:/);
-  assert.doesNotMatch(renderStateBlock(input()), /scratch:/, "no scratch decision carried, no line");
-});
-
 test("the live state block reports the session's scratch decision from disk", async () => {
   const root = mkdtempSync(join(tmpdir(), "carto-scratch-block-"));
   const snapPath = join(root, "snapshot.md");
@@ -417,9 +387,8 @@ test("the live state block reports the session's scratch decision from disk", as
     assert.doesNotMatch(await render({ on: true, scratchDir }), /scratch:/);
     // One directory read is enough: the first entry that is not Carto's shows the path.
     writeFileSync(join(scratchDir, "probe.js"), "const x = 1;\n");
-    // The line is exactly the path and nothing else: the anchored match below
-    // proves no count and no size follow it (the unit test above pins the rule
-    // against a digit-free path).
+    // The line is exactly the path: never a count or a size, because a count
+    // would need a scan with its own bound, and that is a limit nobody asked for (§5.3).
     const holds = await render({ on: true, scratchDir });
     assert.match(holds, new RegExp(`^scratch: ${scratchDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
   } finally {

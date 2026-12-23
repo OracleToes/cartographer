@@ -33,8 +33,8 @@ async function rig(t, more = 0) {
   const drawn = async (act = none) => {
     written = "";
     act();
-    // Until the frame is drawn, not only for a time: on a loaded machine the time is over first.
-    do await new Promise((done) => setTimeout(done, 40)); while (tui.renderRequested || tui.renderTimer);
+    // Until the frame is drawn, not for a time: on a loaded machine the time is over first.
+    do await new Promise((done) => setTimeout(done, 2)); while (tui.renderRequested || tui.renderTimer);
     return written;
   };
   return { tui, field, drawn, press: (data) => drawn(() => input(data)), first: await drawn(() => tui.requestRender(true)) };
