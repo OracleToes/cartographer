@@ -50,6 +50,9 @@ async function carto(scenario) {
   const models = configuredModels({ version: 1, model: "llama-swap/Lines", llamaSwapEndpoint: `http://127.0.0.1:${server.address().port}/v1` }, model);
   const done = runHeadless({ root, brain, models, model, input, output: sink(), error: sink(), resetProjectBrain: async () => {
     await brain.close();
+    // As the program does: the conversation goes with the Brain.
+    rmSync(join(root, ".brain"), { recursive: true, force: true });
+    mkdirSync(join(root, ".brain"));
     brain = await openBrain(":memory:");
     return { brain };
   } });
@@ -61,6 +64,7 @@ async function carto(scenario) {
       requests: () => requests.length,
       sees: (words) => until(() => text.includes(words), words),
       text: () => text,
+      said: async () => (await brain.read()).chat.map((record) => record.text),
       end: () => input.end(),
       ended: () => Promise.race([done, new Promise((_, reject) => { setTimeout(() => reject(new Error(`Carto did not end after ${requests.length} requests\n${text.split("end the session").at(-1)}`)), 5_000).unref(); })]),
     });
@@ -166,13 +170,16 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
   }
 
   // Break caught: a steer waits behind a message, because nothing says that the agent's own run is a run to steer.
-  test("a steer goes past a waiting message to a run that the agent started itself", async () => {
-    await carto(async ({ send, request, ended }) => {
+  // And: the message is kept only in memory until that run ends, so it is lost when Carto is killed.
+  test("a steer goes past a waiting message to a run that the agent started itself, and both are stored at once", async () => {
+    await carto(async ({ send, request, said, ended }) => {
       send("start the work");
       call((await request()).res, "sleep", { seconds: 1 });
       const own = await request();
       send("WAITING_LINE", "/steer STEER_LINE", "/quit");
       await new Promise((resolve) => { setTimeout(resolve, 150); });
+      const stored = await said();
+      assert.ok(stored.includes("WAITING_LINE") && stored.includes("STEER_LINE"), stored.join(" | "));
       call(own.res, "bash", { command: "echo step" });
       const next = await request();
       assert.match(next.body, /STEER_LINE/);
@@ -198,7 +205,6 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
       await new Promise((resolve) => { setTimeout(resolve, 200); });
       assert.equal(requests(), 2);
       send("/pause off", "/quit");
-      call((await request()).res, "sleep", {});
       const last = await request();
       assert.match(last.body, /WAITING_LINE/);
       call(last.res, "sleep", {});

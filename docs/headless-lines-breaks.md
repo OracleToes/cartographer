@@ -14,6 +14,7 @@ so in VESSEL three messages and a `/pause` had no effect for about 40 minutes. N
 | 6 | A message and a steer whose two runs both fail: only one reason is printed | very low | builder |
 | 7 | `/steer` takes no skill and makes no rule: `/steer /rule …` sends the words as they are | low | builder |
 | 8 | In the terminal, a message sent while a reply is held breaks off only the stream, not the run. Whether the model is then asked twice was not checked | unknown | builder |
-| 9 | A wipe during a pause counts the lines Carto held; a steer that had already gone to the run is dropped with it and not counted | low, low harm | verifier |
+| 9 | A message sent while the agent works by itself has gone to the session already: when a pause ends that run, `/pause off` sends it together with the work that goes on, not after it. The same in the terminal | low, low harm | builder |
 | 10 | During a pause `/model` asks the server for its models at once; with a slow server the lines behind it, `/pause off` too, wait for the answer | low | builder |
 | 11 | A steer read in the few milliseconds before Carto learns that the agent started a run by itself waits until that news comes (`lines.notify()` in `watchSession`). No test covers that moment | very low | builder |
+| 12 | With a server that is slow to list its models, a steer sent just after a run ended, with a message waiting, holds back a `/pause` behind it for up to about 10 seconds. No run is active then | low, low harm | verifier |

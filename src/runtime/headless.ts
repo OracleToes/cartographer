@@ -45,6 +45,7 @@ import {
   leanRebuildStatus,
   openLiveSession,
   interruptRun,
+  queuedInputs,
   setProjectModes,
   resumeSession,
   ruleMessageOf,
@@ -387,11 +388,12 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       return;
     }
     // What waited behind the pause was meant for the session that goes.
-    const waited = pausedSteers.splice(0).length + (lines.held() ? lines.drop() : 0);
-    if (waited > 0) writeLine(output, `(${waited} waiting line${waited === 1 ? " is" : "s are"} dropped with the session)`);
+    const held = pausedSteers.splice(0).length + (lines.held() ? lines.drop() : 0);
     // Prevent wake/watch callbacks from scheduling another collapse while we
     // interrupt and drain any work already admitted against the old session.
     closing = true;
+    const waited = held + (await queuedInputs(session).catch(() => 0));
+    if (waited > 0) writeLine(output, `(${waited} waiting line${waited === 1 ? " is" : "s are"} dropped with the session)`);
     await stopWatch();
     await interruptRun(session);
     abandonAnswer();
@@ -473,7 +475,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     writeLine(output, outcome.line);
     const steered = pausedSteers.length > 0;
     await sendPausedSteers();
-    if (start && !outcome.resumed && !steered) await startAgent();
+    if (start && !outcome.resumed && !outcome.released && !steered) await startAgent();
   };
   /** End the pause for a line that takes its place: a held reply is dropped, and what was sent meanwhile goes out. */
   const endPause = async (): Promise<void> => {
@@ -767,8 +769,6 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       }
       lines.waitsForRun();
       await exclusive(async () => {
-        // A message follows the run in progress, also one that the agent went on with by itself.
-        if (line !== "/collapse" && line !== "/resume") await settleRuns();
         // A wipe waits for this step to end, so this step does not wait for the wipe.
         if (closing) return;
         await acting.catch(() => undefined);
