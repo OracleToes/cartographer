@@ -42,7 +42,7 @@ Run one instance of an app at a time.
 
 - Take a screenshot only with a command the README or the project scripts
   name. Do not guess one. Write the image into
-  `$TMPDIR` if it is set, not into the project. If the state says `scratch: off`,
+  `.scratch/carto/`, not into the project's own folders. If the state says `scratch: off`,
   write it into the project and delete it after you looked.
 - Then `read` the image. No such command, or `read` refuses it? Tell the
   person you could not look.

@@ -45,7 +45,8 @@ much as writing a good one. There is no number of tests to reach or to delete.
 
 ## Before you remove a test
 
-- Can you name the test that still catches its break? If not, keep it.
+- If it catches a real break, name the test that still catches that break. If
+  you cannot, keep it.
 - Each real boundary (the database, the network, a terminal, another system)
   keeps at least one test. Another one stays if it catches a break of its own.
 - A test for a bug that happened stays, unless another test catches that bug.

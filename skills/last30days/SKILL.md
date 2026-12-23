@@ -32,7 +32,8 @@ Options that change a run:
 - `--quick` is faster and shallower. `--deep` is slower and finds more.
 - `--emit=compact` (the default) prints a short ranked report. `--emit=md`
   prints the full report in Markdown. `--emit=json` prints structured data.
-- `--output "$TMPDIR/report.md"` writes the report to that file as well. Then `read` only
+- `--output .scratch/carto/report.md` writes the report to that file as well (leave
+  it out if the state says `scratch: off`). Then `read` only
   the part you need, to keep your context small.
 - `--search <a,b,c>` limits the run to the named sources, for example
   `--search reddit,hackernews,github`.
