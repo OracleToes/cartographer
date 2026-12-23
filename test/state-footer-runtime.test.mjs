@@ -43,6 +43,8 @@ const personMarks = (brain) => brain.apply({ kind: "mark.set", target: "atlas", 
 const round = (...calls) => () => fauxAssistantMessage(calls, { stopReason: "toolUse" });
 const run = async (session, text) => { const s = await submitInput(session, text); await s.wait(BACKGROUND_CONTEXT); await waitForRunEnd(session); };
 
+// Each case has its own project, Brain and session: they run side by side.
+test.describe("the state footer in a session", { concurrency: 8 }, () => {
 test("footer: one per round on the last call, byte-stable across requests and reopen, diffs against the previous footer", async () => {
   const { root, brain, cleanup } = await fixture();
   const handle = handleOf((await brain.read()).handles, "atlas", "n1");
@@ -167,6 +169,12 @@ test("footer: a reopen takes its baseline from a kept block's entry when that is
     await closeLiveSession(session);
     session = await openLiveSession(options);
     assert.deepEqual(session.state.footerBaseline, distinct, "a block carried by a message is recovered from the message's entry");
+    // So does a message led by a delta.
+    const later = { ...rendered, mode: "edit", pathScope: "relaxed" };
+    await session.conversation.submit({ type: "write", entry: { kind: "carto.user", data: { cartoFooter: later }, model: [{ role: "user", content: [{ type: "text", text: "<carto-state-delta>\nmode: [EDIT MODE]\n</carto-state-delta>\n\n" }, { type: "text", text: "again" }], timestamp: 1 }] } }, BACKGROUND_CONTEXT);
+    await closeLiveSession(session);
+    session = await openLiveSession(options);
+    assert.deepEqual(session.state.footerBaseline, later, "and so is a delta's");
     // An `onYield` continuation cannot attach entry data, so a block without
     // any (written the same way here) that is the newest leaves no baseline.
     await session.conversation.submit({ type: "write", entry: { kind: "test.continuation", model: [{ role: "user", content: textOf(block.model[0]), timestamp: 1 }] } }, BACKGROUND_CONTEXT);
@@ -196,25 +204,6 @@ test("footer: a round's footer names its own output handles and the call-to-resu
     const second = footerOf(results(captured[2]).find((m) => m.toolCallId === "b2"));
     assert.match(second, /your output: X2 call bash → S2\b/, "round 2 names its own");
     assert.ok(!/\bX1\b/.test(second), "X1 was named once, in the footer before");
-  } finally {
-    await closeLiveSession(session).catch(() => undefined);
-    await cleanup();
-  }
-});
-
-test("footer: a turn start is a compact delta when a baseline exists and a full block when it does not", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { models, ref } = setup([round(call("sleep", {}, "s1"))]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
-  try {
-    session.state.footerBaseline = undefined;
-    const full = await session.state.renderTurnStart();
-    assert.match(full.text, /^<carto-state>\n/, "nothing to diff against: the whole picture");
-    assert.deepEqual(session.state.footerBaseline, full.snapshot, "and it becomes the baseline");
-    const delta = await session.state.renderTurnStart();
-    assert.match(delta.text, /^<carto-state-delta>\n/);
-    assert.ok(!delta.text.includes(FOOTER_BASELINE_RESET), "it diffs against the block just kept");
-    assert.doesNotMatch(delta.text, /channel:/, "a delta has no channel line");
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
@@ -319,7 +308,6 @@ test("footer: a large file read keeps its head and still ends in the footer, thr
   }
 });
 
-const bashRound = (...cmds) => round(...cmds.map((c, i) => call("bash", { command: c }, `bash${i}`)));
 const bashRun = async (commands) => {
   const { root, brain, cleanup } = await fixture();
   const { models, captured, ref } = setup([...commands.map((c, i) => round(call("bash", { command: c }, `x${i}`))), round(call("sleep", {}, "end"))]);
@@ -371,38 +359,24 @@ test("footer: attention names the previous completed round's failure once, and n
 
 const ownLine = (footer) => (footer.match(/your output: (.*)/)?.[1] ?? "").split(" · ").map((s) => s.trim()).filter(Boolean);
 const stampOf = (message) => textOf(message).split("\n")[0];
-const roundOf = async (calls, extra = []) => {
+test("footer: mixed read and bash calls, the first finishing last, are numbered per letter in call order; the next footer does not repeat them, and the next full block names the same handles", async () => {
   const { root, brain, cleanup } = await fixture();
-  const { models, captured, ref } = setup([round(...calls), round(call("chat", { text: "z" }, "z1")), round(call("sleep", {}, "end")), ...extra]);
+  writeFileSync(join(root, "package.json"), "{}");
+  const { models, captured, ref } = setup([
+    round(call("bash", { command: "sleep 0.6; echo A" }, "a"), call("read", { path: "package.json" }, "r"), call("bash", { command: "echo C" }, "c")),
+    round(call("chat", { text: "z" }, "z1")),
+    round(call("sleep", {}, "end")),
+    round(call("sleep", {}, "end2")),
+  ]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
-  return { session, captured, root, brain, cleanup };
-};
-const slowFirst = [call("bash", { command: "sleep 0.6; echo A" }, "a"), call("bash", { command: "echo B" }, "b"), call("bash", { command: "echo C" }, "c")];
-
-test("footer: three parallel bash calls, the first finishing last, name S1 S2 S3 in call order, and the next footer does not repeat them", async () => {
-  const { session, captured, cleanup } = await roundOf(slowFirst);
   try {
-    await run(session, "go");
-    const r = results(captured[1]);
-    assert.deepEqual(r.map((m) => m.toolCallId), ["a", "b", "c"]);
-    assert.deepEqual(r.map(stampOf), ["S1 [bash] — answers call X1", "S2 [bash] — answers call X2", "S3 [bash] — answers call X3"], "handles are in call order, though a finished last");
-    assert.deepEqual(ownLine(footerOf(r[2])), ["X1 call bash → S1", "X2 call bash → S2", "X3 call bash → S3"]);
-    const next = footerOf(results(captured[2]).find((m) => m.toolCallId === "z1"));
-    assert.ok(next, "the next round has a footer");
-    assert.doesNotMatch(ownLine(next).join(" | "), /\bS[123]\b|\bX[123]\b/, "the next footer does not re-announce them");
-  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
-});
-
-test("footer: mixed read and bash calls are numbered per letter in call order, and the next full block names the same handles", async () => {
-  const { session, captured, root, cleanup } = await roundOf([
-    call("bash", { command: "sleep 0.6; echo A" }, "a"), call("read", { path: "package.json" }, "r"), call("bash", { command: "echo C" }, "c"),
-  ], [round(call("sleep", {}, "end2"))]);
-  try {
-    writeFileSync(join(root, "package.json"), "{}");
     await run(session, "go");
     const footer = footerOf(results(captured[1]).find((m) => m.toolCallId === "c"));
     assert.deepEqual(ownLine(footer), ["X1 call bash → S1", "X2 call read → R1", "X3 call bash → S2"]);
     assert.deepEqual(results(captured[1]).map(stampOf), ["S1 [bash] — answers call X1", "R1 [read] — answers call X2", "S2 [bash] — answers call X3"]);
+    const next = footerOf(results(captured[2]).find((m) => m.toolCallId === "z1"));
+    assert.ok(next, "the next round has a footer");
+    assert.doesNotMatch(ownLine(next).join(" | "), /\b(S[12]|R1|X[123])\b/, "the next footer does not re-announce them");
     session.state.footerBaseline = undefined;
     await run(session, "again");
     const block = captured.at(-1).map(textOf).find((t) => t.includes("live items:"));
@@ -411,15 +385,6 @@ test("footer: mixed read and bash calls are numbered per letter in call order, a
     for (const want of ["S1 · toolResult", "R1 · readResult", "S2 · toolResult"]) assert.ok(live.includes(want), `${want} in ${live}`);
     const itemsBlock = live.slice(0, live.indexOf("pins:"));
     assert.ok(itemsBlock.indexOf("S1 ·") < itemsBlock.indexOf("S2 ·"));
-  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
-});
-
-test("footer: a single-call round names its own result as before", async () => {
-  const { session, captured, cleanup } = await roundOf([call("bash", { command: "echo one" }, "a")]);
-  try {
-    await run(session, "go");
-    assert.deepEqual(ownLine(footerOf(results(captured[1])[0])), ["X1 call bash → S1"]);
-    assert.equal(stampOf(results(captured[1])[0]), "S1 [bash] — answers call X1");
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
@@ -504,25 +469,6 @@ test("person message: the first carries a full block (no baseline), the second a
   }
 });
 
-test("person message: a reopen recovers the baseline from a delta-led person entry", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { models, ref } = setup([round(call("sleep", {}, "s1"))]);
-  const options = { root, brain, models, model: ref, person: "OracleToes" };
-  let session = await openLiveSession(options);
-  try {
-    await run(session, "hello");
-    const snapshot = (await personEntries(session))[0].data.cartoFooter;
-    const distinct = { ...snapshot, mode: "read only" };
-    await session.conversation.submit({ type: "write", entry: { kind: "carto.user", data: { cartoFooter: distinct }, model: [{ role: "user", content: [{ type: "text", text: "<carto-state-delta>\nmode: read only\n</carto-state-delta>\n\n" }, { type: "text", text: "again" }], timestamp: 1 }] } }, BACKGROUND_CONTEXT);
-    await closeLiveSession(session);
-    session = await openLiveSession(options);
-    assert.deepEqual(session.state.footerBaseline, distinct);
-  } finally {
-    await closeLiveSession(session).catch(() => undefined);
-    await cleanup();
-  }
-});
-
 test("person message: admissions are serialised, so a second message does not render until the first has been admitted", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, captured, ref } = setup([1, 2, 3, 4].map((n) => round(call("sleep", {}, `s${n}`))));
@@ -553,4 +499,6 @@ test("person message: admissions are serialised, so a second message does not re
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
+});
+
 });
