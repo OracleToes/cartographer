@@ -19,8 +19,8 @@ much as writing a good one. There is no number of tests to reach or to delete.
    the person before you go on.
 4. Plan: one Atlas node for each part of the project, with its code files and
    its test files. One part is one step of the loop. Do not stop after the easy ones.
-5. Copy this page's rules, in short, into the goal's Atlas node: `collapse`
-   removes the page.
+5. Put this page's handle (its R or X) in `keep` at every `collapse` until the
+   work is done. Otherwise the page leaves your context.
 
 ## For one part
 
