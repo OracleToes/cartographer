@@ -154,10 +154,13 @@ test("a long entry costs its own row only: no other row loses text to it", () =>
 
 test("the sidebar's figures end in one column whatever marks stand beside them", () => {
   const sidebar = new Sidebar(() => 40);
-  sidebar.setCounts({ chat: 9, jobs: 2, jobsUnread: 1, contextTokens: 18_430, atlas: 15, ledger: 3, marked: { atlas: 1 }, stale: { atlas: 2 }, staleTotal: 2, treeDirs: 4, treeFiles: 22, archive: 3, archivePinned: 0 });
+  sidebar.setCounts({ chat: 9, jobs: 2, jobsUnread: 1, contextTokens: 1_250, atlas: 15, ledger: 3, marked: { atlas: 1 }, stale: { atlas: 2 }, staleTotal: 2, treeDirs: 4, treeFiles: 22, archive: 3, archivePinned: 0 });
   const rows = sidebar.render(24);
   for (const row of rows) assert.equal(visibleWidth(row), 24);
   oneColumn(rows.filter((row) => /transcript|jobs|context|skills|atlas|ledger|tree/.test(plain(row))), /[\d.k/]*[\dk—](?= )/, 8, "sidebar", true);
+  const shown = rows.map(plain);
+  assert.match(shown.find((row) => row.includes("context")), / 1\.3k /, "the context's figure is a compact token count");
+  assert.match(shown.find((row) => row.includes("tree")), / 4\/22 /, "the tree's figure is folders and files");
 });
 
 test("tree names start in one column, and an entry without a handle keeps its space", async () => {

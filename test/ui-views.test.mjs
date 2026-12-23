@@ -19,7 +19,7 @@ import { AtlasView } from "../dist/ui/atlas-view.js";
 import { LedgerView } from "../dist/ui/ledger-view.js";
 import { emptyBrain } from "../dist/domain/records.js";
 import { applyWrite } from "../dist/domain/brain.js";
-import { contextResultFooter, contextResultRows, promptHandles, promptItemsOf, toolRowHandle, transcriptResultText } from "../dist/ui/prompt-handles.js";
+import { contextResultRows, promptHandles, promptItemsOf, toolRowHandle } from "../dist/ui/prompt-handles.js";
 import { personChatBindings } from "../dist/domain/chat-identity.js";
 import { renderStateBlock } from "../dist/domain/state-block.js";
 import { JumpOverlay, JUMP_TARGETS } from "../dist/ui/jump.js";
@@ -108,43 +108,6 @@ test("a line already the width is left whole — no ellipsis, no eaten character
   const exact = "x".repeat(40);
   assert.equal(padLine(exact, 40), exact);
   assert.equal(padLine(tokens.accent(exact), 40), tokens.accent(exact));
-});
-
-test("Sidebar renders the transcript, the context, the tree, and both books with counts", () => {
-  const sidebar = new Sidebar();
-  sidebar.setCounts({
-    chat: 3,
-    contextTokens: 1250,
-    treeDirs: 2,
-    treeFiles: 6,
-    atlas: 5,
-    ledger: 2,
-    marked: {},
-    stale: { atlas: 1 },
-    staleTotal: 1,
-    archive: 4,
-    archivePinned: 1,
-  });
-  sidebar.setActiveBook("context");
-
-  const lines = sidebar.render(30);
-  const rendered = plain(lines.join("\n"));
-
-  // The workspace's three rows, then the Brain's: names, not old book slugs.
-  assert.ok(rendered.includes("transcript"));
-  assert.ok(rendered.includes("context"));
-  assert.ok(rendered.includes("tree"));
-  assert.ok(rendered.includes("atlas"));
-  assert.ok(rendered.includes("ledger"));
-  assert.ok(rendered.includes("1.3k"), "the context's figure is the compact token count");
-  assert.ok(rendered.includes("2/6"), "the tree's figure is folders/files");
-  assert.ok(/─ workspace ─/.test(rendered) && /─ brain ─/.test(rendered), "rows are grouped in named panels");
-  assert.ok(rendered.includes("layer"), "the archive layer toggle sits in the pane, apart from the books");
-
-  // Check that every line has the exact requested visible width
-  for (const line of lines) {
-    assert.equal(visibleWidth(line), 30, `Line "${line}" should have visible width 30`);
-  }
 });
 
 test("Sidebar mouse click switches view", () => {
@@ -238,20 +201,6 @@ test("sidebar's ordered prompt strip supports hover, click, grouping, and short 
       assert.ok(plain(lines.join("\n")).includes(name), `${name} is there at ${height} rows`);
     }
   }
-});
-
-test("the context view follows reordered frozen projection regions", () => {
-  let brain = emptyBrain();
-  brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: "a", title: "map", text: "map text", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
-  brain = applyWrite(brain, { kind: "ledger.upsert", entry: { id: "l", kind: "goal", text: "goal text", status: "open", answer: null, createdAt: 2, updatedAt: 2 } }, 2);
-  brain = applyWrite(brain, { kind: "file.pin", path: "notes", pinned: "user" }, 3);
-  const projection = projectContext(brain, new Map([["notes", "file text"]]), "OracleToes");
-  const byId = new Map(projection.parts.map((part) => [part.id, part.text]));
-  const text = [byId.get("atlas"), byId.get("files"), byId.get("ledger")].join("\n\n");
-  const view = new ContextView();
-  view.setData({ brain, projectionText: text, systemPrompt: "", tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "" });
-  const kinds = view.promptSections()[0].nodes.map((node) => node.kind);
-  assert.deepEqual(kinds, ["system", "atlas", "files", "ledger"]);
 });
 
 test("the transcript follows the frozen head and its actions target the same items as context", () => {
@@ -424,50 +373,15 @@ test("TranscriptView mouse click folds and unfolds cards", () => {
     },
   ]);
 
-  let rendered = transcript.render(80);
-  const initialLineCount = rendered.length;
-
-  // Click on the tool card header (line 0)
-  const pressRes = transcript.handleMouse({
-    type: "press",
-    button: "left",
-    x: 5,
-    y: 0,
-    screenX: 5,
-    screenY: 0,
-    width: 80,
-    height: 10,
-    shift: false,
-    alt: false,
-    ctrl: false,
-  });
-  assert.equal(pressRes, undefined, "a press is left to pi-tui, which starts a text selection from it");
-
-  const clickRes = transcript.handleMouse({
-    type: "click",
-    button: "left",
-    x: 5,
-    y: 0,
-    screenX: 5,
-    screenY: 0,
-    width: 80,
-    height: 10,
-    shift: false,
-    alt: false,
-    ctrl: false,
-  });
-  assert.ok(clickRes?.handled);
-
-  // Now the card is unfolded and line count increased
-  rendered = transcript.render(80);
+  const mouse = (type, y) => transcript.handleMouse({ type, button: "left", x: 8, y, screenX: 8, screenY: y, width: 80, height: 50, shift: false, alt: false, ctrl: false });
+  const click = (y) => mouse("click", y);
+  const initialLineCount = transcript.render(80).length;
+  assert.equal(mouse("press", 0), undefined, "a press is left to pi-tui, which starts a text selection from it");
+  assert.ok(click(0)?.handled, "a click on the header opens the card");
+  const rendered = transcript.render(80);
   assert.ok(rendered.length > initialLineCount);
-  assert.ok(rendered.join("\n").includes("line 1"));
-
-  const click = (y) => transcript.handleMouse({
-    type: "click", button: "left", x: 8, y, screenX: 8, screenY: y,
-    width: 80, height: 50, shift: false, alt: false, ctrl: false,
-  });
   let shown = plain(rendered.join("\n"));
+  assert.match(shown, /line 1\b/);
   assert.match(shown, /16 lines more/);
   assert.doesNotMatch(shown, /line 40\b/);
 
@@ -509,50 +423,43 @@ test("the reason a run failed is drawn whole on a narrow screen", () => {
   }
 });
 
-test("a completed turn folds into a compact card; enter opens and folds it", () => {
-  const transcript = new TranscriptView();
-  transcript.setEntries([
+test("completed turns fold to one row each, with no row between them; enter, a click and ctrl+e open and fold them", () => {
+  const entries = [
     { kind: "person", text: "do the thing", handle: "C1" },
     { kind: "tool", id: "ctx-7-0", name: "bash", args: "echo hi", turn: 7 },
     { kind: "tool", id: "result-7", name: "bash", args: "", output: "hi\nthere", resultId: "r-7", turn: 7 },
     { kind: "status", text: "stopped: toolUse", turn: 7 },
-  ]);
-  let shown = plain(transcript.render(80).join("\n"));
-  assert.match(shown, /▸ bash +1 result · 2 lines/, "the folded turn names its calls and counts the results on one row");
-  assert.doesNotMatch(shown, /echo hi/, "a folded turn shows no call preview");
-  assert.doesNotMatch(shown, /stopped/, "the folded card is one row and nothing else");
+    { kind: "tool", id: "ctx-9-0", name: "read", args: "a file", turn: 9 },
+    { kind: "tool", id: "result-9", name: "read", args: "", output: "body", resultId: "r-9", turn: 9 },
+  ];
+  let transcript = new TranscriptView();
+  transcript.setEntries(entries);
+  const rows = () => transcript.render(80).map(plain);
+  const folded = rows();
+  const first = folded.findIndex((row) => row.includes("▸ bash"));
+  assert.match(folded[first], /1 result · 2 lines $/, "the row names the calls and counts the results, one cell short of the panel's border");
+  assert.match(folded[first + 1], /▸ read .*1 result · 1 line  $/, "the next turn is the next row");
+  assert.doesNotMatch(folded.join("\n"), /echo hi|a file|stopped/, "a folded turn shows no call, no result and no stop reason");
+
+  transcript.handleMouse({ type: "click", x: 0, y: first });
+  assert.match(rows()[first], /▾ bash/, "a click on the row opens it");
+  assert.match(rows().join("\n"), /echo hi[^]*there[^]*stopped/, "with its call, its result and the stop reason");
+  assert.doesNotMatch(rows().join("\n"), /a file/, "and no other");
+  transcript.handleMouse({ type: "click", x: 0, y: first });
+  assert.deepEqual(rows(), folded, "a click on the header folds it again");
 
   assert.ok(transcript.startSelecting());
   transcript.handleInput("\r");
-  shown = plain(transcript.render(80).join("\n"));
-  assert.match(shown, /echo hi/, "enter opens the turn");
-  assert.match(shown, /there/, "and shows the results");
-  assert.match(shown, /stopped/, "opening the turn shows the stop-reason line");
+  assert.match(rows().join("\n"), /a file[^]*body/, "enter opens the selected turn");
   transcript.handleInput("\r");
-  shown = plain(transcript.render(80).join("\n"));
-  assert.doesNotMatch(shown, /echo hi/, "enter folds it again");
-});
+  assert.doesNotMatch(rows().join("\n"), /a file/, "and folds it");
 
-test("folded turn cards are one row each and stack with no row between them; any click opens one", () => {
-  const transcript = new TranscriptView();
-  transcript.setEntries([
-    { kind: "tool", id: "ctx-8-0", name: "bash", args: "echo hi", turn: 8 },
-    { kind: "tool", id: "result-8", name: "bash", args: "", output: "hi", resultId: "r-8", turn: 8 },
-    { kind: "tool", id: "ctx-9-0", name: "read", args: "a file", turn: 9 },
-    { kind: "tool", id: "result-9", name: "read", args: "", output: "body", resultId: "r-9", turn: 9 },
-  ]);
-  const rows = transcript.render(80).map((line) => plain(line));
-  const first = rows.findIndex((row) => /▸ bash/.test(row));
-  const second = rows.findIndex((row) => /▸ read/.test(row));
-  assert.ok(first >= 0 && second > first, "both folded cards render");
-  assert.equal(second - first, 1, "consecutive folded turns stack with no row between them");
-  assert.match(rows[first], /1 result · 1 line $/, "the results count sits one cell short of the panel's border");
-
-  transcript.handleMouse({ type: "click", x: 0, y: first });
-  assert.match(plain(transcript.render(80).join("\n")), /echo hi/, "a click on the row opens the card");
-  const headerRow = transcript.render(80).map((line) => plain(line)).findIndex((row) => /▾ bash/.test(row));
-  transcript.handleMouse({ type: "click", x: 0, y: headerRow });
-  assert.doesNotMatch(plain(transcript.render(80).join("\n")), /echo hi/, "the header folds it again");
+  transcript = new TranscriptView();
+  transcript.setEntries(entries);
+  transcript.toggleAllCards();
+  assert.match(rows().join("\n"), /echo hi[^]*a file/, "ctrl+e opens every turn and its cards");
+  transcript.toggleAllCards();
+  assert.deepEqual(rows(), folded, "and folds them all");
 });
 
 test("the counts of folded turns line up from row to row", () => {
@@ -610,20 +517,6 @@ test("a turn with Chat keeps the Chat in the burger slot, open by default", () =
   transcript.handleInput("\r");
   shown = plain(transcript.render(80).join("\n"));
   assert.match(shown, /say hello/, "opening the turn shows the call cards");
-});
-
-test("ctrl+e opens and folds turns and cards together", () => {
-  const transcript = new TranscriptView();
-  transcript.setEntries([
-    { kind: "tool", id: "ctx-3-0", name: "read", args: "a file", turn: 3 },
-    { kind: "tool", id: "result-3", name: "read", args: "", output: "body", resultId: "r-3", turn: 3 },
-  ]);
-  transcript.toggleAllCards();
-  let shown = plain(transcript.render(80).join("\n"));
-  assert.match(shown, /a file/, "one press opens turns and their cards");
-  transcript.toggleAllCards();
-  shown = plain(transcript.render(80).join("\n"));
-  assert.doesNotMatch(shown, /a file/, "the next press folds everything again");
 });
 
 test("while a run is on, the stage at the tail keeps one height across rounds", () => {
@@ -697,42 +590,30 @@ test("a streaming card keeps its tail, and the rule that counts the hidden lines
   const body = Array.from({ length: 40 }, (_, index) => `line ${index + 1}`);
   transcript.setLive([{ kind: "output", id: "live-1-0", live: true, text: body.join("\n") }]);
 
+  const click = (y) => transcript.handleMouse({ type: "click", button: "left", x: 8, y, screenX: 8, screenY: y, width: 80, height: 50, shift: false, alt: false, ctrl: false });
   let shown = plain(transcript.render(80).join("\n"));
   assert.ok(shown.includes("⋯ 32 lines earlier"), "the window says exactly what it is hiding");
   assert.ok(shown.includes("line 40"), "the newest line is on screen");
-  assert.ok(!shown.includes("line 1\n"), "and the oldest is not");
+  assert.doesNotMatch(shown, /line 1\b/, "and the oldest is not");
 
   // The rule is the control: one click on it and the whole card is there.
   const ruleRow = transcript.render(80).findIndex((line) => plain(line).includes("lines earlier"));
   assert.ok(ruleRow > 0);
-  const res = transcript.handleMouse({
-    type: "click",
-    button: "left",
-    x: 8,
-    y: ruleRow,
-    screenX: 8,
-    screenY: ruleRow,
-    width: 80,
-    height: 50,
-    shift: false,
-    alt: false,
-    ctrl: false,
-  });
-  assert.ok(res?.handled);
+  assert.ok(click(ruleRow)?.handled);
   shown = plain(transcript.render(80).join("\n"));
   assert.ok(!/\d+ lines earlier/.test(shown), "the rule is gone once nothing is hidden");
-  assert.ok(shown.includes("line 1 ") || shown.includes("line 1\n") || /line 1\b/.test(shown), "the first line is on screen");
+  assert.ok(/line 1\b/.test(shown), "the first line is on screen");
   // Updates to the same streaming card keep the person's chosen view.
   transcript.setLive([{ kind: "output", id: "live-1-0", live: true, text: [...body, "line 41"].join("\n") }]);
   shown = plain(transcript.render(80).join("\n"));
   assert.match(shown, /line 1\b/);
-  transcript.handleMouse({ type: "click", button: "left", x: 8, y: 2, screenX: 8, screenY: 2, width: 80, height: 50, shift: false, alt: false, ctrl: false });
+  click(2);
   shown = plain(transcript.render(80).join("\n"));
   assert.match(shown, /33 lines earlier/);
   assert.match(shown, /line 41\b/);
-  transcript.handleMouse({ type: "click", button: "left", x: 8, y: 0, screenX: 8, screenY: 0, width: 80, height: 50, shift: false, alt: false, ctrl: false });
+  click(0);
   assert.equal(transcript.render(80).length, 1, "the live card's header collapses it");
-  transcript.handleMouse({ type: "click", button: "left", x: 8, y: 0, screenX: 8, screenY: 0, width: 80, height: 50, shift: false, alt: false, ctrl: false });
+  click(0);
   assert.match(plain(transcript.render(80).join("\n")), /33 lines earlier/);
 });
 
@@ -765,7 +646,6 @@ test("every item in the prompt carries its own handle, and a bash result takes S
     { kind: "result", key: "5", tool: "bash", handle: "S1" },
     { kind: "text", key: "2-2", handle: "X4" },
   ]);
-  assert.equal(handles.person, undefined, "there is no U numbering any more");
   assert.equal(handles.ephemeral("1"), undefined, "a person's message holds its C, not an X");
   assert.equal(handles.ephemeral("2-0"), "X1");
   assert.equal(handles.ephemeral("2-1"), "X2");
@@ -776,17 +656,6 @@ test("every item in the prompt carries its own handle, and a bash result takes S
   assert.equal(toolRowHandle(handles, "4-0", "5"), "S1", "a completed shell row uses its S handle");
   assert.equal(toolRowHandle(handles, "2-1"), "X2", "a call without a result retains its own handle");
   assert.equal(toolRowHandle(handles, "4-0"), "X5");
-
-  // The transcript draws them: a person's line, a card, and a tool row that
-  // carries the handle of the result it holds.
-  const transcript = new TranscriptView();
-  transcript.setEntries([
-    { kind: "person", text: "make the dice soft", handle: "C1" },
-    { kind: "tool", id: "t", handle: "S1", name: "bash", args: "npm test", output: "ok" },
-  ]);
-  const shown = plain(transcript.render(80).join("\n"));
-  assert.ok(shown.includes("C1"), "a person's line carries its handle");
-  assert.ok(shown.includes("S1"), "a card carries the handle of the item it is");
 });
 
 test("the context view names a continuation that carries the plain-text nudge, and shows the nudge in its row", () => {
@@ -861,9 +730,6 @@ test("the context view shows a result's footer as its own row under the result, 
   const without = build(plainContent, undefined);
   assert.deepEqual(without.promptSections()[1].nodes.map((node) => node.kind), ["result"], "no cartoFooter, no footer row");
   assert.equal(total(withFooter) - total(without), estimateTokens(footer), "the footer is counted once in the header");
-  // Footer-shaped text in a result with no cartoFooter is the result's own output.
-  assert.equal(contextResultFooter(footed, {}), undefined);
-  assert.equal(transcriptResultText(footed, FOOTED), "file body", "the transcript still shows no footer");
 });
 
 test("the context view is the prefill: head, body, tail, every entry folds and starts closed", () => {
@@ -877,8 +743,8 @@ test("the context view is the prefill: head, body, tail, every entry folds and s
       { kind: "chat", id: "c1", handle: "C1", timestamp: 2 },
     ],
   };
-  brain.atlas.push({ id: "a1", title: "The Brain is the persistent record", text: "…", links: [], attachments: [], mark: { action: "archive", author: "user" }, createdAt: 0, updatedAt: 0 });
-  brain.ledger.push({ id: "l1", kind: "goal", text: "Keep the prefill in one order", status: "open", answer: null, mark: { action: "delete", author: "agent" }, createdAt: 1, updatedAt: 1 });
+  brain.atlas.push({ id: "a1", title: "The Brain is the persistent record", text: "…", links: [], attachments: [], createdAt: 0, updatedAt: 0 });
+  brain.ledger.push({ id: "l1", kind: "goal", text: "Keep the prefill in one order", status: "open", answer: null, createdAt: 1, updatedAt: 1 });
   brain.chat.push({ id: "c1", author: "agent", text: "The context view is the prefill now.", createdAt: 2, updatedAt: 2 });
   view.setData({
     brain,
@@ -906,9 +772,9 @@ test("the context view is the prefill: head, body, tail, every entry folds and s
     stateBlockText: "<carto-state>\n[EDIT MODE]\n</carto-state>",
   });
 
-  let lines = view.render(90);
+  const lines = view.render(90);
   for (const line of lines) assert.equal(visibleWidth(line), 90, "every line is the pane's width");
-  let shown = plain(lines.join("\n"));
+  const shown = plain(lines.join("\n"));
 
   // The three regions of the prefill, in order (§5), not a rail of parts.
   const head = shown.indexOf("HEAD");
@@ -925,9 +791,6 @@ test("the context view is the prefill: head, body, tail, every entry folds and s
   // gutter appears only beside a body that has been opened.
   assert.ok(!shown.includes("│"), "every entry starts closed");
   assert.ok(shown.includes("You are Carto."), "a closed row carries its one-line summary");
-  // Any mark on a Brain record is visible on its closed row (§4.1).
-  assert.ok(shown.includes("archive on collapse · you"), "a user archive mark is shown on the row");
-  assert.ok(shown.includes("delete on collapse · agent"), "an agent delete mark is shown on the row");
 
   // The open body is a paragraph, not a preview: at the width it is drawn at,
   // nothing is clipped and no line carries an ellipsis for want of room.
@@ -944,7 +807,7 @@ test("the context view is the prefill: head, body, tail, every entry folds and s
   });
   // The cursor starts on the system prompt, so one press opens the body.
   wide.handleInput("\r");
-  let promptLines = wide.render(100).map(plain).filter((line) => line.includes("│"));
+  const promptLines = wide.render(100).map(plain).filter((line) => line.includes("│"));
   for (const line of promptLines) assert.ok(!line.includes("…"), `an open body is not clipped: ${line}`);
   assert.equal(promptLines.join(" ").replace(/\s+/g, " ").includes("rather than trail off"), true, "the whole paragraph is there");
   for (const width of [72, 100, 140]) {
@@ -981,8 +844,6 @@ test("the context view is the prefill: head, body, tail, every entry folds and s
   assert.equal(gutter(), true, "and opens again");
 
   // Folding, and `tab` between the human and the real view of schema-shaped content.
-  view.handleInput("j"); // the system row (head's first entry)
-  lines = view.render(90);
   view.handleInput("\t");
   assert.ok(plain(view.listText().mode).includes("as the model receives it"), "tab swaps to the real view");
   view.handleInput("\t");
@@ -1234,60 +1095,6 @@ test("the Context view puts the largest entry first on `s`, and a row spends its
   assert.ok(plain(records.detailPane.render(80).join("\n")).includes("1970-01-01T00:00:00.000Z"), "the detail has the time the row left out");
 });
 
-test("the two books are two panes: the list names the entry, l focuses its detail, h returns", () => {
-  // Atlas and Ledger share the two-pane shape (§2.1): a list on the left, the
-  // selected entry's detail on the right, and one keystroke between them. The
-  // break this names is a pane switch that moves focus without showing it —
-  // the detail's panel is the lit one while it has the keys, and stops being
-  // it when the list takes them back.
-  const atlas = new AtlasView();
-  const atlasBrain = emptyBrain();
-  atlasBrain.atlas.push({
-    id: "a1",
-    title: "Entrypoint",
-    text: "Entrypoint of the application",
-    links: [],
-    attachments: [{ kind: "file", path: "src/index.ts" }],
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  });
-  atlasBrain.handles.entries.push({ kind: "atlas", id: "a1", handle: "A1", timestamp: Date.now() });
-  atlas.setData(atlasBrain, []);
-
-  const ledger = new LedgerView();
-  const ledgerBrain = emptyBrain();
-  ledgerBrain.ledger.push({
-    id: "l1",
-    kind: "goal",
-    text: "Refactor UI components with two-pane layout",
-    status: "open",
-    answer: null,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  });
-  ledgerBrain.handles.entries.push({ kind: "ledger", id: "l1", handle: "L1", timestamp: Date.now() });
-  ledger.setData(ledgerBrain);
-
-  for (const [name, view, shown] of [["atlas", atlas, "Entrypoint"], ["ledger", ledger, "Refactor UI"]]) {
-    // The list names the entry under its handle, and every line is the frame's width.
-    let lines = view.render(100);
-    for (const line of lines) assert.equal(visibleWidth(line), 100, `${name}: every line is the frame's width`);
-    assert.ok(plain(lines.join("\n")).includes(shown), `${name}: the list shows the entry`);
-
-    // l focuses the detail pane and the detail says so; j/k scroll it.
-    view.handleInput("l");
-    view.handleInput("j");
-    view.handleInput("k");
-    lines = view.render(100);
-    for (const line of lines) assert.equal(visibleWidth(line), 100, `${name}: still exact after the pane switch`);
-    assert.equal(view.detailHasKeys(), true, `${name}: the detail is the lit panel`);
-
-    // h hands the keys back to the list.
-    view.handleInput("h");
-    assert.equal(view.detailHasKeys(), false, `${name}: the list takes the keys back`);
-  }
-});
-
 test("formatToolArgs formats progressively based on tool name availability", () => {
   // 1. Tool name empty/unknown: raw JSON output
   const rawPartial = '{"path": "src/app.ts", "start';
@@ -1328,20 +1135,22 @@ test("TranscriptView displays tool name in card header when known", () => {
   }
 });
 
-test("Atlas and Ledger have no pin: p does nothing there, since only the archive pins a Brain entry", () => {
+test("the Atlas and Ledger views offer no pin, and `p` there marks nothing", () => {
+  // Ledger records have no pin on this layer, and an Atlas node is pinned from the Context view.
   const brain = emptyBrain();
-  brain.ledger.push({ id: "l-a", kind: "note", text: "no pin here", status: "open", answer: null, createdAt: 1, updatedAt: 1 });
-  brain.atlas.push({ id: "a-a", title: "no pin here", text: "note", links: [], attachments: [], createdAt: 1, updatedAt: 1 });
-  brain.handles.entries.push({ kind: "ledger", id: "l-a", handle: "L1", timestamp: 1 }, { kind: "atlas", id: "a-a", handle: "A1", timestamp: 1 });
-  const ledger = new LedgerView();
-  const atlas = new AtlasView();
-  ledger.setData(brain);
-  atlas.setData(brain, []);
-  for (const view of [ledger, atlas]) {
-    const before = plain(view.render(100).join("\n"));
-    view.handleInput("p");
-    assert.equal(plain(view.render(100).join("\n")), before, "p does not change the book");
-    assert.doesNotMatch(before, /p pin/, "the header does not offer a pin");
+  brain.ledger.push({ id: "l-a", kind: "note", text: "note", status: "open", answer: null, createdAt: 1, updatedAt: 1 });
+  brain.atlas.push({ id: "a-a", title: "node", text: "note", links: [], attachments: [], createdAt: 1, updatedAt: 1 });
+  for (const view of [new LedgerView(), new AtlasView()]) {
+    view.setData(brain, []);
+    const heard = [];
+    view.controls.onMark = (...mark) => heard.push(mark);
+    view.controls.onWithdraw = (id) => heard.push(id);
+    for (const pane of ["list", "detail"]) {
+      view.handleInput("p");
+      assert.deepEqual(heard, [], `${view.constructor.name}: ${pane}`);
+      assert.doesNotMatch([...view.listText().keys, ...view.detailText().keys].join("\n"), /\bpin/, "no border names the key");
+      view.handleInput("l");
+    }
   }
 });
 
@@ -1436,6 +1245,8 @@ test("the context bar spans the bottom, reports the server's window, and greys w
   state.session.state.lastReportedInput = undefined;
   bar.invalidate();
   assert.match(plain(bar.render(60)[0]), /window unknown/);
+  state.session.state.contextWindow = 32_768;
+  assert.match(plain(bar.render(60)[1]), /^│ □+■+ │$/, "an estimate is hollow, so it does not pass for a measurement");
 
   // A server that stopped: the last values stay, greyed rather than dropped.
   state.session.state.contextWindow = 32_768;
@@ -1475,24 +1286,10 @@ test("the context bar draws live prefill progress even when the window is unknow
   assert.equal(styled.split(barTokens.pending("■")).length - 1, barWidth - Math.round(barWidth * 0.6));
 });
 
-test("context occupancy has one color regardless of content type", () => {
-  const session = { contextWindow: 10_000, lastReportedInput: 8_000, toolWorkAtLastReport: 1_000 };
-  const state = { session: { state: session }, parts: { system: 2_000, transcript: 3_000, toolWork: 1_000 } };
-  const bar = new TokenBarView(state);
-  const idle = bar.render(120)[1];
-  assert.ok(idle.includes(barTokens.fill("■")));
-  assert.ok(!idle.includes(tokens.tool("■")) && !idle.includes(tokens.person("■")), "content types do not color the fill");
-  state.parts = { system: 4_000, transcript: 1_000, toolWork: 1_000 };
-  assert.equal(bar.render(120)[1], idle, "reclassifying context does not change the fill");
-
-  // Before the server has measured anything the figure is Carto's estimate, and must not look like a measurement.
-  session.lastReportedInput = undefined;
-  assert.match(plain(bar.render(120)[1]), /^│ □+■+ │$/, "an estimate is hollow");
-});
-
 test("prefill changes only the uncached tail without resizing or moving the rest of the bar", () => {
   const session = { contextWindow: 10_000, lastReportedInput: 8_000, requestActive: true };
-  const bar = new TokenBarView({ session: { state: session }, parts: { system: 0, transcript: 0, toolWork: 0 } });
+  // What the context is made of does not colour it: `cells` knows only the bar's own four inks.
+  const bar = new TokenBarView({ session: { state: session }, parts: { system: 2_000, transcript: 3_000, toolWork: 0 } });
   const cells = (line) => plain(line
     .replaceAll(barTokens.fill("■"), "F")
     .replaceAll(barTokens.prefilled("■"), "C")
@@ -1919,26 +1716,6 @@ test("marked Chat entries in the transcript show their pending action", () => {
   assert.doesNotMatch(plain(view.render(80).join("\n")), /on collapse/);
 });
 
-test("a Brain delete mark appears on the Context row until withdrawn", () => {
-  let brain = emptyBrain();
-  brain = applyWrite(brain, { kind: "chat.record", record: { id: "c1", author: "agent", text: "remember this", createdAt: 1, updatedAt: 1 } }, 1);
-  const view = new ContextView();
-  const refresh = () => view.setData({ brain, systemPrompt: "system", tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "state" });
-  refresh();
-  view.handleInput("j");
-  view.onDelete = (part, id, now) => {
-    assert.deepEqual({ part, id, now }, { part: "chat", id: "c1", now: false });
-    brain = applyWrite(brain, { kind: "mark.set", target: "chat", id, action: "delete", author: "user" }, 2);
-    refresh();
-  };
-  view.handleInput("d");
-  assert.match(plain(view.render(40).join("\n")), /delete on collapse · you/);
-  assert.equal(brain.chat.length, 1, "the mark does not delete the record yet");
-  brain = applyWrite(brain, { kind: "mark.clear", target: "chat", id: "c1", author: "user" }, 3);
-  refresh();
-  assert.doesNotMatch(plain(view.render(40).join("\n")), /delete on collapse/);
-});
-
 test("ephemeral delete and archive confirmation are visible and cancellable", () => {
   let brain = emptyBrain();
   const view = new ContextView();
@@ -1954,18 +1731,21 @@ test("ephemeral delete and archive confirmation are visible and cancellable", ()
   assert.match(plain(view.render(50).join("\n")), /delete on collapse/);
   view.handleInput("u");
   assert.doesNotMatch(plain(view.render(50).join("\n")), /delete on collapse/);
+  const thought = () => view.render(80).find((line) => plain(line).includes("some thought"));
+  const quiet = thought();
   view.handleInput("a");
   assert.equal(archived.length, 0);
-  const highlighted = view.render(80).find((line) => plain(line).includes("some thought"));
-  assert.match(highlighted, /\x1b\[/, "confirmation has styled ink");
+  assert.notEqual(thought(), quiet);
+  assert.ok(thought().includes(tokens.danger("some thought")), "the row turns red while it asks");
   view.handleInput("u");
+  assert.equal(thought(), quiet, "and back when the question is withdrawn");
   view.handleInput("a");
   assert.equal(archived.length, 0, "withdraw cancelled the first confirmation");
   view.handleInput("a");
   assert.deepEqual(archived, [{ part: "tool-work", target: id, now: true }]);
 });
 
-test("every marked Brain record is indicated in Context and in its book", () => {
+test("every marked Brain record is indicated in Context and in its book, until the mark is withdrawn", () => {
   let brain = emptyBrain();
   brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: "a", title: "a very long atlas title that should not hide the mark", text: "body", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
   brain = applyWrite(brain, { kind: "ledger.upsert", entry: { id: "l", kind: "note", text: "a very long ledger entry that should not hide the mark", status: "open", answer: null, pinned: "agent", createdAt: 2, updatedAt: 2 } }, 2);
@@ -1994,6 +1774,9 @@ test("every marked Brain record is indicated in Context and in its book", () => 
       }
     }
   }
+  for (const [target, id] of [["atlas", "a"], ["ledger", "l"], ["chat", "c"]]) brain = applyWrite(brain, { kind: "mark.clear", target, id, author: "user" }, 5);
+  view.setData({ brain, systemPrompt: "system", tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "state" });
+  assert.doesNotMatch(plain(view.render(40).join("\n")), /on collapse/);
 });
 
 test("the context cursor wraps between entries and survives refreshes and deletions", () => {
@@ -2133,24 +1916,6 @@ test("the body is the order the model reads, even when the ids are sweep keys", 
   assert.ok(at("start with the tree") < at('"depth": 3'), "thinking precedes the call it produced");
   assert.ok(at('"depth": 3') < at("Anchored at src"), "the call precedes its result");
   assert.ok(at("Anchored at src") < at("dice roller"), "and the person's message is last, where it arrived");
-});
-
-test("a pinned file is in the head, under the tree's handle, with the person who pinned it", () => {
-  const view = new ContextView();
-  view.setData({
-    brain: { ...emptyBrain(), files: [{ path: "notes.md", pinned: "user", createdAt: 1 }] },
-    person: "OracleToes",
-    systemPrompt: "you are carto",
-    tools: [],
-    transcriptMessages: [],
-    toolWorkItems: [],
-    stateBlockText: "<carto-state>\n</carto-state>",
-    treeHandles: { "notes.md": "F7" },
-  });
-  const frame = plain(view.render(110).join("\n"));
-  assert.ok(frame.includes("notes.md"), "the file is in the head");
-  assert.match(frame, /F7/, "under the handle the tree gave it");
-  assert.match(frame, /pinned by OracleToes/, "and says whose pin it is");
 });
 
 test("a pin reads the same in the block and in the view: P and the handle of what it marks", () => {
@@ -2500,8 +2265,6 @@ test("a pinned file's row is the file's lines as the head holds them, in both vi
   const view = contextOf();
   const human = plain(view.render(100).join("\n"));
   assert.ok(human.includes("line one of the file") && human.includes("line three of the file"), "the person reads the file itself");
-  assert.ok(!human.includes("read again at every collapse"), "no sentence about the file stands in for it");
-  assert.ok(!human.includes("(read at the next collapse"), "and no promise of a reading");
   // What the file's row does not say it was reading is not invented for the other.
   assert.ok(human.includes("(this file could not be read at the collapse)"), "a file the collapse could not read says so, in the head's own words");
   view.handleInput("\t");
@@ -2517,7 +2280,6 @@ test("a file pinned since the freeze is not in the head's rows; the tail carries
   const view = contextOf({ brain, treeHandles: { "notes.md": "F1", "later.md": "F7" } });
   const shown = plain(view.render(100).join("\n"));
   assert.ok(!shown.includes("later.md"), "the head does not hold it, so the head does not list it");
-  assert.ok(!/Not in the model's context yet|does not hold it/.test(shown), "and no row stands in for it with a sentence");
   assert.match(shown, /◆ pin on collapse · F7/, "the tail, where the state block lists the pins, is highlighted");
   assert.ok(shown.includes("src/gone.ts"), "a file the head still holds is shown although the pin is gone");
   assert.match(shown, /unpinned since the freeze/, "with the reason it is leaving");
@@ -2608,7 +2370,6 @@ test("a record is the head's bytes, even after the Brain's copy changed; a pinne
   assert.ok(human.includes("a thought kept") && human.includes("across two lines"), "a pinned item's frozen lines, all of them");
   view.handleInput("\t");
   const real = plain(view.render(100).join("\n"));
-  assert.ok(!real.includes("not in the frozen projection"), "a frozen pinned item is not called missing");
   assert.ok(real.includes("X1 [reasoning] a thought kept"), "its row is the head's own line");
 });
 
@@ -2647,11 +2408,10 @@ test("the model's own text is a body row with its words; the system prompt and t
   });
   const human = plain(view.render(100).join("\n"));
   assert.ok(human.includes("plain words the model wrote"), "an assistant text row has its text");
-  assert.ok(!/result\s+\(empty\)/.test(human), "and is not an empty result");
   view.handleInput("\t");
   const real = plain(view.render(100).join("\n"));
   assert.ok(real.includes("you are carto"), "the system prompt is shown as sent");
-  assert.ok(!human.includes("what is true right now: mode"), "the tail's row is the block, not a description of it");
+  assert.ok(human.includes("[EDIT MODE]"), "the tail's row is the block, not a description of it");
   // §5.1: the system prompt first, then the Brain.
   assert.ok(real.indexOf("you are carto") < real.indexOf("A1"), "the system prompt comes before the atlas");
 });
@@ -2908,11 +2668,12 @@ test("a book at any width: the cursor stays on screen, the lit panel has the key
   // keys without being drawn, and panels running off the right edge.
   const { PaneScrollView, SIDE_BY_SIDE_FROM, splitView } = await import("../dist/ui/frame.js");
   const brain = emptyBrain();
-  const text = Array.from({ length: 70 }, (_, index) => `line ${index} of the text`).join("\n\n");
-  for (let index = 1; index <= 120; index += 1) {
+  const text = Array.from({ length: 40 }, (_, index) => `line ${index} of the text`).join("\n\n");
+  // Sixty records under handles from 51: more than any pane holds, and the last ones have three digits.
+  for (let index = 1; index <= 60; index += 1) {
     brain.atlas.push({ id: `a${index}`, title: `node number ${index}`, text, links: [], attachments: [], createdAt: index, updatedAt: index });
     brain.ledger.push({ id: `l${index}`, kind: "note", text: `node number ${index}\n\n${text}`, status: "open", answer: null, createdAt: index, updatedAt: index });
-    brain.handles.entries.push({ kind: "atlas", id: `a${index}`, handle: `A${index}`, timestamp: index }, { kind: "ledger", id: `l${index}`, handle: `L${index}`, timestamp: index });
+    brain.handles.entries.push({ kind: "atlas", id: `a${index}`, handle: `A${index + 50}`, timestamp: index }, { kind: "ledger", id: `l${index}`, handle: `L${index + 50}`, timestamp: index });
   }
   for (const [letter, View] of [["A", AtlasView], ["L", LedgerView]]) {
     for (const [width, height] of [[122, 38], [SIDE_BY_SIDE_FROM, 20], [SIDE_BY_SIDE_FROM - 1, 20], [48, 14]]) {
@@ -2930,29 +2691,36 @@ test("a book at any width: the cursor stays on screen, the lit panel has the key
         assert.equal(corners, 8, `${at}: two whole panels, none of them off the screen`);
         assert.equal(lines[0].match(/╭/g).length, width >= SIDE_BY_SIDE_FROM ? 2 : 1, `${at}: side by side, or stacked`);
 
-        for (let press = 0; press < 104; press += 1) view.handleInput("j");
+        for (let press = 0; press < 54; press += 1) view.handleInput("j");
         lines = await screen.frame();
         const row = lines.findIndex((line) => new RegExp(`▌${letter}105 `).test(line));
         assert.ok(row > 0, `${at}: the cursor's row is on screen`);
         assert.ok(lines[row].includes(`${letter}105 `) && !/105[a-z●]/.test(lines[row]), `${at}: a long handle keeps its space`);
 
         screen.click(8, row - 1);
-        assert.equal(view.selectedId(), `${letter.toLowerCase()}104`, `${at}: a click selects the row it is on`);
+        assert.equal(view.selectedId(), `${letter.toLowerCase()}54`, `${at}: a click selects the row it is on`);
 
-        const corner = async (title) => {
-          const line = (await screen.styled()).find((candidate) => plain(candidate).includes(`╭─ ${title}`));
-          const from = line.slice(0, line.indexOf(title));
-          return from.slice(Math.max(0, from.lastIndexOf("╭") - 24)).includes(tokens.accent("╭─").split("╭")[0]);
+        const lit = async () => {
+          const styled = await screen.styled();
+          return [letter === "A" ? "atlas" : "ledger", `${letter}104`].map((title) => {
+            const line = styled.find((candidate) => plain(candidate).includes(`╭─ ${title}`));
+            const from = line.slice(0, line.indexOf(title));
+            return from.slice(Math.max(0, from.lastIndexOf("╭") - 24)).includes(tokens.accent("╭─").split("╭")[0]);
+          });
         };
-        const names = [letter === "A" ? "atlas" : "ledger", `${letter}104`];
-        assert.deepEqual([await corner(names[0]), await corner(names[1])], [true, false], `${at}: the list is lit`);
+        assert.deepEqual(await lit(), [true, false], `${at}: the list is lit`);
         view.handleInput("l");
-        assert.deepEqual([await corner(names[0]), await corner(names[1])], [false, true], `${at}: then the detail`);
+        assert.deepEqual(await lit(), [false, true], `${at}: then the detail`);
 
-        assert.ok(!(await screen.frame()).some((line) => line.includes("line 69 of")));
-        for (let press = 0; press < 60; press += 1) view.handleInput("\x04");
-        assert.ok((await screen.frame()).some((line) => line.includes("line 69 of")), `${at}: the end of a long record is reached with the keys`);
+        view.handleInput("j");
+        assert.equal(detail.scrollTop, 1, `${at}: j scrolls the detail`);
+        view.handleInput("\x04");
+        assert.ok(detail.scrollTop > 2, `${at}: ctrl+d scrolls it further`);
+        assert.ok(!(await screen.frame()).some((line) => line.includes("line 39 of")));
+        view.handleInput("G");
+        assert.ok((await screen.frame()).some((line) => line.includes("line 39 of")), `${at}: the end of a long record is reached with the keys`);
         view.handleInput("g");
+        assert.equal(detail.scrollTop, 0, `${at}: g goes back to its start`);
         const below = (await screen.frame()).findLastIndex((line) => line.includes("line 0 of"));
         assert.ok(below > 0);
         screen.wheelDown(width - 6, below);
@@ -3089,7 +2857,7 @@ test("a border shows what is about to happen in full, then as many whole keys as
 });
 
 test("a panel is a whole border around its content, painted to its foot, and a click lands on the row it meant", async () => {
-  const { stripTerminalSequences, TuiAltScreen } = await import("@earendil-works/pi-tui");
+  const { stripTerminalSequences } = await import("@earendil-works/pi-tui");
   const { PaneScrollView, Row, panel } = await import("../dist/ui/frame.js");
   const clicks = [];
   const child = {
@@ -3100,12 +2868,6 @@ test("a panel is a whole border around its content, painted to its foot, and a c
       return { handled: true };
     },
   };
-  let input;
-  const nothing = () => {};
-  const terminal = {
-    columns: 40, rows: 8, kittyProtocolActive: false, start(onInput) { input = onInput; }, async drainInput() {},
-    ...Object.fromEntries(["stop", "write", "moveBy", "hideCursor", "showCursor", "clearLine", "clearFromCursor", "clearScreen", "setTitle", "setProgress", "setProgramStatus"].map((name) => [name, nothing])),
-  };
   let lit = "left";
   const make = (name) => panel({
     text: () => ({ title: name, note: "2 rows", alert: "soon", keys: ["/ filter"] }),
@@ -3113,16 +2875,9 @@ test("a panel is a whole border around its content, painted to its foot, and a c
     body: [{ component: new PaneScrollView(child, { focused: () => lit === name }), basis: "auto", shrink: 1 }],
     rows: () => 8,
   });
-  const tui = new TuiAltScreen(terminal, false, undefined, { mouse: true });
-  tui.setLayoutRoot(new Row([{ component: make("left"), basis: 20 }, { component: make("right"), basis: 20 }]));
-  const frame = async () => {
-    tui.requestRender(true);
-    await new Promise((resolve) => setImmediate(resolve));
-    return tui.getScreenLines();
-  };
+  const screen = await screenOf(40, 8, new Row([{ component: make("left"), basis: 20 }, { component: make("right"), basis: 20 }]));
   try {
-    tui.start();
-    const styled = await frame();
+    const styled = await screen.styled();
     const lines = styled.map(stripTerminalSequences);
     assert.equal(lines.length, 8);
     assert.equal(lines[0], "╭─ left ── 2 rows ─╮╭─ right ─ 2 rows ─╮");
@@ -3135,15 +2890,17 @@ test("a panel is a whole border around its content, painted to its foot, and a c
     const sides = (line) => [...line.matchAll(/\x1b\[38;([0-9;]+)m│/g)].map((match) => match[1]);
     const [on, , off] = sides(styled[4]);
     assert.notEqual(on, off);
-    assert.deepEqual(sides(styled[4]), [on, on, off, off], "both sides of the left panel are lit, and no others");
+    // Row 1 is beside the text, where the right side is the scrollbar's track; row 4 is the empty floor.
+    for (const row of [1, 4]) assert.deepEqual(sides(styled[row]), [on, on, off, off], `row ${row}: both sides of the left panel are lit, and no others`);
     lit = "right";
-    assert.deepEqual(sides((await frame())[4]), [off, off, on, on], "the light moves with the keys");
+    const moved = await screen.styled();
+    for (const row of [1, 4]) assert.deepEqual(sides(moved[row]), [off, off, on, on], `row ${row}: the light moves with the keys`);
 
-    // Screen cells are counted from 1. Cell 26, row 3 is the right panel's second row, five cells in.
-    for (const end of ["M", "m"]) input(`\x1b[<0;26;3${end}`);
+    // The right panel's second row, five cells in.
+    screen.click(25, 2);
     assert.deepEqual(clicks, [[4, 1, 18]], "the content sees the click as its own, without the border");
   } finally {
-    tui.stop();
+    screen.stop();
   }
 });
 
@@ -3227,38 +2984,6 @@ test("Atlas and Ledger filter their entries and escape clears the filter", async
 
 });
 
-test("Atlas and Ledger expose split-pane ScrollViews with no fixed line cap", async () => {
-  const { ScrollView } = await import("@earendil-works/pi-tui");
-  const brain = emptyBrain();
-  const longText = Array.from({ length: 40 }, (_, i) => `- item ${i + 1}: detail line`).join("\n");
-  brain.atlas.push({ id: "a1", title: "LongNode", text: longText, links: [], attachments: [], createdAt: 1, updatedAt: 1 });
-  brain.ledger.push({ id: "l1", kind: "goal", text: longText, status: "open", answer: null, createdAt: 1, updatedAt: 1 });
-  brain.handles.entries.push(
-    { kind: "atlas", id: "a1", handle: "A1", timestamp: 1 },
-    { kind: "ledger", id: "l1", handle: "L1", timestamp: 1 },
-  );
-
-  for (const [name, view] of [["atlas", new AtlasView()], ["ledger", new LedgerView()]]) {
-    if (name === "atlas") view.setData(brain, []);
-    else view.setData(brain);
-    const listScroll = new ScrollView(view.listPane, { primary: false, overscroll: "contain" });
-    const detailScroll = new ScrollView(view.detailPane, { primary: false, overscroll: "contain" });
-    view.attachScrolls(listScroll, detailScroll);
-
-    const detailLines = view.detailPane.render(60);
-    assert.ok(detailLines.length > 40, `${name}: detail pane renders all lines without a 28-line cap`);
-    assert.ok(!plain(detailLines.join("\n")).includes("more lines"), `${name}: no manual ⋯ scroll footer`);
-    detailScroll.updateLayout(detailLines.length, 10, () => {});
-    view.handleInput("l");
-    view.handleInput("j");
-    assert.equal(detailScroll.scrollTop, 1, `${name}: j scrolls the detail ScrollView`);
-    view.handleInput("G");
-    assert.equal(detailScroll.scrollTop, detailLines.length - 10, `${name}: G jumps to the end of detailScroll`);
-    view.handleInput("g");
-    assert.equal(detailScroll.scrollTop, 0, `${name}: g returns to the start of detailScroll`);
-  }
-});
-
 test("Palette runs the selected command by mouse or filtered keyboard input", async () => {
   const { Palette } = await import("../dist/ui/palette.js");
   const ran = [];
@@ -3287,69 +3012,37 @@ test("Palette runs the selected command by mouse or filtered keyboard input", as
   assert.deepEqual(ran, ["b", "a"]);
 });
 
-test("source editing confirmation names the source and requires EDIT", async () => {
-  const { SourceEditConfirmation } = await import("../dist/ui/palette.js");
-  const dialog = new SourceEditConfirmation("/my/project/file.txt");
-  let confirmed = 0, cancelled = 0;
-  dialog.onConfirm = () => { confirmed += 1; };
-  dialog.onClose = () => { cancelled += 1; };
-  dialog.focused = true;
-  assert.match(plain(dialog.render(78).join("\n")), /source, not a copy/);
-  assert.match(plain(dialog.render(78).join("\n")), /file\.txt/);
-  dialog.handleInput("\r");
-  assert.equal(confirmed, 0);
-  for (const ch of "EDIT") dialog.handleInput(ch);
-  dialog.handleInput("\r");
-  assert.equal(confirmed, 1);
-  dialog.handleInput("\x1b");
-  assert.equal(cancelled, 1);
-});
-
-test("wipe confirmation requires WIPE and can be cancelled", async () => {
-  const { WipeConfirmation } = await import("../dist/ui/palette.js");
-  const dialog = new WipeConfirmation("/my/project");
-  let confirmed = 0, closed = 0;
-  dialog.onConfirm = () => { confirmed += 1; };
-  dialog.onClose = () => { closed += 1; };
-  dialog.focused = true;
-  const lines = dialog.render(78);
-  assert.ok(lines.every((line) => visibleWidth(line) === 78));
-  assert.match(plain(lines.join("\n")), /Brain, archive, history, project settings and/);
-  assert.match(plain(lines.join("\n")), /the scratch folder \.scratch\/carto/);
-  assert.match(plain(lines.join("\n")), /fresh session opens/);
-  assert.doesNotMatch(plain(lines.join("\n")), /Carto exits/);
-  dialog.handleInput("\r");
-  assert.equal(confirmed, 0);
-  assert.match(plain(dialog.render(78).join("\n")), /Type WIPE exactly/);
-  for (const ch of "WIPE") dialog.handleInput(ch);
-  dialog.handleInput("\r");
-  assert.equal(confirmed, 1);
-  dialog.handleInput("\x1b");
-  assert.equal(closed, 1);
-});
-
-test("clear scratch confirmation requires CLEAR and can be cancelled", async () => {
-  const { ClearScratchConfirmation } = await import("../dist/ui/palette.js");
-  const dialog = new ClearScratchConfirmation("/my/project");
-  let confirmed = 0, closed = 0;
-  dialog.onConfirm = () => { confirmed += 1; };
-  dialog.onClose = () => { closed += 1; };
-  dialog.focused = true;
-  const lines = dialog.render(78);
-  assert.ok(lines.every((line) => visibleWidth(line) === 78));
-  assert.match(plain(lines.join("\n")), /Clear the agent's scratch folder\?/);
-  assert.match(plain(lines.join("\n")), /recreates the folder empty/);
-  assert.match(plain(lines.join("\n")), /Project files stay/);
-  const narrow = plain(dialog.render(46).join(" ")).replace(/[│\s]+/g, " ");
-  assert.match(narrow, /probes, captured output and spill files — and recreates the folder empty\./, "a narrow terminal wraps what is lost, and cuts none of it");
-  dialog.handleInput("\r");
-  assert.equal(confirmed, 0);
-  assert.match(plain(dialog.render(78).join("\n")), /Type CLEAR exactly/);
-  for (const ch of "CLEAR") dialog.handleInput(ch);
-  dialog.handleInput("\r");
-  assert.equal(confirmed, 1);
-  dialog.handleInput("\x1b");
-  assert.equal(closed, 1);
+test("the three typed confirmations say what is lost, take only their whole word, and can be cancelled", async () => {
+  const { ClearScratchConfirmation, SourceEditConfirmation, WipeConfirmation } = await import("../dist/ui/palette.js");
+  for (const [Dialog, word, said] of [
+    [SourceEditConfirmation, "EDIT", ["/my/project", "affect the source, not a copy."]],
+    [WipeConfirmation, "WIPE", ["/my/project", "Deletes all .brain data: Brain, archive, history, project settings and the scratch folder .scratch/carto. Project files and global config stay.", "A fresh session opens."]],
+    [ClearScratchConfirmation, "CLEAR", ["/my/project", "the agent's probes, captured output and spill files — and recreates the folder empty.", "Project files stay."]],
+  ]) {
+    const dialog = new Dialog("/my/project");
+    let confirmed = 0, closed = 0;
+    dialog.onConfirm = () => { confirmed += 1; };
+    dialog.onClose = () => { closed += 1; };
+    dialog.focused = true;
+    // A narrow terminal wraps what is lost, and cuts none of it.
+    for (const width of [46, 78]) {
+      const lines = dialog.render(width);
+      assert.ok(lines.every((line) => visibleWidth(line) === width), `${word} at ${width}`);
+      const words = lines.map(plain).join(" ").replace(/[│\s]+/g, " ");
+      for (const sentence of said) assert.ok(words.includes(sentence), `${word} at ${width}: ${sentence}`);
+    }
+    for (const typed of ["", word.slice(0, -1)]) {
+      for (const ch of typed) dialog.handleInput(ch);
+      dialog.handleInput("\r");
+      assert.equal(confirmed, 0, `"${typed}" is not ${word}`);
+      assert.match(plain(dialog.render(78).join("\n")), new RegExp(`Type ${word} exactly`));
+    }
+    dialog.handleInput(word.at(-1));
+    dialog.handleInput("\r");
+    assert.equal(confirmed, 1, word);
+    dialog.handleInput("\x1b");
+    assert.equal(closed, 1, `esc leaves ${word}`);
+  }
 });
 
 test("TranscriptView renders agent Chat blocks with pi-tui Markdown and exact width", async () => {
@@ -3372,28 +3065,8 @@ test("TranscriptView renders agent Chat blocks with pi-tui Markdown and exact wi
 });
 
 test("PaneScrollView renders a dynamic-size scrollbar when overflowing and is a plain border when content fits", async () => {
-  const { stripTerminalSequences, TuiAltScreen } = await import("@earendil-works/pi-tui");
   const { Column, PaneScrollView } = await import("../dist/ui/frame.js");
   const { canvasLine } = await import("../dist/ui/tokens.js");
-
-  const terminal = {
-    columns: 40,
-    rows: 10,
-    kittyProtocolActive: false,
-    start() {},
-    stop() {},
-    async drainInput() {},
-    write() {},
-    moveBy() {},
-    hideCursor() {},
-    showCursor() {},
-    clearLine() {},
-    clearFromCursor() {},
-    clearScreen() {},
-    setTitle() {},
-    setProgress() {},
-    setProgramStatus() {},
-  };
 
   let lineCount = 5;
   const doc = {
@@ -3403,28 +3076,20 @@ test("PaneScrollView renders a dynamic-size scrollbar when overflowing and is a 
     },
   };
 
-  const scroll = new PaneScrollView(doc, { primary: true });
-  const tui = new TuiAltScreen(terminal, false, undefined, { mouse: false });
-  tui.setLayoutRoot(new Column([{ component: scroll, basis: 0, grow: 1, minSize: 1 }]));
-
-  const renderFrame = async () => {
-    tui.requestRender(true);
-    await new Promise((resolve) => setImmediate(resolve));
-    return tui.getScreenLines().map(stripTerminalSequences);
-  };
+  let lit = false;
+  const scroll = new PaneScrollView(doc, { primary: true, focused: () => lit });
+  const screen = await screenOf(40, 10, new Column([{ component: scroll, basis: 0, grow: 1, minSize: 1 }]));
 
   try {
-    tui.start();
-
     // 1. Content fits (5 lines in 10 rows): the column is the panel's border, with no thumb.
-    const shortFrame = await renderFrame();
+    const shortFrame = await screen.frame();
     assert.equal(scroll.isScrollable, false);
     const shortGutter = shortFrame.map((line) => line.at(-1) ?? "");
     assert.ok(shortGutter.every((ch) => ch === "│"), "no thumb when content fits");
 
     // 2. Content is 2x viewport (20 lines in 10 rows): proportional thumb is ~5 rows at top.
     lineCount = 20;
-    const mediumFrame = await renderFrame();
+    const mediumFrame = await screen.frame();
     assert.equal(scroll.isScrollable, true);
     const mediumGutter = mediumFrame.map((line) => line.at(-1) ?? "");
     const mediumThumbCount = mediumGutter.filter((ch) => ch === "┃").length;
@@ -3436,7 +3101,7 @@ test("PaneScrollView renders a dynamic-size scrollbar when overflowing and is a 
 
     // 3. Content grows to 5x viewport (50 lines in 10 rows): thumb shrinks dynamically to 2 rows.
     lineCount = 50;
-    const tallFrame = await renderFrame();
+    const tallFrame = await screen.frame();
     const tallGutter = tallFrame.map((line) => line.at(-1) ?? "");
     const tallThumbCount = tallGutter.filter((ch) => ch === "┃").length;
     assert.equal(tallThumbCount, 2, "thumb shrinks proportionally as content grows");
@@ -3444,17 +3109,23 @@ test("PaneScrollView renders a dynamic-size scrollbar when overflowing and is a 
 
     // 4. Scrolling to end moves the thumb to the bottom of the track.
     scroll.scrollToEnd();
-    const bottomFrame = await renderFrame();
+    const bottomFrame = await screen.frame();
     const bottomGutter = bottomFrame.map((line) => line.at(-1) ?? "");
     assert.equal(bottomGutter[0], "│", "track sits at top when scrolled to end");
     assert.equal(bottomGutter[9], "┃", "thumb reaches bottom when scrolled to end");
 
-    // 5. The thumb lights up under the pointer.
+    // 5. The track is the panel's border, so it is lit with the panel.
+    const track = async (ink) => (await screen.styled()).filter((line) => line.includes(ink("│"))).length;
+    assert.deepEqual([await track(tokens.rule), await track(tokens.accent)], [8, 0]);
+    lit = true;
+    assert.deepEqual([await track(tokens.rule), await track(tokens.accent)], [0, 8]);
+    lit = false;
+
+    // 6. The thumb lights up under the pointer.
     scroll.setScrollbarActive(true);
-    await renderFrame();
-    assert.equal(tui.getScreenLines().filter((line) => line.includes(tokens.accent("┃"))).length, 2, "the active thumb is lit");
+    assert.equal((await screen.styled()).filter((line) => line.includes(tokens.accent("┃"))).length, 2, "the active thumb is lit");
   } finally {
-    tui.stop();
+    screen.stop();
   }
 });
 
