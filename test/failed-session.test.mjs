@@ -30,15 +30,22 @@ def until(needle):
         seen += re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]', '', chunk.decode('utf8', 'replace'))
 try:
     until('message')
-    if sys.argv[3] == 'broken while idle':
+    idle = {'idle, a message': b'hello\r', 'idle, resume': b'\x12', 'paused, go on': b'\x16'}.get(sys.argv[3])
+    if sys.argv[3] == 'paused, go on':
+        # Only the end of a pause that ended a run writes to the store.
+        os.write(fd, b'hello\r')
+        until('· running')
+        os.write(fd, b'\x16')
+        until('● paused')
+    if idle:
         time.sleep(0.3)
         db = sqlite3.connect(glob.glob(sys.argv[2] + '/.brain/context/*.sqlite')[0])
         db.execute("CREATE TRIGGER broken BEFORE INSERT ON live_document_revisions BEGIN SELECT RAISE(ABORT, 'the disk went away'); END")
         db.commit(); db.close()
-    os.write(fd, b'hello\r')
+    os.write(fd, idle or b'hello\r')
     until('● session failed')
     # A short message with the same words was drawn over the header for three seconds.
-    if 'the run failed' in seen: print('THE HEADER WAS COVERED'); sys.exit(1)
+    if re.search('(the run|resume|pause) failed', seen): print('THE HEADER WAS COVERED'); sys.exit(1)
     if sys.argv[3] != 'try the keys':
         os.write(fd, b'\x03')
         until('press ^c again to leave')
@@ -82,6 +89,9 @@ const calls = (res, name, args) => {
 };
 
 const breakStore = (context) => store(context, "CREATE TRIGGER broken BEFORE INSERT ON live_document_revisions BEGIN SELECT RAISE(ABORT, 'the disk went away'); END");
+
+/** The agent runs a command that is still running when it is paused. */
+const longCommand = (res) => calls(res, "bash", { command: "sleep 15" });
 
 /** The store fails in the middle of an answer. */
 const broken = (res, context) => {
@@ -189,7 +199,7 @@ describe("a failed session", { concurrency: true }, () => {
   // then is lost; leaving hides the cause; a note about the message that was being answered covers the header.
   test("the workspace says at once that its session failed, keeps a message sent then, and leaves with the cause", { timeout: 20_000 }, async (t) => {
     if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
-    await Promise.all([[brokenAlone(), "try the keys"], [broken, "leave"], [() => undefined, "broken while idle"]].map(([answer, then]) => project(answer, async (_run, _context, terminal) => {
+    await Promise.all([[brokenAlone(), "try the keys"], [broken, "leave"], [() => undefined, "idle, a message"], [() => undefined, "idle, resume"], [longCommand, "paused, go on"]].map(([answer, then]) => project(answer, async (_run, _context, terminal) => {
       const { missing, output } = await terminal(then);
       if (missing) return t.skip("python3 is needed for the POSIX PTY test");
       assert.match(output, /LEFT WITH 1/);

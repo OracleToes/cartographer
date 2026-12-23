@@ -22,3 +22,4 @@ so in VESSEL three messages and a `/pause` had no effect for about 40 minutes. N
 | 14 | `/use` with a skill name that does not exist, sent while the agent works by itself, gives its error only when that run ends, and the lines behind it wait until then | low, low harm | verifier |
 | 15 | A pause that comes in the very moment a run ends by itself: the end of the pause starts nothing, because that work is over (`cutByPause` takes the answer of `interruptRun`). No test covers that moment | very low | verifier |
 | 16 | A run that the end of a pause started in the terminal and that fails says why in the transcript only; ctrl+r also shows a short note | low, low harm | verifier |
+| 17 | In the terminal, ctrl+v and ctrl+r in one burst while a command runs: the ctrl+r is dropped and the agent stays paused | very low | verifier |
