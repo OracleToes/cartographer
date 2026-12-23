@@ -57,7 +57,7 @@ import {
   collapseLiveSession,
   leanRebuildStatus,
   interruptRun,
-  releaseQueuedInputs,
+  stopRun,
   openLiveSession,
   setProjectModes,
   resumeSession,
@@ -2088,6 +2088,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
   };
 
+  /** Say why a run failed; a failed session says so itself, in the header that this message would cover, and in the transcript. */
+  const sayRunFailed = (error: unknown): void => {
+    if (!(error instanceof SessionFailed)) pushStatus(`the run failed: ${errorText(error)}`);
+  };
+
   const runSubmission = async (message: string, skillName?: string, rule = false) => {
     // A collapse in progress is no reason to refuse the message: it is admitted
     // as soon as the new session exists.
@@ -2120,7 +2125,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       }
       await waitForRunEnd(state.session);
     } catch (error) {
-      if (epoch === state.collapseEpoch && !state.collapsing) pushStatus(`the run failed: ${errorText(error)}`);
+      if (epoch === state.collapseEpoch && !state.collapsing) sayRunFailed(error);
     }
     state.activity.endSubmission();
     headerState.running = state.running;
@@ -2287,7 +2292,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         }
         await waitForRunEnd(state.session);
       } catch (error) {
-        if (epoch === state.collapseEpoch && !state.collapsing) pushStatus(`the run failed: ${errorText(error)}`);
+        if (epoch === state.collapseEpoch && !state.collapsing) sayRunFailed(error);
       }
       state.activity.endSubmission();
       headerState.running = state.running;
@@ -2320,7 +2325,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // and settles after the person may have left, so a failure here is the
     // status line's business, never the process's.
     void runSubmission(message, skillName, rule).catch((error: unknown) => {
-      if (!shutdownRequested) pushStatus(`the run failed: ${errorText(error)}`);
+      if (!shutdownRequested) sayRunFailed(error);
     });
   };
 
@@ -2982,11 +2987,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       // targets the newly opened session rather than a closing harness.
       // A message queued behind the stopped run is sent now: the abort leaves
       // it in the inbox, where nothing would place it before the next message.
-      void admitting(async () => {
-        const interrupted = await interruptRun(state.session);
-        const released = await releaseQueuedInputs(state.session);
-        return { interrupted, released };
-      })
+      void admitting(() => stopRun(state.session))
         .then(
           ({ interrupted, released }) => {
             const sent = released === 0 ? "" : ` · ${released} queued message(s) sent`;

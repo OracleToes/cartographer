@@ -316,8 +316,6 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         await whileReplacing(async () => {
           session = await runCollapse(session, sessionOptions(), output, verdict.reason, true, verdict.trigger);
           unanswered.clear();
-          // The rebuilt session waits because of the pause, not because the work is over.
-          if (session.state.paused) cutByPause = true;
         });
         await printVisibleChat();
       } catch (err) {
@@ -371,8 +369,6 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   };
   /** Steers sent during a pause; they go out when it ends. */
   const pausedSteers: string[] = [];
-  /** The pause ended a run, or kept one from starting: the end of the pause starts the agent again. */
-  let cutByPause = false;
   /** A run was started that no line waits for: the next line does. */
   let owed = false;
   /** Messages whose run has not ended; with `live`, whether there is a run to steer. */
@@ -415,7 +411,6 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       if (record.author === "agent" || record.author === "system") seenChat.add(record.id);
     }
     closing = false;
-    cutByPause = false;
     owed = false;
     unanswered.clear();
     await watchSession();
@@ -466,16 +461,17 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
 
   /** End the pause so that the agent goes on: with the reply that was held, with what was sent meanwhile, or by itself. */
   const goOn = async (always: boolean): Promise<void> => {
-    const start = always || cutByPause;
     // Before the held reply ends, so that they join the run it belongs to.
     if (session.freeze.frozen()) await sendPausedSteers();
+    const steered = pausedSteers.length > 0;
+    // The steers start the agent.
+    if (steered) session.state.cutByPause = false;
     const outcome = await togglePause(session, false);
     owed = true;
-    cutByPause = false;
+    if (outcome.submission !== undefined) answeredLater(outcome.submission);
     writeLine(output, outcome.line);
-    const steered = pausedSteers.length > 0;
     await sendPausedSteers();
-    if (start && !outcome.resumed && !outcome.released && !steered) await startAgent();
+    if (always && !outcome.resumed && !outcome.released && !steered && outcome.submission === undefined) await startAgent();
   };
   /** End the pause for a line that takes its place: a held reply is dropped, and what was sent meanwhile goes out. */
   const endPause = async (): Promise<void> => {
@@ -484,9 +480,10 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       // Stopping the run, not only its stream: a stream that breaks off is asked for again.
       await interruptRun(session);
     }
+    // The line that ends the pause is what comes next.
+    session.state.cutByPause = false;
     await togglePause(session, false);
     owed = true;
-    cutByPause = false;
     await sendPausedSteers();
   };
 
@@ -500,7 +497,6 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         await goOn(false);
       } else {
         const outcome = await togglePause(session, want);
-        if (outcome.interrupted) cutByPause = true;
         writeLine(output, outcome.line.replaceAll("^v", "/pause off").replace("a line or command you send ends it", "a message you send ends it"));
       }
     } catch (err) {

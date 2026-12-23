@@ -460,6 +460,16 @@ test("completed turns fold to one row each, with no row between them; enter, a c
   assert.match(rows().join("\n"), /echo hi[^]*a file/, "ctrl+e opens every turn and its cards");
   transcript.toggleAllCards();
   assert.deepEqual(rows(), folded, "and folds them all");
+
+  // Break caught: the cards of a round that was opened and folded by hand still counted as open, so the first press did nothing.
+  transcript = new TranscriptView();
+  transcript.setEntries(entries);
+  rows();
+  transcript.handleMouse({ type: "click", x: 0, y: first });
+  transcript.handleMouse({ type: "click", x: 0, y: first });
+  assert.deepEqual(rows(), folded);
+  transcript.toggleAllCards();
+  assert.match(rows().join("\n"), /echo hi[^]*a file/, "ctrl+e opens every turn also after one was opened and folded again");
 });
 
 test("the counts of folded turns line up from row to row", () => {

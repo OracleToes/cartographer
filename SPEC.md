@@ -2044,7 +2044,10 @@ unaffected. Nothing is committed or discarded by a pause, and the agent is not
 told it happened. A pause that is never released leaves the run stopped; it is
 not a cancel. Where there is no stream to hold (a round of tool calls, the wait
 for a reply to begin or for a failed request to be tried again), the pause ends
-the run, and unpausing sends what the person had queued behind it.
+the run, and unpausing sends what the person had queued behind it, or, with
+nothing queued, starts the agent again from a fresh state block. A message sent
+during the pause takes up the work instead, and a run the person stops stays
+stopped.
 
 **Send while paused** behaves as if the run had not been paused:
 

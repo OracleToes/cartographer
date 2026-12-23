@@ -31,8 +31,16 @@ def until(needle):
 try:
     until('message')
     os.write(fd, b'hello\r')
-    # The agent worked on its own when it failed, so no note about a message covers the header.
     until('● session failed')
+    # A short message with the same words was drawn over the header for three seconds.
+    if 'the run failed' in seen: print('THE HEADER WAS COVERED'); sys.exit(1)
+    if sys.argv[3] == 'leave':
+        os.write(fd, b'\x03')
+        until('press ^c again to leave')
+        os.write(fd, b'\x03')
+        until('cause: Error: the disk went away')
+        print('LEFT WITH', os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+        sys.exit(0)
     until('The session failed, and the agent has stopped: the disk went away.')
     os.write(fd, b'kept words\r')
     until('not sent: the session failed')
@@ -123,8 +131,8 @@ const project = async (answer, scenario) => {
     return { code, errors };
   };
   // The workspace in a real terminal: `hello` is sent, and no key is pressed until it says that the session has failed.
-  const terminal = () => new Promise((resolve) => {
-    execFile("python3", ["-c", TERMINAL, process.execPath, root], { env: { ...process.env, CARTO_HOME: home, TERM: "xterm-256color" } },
+  const terminal = (then = "try the keys") => new Promise((resolve) => {
+    execFile("python3", ["-c", TERMINAL, process.execPath, root, then], { env: { ...process.env, CARTO_HOME: home, TERM: "xterm-256color" } },
       (error, stdout, stderr) => resolve({ missing: error?.code === "ENOENT", output: stdout + stderr }));
   });
   try {
@@ -173,14 +181,14 @@ describe("a failed session", { concurrency: true }, () => {
   });
 
   // Breaks caught: the workspace goes on showing "working" after the session failed and says nothing; a message sent
-  // then is lost; leaving hides the cause.
+  // then is lost; leaving hides the cause; a note about the message that was being answered covers the header.
   test("the workspace says at once that its session failed, keeps a message sent then, and leaves with the cause", { timeout: 20_000 }, async (t) => {
     if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
-    await project(brokenAlone(), async (_run, _context, terminal) => {
-      const { missing, output } = await terminal();
+    await Promise.all([[brokenAlone(), "try the keys"], [broken, "leave"]].map(([answer, then]) => project(answer, async (_run, _context, terminal) => {
+      const { missing, output } = await terminal(then);
       if (missing) return t.skip("python3 is needed for the POSIX PTY test");
       assert.match(output, /LEFT WITH 1/);
-    });
+    })));
   });
 
   // Break caught: the first message the agent sends after the reader left ends Carto in the middle of the run.

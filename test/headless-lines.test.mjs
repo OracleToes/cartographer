@@ -147,6 +147,25 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
     });
   });
 
+  // Break caught: the end of the pause also starts the agent by itself, and the message or the steer comes only after that.
+  for (const lines of [["NEW_LINE"], ["/steer NEW_LINE", "/pause off"]]) {
+    test(`${lines.join(" and ")} after a pause that ended the run is the next thing the agent reads`, async () => {
+      await carto(async ({ send, request, sees, requests, ended }) => {
+        send("start the work");
+        call((await request()).res, "bash", { command: "sleep 20" });
+        await new Promise((resolve) => { setTimeout(resolve, 150); });
+        send("/pause");
+        await sees("the agent is interrupted where it stands");
+        send(...lines, "/quit");
+        const next = await request();
+        assert.match(next.body, /NEW_LINE/);
+        call(next.res, "sleep", {});
+        assert.equal(await ended(), 0);
+        assert.equal(requests(), 2);
+      });
+    });
+  }
+
   // Break caught: the line behind a run that a steer started was taken from the queue early, and went out in the pause.
   for (const line of ["WAITING_LINE", "/collapse", "/quit"]) {
     test(`a pause also holds ${line} behind a run that a steer started`, async () => {

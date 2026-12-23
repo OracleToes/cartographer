@@ -16,6 +16,8 @@ const PROBE_LIMIT_MS = 2_000;
 /** Asked when a machine may just have run out of memory, so it gets more time. */
 const ANSWER_LIMIT_MS = 10_000;
 const LOOK_AGAIN_MS = 60_000;
+/** When to call off the start of a group whose command was stopped as it started: systemd may not have read of it yet. */
+const CALL_OFF_MS = [0, 100, 1_000];
 
 /** `$$` and `%h` in a command are the shell's: systemd-run must not fill them in. */
 const FLAGS = ["--user", "--scope", "--quiet", "--expand-environment=no", "--description=Carto command", "-p", "TimeoutStopSec=5s"];
@@ -65,9 +67,12 @@ export function groupMembers(folder: string): number[] {
 /**
  * After a command ended: whether its group ended because there was no memory
  * left. systemd keeps a group that failed, and one whose command was stopped
- * before the group was ready, until it is told to forget them.
+ * before the group was ready, until it is told to forget them. A command that
+ * was `stopped` can be gone before systemd starts its group. A busy systemd
+ * keeps that start waiting, for many seconds at times, and then it fails: so it
+ * is called off.
  */
-export function closeGroup(folder: string, unit: string): Promise<boolean> {
+export function closeGroup(folder: string, unit: string, stopped: boolean): Promise<boolean> {
   const tell = (...args: string[]): void => { execFile("systemctl", ["--user", ...args, unit], { timeout: ANSWER_LIMIT_MS }, () => undefined); };
   return new Promise((resolve) => {
     execFile("systemctl", ["--user", "show", "-p", "Result", "--value", unit], { timeout: ANSWER_LIMIT_MS }, (error, stdout) => {
@@ -76,6 +81,9 @@ export function closeGroup(folder: string, unit: string): Promise<boolean> {
       if (result !== "success") tell("reset-failed");
       // A group that still holds a program (a tmux server is left alone) is not stopped.
       if ((result === "" || result === "success") && existsSync(folder) && groupMembers(folder).length === 0) tell("stop");
+      if (result === "success" && stopped && !existsSync(folder)) {
+        for (const wait of CALL_OFF_MS) setTimeout(() => { if (groupMembers(folder).length === 0) tell("stop", "--no-block"); }, wait).unref();
+      }
       resolve(result === "oom-kill");
     });
   });
