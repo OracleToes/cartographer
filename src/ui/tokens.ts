@@ -32,6 +32,7 @@ import {
   type TerminalColorMode,
   type TextStyle,
 } from "@earendil-works/pi-tui";
+import { CODE_START, TEXT_START, wrapText } from "./selection.js";
 
 const mode = (): TerminalColorMode => getTerminalColorMode();
 
@@ -240,11 +241,12 @@ export const markdownTheme: MarkdownTheme = {
   link: (text) => tokens.underline(tokens.accent(text)),
   linkUrl: (text) => tokens.faint(text),
   code: (text) => tokens.tool(text),
-  codeBlock: (text) => tokens.text(text),
+  // The two spaces before a line of code, and the bar before a quote, are not text.
+  codeBlock: (text) => `${CODE_START}${tokens.text(text)}`,
   codeBlockBorder: (text) => tokens.rule(text),
   quote: (text) => tokens.muted(tokens.italic(text)),
-  quoteBorder: (text) => tokens.rule(text),
-  hr: (text) => tokens.rule(text),
+  quoteBorder: (text) => `${tokens.rule(text)}${TEXT_START}`,
+  hr: (text) => `${tokens.rule(text)}${TEXT_START}`,
   listBullet: (text) => tokens.accent(text),
   bold: (text) => tokens.bold(text),
   italic: (text) => tokens.italic(text),
@@ -256,10 +258,22 @@ export const markdownTheme: MarkdownTheme = {
  * Render Markdown prose via pi-tui's `Markdown` component for a given content
  * width, trimming trailing padding spaces so callers can indent and paint the
  * enclosing surface edge to edge.
+ *
+ * pi-tui wraps a block after drawing it. Here each block is wrapped at once, to
+ * the same width, by the wrap that marks its rows for a selection; its own then
+ * finds nothing to do. A list and a quote are made of blocks that were wrapped.
  */
 export function renderMarkdown(text: string, width: number, color: (text: string) => string = tokens.text): string[] {
   if (text.trim().length === 0) return [];
   const md = new Markdown(text, 0, 0, markdownTheme, { color });
+  const inside = md as unknown as { renderToken?: (token: { type: string }, width: number, ...rest: unknown[]) => string[] };
+  const draw = inside.renderToken?.bind(md);
+  if (draw !== undefined) {
+    inside.renderToken = (token, space, ...rest) => {
+      const lines = draw(token, space, ...rest);
+      return token.type === "list" || token.type === "blockquote" ? lines : lines.flatMap((line) => wrapText(line, space));
+    };
+  }
   return md.render(Math.max(1, width)).map((line) => line.replace(/[ ]+$/, ""));
 }
 

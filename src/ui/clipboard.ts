@@ -13,10 +13,6 @@ import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
-
-import { tokens } from "./tokens.js";
-
 const TOOLS: ReadonlyArray<{ name: string; command: string; args: string[] }> = [
   { name: "wl-copy", command: "wl-copy", args: [] },
   { name: "xclip", command: "xclip", args: ["-selection", "clipboard"] },
@@ -128,79 +124,9 @@ export function describeFallback(result: Pick<CopyOutcome, "fallbackPath" | "fal
   return result.fallbackPath === undefined ? `fallback unavailable (${result.fallbackError ?? "unknown error"})` : `saved to ${result.fallbackPath}`;
 }
 
-/** Where a selection was cut from: the column it starts at, and its rows as drawn, colours included. */
-export interface SelectionSource {
-  column: number;
-  rows: readonly string[];
-}
-
-/**
- * The rows under pi-tui's mouse selection. pi-tui hands a copier the text only,
- * and keeps where it came from to itself, so this looks inside; when a later
- * version has moved it, there is no source and the text is copied less tidily.
- */
-export function selectionSource(tui: unknown): SelectionSource | undefined {
-  type Point = { row: number; col: number };
-  const inside = tui as { getSelectionBounds?: () => { start: Point; end: Point } | undefined; getSelectionSourceLine?: (point: Point) => string };
-  try {
-    const bounds = inside.getSelectionBounds?.();
-    if (bounds === undefined || inside.getSelectionSourceLine === undefined) return undefined;
-    const rows: string[] = [];
-    for (let row = bounds.start.row; row <= bounds.end.row; row += 1) rows.push(inside.getSelectionSourceLine({ ...bounds.start, row }));
-    return { column: bounds.start.col, rows };
-  } catch {
-    return undefined;
-  }
-}
-
-/** The bar beside a block, after the cursor's own bar when the block is selected. */
-const BARS = /^ *▌ ?(?: *▌ ?)?/;
-
-/** The cells before a drawn row's text that are bar or gutter; 0 when it has neither. */
-function marked(row: string): number {
-  const text = stripTerminalSequences(row);
-  const bars = BARS.exec(text)?.[0].length ?? 0;
-  // A gutter wears the rule's colour. A `│` that is part of the text (what `tree` prints) does not.
-  const ink = tokens.rule("│").split("│")[0] ?? "";
-  const at = row.indexOf("│");
-  const gutter = /^ *│ ?/.exec(text.slice(bars))?.[0].length ?? 0;
-  return gutter > 0 && at >= 0 && row.slice(0, at).endsWith(ink) ? bars + gutter : bars;
-}
-
-/**
- * What a mouse selection copies: the text without the margin, the bar and the
- * gutter the view draws beside it. Lines keep their indentation relative to
- * each other, so selected code is still code: the first line is measured as it
- * is drawn, also when the selection starts after its indentation.
- */
-export function selectionText(raw: string, source?: SelectionSource): string {
-  const lines = raw.split("\n");
-  if (source === undefined || source.rows.length !== lines.length) {
-    return lines.map((line, index) => (index === 0 && !BARS.test(line) ? line.trimStart() : line.replace(BARS, ""))).join("\n");
-  }
-  const rows = source.rows.map((row) => {
-    const text = stripTerminalSequences(row).trimEnd();
-    const cells = marked(row);
-    const rest = text.slice(cells);
-    return { cells, blank: rest.trim() === "", indent: rest.length - rest.trimStart().length };
-  });
-  // A card's header has no gutter and its body has one: each kind has a margin of its own.
-  const common = (barred: boolean): number =>
-    Math.min(...rows.filter((row) => !row.blank && row.cells > 0 === barred).map((row) => row.indent), Number.MAX_SAFE_INTEGER);
-  const margins = { barred: common(true), bare: common(false) };
-  return lines
-    .map((line, index) => {
-      const row = rows[index]!;
-      const margin = row.cells + (row.cells > 0 ? margins.barred : margins.bare);
-      return line.slice(Math.max(0, margin - (index === 0 ? source.column : 0)));
-    })
-    .join("\n");
-}
-
 /** pi-tui uses true for a confirmed native copy; a message can describe a tmux-only result honestly. */
-export function createSelectionCopier(options: ClipboardOptions, tui: () => unknown): (text: string) => Promise<true | string> {
-  return async (selected: string) => {
-    const text = selectionText(selected, selectionSource(tui()));
+export function createSelectionCopier(options: ClipboardOptions): (text: string) => Promise<true | string> {
+  return async (text: string) => {
     if (text.trim() === "") return "nothing but space selected";
     const clipboard = writeClipboard(text, options);
     if (clipboard.native !== undefined && clipboard.terminal === undefined) return true;

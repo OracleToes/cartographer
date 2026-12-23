@@ -9,6 +9,7 @@
  */
 import { isKeyRelease, parseKey, renderFakeCursor, TuiAltScreen, type Terminal, type TuiAltScreenOptions } from "@earendil-works/pi-tui";
 
+import { rowText, selectionText, type SelectedRow } from "./selection.js";
 import { hasTerminalFocus, setTerminalFocus } from "./tokens.js";
 
 const FOCUS_IN = "\x1b[I";
@@ -27,6 +28,53 @@ export function focusSaid(data: string): boolean | undefined {
   return undefined;
 }
 
+interface Point { row: number; col: number; scrollView?: unknown }
+interface Selection { start: Point; end: Point }
+
+/** What pi-tui keeps to itself about its mouse selection. */
+interface SelectionInside {
+  getSelectionBounds?: () => Selection | undefined;
+  getSelectionSourceLine?: (point: Point) => string;
+  getSelectionColumns?: (line: string, row: number, selection: Selection, from?: number, to?: number) => { start: number; end: number };
+  getActiveSelectionText?: () => string | undefined;
+}
+
+/**
+ * Let the mouse select the text of a pane and not its margins, bars and
+ * gutters, and copy a wrapped line as one line (`selection.ts`). pi-tui has no
+ * option for it, so its own methods are replaced; when a later version has
+ * others, the selection is pi-tui's again. A selection that did not begin in a
+ * pane crosses all of them and stays as pi-tui makes it.
+ */
+function selectTextOnly(tui: unknown): void {
+  const inside = tui as SelectionInside;
+  const columns = inside.getSelectionColumns?.bind(tui);
+  const whole = inside.getActiveSelectionText?.bind(tui);
+  const bounds = inside.getSelectionBounds?.bind(tui);
+  const source = inside.getSelectionSourceLine?.bind(tui);
+  if (columns === undefined || whole === undefined || bounds === undefined || source === undefined) return;
+  inside.getSelectionColumns = (line, row, selection, from, to) => {
+    const selected = columns(line, row, selection, from, to);
+    const own = bounds()?.start;
+    if (own?.scrollView === undefined) return selected;
+    // To paint it, pi-tui asks in rows and columns of the screen, where the pane's row has a scrollbar over it.
+    const across = selection.start.col - own.col;
+    const text = rowText(source({ ...own, row: row - selection.start.row + own.row }));
+    return { start: Math.max(selected.start, across + text.start), end: Math.min(selected.end, across + text.end) };
+  };
+  inside.getActiveSelectionText = () => {
+    const selection = bounds();
+    if (selection?.start.scrollView === undefined) return whole();
+    const at = (row: number): string => source({ ...selection.start, row });
+    const rows: SelectedRow[] = [];
+    for (let row = selection.start.row; row <= selection.end.row; row += 1) {
+      const line = at(row);
+      rows.push({ line, ...columns(line, row, selection) });
+    }
+    return selectionText(rows, selection.start.row > 0 ? at(selection.start.row - 1) : "") || undefined;
+  };
+}
+
 /** An agent can go on for an hour while the editor is open: only the newest messages are shown on the way back. */
 const MOST_WAITING = 3;
 
@@ -36,6 +84,7 @@ export class Screen extends TuiAltScreen {
 
   constructor(terminal: Terminal, options: TuiAltScreenOptions) {
     super(terminal, undefined, undefined, options);
+    selectTextOnly(this);
     // Heard at the terminal: pi-tui's own listener is the first, and it keeps the reports.
     const start = terminal.start.bind(terminal);
     terminal.start = (onInput, onResize) => {

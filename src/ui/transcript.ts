@@ -53,11 +53,12 @@
  * Nothing here is data: the workspace rebuilds the landed list from the session
  * and the Brain at every drain and pushes the in-flight partial separately.
  */
-import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type Focusable } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth, type Component, type Focusable } from "@earendil-works/pi-tui";
 
 import type { CartoBrain, Mark, PinnedEphemeral } from "../domain/records.js";
 import { parseProjection } from "./context-view.js";
 import type { PanelText } from "./frame.js";
+import { TEXT_END, TEXT_START, wrapText } from "./selection.js";
 import { canvasLine, drawableName, padLine, raisedLine, renderMarkdown, statusLine, statusWarnLine, tokens } from "./tokens.js";
 import { RecordControls, type RecordAction } from "./record-controls.js";
 
@@ -781,7 +782,7 @@ export class TranscriptView implements Component, Focusable {
       .filter((part) => part.length > 0)
       .map((part) => ` ${part}`)
       .join("");
-    const spine = `${tint(SPINE)} `;
+    const spine = `${tint(SPINE)} ${TEXT_START}`;
     const header = `${spine}${tint(tokens.bold(label))}${marker}`;
     const body = Math.max(1, width - INSET - 2);
     const lines: string[] = [header];
@@ -797,7 +798,7 @@ export class TranscriptView implements Component, Focusable {
         lines.push(spine);
         continue;
       }
-      for (const line of wrapTextWithAnsi(logical, body)) {
+      for (const line of wrapText(logical, body)) {
         lines.push(`${spine}${bodyInk(line)}`);
       }
     }
@@ -816,7 +817,7 @@ export class TranscriptView implements Component, Focusable {
         lines.push("");
         continue;
       }
-      lines.push(...wrapTextWithAnsi(logical, widthLimit));
+      lines.push(...wrapText(logical, widthLimit));
     }
     this.wrapMemo.set(card.id, { width: widthLimit, key, lines });
     return lines;
@@ -832,7 +833,7 @@ export class TranscriptView implements Component, Focusable {
     // The handle follows the label, as it does on a voice block (`you C1`), so
     // every card's caret sits in the same column whether it has a handle or not.
     const handle = card.handle === undefined ? "" : ` ${tokens.faint(card.handle)}`;
-    const keyPrefix = `${"  ".repeat(depth + 1)}${tint(glyph)} ${label}${handle}`;
+    const keyPrefix = `${"  ".repeat(depth + 1)}${tint(glyph)} ${TEXT_START}${label}${handle}`;
 
     const marks: string[] = [];
     if (card.deleteMarked === true) marks.push(tokens.danger("· delete on collapse"));
@@ -872,7 +873,7 @@ export class TranscriptView implements Component, Focusable {
     const body = this.wrapBody(card, width - depth * 2);
     const total = body.length;
     const indent = " ".repeat(PREFIX_WIDTH - 2 + depth * 2);
-    const gutter = tokens.rule(GUTTER);
+    const gutter = `${tokens.rule(GUTTER)}${TEXT_START}`;
     const paint = (line: string): string =>
       card.kind === "reasoning" ? tokens.reasoning(line) : card.kind === "output" ? tokens.output(line) : tokens.text(line);
     // A card in flight keeps a window on the end of what is arriving — that is
@@ -1042,7 +1043,7 @@ export class TranscriptView implements Component, Focusable {
     };
     const pushMarkLines = (mark: Mark) => {
       const text = `◆ ${mark.action} on collapse · ${mark.author === "user" ? "you" : "agent"}`;
-      for (const line of wrapTextWithAnsi(text, Math.max(1, width - INSET - 2))) lines.push(`  ${tokens.warn(line)}`);
+      for (const line of wrapText(text, Math.max(1, width - INSET - 2))) lines.push(`  ${TEXT_START}${tokens.warn(line)}`);
     };
     /** Chat inside a round: the burger. Open by default, folded by its header — click or `enter`. */
     const pushChatBurger = (entry: Extract<TranscriptEntry, { kind: "agent" }>, width: number) => {
@@ -1056,7 +1057,7 @@ export class TranscriptView implements Component, Focusable {
       if (this.chatFolds.get(key) === true) {
         const handle = `${entry.handle === undefined ? "" : ` ${tokens.faint(entry.handle)}`}${entry.pinned === true ? ` ${tokens.pin("pinned")}` : ""}`;
         const preview = truncateToWidth(oneLine(entry.text), Math.max(1, width - 16), "…");
-        lines.push(`  ${tokens.tool("▸")} ${tokens.agent(tokens.bold("carto"))}${handle} ${tokens.muted(`· ${preview}`)}`);
+        lines.push(`  ${tokens.tool("▸")} ${TEXT_START}${tokens.agent(tokens.bold("carto"))}${handle} ${tokens.muted(`· ${preview}`)}`);
       } else {
         lines.push(...this.block("carto", entry.text, width, entry.handle, entry.pinned === true ? "pinned" : undefined));
         if (entry.mark !== undefined) pushMarkLines(entry.mark);
@@ -1094,7 +1095,7 @@ export class TranscriptView implements Component, Focusable {
       const marks: string[] = [];
       if (segment.some((entry) => isCard(entry) && entry.deleteMarked === true)) marks.push(tokens.danger("· delete on collapse"));
       else if (results.some((entry) => entry.failed === true)) marks.push(tokens.danger("· failed"));
-      const glyph = `  ${tokens.tool(folded ? "▸" : "▾")} `;
+      const glyph = `  ${tokens.tool(folded ? "▸" : "▾")} ${TEXT_START}`;
       const plainLabels = names.map((name) => (name.count > 1 ? `${name.label} ×${name.count}` : name.label)).join(", ");
       const columns = summaryOf(figures.get(first) ?? { results: 0, lines: 0 });
       // The row: caret, the names, any mark, then the count at the right edge.
@@ -1127,7 +1128,7 @@ export class TranscriptView implements Component, Focusable {
           else if (entry.kind === "agent") pushChatBurger(entry, width);
           else if (entry.kind === "status") {
             const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
-            for (const line of wrapTextWithAnsi(text, width - 5)) lines.push(`    ${line}`);
+            for (const line of wrapText(text, width - 5)) lines.push(`    ${TEXT_START}${line}`);
           }
         }
       }
@@ -1178,7 +1179,7 @@ export class TranscriptView implements Component, Focusable {
         this.selectables.push({ key, ...(target === undefined ? {} : { target }), ...(entry.kind === "agent" && target?.part === "tool-work" ? { unboundChat: true as const } : {}), text: entry.text, start, end: lines.length });
       } else {
         const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
-        for (const line of wrapTextWithAnsi(text, Math.max(1, width - INSET - 2))) lines.push(`  ${line}`);
+        for (const line of wrapText(text, Math.max(1, width - INSET - 2))) lines.push(`  ${TEXT_START}${line}`);
       }
     }
     flushTurnRun();
@@ -1189,10 +1190,10 @@ export class TranscriptView implements Component, Focusable {
       const start = lines.length;
       headers.add(start);
       const label = item.mode === "after run" ? "sends after the run" : item.mode === "now" ? "sends now" : "steers at the next boundary";
-      lines.push(`${tokens.faint("⏸")} ${tokens.person(tokens.bold("you"))} ${tokens.faint(`· ${label}`)}`);
+      lines.push(`${tokens.faint("⏸")} ${TEXT_START}${tokens.person(tokens.bold("you"))} ${tokens.faint(`· ${label}`)}`);
       const body = Math.max(1, width - INSET - 2);
-      for (const line of wrapTextWithAnsi(item.text, body)) {
-        lines.push(`  ${tokens.faint(tokens.italic(line))}`);
+      for (const line of wrapText(item.text, body)) {
+        lines.push(`  ${TEXT_START}${tokens.faint(tokens.italic(line))}`);
       }
       this.selectables.push({ key: `queued:${index}`, text: item.text, start, end: lines.length });
     }
@@ -1229,8 +1230,8 @@ export class TranscriptView implements Component, Focusable {
     // a click on it returns the window to the tail.
     const chip = below > 0 ? ` ↓ jump to latest · ${below} line${below === 1 ? "" : "s"} below ` : "";
     lines[ruleRow] = chip.length === 0
-      ? `  ${tokens.rule("─".repeat(ruleWidth))}`
-      : `  ${tokens.rule("─".repeat(Math.max(0, ruleWidth - chip.length - 2)))}${tokens.selectedBg(`${tokens.accent(" ↓")}${tokens.text(chip.slice(2))}`)}${tokens.rule("──")}`;
+      ? `  ${tokens.rule("─".repeat(ruleWidth))}${TEXT_START}`
+      : `  ${tokens.rule("─".repeat(Math.max(0, ruleWidth - chip.length - 2)))}${tokens.selectedBg(`${tokens.accent(" ↓")}${tokens.text(chip.slice(2))}`)}${tokens.rule("──")}${TEXT_START}`;
     this.stage = { start: ruleRow, end: bodyStart + capacity, total, capacity };
     if (total <= capacity) {
       for (let row = total; row < capacity; row++) lines.push("");
@@ -1269,7 +1270,7 @@ export class TranscriptView implements Component, Focusable {
       if (moved >= bodyStart && moved < windowEnd) headers.add(moved);
     }
     for (let row = 0; row < capacity; row++) {
-      lines[bodyStart + row] = `${padLine(lines[bodyStart + row] ?? "", width - INSET - 1)}${scrollbarAt(row)}`;
+      lines[bodyStart + row] = `${padLine(lines[bodyStart + row] ?? "", width - INSET - 1)}${TEXT_END}${scrollbarAt(row)}`;
     }
   }
 

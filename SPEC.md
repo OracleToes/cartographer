@@ -1907,10 +1907,11 @@ copies the complete transcript, and `/copy-session` still copies the dump.
 release, in Chat, on cards and rounds, and in every list and detail; a double click
 selects a word and a triple click a line. A click that does not move still opens,
 folds or moves the cursor; on such a row a second click at once
-selects a word. The margin, the bar
-and the gutter beside a block are not copied, and lines keep their indentation relative
-to each other. A line the view wrapped is copied as it is drawn, in two lines; `y` copies the
-text as it was written.
+selects a word. Only text is highlighted and copied, not what Carto draws around it:
+margins, bars, gutters, carets, rules and scrollbars. A line the view wrapped is copied as one
+line. The text's own line breaks stay, and lines keep their indentation relative to each other.
+A table is copied as it is drawn, with its borders. `y` copies the text as it was written,
+Markdown marks included.
 
 Without tmux, over SSH or where no native clipboard tool works, a copy is written to
 the terminal as OSC 52, so it lands on the machine the person sits at. The status

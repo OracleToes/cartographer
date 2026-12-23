@@ -1,15 +1,17 @@
 // Selecting with the mouse, through pi-tui's own mouse handling. The break this
-// names: a view that handles the press, so that no selection ever starts.
+// names: a view that handles the press, so that no selection ever starts; and a
+// copy, or a highlight, that takes in what Carto drew around the text.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ScrollView, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
 import { emptyBrain } from "../dist/domain/records.js";
 import { ArchiveView } from "../dist/ui/archive-view.js";
 import { AtlasView } from "../dist/ui/atlas-view.js";
-import { createSelectionCopier, selectionSource, selectionText, writeClipboard } from "../dist/ui/clipboard.js";
+import { createSelectionCopier, writeClipboard } from "../dist/ui/clipboard.js";
 import { ContextView } from "../dist/ui/context-view.js";
+import { panel, PaneScrollView, scrolling } from "../dist/ui/frame.js";
 import { JobsView } from "../dist/ui/jobs-view.js";
 import { LedgerView } from "../dist/ui/ledger-view.js";
+import { Screen } from "../dist/ui/screen.js";
 import { SkillsView } from "../dist/ui/skills-view.js";
 import { TranscriptView } from "../dist/ui/transcript.js";
 import { TreeView } from "../dist/ui/tree-view.js";
@@ -17,7 +19,10 @@ import { TreeView } from "../dist/ui/tree-view.js";
 const plain = (line) => line.replace(/\x1b\[[0-9;]*m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\]133;.\x07/g, "");
 const none = () => {};
 
-/** A component on a screen of 80 by 24, with the mouse in hand. */
+/** What a panel leaves its text: a border at the left, and at the right one that is the scrollbar. */
+const WIDTH = 78;
+
+/** A component in a panel of its own on a screen of 80 by 24, with the mouse in hand. Columns are the panel's. */
 async function screen(component, run) {
   let input;
   const terminal = {
@@ -27,22 +32,22 @@ async function screen(component, run) {
   const copied = [];
   // Through the copier the app uses, with a clipboard tool that only listens.
   const listen = (command, args, text) => { if (command !== "xclip") throw new Error("unavailable"); copied.push(text); };
-  const tui = new TuiAltScreen(terminal, undefined, undefined, { copySelection: createSelectionCopier({ env: {}, run: listen }, () => tui) });
-  tui.setLayoutRoot(new VStack([{ component: new ScrollView(component), basis: 0, grow: 1 }]));
+  const tui = new Screen(terminal, { copySelection: createSelectionCopier({ env: {}, run: listen }) });
+  tui.setLayoutRoot(panel({ text: () => ({ title: "" }), focused: () => true, body: [scrolling(new PaneScrollView(component))], rows: () => 24 }));
   tui.start();
   // Until the frame is drawn.
   const settle = async () => { do await new Promise((done) => setTimeout(done, 2)); while (tui.renderRequested || tui.renderTimer); };
   await settle();
   const rowOf = (what) => {
-    const row = component.render(79).findIndex((line) => plain(line).includes(what));
+    const row = component.render(WIDTH).findIndex((line) => plain(line).includes(what));
     assert.ok(row >= 0, `${what} is on the screen`);
-    return row + 1;
+    return row + 2;
   };
-  const drag = async (from, to, fromColumn = 1, toColumn = 79) => {
+  const drag = async (from, to, fromColumn = 1, toColumn = WIDTH) => {
     copied.length = 0;
-    input(`\x1b[<0;${fromColumn};${rowOf(from)}M`);
-    input(`\x1b[<32;${toColumn};${rowOf(to)}M`);
-    input(`\x1b[<0;${toColumn};${rowOf(to)}m`);
+    input(`\x1b[<0;${fromColumn + 1};${rowOf(from)}M`);
+    input(`\x1b[<32;${toColumn + 1};${rowOf(to)}M`);
+    input(`\x1b[<0;${toColumn + 1};${rowOf(to)}m`);
     await settle();
     return copied.at(-1);
   };
@@ -50,13 +55,18 @@ async function screen(component, run) {
     copied.length = 0;
     const row = rowOf(what);
     for (let count = 0; count < times; count += 1) {
-      input(`\x1b[<0;${column};${row}M`);
-      input(`\x1b[<0;${column};${row}m`);
+      input(`\x1b[<0;${column + 1};${row}M`);
+      input(`\x1b[<0;${column + 1};${row}m`);
     }
     await settle();
     return copied.at(-1);
   };
-  try { await run({ drag, click, shown: () => plain(component.render(79).join("\n")) }); } finally { tui.stop(); }
+  /** The highlighted cells of each row that has some, as drawn; the notice of the copy is drawn the same way. */
+  const lit = () => tui.getScreenLines().flatMap((line) => {
+    const cells = [...line.matchAll(/\x1b\[7m([^\x1b]*)/g)].map((match) => match[1]).join("");
+    return cells === "" || cells.includes("Copied!") ? [] : [cells];
+  });
+  try { await run({ drag, click, lit, shown: () => plain(component.render(WIDTH).join("\n")) }); } finally { tui.stop(); }
 }
 
 test("Carto's Chat, a folded round and an open card can be selected by dragging, and a click still opens and folds", async () => {
@@ -71,7 +81,7 @@ test("Carto's Chat, a folded round and an open card can be selected by dragging,
     assert.equal(await drag("First sentence", "First sentence", 1, 9), "First");
     assert.equal(await drag("if (x)", "}"), "if (x) {\n  run();\n}");
     // From the first letter, and without a line as shallow as the first.
-    const letter = plain(view.render(79).find((line) => plain(line).includes("if (x)"))).indexOf("if") + 1;
+    const letter = plain(view.render(WIDTH).find((line) => plain(line).includes("if (x)"))).indexOf("if") + 1;
     assert.equal(await drag("if (x)", "run();", letter), "if (x) {\n  run();", "code keeps its indentation");
     assert.equal(await drag("if (x)", "run();", letter + 3), "(x) {\n  run();", "also from the middle of a line");
     assert.equal(await click("First sentence", 2, 14), "sentence", "a double click selects a word");
@@ -130,8 +140,8 @@ test("a copy reaches the terminal the person sits at: OSC 52 over SSH and where 
   assert.deepEqual(writeClipboard(text, options({ TMUX: "1", SSH_TTY: "/dev/pts/1" }, "tmux")), { tmux: "forward" });
   assert.deepEqual(sent, [], "a local tool, or tmux, needs no code from Carto");
 
-  assert.equal(await createSelectionCopier(options({}, "xclip"), none)("  ▌ text"), true);
-  assert.equal(await createSelectionCopier(options({}, "xclip"), none)("   "), "nothing but space selected");
+  assert.equal(await createSelectionCopier(options({}, "xclip"))("text"), true);
+  assert.equal(await createSelectionCopier(options({}, "xclip"))("   "), "nothing but space selected");
 });
 
 test("an open card copies without its gutter, and a bar of the text's own stays", async () => {
@@ -145,7 +155,7 @@ test("an open card copies without its gutter, and a bar of the text's own stays"
     assert.equal(await drag("file-one", "file-three"), "file-one\n  │ file-two\nfile-three");
     assert.equal(await drag("file-one", "file-three", 13), "file-one\n  │ file-two\nfile-three", "also from the first letter");
     assert.equal(await drag("file-two", "file-two"), "│ file-two");
-    assert.equal(await drag("command: ls", "file-one"), "command: ls\n\n▾ bash\nfile-one", "a header's margin is its own");
+    assert.equal(await drag("command: ls", "file-one"), "command: ls\n\nbash\nfile-one", "the caret of a header is no text");
   });
 
   // What `tree` prints, in a pane that draws no gutter.
@@ -189,8 +199,86 @@ test("no pane keeps the press for itself: each gives the keys to its view and le
   }
 });
 
-test("without pi-tui's own account of the selection, no indentation is lost", () => {
-  assert.equal(selectionSource({}), undefined);
-  assert.equal(selectionText("def foo():\n  ▌     return 1"), "def foo():\n    return 1");
-  assert.equal(selectionText("plain"), "plain");
+const PROSE = "A paragraph that is a good deal longer than the pane is wide, so that the view has to wrap it over three rows, and `code` and **bold words** stand in it as well as in the lines.";
+const LINK = `https://example.org/${"a-long-path/".repeat(9)}end`;
+
+test("a copy is the text as it was written: a wrapped line is one line again, and lines, lists, quotes and code keep their shape", async () => {
+  const drawn = PROSE.replaceAll("`", "").replaceAll("**", "");
+  const text = [
+    PROSE, "", "Second paragraph,", "with a line break of its own.", "",
+    `- item one: ${PROSE}`, "- item two", "  - below it", "", "1. a step", "   ```sh", "   ls", "     -l", "   ```", "",
+    `> quoted: ${PROSE}`, "", "```js", "if (x) {", `  call("${"argument ".repeat(12)}");`, "}", "```", "", `See ${LINK} for more.`, "", "The end.",
+  ].join("\n");
+  const view = new TranscriptView();
+  view.setEntries([{ kind: "agent", text, recordId: "a", handle: "C3", turn: 1 }]);
+  await screen(view, async ({ drag, lit }) => {
+    assert.equal(await drag("A paragraph", "in the lines."), drawn);
+    const rows = lit();
+    assert.equal(rows.length, 3);
+    assert.equal(rows.join(" "), drawn, "the highlight has the words and no cell around them");
+    assert.equal(await drag("Second", "of its own"), "Second paragraph,\nwith a line break of its own.");
+    assert.equal(await drag("item one", "below it"), `- item one: ${drawn}\n- item two\n    - below it`);
+  });
+  const step = new TranscriptView();
+  step.setEntries([{ kind: "agent", text: text.slice(text.indexOf("1. a step")), recordId: "a", handle: "C3", turn: 1 }]);
+  await screen(step, async ({ drag }) => {
+    assert.equal(await drag("a step", "-l"), "1. a step\n   ```sh\n   ls\n     -l", "code stays inside its list item");
+  });
+
+  const rest = new TranscriptView();
+  rest.setEntries([{ kind: "agent", text: text.slice(text.indexOf("> quoted")), recordId: "a", handle: "C3", turn: 1 }]);
+  await screen(rest, async ({ drag, lit }) => {
+    assert.equal(await drag("quoted:", "in the lines."), `quoted: ${drawn}`);
+    assert.ok(lit().every((row) => !row.includes("│")), "the bar beside a quote is not highlighted");
+    assert.equal(await drag("if (x)", "}"), `if (x) {\n  call("${"argument ".repeat(12)}");\n}`);
+    assert.equal(await drag("See", "for more"), `See ${LINK} for more.`, "a word cut by the pane has no space put in");
+  });
+});
+
+test("every pane that wraps gives its lines back whole", async () => {
+  const long = `${"word ".repeat(30)}end`;
+  const spaced = `${"x".repeat(60)}      ${"y".repeat(30)}`;
+  const transcript = new TranscriptView();
+  transcript.setEntries([
+    { kind: "person", text: `${long}\nnext`, recordId: "p", handle: "C1" },
+    { kind: "tool", id: "r2", name: "bash", args: "", output: `${long}\n    ${spaced}\nlast`, resultId: "r2", turn: 2 },
+  ]);
+  transcript.toggleAllCards();
+  await screen(transcript, async ({ drag, lit }) => {
+    assert.equal(await drag("word", "next"), `${long}\nnext`);
+    assert.ok(lit().every((row) => !/[▌│]|^ | $/.test(row)), "no bar and no margin is highlighted");
+    assert.equal(await drag("xxx", "last"), `    ${spaced}\nlast`, "the spaces at a wrap are all there");
+  });
+
+  const jobs = new JobsView();
+  jobs.setData([{ handle: "J1", label: "l", command: "c", pid: 1, status: "exited", exitCode: 0, exitSignal: null, startedAt: 1, exitedAt: 2, unreadLines: 0, lines: [{ kind: "stdout", text: long }, { kind: "stdout", text: "next" }], pendingPartial: "", leftovers: 0 }]);
+  await screen(jobs.detailPane, async ({ drag }) => assert.equal(await drag("word", "next"), `${long}\nnext`));
+
+  const brain = emptyBrain();
+  brain.atlas.push({ id: "one", title: "t", text: `${long}\n\nnext`, links: [], attachments: [], createdAt: 1, updatedAt: 1 });
+  const atlas = new AtlasView();
+  atlas.setData(brain, []);
+  await screen(atlas.detailPane, async ({ drag }) => assert.equal(await drag("word", "next"), `${long}\n\nnext`));
+});
+
+test("the live window's own scrollbar is no text, and neither is the rule above it", async () => {
+  const view = new TranscriptView();
+  view.setEntries([{ kind: "person", text: "go", recordId: "p", handle: "C1" }]);
+  view.setRunning(true);
+  view.setLive(["one", "two", "three"].map((id) => ({ kind: "tool", id, name: "bash", args: "", output: Array.from({ length: 8 }, (_, line) => `${id} ${line}`).join("\n"), live: true })));
+  await screen(view, async ({ drag, lit, shown }) => {
+    assert.match(shown(), /┃/, "the window has a scrollbar");
+    assert.equal(await drag("three 5", "three 7"), "three 5\nthree 6\nthree 7");
+    assert.deepEqual(lit(), ["three 5", "three 6", "three 7"]);
+    assert.doesNotMatch(await drag("go", "three 7"), /[─┃│▌▾]/);
+  });
+});
+
+test("a selection that begins in the middle of a wrapped line, or ends there, takes what was pointed at", async () => {
+  const view = new TranscriptView();
+  view.setEntries([{ kind: "agent", text: `- ${"word ".repeat(30)}end\n- next`, recordId: "a", handle: "C3", turn: 1 }]);
+  await screen(view, async ({ drag }) => {
+    assert.equal(await drag("end", "next"), "word word end\n- next", "the row's own words, without the indentation a list gives it");
+    assert.equal(await drag("word", "end", 9, 7), `rd ${"word ".repeat(27)}w`);
+  });
 });
