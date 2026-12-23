@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -31,11 +31,11 @@ def until(needle):
 try:
     until('message')
     os.write(fd, b'hello\r')
+    # The agent worked on its own when it failed, so no note about a message covers the header.
     until('● session failed')
     until('The session failed, and the agent has stopped: the disk went away.')
     os.write(fd, b'kept words\r')
     until('not sent: the session failed')
-    start = len(seen)
     # The context view opens on what it last showed.
     start = len(seen)
     os.write(fd, b'\x0f')
@@ -46,10 +46,13 @@ try:
     until('one letter lands')
     os.write(fd, b'c')
     until('kept words')
-    # The first ctrl+c only clears the words that were kept.
+    # The first ctrl+c only clears the words that were kept. The view opened after it shows that it was taken.
+    start = len(seen)
     os.write(fd, b'\x03')
-    while select.select([fd], [], [], 0.4)[0]:
-        if 'press ^c again' in str(os.read(fd, 65536)): print('THE WORDS WERE LOST'); sys.exit(1)
+    os.write(fd, b'\x0f')
+    until('one letter lands')
+    if 'press ^c again' in seen[start:]: print('THE WORDS WERE LOST'); sys.exit(1)
+    os.write(fd, b'c')
     os.write(fd, b'\x03')
     until('press ^c again to leave')
     os.write(fd, b'\x03')
@@ -60,11 +63,29 @@ finally:
     except ProcessLookupError: pass
 `;
 
+const calls = (res, name, args) => {
+  const call = { index: 0, id: `call-${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } };
+  res.end(`${frame({ delta: { role: "assistant", tool_calls: [call] } })}${frame({ delta: {}, finish_reason: "tool_calls" })}data: [DONE]\n\n`);
+};
+
+const breakStore = (context) => store(context, "CREATE TRIGGER broken BEFORE INSERT ON live_document_revisions BEGIN SELECT RAISE(ABORT, 'the disk went away'); END");
+
+/** The store fails in the middle of an answer. */
 const broken = (res, context) => {
-  store(context, "CREATE TRIGGER broken BEFORE INSERT ON live_document_revisions BEGIN SELECT RAISE(ABORT, 'the disk went away'); END");
+  breakStore(context);
   // The answer never ends: only the failure can end the run.
   const more = setInterval(() => res.write(frame({ delta: { role: "assistant", content: "words " } })), 50);
   res.on("close", () => clearInterval(more));
+};
+
+/** The agent rests for a second, wakes by itself, and then the store fails: no line waits for that run. */
+const brokenAlone = () => {
+  let rested = false;
+  return (res, context) => {
+    if (rested) breakStore(context);
+    calls(res, "sleep", rested ? {} : { seconds: 1 });
+    rested = true;
+  };
 };
 
 /** A project whose fake model runs `answer(res, context)`; `run` starts the real program with its input held open. */
@@ -94,14 +115,14 @@ const project = async (answer, scenario) => {
     if (readerLeaves) child.stdout.once("data", () => { child.stdout.destroy(); child.stdin.end(); });
     let errors = "";
     child.stderr.on("data", (part) => { errors += part; });
-    if (line !== undefined) child.stdin.write(`${line}\n`);
+    child.stdin.write(`${line}\n`);
     const code = await new Promise((resolve) => {
       child.on("close", resolve);
       setTimeout(resolve, 8_000, "still alive").unref();
     });
     return { code, errors };
   };
-  // The workspace in a real terminal: `hello` is sent, and no key is pressed until it says that the session failed.
+  // The workspace in a real terminal: `hello` is sent, and no key is pressed until it says that the session has failed.
   const terminal = () => new Promise((resolve) => {
     execFile("python3", ["-c", TERMINAL, process.execPath, root], { env: { ...process.env, CARTO_HOME: home, TERM: "xterm-256color" } },
       (error, stdout, stderr) => resolve({ missing: error?.code === "ENOENT", output: stdout + stderr }));
@@ -130,20 +151,19 @@ describe("a failed session", { concurrency: true }, () => {
   // could not build the next generation; the cause is not said.
   test("headless ends with exit code 1 and names the cause when its session fails, with the input still open", { timeout: 24_000 }, async () => {
     await Promise.all([
-      project(broken, async (run, context) => {
+      project(broken, async (run) => {
         const answering = await run("hello");
         assert.equal(answering.code, 1, answering.errors);
         assert.match(answering.errors, /carto: Session failed after a storage error[^\n]*\n {2}cause: Error: the disk went away\n\s+at /);
-        // Started again on the same store, the agent goes on with its run and no line is sent.
-        store(context, "DROP TRIGGER broken");
-        const alone = await run();
+      }),
+      project(brokenAlone(), async (run) => {
+        const alone = await run("hello");
         assert.equal(alone.code, 1, alone.errors);
         assert.match(alone.errors, /cause: Error: the disk went away/);
       }),
       project((res, context) => {
         chmodSync(context, 0o555);
-        const call = { name: "collapse", arguments: JSON.stringify({ message: "tidy", next: "go on", keep: [], archive: [] }) };
-        res.end(`${frame({ delta: { role: "assistant", tool_calls: [{ index: 0, id: "c1", type: "function", function: call }] } })}${frame({ delta: {}, finish_reason: "tool_calls" })}data: [DONE]\n\n`);
+        calls(res, "collapse", { message: "tidy", next: "go on", keep: [], archive: [] });
       }, async (run) => {
         const collapse = await run("hello");
         assert.equal(collapse.code, 1, collapse.errors);
@@ -156,7 +176,7 @@ describe("a failed session", { concurrency: true }, () => {
   // then is lost; leaving hides the cause.
   test("the workspace says at once that its session failed, keeps a message sent then, and leaves with the cause", { timeout: 20_000 }, async (t) => {
     if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
-    await project(broken, async (_run, _context, terminal) => {
+    await project(brokenAlone(), async (_run, _context, terminal) => {
       const { missing, output } = await terminal();
       if (missing) return t.skip("python3 is needed for the POSIX PTY test");
       assert.match(output, /LEFT WITH 1/);
@@ -166,10 +186,9 @@ describe("a failed session", { concurrency: true }, () => {
   // Break caught: the first message the agent sends after the reader left ends Carto in the middle of the run.
   test("a run goes on when whoever read the output has gone", { timeout: 20_000 }, async () => {
     let round = 0;
-    const calls = [["chat", { text: "nobody hears this" }], ["bash", { command: "echo done > went-on.txt" }], ["sleep", {}]];
+    const steps = [["chat", { text: "nobody hears this" }], ["bash", { command: "echo done > went-on.txt" }], ["sleep", {}]];
     await project((res) => {
-      const [name, args] = calls[Math.min(round++, calls.length - 1)];
-      res.end(`${frame({ delta: { role: "assistant", tool_calls: [{ index: 0, id: `c${round}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] } })}${frame({ delta: {}, finish_reason: "tool_calls" })}data: [DONE]\n\n`);
+      calls(res, ...steps[Math.min(round++, steps.length - 1)]);
     }, async (run, _context, _terminal, root) => {
       const { code, errors } = await run("hello", { readerLeaves: true });
       assert.equal(code, 0, errors);
@@ -184,10 +203,18 @@ describe("a failed session", { concurrency: true }, () => {
     const root = mkdtempSync(join(tmpdir(), "carto-slow-project-"));
     try {
       await saveGlobalConfig({ version: 1, model: "llama-swap/Swift", llamaSwapEndpoint: "http://127.0.0.1:9/v1" }, home);
-      const script = `(i=0; while [ $i -lt 150 ]; do echo /help; i=$((i+1)); done; echo /quit; sleep 1) | "$0" bin/carto.mjs --headless --root "$1" | (sleep 1.5; cat)`;
-      const output = await new Promise((resolve, reject) => {
-        execFile("sh", ["-c", script, process.execPath, root], { env: { ...process.env, CARTO_HOME: home }, maxBuffer: 1 << 24 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
-      });
+      // More than a pipe holds, and nobody takes any of it before Carto has started on the lines.
+      const script = `"$0" bin/carto.mjs --headless --root "$1" | (read started <&3; cat)`;
+      const child = spawn("sh", ["-c", script, process.execPath, root], { env: { ...process.env, CARTO_HOME: home }, stdio: ["pipe", "pipe", "inherit", "pipe"] });
+      let output = "";
+      child.stdout.on("data", (part) => { output += part; });
+      const ended = new Promise((resolve) => { child.on("close", resolve); });
+      // The input stays open: `/quit` ends Carto, not the end of its input.
+      child.stdin.write(`/mode read-only\n${"/help\n".repeat(150)}/quit\n`);
+      while (!existsSync(join(root, ".brain", "settings.json"))) await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      child.stdio[3].end("now\n");
+      await ended;
       assert.equal(output.split("/quit      end the session").length - 1, 151, "one at the start and one for each /help");
     } finally {
       rmSync(home, { recursive: true, force: true });
