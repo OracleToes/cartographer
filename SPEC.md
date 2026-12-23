@@ -1378,7 +1378,10 @@ work, so the agent answers it in `chat` and changes nothing unless asked, and
 that line comes after the no-skipping line so it is the last word on the loop.
 The record step asks for evidence beside each claim: what is done, how the agent
 knows (the command and what it printed), what it did not check, and what might
-break; an untested cause is called a guess. A record outlives the run it came
+break; an untested cause is called a guess. Before that, it asks the agent to take
+its own throwaway code out of the project, to delete the large copies it made in
+scratch and no longer needs, and to run a check again when the code or the check
+changed after it ran. The clean-up comes first because it is a change too. A record outlives the run it came
 from, and a later generation reads it as a fact. The tidy step asks the agent to
 correct in `chat` what it said wrongly there, and to archive the wrong record with `collapse`,
 because a Chat record stays in the head until someone archives it. Before the
