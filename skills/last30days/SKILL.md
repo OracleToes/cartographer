@@ -1,6 +1,6 @@
 ---
 name: last30days
-description: Research what people have said about a topic in the last 30 days (Reddit, X, YouTube, Hacker News, GitHub, the web and more) with the `last30days` command. Useful for recent opinion, news, releases and trends.
+description: Use when the person asks what people say about a topic, or for recent news or opinion on it. Searches the last 30 days of Reddit, X, YouTube, Hacker News, GitHub, the web and more with the `last30days` command.
 ---
 
 # last30days
@@ -32,7 +32,7 @@ Options that change a run:
 - `--quick` is faster and shallower. `--deep` is slower and finds more.
 - `--emit=compact` (the default) prints a short ranked report. `--emit=md`
   prints the full report in Markdown. `--emit=json` prints structured data.
-- `--output <file>` writes the report to that file as well. Then `read` only
+- `--output "$TMPDIR/report.md"` writes the report to that file as well. Then `read` only
   the part you need, to keep your context small.
 - `--search <a,b,c>` limits the run to the named sources, for example
   `--search reddit,hackernews,github`.

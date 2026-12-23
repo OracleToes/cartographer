@@ -19,9 +19,9 @@ which part they mean.
 
 - Read the code under a comment before you sort it. Not sure whether it is a
   Decision Record? Treat it as one.
-- List a hack: one open Ledger record of kind `question`, with the file, the
-  function and what is wrong. Do not fix it now. If the project keeps its own
-  list of issues, add it there too.
+- List a hack: keep one open Ledger `note` for all of them, and add each with
+  `append`: the file, the function and what is wrong. Do not fix it now. If the
+  project keeps its own list of issues, add it there too.
 - ADR: a file `<nnnn>-<name>.md` in the folder the project uses, otherwise
   `docs/adr/`. Write what was decided and why, in the comment's own words.
 - Some comments are read by a tool: `eslint-disable`, `@ts-expect-error`,
@@ -33,7 +33,9 @@ which part they mean.
 1. Count first: how many comment lines each file has. Tell the person in `chat`
    how many lines you expect to go, and which files hold most of them.
 2. Plan one Atlas node for a file or a small folder. One node is one step.
-3. Change comments only. `git diff` must show no other line.
+   Copy this page's rules, in short, into the goal's Atlas node: `collapse`
+   removes the page.
+3. Change comments only. `git diff` must show no change to the code itself.
 4. After each part, build and run the tests, then record and commit.
 
 ## Pointers: the one comment that may stay
@@ -65,8 +67,9 @@ project first and extend it. Otherwise write a small script:
 
 - It counts the full-line comments of each file and compares them with a stored
   number. More than that number fails; fewer lowers it.
-- It does not count pointers. It checks each one: the path or the ADR exists,
-  and the identifier's last name (`trace_steps`) still appears in code.
+- It does not count pointers, or comments that a tool reads. It checks each
+  pointer: the path or the ADR exists, and the identifier's last name
+  (`trace_steps`) still appears in code. A stale pointer fails at once.
 - It runs with the project's normal test or lint command. A rule that nobody
   runs guards nothing.
 
@@ -74,6 +77,6 @@ Prove it: add a comment, see it fail, take the comment out again.
 
 ## Stop
 
-You are done when each named file is sorted, the lint rule passes, and so do the
-build and the tests. Tell the person in `chat`: how many lines went, which
+You are done when each named file is sorted, the lint rule passes, the build
+works, and no test fails that passed before. Tell the person in `chat`: how many lines went, which
 decisions moved to which ADR, and the list of hacks.

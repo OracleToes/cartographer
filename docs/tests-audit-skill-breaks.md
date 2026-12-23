@@ -21,7 +21,7 @@ Every example command of `cli-tools` was run, and every option in `last30days` e
 | # | Way it could break | Likelihood | Source |
 |---|---|---|---|
 | 7 | `delete-comments` leaves tool comments and doc comments in place. The first version said every comment; the person may want doc comments gone too | medium | builder |
-| 8 | Hacks listed as open Ledger questions pile up in the head | low–medium | builder |
+| 8 | The one Ledger note with all hacks grows long and stays in the head | low–medium | builder |
 | 9 | The lint rule that the agent writes is added to a command nobody runs. In this repository `npm run lint:comments` has failed for a long time without anyone seeing it | medium | builder |
 | 10 | `proof-before-done` is now about 760 words, the longest page | medium, low harm | builder |
 | 11 | No model has read the new pages yet: whether a small one follows them is not measured | — | builder |

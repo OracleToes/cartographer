@@ -14,10 +14,10 @@ new context starts nearly full, and you cannot work.
 1. Check the size: `wc -l src/app.ts`. Over ~300 lines is large.
 2. Find the code with `rg -n` in `bash`. Always give a path, or the command
    waits for input. Example: `rg -n "drawWorld" src/`
-3. In `bash`, always limit what you print: `sed -n '1820,1900p' src/app.ts`, or
+3. When you print a file or search results in `bash`, limit it: `sed -n '1820,1900p' src/app.ts`, or
    `| head -80`. Never `cat` a large file: it costs as much as reading it whole.
    A list that `head` cut can miss the match you need: do not conclude "there is
-   no other use" from it.
+   no other use" from it. Never cut a build or a test run this way.
 4. No output and `exited (1)` means no match. Try another name. The result may
    be flagged as an error. Ignore that.
 5. Read only the part you need: `read` with `offset` and `limit`, or `sed -n` as above. Example:

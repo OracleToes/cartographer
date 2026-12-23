@@ -41,8 +41,8 @@ Run one instance of an app at a time.
 ## Look at it
 
 - Take a screenshot only with a command the README or the project scripts
-  name. Do not guess one. Write the image into the folder of the `scratch:`
-  line in the state, not into the project. If the state says `scratch: off`,
+  name. Do not guess one. Write the image into
+  `$TMPDIR` if it is set, not into the project. If the state says `scratch: off`,
   write it into the project and delete it after you looked.
 - Then `read` the image. No such command, or `read` refuses it? Tell the
   person you could not look.

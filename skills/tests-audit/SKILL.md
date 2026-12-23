@@ -19,6 +19,8 @@ much as writing a good one. There is no number of tests to reach or to delete.
    the person before you go on.
 4. Plan: one Atlas node for each part of the project, with its code files and
    its test files. One part is one step of the loop. Do not stop after the easy ones.
+5. Copy this page's rules, in short, into the goal's Atlas node: `collapse`
+   removes the page.
 
 ## For one part
 
@@ -38,14 +40,14 @@ much as writing a good one. There is no number of tests to reach or to delete.
 | is slow | make it faster; remove it only if it earns nothing |
 
 4. Remove helpers, fixtures and mocks that nothing uses any more: `rg` the name.
-5. Run the part's test files, then record and commit. Say in the commit which
+5. Run the part's test files, then the whole suite. Then record and commit. Say in the commit which
    tests went, and which test now catches each one's break.
 
 ## Before you remove a test
 
 - Can you name the test that still catches its break? If not, keep it.
-- Keep one test for each real boundary: the database, the network, a terminal,
-  another system. One of each, not one for each test.
+- Each real boundary (the database, the network, a terminal, another system)
+  keeps at least one test. Another one stays if it catches a break of its own.
 - A test for a bug that happened stays, unless another test catches that bug.
 - Not sure: keep it, and list it for the person.
 
@@ -58,7 +60,9 @@ every test you write, merge or change:
 2. Build if the tests run built code. Run the test. It must fail, for that reason.
 3. Undo the break with `edit`. `git diff` must show no change in that code file.
 
-A test that still passes is not a guard. Fix it or remove it. Never leave the
+If the test still passes, first check that the build ran and that the test
+reaches the line you broke. Then try one other break. If it passes again,
+strengthen the test, or list it for the person. Never leave the
 break in while you do something else, and never `collapse` before it is undone.
 
 ## Never
@@ -70,6 +74,6 @@ break in while you do something else, and never `collapse` before it is undone.
 
 ## Stop
 
-You are done when every part in the plan is done and the whole suite passes.
-Run it once more. Tell the person in `chat`: tests and time before and after,
+You are done when every part in the plan is done and no test fails that passed
+at the start. Run the whole suite once more. Tell the person in `chat`: tests and time before and after,
 what you removed or merged and why, what you were not sure about, and any bug.
