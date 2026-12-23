@@ -21,9 +21,10 @@ which part they mean.
   Decision Record? Treat it as one.
 - A comment that says why odd code must stay as it is, such as a bug in a library
   or a limit of the platform, is a Decision Record, not an Excuse. Without it the
-  next agent "cleans up" the code and breaks it.
-- Could a type, a test or a lint rule hold the decision instead? Say so in your
-  report. Do not write it now.
+  next agent "cleans up" the code and breaks it. Give its pointer a reason:
+  `// -> ADR-0007 -- looks odd, must stay: driver bug`.
+- Could a type, a test or a lint rule hold the decision instead? Add it to the
+  Ledger note with the hacks. Do not write it now.
 - List a hack: keep one open Ledger `note` for all of them, and add each with
   `append`: the file, the function and what is wrong. Do not fix it now. If the
   project keeps its own list of issues, add it there too.
@@ -38,8 +39,9 @@ which part they mean.
 1. Count first: how many comment lines each file has. Tell the person in `chat`
    how many lines you expect to go, and which files hold most of them.
 2. Plan one Atlas node for a file or a small folder. One node is one step.
-   Put this page's handle (its R or X) in `keep` at every `collapse` until the
-   work is done. Otherwise the page leaves your context.
+   Put this page's handle in `keep` at every `collapse` until the work is done.
+   Otherwise the page leaves your context. The handle is the R at the top of the
+   `skill` result, or the X marked `personMessage` in the state.
 3. Change comments only. `git diff` must show no change to the code itself.
 4. After each part, build and run the tests, then record and commit.
 
@@ -84,4 +86,5 @@ Prove it: add a comment, see it fail, take the comment out again.
 
 You are done when each named file is sorted, the lint rule passes, the build
 works, and no test fails that passed before. Tell the person in `chat`: how many lines went, which
-decisions moved to which ADR, and the list of hacks.
+decisions moved to which ADR, the list of hacks, and the decisions a type, a
+test or a lint rule could hold.

@@ -19,8 +19,9 @@ much as writing a good one. There is no number of tests to reach or to delete.
    the person before you go on.
 4. Plan: one Atlas node for each part of the project, with its code files and
    its test files. One part is one step of the loop. Do not stop after the easy ones.
-5. Put this page's handle (its R or X) in `keep` at every `collapse` until the
-   work is done. Otherwise the page leaves your context.
+5. Put this page's handle in `keep` at every `collapse` until the work is done.
+   Otherwise the page leaves your context. The handle is the R at the top of the
+   `skill` result, or the X marked `personMessage` in the state.
 
 ## For one part
 
@@ -29,7 +30,8 @@ much as writing a good one. There is no number of tests to reach or to delete.
    other code would miss if it broke.
 3. For each test, name the break it catches: "fails if a deleted record comes
    back". Look at what it asserts, not at its name. To see which tests share a
-   guard, break the code and run all of the part's tests. Then choose:
+   guard, break the code and run all of the part's tests (undo it as in *Prove a
+   guard*). Then choose:
 
 | The test | Do |
 |---|---|
@@ -37,7 +39,7 @@ much as writing a good one. There is no number of tests to reach or to delete.
 | catches the same break as another test | keep the stronger one; move over any assertion that only the other has |
 | repeats the code: asserts that a function calls what it calls, or exact words nobody relies on | remove, or assert the result instead |
 | tests something that no longer exists | remove |
-| cannot fail: looks for the absence of a text the code can no longer print, or looks before it could be there | repair the assertion |
+| cannot fail: looks for the absence of a text the code can no longer print, or looks before it could be there | repair the assertion if that break can still happen; otherwise remove |
 | is good but fails now and then | wait for the event, not for a time; never add a retry. If the code is at fault, leave the test and report the bug |
 | is slow | time its steps first; look for one long wait, or cases that could run side by side; remove it only if it earns nothing |
 
@@ -81,7 +83,6 @@ person. Never leave the break in while you do something else, and never
 - Never change product code to make a test simpler. A bug you find: report it.
 - Never delete, skip or weaken a test because it fails.
 - Never raise the time limit.
-- Never write new tests to replace a count. A new test needs its own break.
 
 ## Stop
 
