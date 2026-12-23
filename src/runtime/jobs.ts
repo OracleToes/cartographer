@@ -14,7 +14,7 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { closeGroup, inGroup, jobGroups, type JobGroups } from "./job-group.js";
+import { callOffGroup, closeGroup, inGroup, jobGroups, type JobGroups } from "./job-group.js";
 import { ensureScratchForCommand } from "./paths.js";
 import {
   JOB_TAG_VAR, canReadTags, createProcessTree, holdsTerminal, newJobTag, processesOf, scanProcesses, signalProcesses, signalTagged, withAncestors,
@@ -138,10 +138,8 @@ export interface JobTable {
   longWaits: AbortController;
   /** Handles of the jobs a wait was already refused for (`refuseJobWaitOnce`): the next wait on one is made. */
   readonly waitsRefused: Set<string>;
-  /** Carto is closing (`stopAllJobs`, or a signal that ends it): no command starts any more. */
+  /** Carto is closing (`stopAllJobs`): no command starts any more. */
   ended: boolean;
-  /** Closes the session these jobs belong to. Called when a signal ends Carto, before its commands are stopped. */
-  closeSession?: () => void;
 }
 
 /**
@@ -162,17 +160,14 @@ const END_GRACE_MS = 200;
  * ends: Carto ends them itself, each with its whole process tree
  * (`signalJob`), and every process still carrying a tag of this run (one a
  * removed job or a finished command left behind). SIGTERM first; what is
- * still running after `END_GRACE_MS` gets SIGKILL. `then` runs after that.
+ * still running after `END_GRACE_MS` gets SIGKILL.
  * A stray that holds a terminal (a tmux server, an editor) is left alone.
- * With `sync`, at the `exit` event where no timer can fire, the grace is a
- * blocking wait, and only when something was signalled. Otherwise the session
- * closes first, or the agent would answer the command that was stopped here.
+ * With `sync`, when Carto is gone right after this, the grace is a blocking
+ * wait, and only when something was signalled. Nothing else of Carto runs
+ * then: the agent does not read the stopped command as ended and go on, and
+ * no command starts that nobody would stop.
  */
-function terminateAll(sync: boolean, then?: () => void): void {
-  for (const table of activeTables) {
-    table.ended = true;
-    if (!sync) table.closeSession?.();
-  }
+function terminateAll(sync: boolean): void {
   const running = [...activeTables].flatMap((table) => [...table.entries.values()].filter((record) => record.status === "running"));
   activeTables.clear();
   const signalAll = (signal: NodeJS.Signals): boolean => {
@@ -182,15 +177,13 @@ function terminateAll(sync: boolean, then?: () => void): void {
     for (const record of running) sent = signalJob(record, signal, scan) || sent;
     return signalTagged(scan, signal) > 0 || sent;
   };
-  const kill = (): void => {
-    signalAll("SIGKILL");
-    then?.();
-  };
-  if (!signalAll("SIGTERM")) { then?.(); return; }
+  const kill = (): void => { signalAll("SIGKILL"); };
+  if (!signalAll("SIGTERM")) return;
   if (sync) {
     // No event can mark a job exited now, so each gets SIGKILL after the grace.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, END_GRACE_MS);
     kill();
+    for (const record of running) if (record.tree?.group !== undefined) callOffGroup(record.tree.group);
     return;
   }
   setTimeout(kill, END_GRACE_MS);
@@ -207,10 +200,9 @@ function registerExitHook(): void {
     const onSignal = (): void => {
       // Another listener (the host's own shutdown) decides what happens next.
       if (process.listenerCount(signal) > 1) { terminateAll(false); return; }
-      terminateAll(false, () => {
-        process.removeListener(signal, onSignal);
-        process.kill(process.pid, signal);
-      });
+      terminateAll(true);
+      process.removeListener(signal, onSignal);
+      process.kill(process.pid, signal);
     };
     process.on(signal, onSignal);
   }
@@ -763,6 +755,9 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
   const unit = groups === undefined ? undefined : `carto-${tag}.scope`;
   const group = groups === undefined || unit === undefined ? undefined : join(groups.folder, unit);
   const [program, args] = unit === undefined ? [command, []] : inGroup(unit, command);
+  // Before the command starts: a signal in between would end Carto and leave the command.
+  activeTables.add(table);
+  registerExitHook();
   const child = spawn(program, args, {
     cwd: table.root,
     shell: unit === undefined,
@@ -805,8 +800,6 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
     workedSince: false,
   };
   table.entries.set(handle, record);
-  activeTables.add(table);
-  registerExitHook();
 
   child.stdout.on("data", (chunk: string) => ingestChunk(table, record, "stdout", chunk));
   child.stderr.on("data", (chunk: string) => ingestChunk(table, record, "stderr", chunk));

@@ -556,7 +556,6 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         return { kind: "collapse", reason, trigger: resolvedTrigger };
       },
     };
-    jobs.closeSession = () => void closeLiveSession(session).catch(() => undefined);
     state.onRunFailed = () => {
       // A message is not lost when this fails (the session is closing): it stays queued, as before.
       void releaseQueuedInputs(session).catch(() => undefined);
