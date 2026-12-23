@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -33,12 +33,17 @@ test("prepareScratch creates the fixed folder and never touches anything else", 
     assert.equal(readFileSync(join(cartoDir(root), ".gitignore"), "utf8"), "*\n");
     assert.equal(readFileSync(join(root, ".gitignore"), "utf8"), "node_modules\n");
 
-    // A pre-existing real .scratch is the project's; its children survive.
-    mkdirSync(join(root, ".scratch"), { recursive: true });
+    // A second start removes nothing: the project's own files in .scratch
+    // survive, and so do the agent's, spills included (no start sweep).
     writeFileSync(join(root, ".scratch", "own.txt"), "mine");
+    writeFileSync(join(cartoDir(root), "probe.txt"), "probe");
+    mkdirSync(join(cartoDir(root), "spills", "gen-1"), { recursive: true });
+    writeFileSync(join(cartoDir(root), "spills", "gen-1", "spill.log"), "long output");
     const again = prepareScratch(root);
     assert.equal(again.on, true);
     assert.equal(readFileSync(join(root, ".scratch", "own.txt"), "utf8"), "mine");
+    assert.equal(readFileSync(join(cartoDir(root), "probe.txt"), "utf8"), "probe");
+    assert.equal(readFileSync(join(cartoDir(root), "spills", "gen-1", "spill.log"), "utf8"), "long output");
 
     // A .gitignore the agent removed is recreated with the rule again.
     rmSync(join(cartoDir(root), ".gitignore"));
@@ -50,7 +55,6 @@ test("prepareScratch creates the fixed folder and never touches anything else", 
     execFileSync("git", ["init", "-q"], { cwd: root });
     execFileSync("git", ["add", "-A"], { cwd: root });
     execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "own"], { cwd: root });
-    writeFileSync(join(cartoDir(root), "probe.txt"), "probe");
     const status = execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" });
     assert.equal(status, "", "scratch contents stay invisible to git");
     assert.equal(readFileSync(join(root, ".scratch", "own.txt"), "utf8"), "mine");
@@ -113,7 +117,6 @@ test("walk removes a tree without following symlinks and without touching skippe
     assert.deepEqual(result.left, []);
     assert.equal(existsSync(join(root, "tree")), false, "the root itself is removed");
     assert.equal(readFileSync(join(outside, "keep"), "utf8"), "safe", "a symlink target survives");
-    assert.equal(existsSync(join(outside, "carto")), false);
 
     // Skip list: a top-level name and its contents survive; the rest goes.
     mkdirSync(join(root, "keep-dir", "inner"), { recursive: true });
@@ -143,78 +146,37 @@ test("walk removes a tree without following symlinks and without touching skippe
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
 });
 
-test("openLiveSession neither prepares nor sweeps scratch", async () => {
-  // The break these cases catch: prepareScratch or a sweep placed inside
-  // openLiveSession, which runs at every collapse and after every wipe.
+test("openLiveSession does not prepare scratch", async () => {
+  // The break this catches: prepareScratch placed inside openLiveSession,
+  // which runs at every collapse and after every wipe.
   const brain = await openBrain(":memory:");
+  const root = tempRoot();
   try {
-    // A root without scratch: opening a session creates no scratch folder.
-    const root = tempRoot();
-    try {
-      writeFileSync(join(root, "keep"), "project file");
-      const faux = fauxProvider({ provider: "faux-test", models: [{ id: "faux-model", contextWindow: 100_000 }] });
-      const models = createModels();
-      models.setProvider(faux.provider);
-      const session = await openLiveSession({
-        root, brain, models, model: { provider: "faux-test", modelId: "faux-model" }, person: "OracleToes",
-      });
-      await closeLiveSession(session);
-      assert.equal(existsSync(join(root, ".scratch")), false, "openLiveSession must not prepare scratch");
-    } finally { rmSync(root, { recursive: true, force: true }); }
-
-    // A root with agent files: two sessions leave them exactly where they are.
-    const root2 = tempRoot();
-    try {
-      const decision = prepareScratch(root2);
-      assert.equal(decision.on, true);
-      writeFileSync(join(cartoDir(root2), "probe.txt"), "probe");
-      const faux = fauxProvider({ provider: "faux-test", models: [{ id: "faux-model", contextWindow: 100_000 }] });
-      const models = createModels();
-      models.setProvider(faux.provider);
-      for (let i = 0; i < 2; i++) {
-        const session = await openLiveSession({
-          root: root2, brain, models, model: { provider: "faux-test", modelId: "faux-model" }, person: "OracleToes",
-        });
-        await closeLiveSession(session);
-      }
-      assert.equal(readFileSync(join(cartoDir(root2), "probe.txt"), "utf8"), "probe");
-      assert.equal(readFileSync(join(cartoDir(root2), ".gitignore"), "utf8"), "*\n");
-    } finally { rmSync(root2, { recursive: true, force: true }); }
-  } finally { await brain.close(); }
+    const faux = fauxProvider({ provider: "faux-test", models: [{ id: "faux-model", contextWindow: 100_000 }] });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    await closeLiveSession(await openLiveSession({
+      root, brain, models, model: { provider: "faux-test", modelId: "faux-model" }, person: "OracleToes",
+    }));
+    assert.equal(existsSync(join(root, ".scratch")), false);
+  } finally { rmSync(root, { recursive: true, force: true }); await brain.close(); }
 });
 
-test("clearScratch empties the agent's folder, recreates it, and touches nothing else", async () => {
-  // The break these cases catch: clear touching the project's own .scratch
-  // content, leaving the folder gone or without its .gitignore, or throwing
-  // when scratch is off.
+test("clearScratch recreates a folder that is gone, and does nothing when scratch is off", async () => {
+  // What a clear removes and keeps is held by the "/scratch clear" test in
+  // 02-r4-config.test.mjs, on the real command line.
   const root = tempRoot();
   try {
     const decision = prepareScratch(root);
-    assert.equal(decision.on, true);
-    mkdirSync(join(root, ".scratch"), { recursive: true });
-    writeFileSync(join(root, ".scratch", "own.txt"), "mine");
-    writeFileSync(join(cartoDir(root), "probe.txt"), "probe");
-    mkdirSync(join(cartoDir(root), "spills", "gen-1"), { recursive: true });
-    writeFileSync(join(cartoDir(root), "spills", "gen-1", "spill.log"), "long output");
-
-    const result = await clearScratch(root, decision);
-    assert.equal(result.error, undefined);
-    assert.equal(existsSync(join(cartoDir(root), "probe.txt")), false, "the agent's probe is gone");
-    assert.equal(existsSync(join(cartoDir(root), "spills")), false, "the spill subtree is gone");
-    assert.equal(existsSync(cartoDir(root)), true, "the folder itself is recreated");
-    assert.equal(readFileSync(join(cartoDir(root), ".gitignore"), "utf8"), "*\n");
-    assert.equal(readFileSync(join(root, ".scratch", "own.txt"), "utf8"), "mine", "the project's own .scratch content stays");
-
-    // A missing scratch folder is success: the walk counts ENOENT as success
-    // and preparation recreates the folder.
     rmSync(cartoDir(root), { recursive: true, force: true });
     const recreated = await clearScratch(root, decision);
     assert.equal(recreated.error, undefined);
     assert.equal(readFileSync(join(cartoDir(root), ".gitignore"), "utf8"), "*\n");
 
-    // Scratch off: an error with the reason, and nothing touched.
+    writeFileSync(join(cartoDir(root), "probe.txt"), "probe");
     const off = await clearScratch(root, { on: false, reason: "planted" });
     assert.match(off.error, /scratch is off: planted/);
+    assert.equal(readFileSync(join(cartoDir(root), "probe.txt"), "utf8"), "probe", "off: nothing is touched");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -313,7 +275,8 @@ test("removeStaleSpillFolders removes every generation's folder but the live one
 
 test("openLiveSession removes stale spill folders and leaves the rest of scratch alone", async () => {
   // The break these cases catch: the removal call missing from the open path,
-  // or a removal that reaches past spills/ into the agent's own files.
+  // or a removal that reaches past spills/ into the agent's own files (a
+  // session opens at every collapse and after every wipe).
   const brain = await openBrain(":memory:");
   const root = tempRoot();
   try {
@@ -332,21 +295,4 @@ test("openLiveSession removes stale spill folders and leaves the rest of scratch
     assert.equal(existsSync(join(cartoDir(root), "spills", "gen-old")), false, "the stale generation's spills are removed at open");
     assert.equal(readFileSync(join(cartoDir(root), "probe.txt"), "utf8"), "probe", "the agent's own files stay");
   } finally { rmSync(root, { recursive: true, force: true }); await brain.close(); }
-});
-
-test("a second prepareScratch removes nothing: agent files survive", () => {
-  // The break these cases catch: a start sweep added beside preparation.
-  const root = tempRoot();
-  try {
-    const decision = prepareScratch(root);
-    assert.equal(decision.on, true);
-    writeFileSync(join(cartoDir(root), "probe.txt"), "probe");
-    mkdirSync(join(cartoDir(root), "spills", "gen-1"), { recursive: true });
-    writeFileSync(join(cartoDir(root), "spills", "gen-1", "spill.log"), "long output");
-    const again = prepareScratch(root);
-    assert.equal(again.on, true);
-    assert.equal(readFileSync(join(cartoDir(root), "probe.txt"), "utf8"), "probe");
-    assert.equal(readFileSync(join(cartoDir(root), "spills", "gen-1", "spill.log"), "utf8"), "long output");
-    assert.equal(readFileSync(join(cartoDir(root), ".gitignore"), "utf8"), "*\n");
-  } finally { rmSync(root, { recursive: true, force: true }); }
 });

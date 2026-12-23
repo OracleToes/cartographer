@@ -83,18 +83,10 @@ test("the state block lists the skills that are on, and nothing when none is", (
   assert.match(block, /\nskills \(read a page with `skill`\):\n  alpha · Does alpha things\.\n  gamma\npins:/);
 });
 
-test("Carto ships a last30days page the scanner can read", () => {
-  const shipped = resolve(dirname(fileURLToPath(import.meta.url)), "..", "skills");
-  assert.ok(skillRoots("/nonexistent-carto-home").includes(shipped));
-  const skill = scanSkills([shipped]).find((candidate) => candidate.name === "last30days");
-  assert.ok(skill, "the shipped skill is found");
-  assert.match(skill.description, /last 30 days/);
-  assert.match(skill.body, /last30days "<topic>"/);
-});
-
 test("every shipped skill folder is a page named after its folder, with a description", () => {
   const shipped = resolve(dirname(fileURLToPath(import.meta.url)), "..", "skills");
   const folders = readdirSync(shipped, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort((left, right) => left.localeCompare(right));
+  assert.ok(skillRoots("/nonexistent-carto-home").includes(shipped), "Carto looks in the folder it ships");
   const skills = scanSkills([shipped]);
   assert.deepEqual(skills.map((skill) => skill.name), folders);
   for (const skill of skills) assert.notEqual(skill.description, "", `${skill.name} has a description`);
