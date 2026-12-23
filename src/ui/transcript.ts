@@ -887,7 +887,7 @@ export class TranscriptView implements Component, Focusable {
     const windowed = view !== "full" && total > shown;
     if (windowed) {
       const hidden = total - shown;
-      const rule = `${indent}${gutter}${tokens.faint(`⋯ ${hidden} line${hidden === 1 ? "" : "s"} ${card.live === true ? "earlier" : "more"} · click to show`)}${TEXT_START}`;
+      const rule = `${indent}${gutter}${TEXT_END}${tokens.faint(`⋯ ${hidden} line${hidden === 1 ? "" : "s"} ${card.live === true ? "earlier" : "more"} · click to show`)}`;
       if (card.live === true) {
         range.more = lines.length + start;
         lines.push(rule);
@@ -1230,8 +1230,8 @@ export class TranscriptView implements Component, Focusable {
     // a click on it returns the window to the tail.
     const chip = below > 0 ? ` ↓ jump to latest · ${below} line${below === 1 ? "" : "s"} below ` : "";
     lines[ruleRow] = chip.length === 0
-      ? `  ${tokens.rule("─".repeat(ruleWidth))}${TEXT_START}`
-      : `  ${tokens.rule("─".repeat(Math.max(0, ruleWidth - chip.length - 2)))}${tokens.selectedBg(`${tokens.accent(" ↓")}${tokens.text(chip.slice(2))}`)}${tokens.rule("──")}${TEXT_START}`;
+      ? `  ${TEXT_END}${tokens.rule("─".repeat(ruleWidth))}`
+      : `  ${TEXT_END}${tokens.rule("─".repeat(Math.max(0, ruleWidth - chip.length - 2)))}${tokens.selectedBg(`${tokens.accent(" ↓")}${tokens.text(chip.slice(2))}`)}${tokens.rule("──")}`;
     this.stage = { start: ruleRow, end: bodyStart + capacity, total, capacity };
     if (total <= capacity) {
       for (let row = total; row < capacity; row++) lines.push("");

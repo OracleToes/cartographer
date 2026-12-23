@@ -18,6 +18,7 @@ import { Screen } from "../dist/ui/screen.js";
 import { SkillsView } from "../dist/ui/skills-view.js";
 import { TranscriptView } from "../dist/ui/transcript.js";
 import { TreeView } from "../dist/ui/tree-view.js";
+import { renderMarkdown, tokens } from "../dist/ui/tokens.js";
 import { openTo } from "./tree-help.mjs";
 
 const plain = (line) => line.replace(/\x1b\[[0-9;]*m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\]133;.\x07/g, "");
@@ -212,6 +213,8 @@ test("no pane keeps the press for itself: each gives the keys to its view and le
 });
 
 const PROSE = "A paragraph that is a good deal longer than the pane is wide, so that the view has to wrap it over three rows, and `code` and **bold words** stand in it as well as in the lines.";
+/** What a panel of `WIDTH` leaves a message: the margin, its bar and their spaces are gone. */
+const PROSE_WIDTH = WIDTH - 4;
 const LINK = `https://example.org/${"a-long-path/".repeat(9)}end`;
 
 test("a copy is the text as it was written: a wrapped line is one line again, and lines, lists, quotes and code keep their shape", async () => {
@@ -231,6 +234,15 @@ test("a copy is the text as it was written: a wrapped line is one line again, an
     assert.equal(await drag("Second", "of its own"), "Second paragraph,\nwith a line break of its own.");
     assert.equal(await drag("item one", "below it"), `- item one: ${drawn}\n- item two\n    - below it`);
   });
+  // Rows as wide as the pane's text: a rule, and a line that ends there before a word longer than the pane.
+  const full = `${"a".repeat(PROSE_WIDTH - 5)} full ${LINK}`;
+  const edges = new TranscriptView();
+  edges.setEntries([{ kind: "agent", text: `above\n\n---\n\n${full} x\n\nbelow`, recordId: "a", handle: "C3", turn: 1 }]);
+  await screen(edges, async ({ drag, lit }) => {
+    assert.equal(await drag("above", "below"), `above\n\n\n\n${full} x\n\nbelow`);
+    assert.doesNotMatch(lit().join(""), /─/);
+  });
+
   const step = new TranscriptView();
   step.setEntries([{ kind: "agent", text: text.slice(text.indexOf("1. a step")), recordId: "a", handle: "C3", turn: 1 }]);
   await screen(step, async ({ drag }) => {
@@ -265,7 +277,10 @@ test("every pane that wraps gives its lines back whole", async () => {
 
   const jobs = new JobsView();
   jobs.setData([{ handle: "J1", label: "l", command: "c", pid: 1, status: "exited", exitCode: 0, exitSignal: null, startedAt: 1, exitedAt: 2, unreadLines: 0, lines: [{ kind: "stdout", text: long }, { kind: "stdout", text: "next" }], pendingPartial: "", leftovers: 0 }]);
-  await screen(jobs.detailPane, async ({ drag }) => assert.equal(await drag("word", "next"), `${long}\nnext`));
+  await screen(jobs.detailPane, async ({ drag, lit }) => {
+    assert.equal(await drag("word", "next"), `${long}\nnext`);
+    assert.ok(lit().every((row) => row === row.trim()), "not the margin of a pane that does not mark its text");
+  });
 
   const brain = emptyBrain();
   brain.atlas.push({ id: "one", title: "t", text: `${long}\n\nnext`, links: [], attachments: [], createdAt: 1, updatedAt: 1 });
@@ -336,6 +351,7 @@ test("the live window's own scrollbar is no text, and neither is the rule above 
     assert.equal(await drag("three 5", "three 7"), "three 5\nthree 6\nthree 7");
     assert.deepEqual(lit(), ["three 5", "three 6", "three 7"]);
     assert.doesNotMatch(await drag("go", "three 7"), /[─┃│▌▾]/);
+    assert.doesNotMatch(lit().join(""), /[─┃│▌▾]/);
   });
 });
 
@@ -346,4 +362,12 @@ test("a selection that begins in the middle of a wrapped line, or ends there, ta
     assert.equal(await drag("end", "next"), "word word end\n- next", "the row's own words, without the indentation a list gives it");
     assert.equal(await drag("word", "end", 9, 7), `rd ${"word ".repeat(27)}w`);
   });
+});
+
+// Break caught: a text drawn before is shown as it was, in a pane of another width or in another ink.
+test("a text that is drawn again has the rows of its own width and ink", () => {
+  const wide = renderMarkdown(long, 60);
+  assert.ok(renderMarkdown(long, 30).length > wide.length);
+  assert.notDeepEqual(renderMarkdown(long, 60, tokens.agent), wide);
+  assert.deepEqual(renderMarkdown(long, 60), wide);
 });

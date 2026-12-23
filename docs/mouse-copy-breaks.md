@@ -24,3 +24,4 @@ work by every view) and with the clipboard (`src/ui/clipboard.ts`). Nothing here
 | 17 | The symbols inside a list row are copied: the branches of the tree, the status mark of a Ledger record | Certain, on purpose | They say something; only what stands before a text is left out |
 | 18 | A terminal does something with "primary font" (SGR 10), which marks the rows, or prints it | Very low | It is standard and the font is never another one; seen working in tmux only |
 | 19 | More than 12 spaces at the place of a wrap are copied as 12, and a tab there as one space | Very low | The count goes into the mark, and a terminal reads at most 16 values |
+| 20 | A line indented with spaces and then a tab, whose first word is longer than the pane, is copied with one space more or less | Very low | The tab is drawn three cells wide |

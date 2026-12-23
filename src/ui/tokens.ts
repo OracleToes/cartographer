@@ -32,7 +32,7 @@ import {
   type TerminalColorMode,
   type TextStyle,
 } from "@earendil-works/pi-tui";
-import { CODE_START, TEXT_START, wrapText } from "./selection.js";
+import { CODE_START, TEXT_END, TEXT_START, wrapText } from "./selection.js";
 
 const mode = (): TerminalColorMode => getTerminalColorMode();
 
@@ -246,7 +246,7 @@ export const markdownTheme: MarkdownTheme = {
   codeBlockBorder: (text) => tokens.rule(text),
   quote: (text) => tokens.muted(tokens.italic(text)),
   quoteBorder: (text) => `${tokens.rule(text)}${TEXT_START}`,
-  hr: (text) => `${tokens.rule(text)}${TEXT_START}`,
+  hr: (text) => `${TEXT_END}${tokens.rule(text)}`,
   listBullet: (text) => tokens.accent(text),
   bold: (text) => tokens.bold(text),
   italic: (text) => tokens.italic(text),
@@ -262,9 +262,26 @@ export const markdownTheme: MarkdownTheme = {
  * pi-tui wraps a block after drawing it. Here each block is wrapped at once, to
  * the same width, by the wrap that marks its rows for a selection; its own then
  * finds nothing to do. A list and a quote are made of blocks that were wrapped.
+ *
+ * A Chat is drawn again at every change of its last message, so the rows of
+ * the texts drawn last are kept.
  */
-export function renderMarkdown(text: string, width: number, color: (text: string) => string = tokens.text): string[] {
+export function renderMarkdown(text: string, width: number, color: (text: string) => string = tokens.text): readonly string[] {
   if (text.trim().length === 0) return [];
+  // The ink as it comes out: it differs by colour and by what the terminal can show.
+  const key = `${width} ${color("x")} ${text}`;
+  const kept = drawnMarkdown.get(key) ?? drawMarkdown(text, width, color);
+  drawnMarkdown.delete(key);
+  drawnMarkdown.set(key, kept);
+  if (drawnMarkdown.size > MOST_DRAWN) drawnMarkdown.delete(drawnMarkdown.keys().next().value!);
+  return kept;
+}
+
+/** More messages than a Chat has between two collapses, as a rule. */
+const MOST_DRAWN = 300;
+const drawnMarkdown = new Map<string, readonly string[]>();
+
+function drawMarkdown(text: string, width: number, color: (text: string) => string): readonly string[] {
   const md = new Markdown(text, 0, 0, markdownTheme, { color });
   const inside = md as unknown as { renderToken?: (token: { type: string }, width: number, ...rest: unknown[]) => string[] };
   const draw = inside.renderToken?.bind(md);

@@ -13,7 +13,7 @@ const mark = (times: number): string => `\x1b[10${";10".repeat(times - 1)}m`;
 
 /** The row's text begins here: what stands before it is a margin, a bar, a gutter or a caret. */
 export const TEXT_START = mark(2);
-/** The row's text is over: what follows is a scrollbar. */
+/** The row's text is over: what follows is a scrollbar, or a rule on a row without text. */
 export const TEXT_END = mark(3);
 /** The two spaces before this were put there to set a line of code off; the ones before those belong to the text. */
 export const CODE_START = mark(4);
@@ -100,6 +100,9 @@ export interface SelectedRow {
   end: number;
 }
 
+/** Whether the line of this row, which has some of its text, goes on. */
+const goesOnAfter = (row: RowText): row is RowText & { wrapped: number } => row.wrapped !== undefined && row.end > row.start;
+
 /** What all of these begin with. */
 const shared = (leads: readonly string[]): number => {
   const [first = "", ...others] = leads;
@@ -123,8 +126,12 @@ export function selectionText(rows: readonly SelectedRow[], before = ""): string
     const from = Math.max(start, text.start);
     const said = stripTerminalSequences(sliceByColumn(line, from, Math.max(0, Math.min(end, text.end) - from), true)).trimEnd();
     const goesOn = text.end > text.start ? above.wrapped : undefined;
+    if (text.end <= text.start && text.wrapped !== undefined) {
+      // The empty row above a long word can also stand inside a line, after a row that was full.
+      above = goesOnAfter(above) ? { ...above, wrapped: above.wrapped + text.wrapped } : text;
+      continue;
+    }
     above = text;
-    if (text.end <= text.start && text.wrapped !== undefined) continue;
     read.push({ ...text, said, joined: under === undefined ? goesOn : undefined, whole: start <= text.start });
   }
   // Rows that say where their text begins and rows that do not are measured apart.
