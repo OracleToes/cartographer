@@ -7,10 +7,11 @@
  * of it. A skill that is on is the agent's to read whenever it wants; an armed
  * one is read once, with one message.
  */
-import { matchesKey, visibleWidth, wrapTextWithAnsi, type Component, type Focusable, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
+import { matchesKey, visibleWidth, type Component, type Focusable, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 
 import type { Skill } from "../runtime/skills.js";
 import type { PanelText } from "./frame.js";
+import { wrapText } from "./selection.js";
 import { canvasLine, columnWidth, padColumn, selectedLine, tokens, truncateToWidth } from "./tokens.js";
 
 export interface SkillsViewData {
@@ -229,11 +230,11 @@ export class SkillsView implements Component, Focusable {
     const skill = this.selectedSkill();
     if (skill === undefined) return [canvasLine("", width)];
     const inner = Math.max(16, width - 4);
-    const lines = ["", ...wrapTextWithAnsi(skill.path, inner).map((line) => tokens.faint(line))];
-    if (skill.description !== "") for (const wrapped of wrapTextWithAnsi(skill.description, inner)) lines.push(tokens.muted(wrapped));
+    const lines = ["", ...wrapText(skill.path, inner).map((line) => tokens.faint(line))];
+    if (skill.description !== "") for (const wrapped of wrapText(skill.description, inner)) lines.push(tokens.muted(wrapped));
     lines.push("");
     for (const text of skill.body.split("\n")) {
-      for (const wrapped of text === "" ? [""] : wrapTextWithAnsi(text, inner)) lines.push(tokens.text(wrapped));
+      for (const wrapped of text === "" ? [""] : wrapText(text, inner)) lines.push(tokens.text(wrapped));
     }
     return lines.map((line) => canvasLine(`  ${line}`, width));
   }

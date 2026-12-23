@@ -27,6 +27,7 @@ import {
   type StackEntry,
 } from "@earendil-works/pi-tui";
 
+import { TEXT_END } from "./selection.js";
 import { canvasLine, hasTerminalFocus, tokens, truncateToWidth, visibleWidth } from "./tokens.js";
 
 /** What a stack entry's `visible` is handed. */
@@ -288,7 +289,7 @@ export class PaneScrollView extends ScrollView {
   constructor(component: Component, options: PaneScrollViewOptions = {}) {
     const { focused = () => false, onHeight, ...rest } = options;
     const scrollState = { scrollable: false };
-    const cell = (glyph: string): string => canvasLine(glyph, 1);
+    const cell = (glyph: string): string => `${TEXT_END}${canvasLine(glyph, 1)}`;
     super(component, {
       ...rest,
       scrollbar: "always",

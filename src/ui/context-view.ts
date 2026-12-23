@@ -51,7 +51,7 @@ import {
   matchesKey,
   truncateToWidth,
   visibleWidth,
-  wrapTextWithAnsi,
+  
   type Component,
   type Focusable,
   type ScrollView,
@@ -65,6 +65,7 @@ import type { CartoBrain, ChatRecord, Mark, PinnedEphemeral } from "../domain/re
 import { ATLAS_INDEX_TITLE, projectContext, type AtlasMode } from "../domain/projection.js";
 import { carriesPlainTextNudge } from "../domain/state-footer.js";
 import { filterText, type PanelText } from "./frame.js";
+import { TEXT_START, wrapText } from "./selection.js";
 import { canvasLine, columnWidth, handleColumn, padColumn, raisedLine, selectedLine, tokens } from "./tokens.js";
 import type { PromptHandles } from "./prompt-handles.js";
 
@@ -261,7 +262,7 @@ export const contextKindInk: Record<NodeKind, (text: string) => string> = {
 /** Cells the name column takes, so the summaries line up under each other. */
 const NAME_COLUMN = 14;
 /** The open body's gutter: five spaces and the rule, then one space. */
-const BODY_GUTTER = `     ${tokens.rule("│")} `;
+const BODY_GUTTER = `     ${tokens.rule("│")} ${TEXT_START}`;
 /** Its visible width — what the wrap must leave room for. */
 const BODY_INSET = 7;
 
@@ -1701,7 +1702,7 @@ export class ContextView implements Component, Focusable {
         lines.push(canvasLine("", width));
         continue;
       }
-      for (const line of wrapTextWithAnsi(logical, bodyWidth)) {
+      for (const line of wrapText(logical, bodyWidth)) {
         lines.push(canvasLine(`${BODY_GUTTER}${ink(line)}`, width));
       }
     }
@@ -1747,7 +1748,7 @@ export class ContextView implements Component, Focusable {
           lines.push(canvasLine("", width));
           continue;
         }
-        for (const line of wrapTextWithAnsi(logical, bodyWidth)) lines.push(canvasLine(`  ${tokens.text(line)}`, width));
+        for (const line of wrapText(logical, bodyWidth)) lines.push(canvasLine(`  ${tokens.text(line)}`, width));
       }
     }
     this.detailKept = { node, width, real, lines };

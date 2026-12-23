@@ -23,7 +23,7 @@ import {
   matchesKey,
   truncateToWidth,
   visibleWidth,
-  wrapTextWithAnsi,
+  
   type Component,
   type Focusable,
   type ScrollView,
@@ -49,6 +49,7 @@ import {
 } from "../runtime/project-files.js";
 import type { ProjectHandles } from "../runtime/tree-handles.js";
 import { filterText, type PanelText } from "./frame.js";
+import { wrapText } from "./selection.js";
 import { canvasLine, drawable, drawableName, handleColumn, selectedLine, shortTime, tokens } from "./tokens.js";
 import { browseRows, firstScreen, matchRows, MORE, type Openings, type TreeRow } from "./tree-rows.js";
 
@@ -961,7 +962,7 @@ export class TreeView implements Component, Focusable {
     const lines = [""];
     // Wrapped, not cut: the end of a line here is often the part that warns.
     const put = (text: string): void => {
-      for (const line of wrapTextWithAnsi(text, Math.max(8, width - 2))) lines.push(` ${line}`);
+      for (const line of wrapText(text, Math.max(8, width - 2))) lines.push(` ${line}`);
     };
     const entry = this.selectedEntry();
     let text: readonly string[] = [];
@@ -1042,7 +1043,7 @@ export class TreeView implements Component, Focusable {
       const text = drawable(content.text).replace(/\n$/, "");
       for (const line of text.split("\n")) {
         if (line.length <= width - 2 && visibleWidth(line) <= width - 2) lines.push(` ${tokens.text(line)}`);
-        else for (const part of wrapTextWithAnsi(line, Math.max(8, width - 2))) lines.push(` ${tokens.text(part)}`);
+        else for (const part of wrapText(line, Math.max(8, width - 2))) lines.push(` ${tokens.text(part)}`);
       }
       if (content.cut) lines.push("", ` ${tokens.warn(`The first ${formatSize(TEXT_LIMIT)} of ${formatSize(entry.size)}. \`e\` opens the whole file.`)}`);
     }

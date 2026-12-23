@@ -13,7 +13,7 @@ import {
   fuzzyFilter,
   matchesKey,
   truncateToWidth,
-  wrapTextWithAnsi,
+  
   type Component,
   type Focusable,
   type TuiMouseEvent,
@@ -22,6 +22,7 @@ import {
 
 import type { Archive, ArchivedItem } from "../domain/archive.js";
 import { filterText, type PanelText } from "./frame.js";
+import { wrapText } from "./selection.js";
 import { canvasLine, selectedLine, tokens } from "./tokens.js";
 import { pinHandle } from "./prompt-handles.js";
 
@@ -313,7 +314,7 @@ export class ArchiveView implements Component, Focusable {
       const head = `${marker}${mark} ${selected ? tokens.bold(tokens.text(kind)) : tokens.muted(kind)}${pin}${armed}${pending}`;
       lines.push(selected ? selectedLine(head, width) : canvasLine(head, width));
       const summary = from === undefined ? summaryOf(item) : `read of ${from} — ${summaryOf(item)}`;
-      const body = wrapTextWithAnsi(summary, Math.max(16, inner - 6)).slice(0, 3);
+      const body = wrapText(summary, Math.max(16, inner - 6)).slice(0, 3);
       body.forEach((line) => {
         lines.push(canvasLine(`  ${tokens.muted(line)}`, width));
       });
@@ -329,7 +330,7 @@ export class ArchiveView implements Component, Focusable {
         const value = selected.record?.value as { text?: string } | undefined;
         const text = value?.text ?? selected.ephemeral?.text ?? "";
         const content = `${text}\n\nStored item (all fields):\n${JSON.stringify(selected, null, 2)}`;
-        const wrapped = content.split("\n").flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width - 4)));
+        const wrapped = content.split("\n").flatMap((line) => wrapText(line, Math.max(1, width - 4)));
         this.detailCache = { item: selected, width, lines: wrapped.map((line) => canvasLine(`  ${line}`, width)) };
       }
       for (const line of this.detailCache.lines) lines.push(line);

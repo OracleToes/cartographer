@@ -15,7 +15,7 @@ import {
   matchesKey,
   truncateToWidth,
   visibleWidth,
-  wrapTextWithAnsi,
+  
   type Component,
   type Focusable,
   type ScrollView,
@@ -25,6 +25,7 @@ import {
 
 import { formatExit, type JobLine, type JobSnapshot } from "../runtime/jobs.js";
 import { boxed, type PanelText } from "./frame.js";
+import { wrapText } from "./selection.js";
 import { canvasLine, columnWidth, padColumn, selectedLine, tokens } from "./tokens.js";
 
 export type JobsInputMode = "browse" | "send" | "start";
@@ -412,12 +413,12 @@ export class JobsView implements Component, Focusable {
 
     for (const line of job.lines) {
       const rendered = renderJobLine(line);
-      for (const wrapped of wrapTextWithAnsi(rendered, inner)) {
+      for (const wrapped of wrapText(rendered, inner)) {
         out.push(canvasLine(`${GUTTER}${wrapped}`, width));
       }
     }
     if (job.pendingPartial.length > 0) {
-      for (const wrapped of wrapTextWithAnsi(tokens.text(job.pendingPartial), inner)) {
+      for (const wrapped of wrapText(tokens.text(job.pendingPartial), inner)) {
         out.push(canvasLine(`${GUTTER}${wrapped}`, width));
       }
     }
