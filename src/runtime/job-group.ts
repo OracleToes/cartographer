@@ -7,7 +7,7 @@
  * 2026-12-22). In a group of its own a command goes down alone, and Carto is
  * there to say why.
  */
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -16,6 +16,11 @@ const PROBE_LIMIT_MS = 2_000;
 /** Asked when a machine may just have run out of memory, so it gets more time. */
 const ANSWER_LIMIT_MS = 10_000;
 const LOOK_AGAIN_MS = 60_000;
+/**
+ * Call off the start of group `$2`, whose folder would be `$1`. systemd may not have read of it yet, so it is told again
+ * after a while. Done by a process of its own, because Carto may end right after the command was stopped.
+ */
+const CALL_OFF = 'for wait in 0 1 5; do sleep $wait; [ -d "$1" ] && exit; systemctl --user stop --no-block "$2" && exit; done';
 
 /** `$$` and `%h` in a command are the shell's: systemd-run must not fill them in. */
 const FLAGS = ["--user", "--scope", "--quiet", "--expand-environment=no", "--description=Carto command", "-p", "TimeoutStopSec=5s"];
@@ -65,10 +70,18 @@ export function groupMembers(folder: string): number[] {
 /**
  * After a command ended: whether its group ended because there was no memory
  * left. systemd keeps a group that failed, and one whose command was stopped
- * before the group was ready, until it is told to forget them.
+ * before the group was ready, until it is told to forget them. A command that
+ * was `stopped` can be gone before systemd starts its group. A busy systemd
+ * keeps that start waiting, for many seconds at times, and then it fails: so it
+ * is called off.
  */
-export function closeGroup(folder: string, unit: string): Promise<boolean> {
+export function closeGroup(folder: string, unit: string, stopped: boolean): Promise<boolean> {
   const tell = (...args: string[]): void => { execFile("systemctl", ["--user", ...args, unit], { timeout: ANSWER_LIMIT_MS }, () => undefined); };
+  if (stopped && !existsSync(folder)) {
+    const caller = spawn("/bin/sh", ["-c", CALL_OFF, "carto", folder, unit], { detached: true, stdio: "ignore" });
+    caller.on("error", () => undefined);
+    caller.unref();
+  }
   return new Promise((resolve) => {
     execFile("systemctl", ["--user", "show", "-p", "Result", "--value", unit], { timeout: ANSWER_LIMIT_MS }, (error, stdout) => {
       const result = error === null ? stdout.trim() : "";

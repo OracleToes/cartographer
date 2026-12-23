@@ -810,7 +810,7 @@ function spawnRecord(table: JobTable, command: string, options: { label?: string
   child.on("close", async (code, sig) => {
     flushPartials(table, record);
     // Only for a command that ran for a while (one that fills the memory needs that long) or was stopped: most do not wait for this.
-    if (unit !== undefined && group !== undefined && (sig !== null || table.now() - startedAt >= OOM_ASK_MS) && await closeGroup(group, unit)) {
+    if (unit !== undefined && group !== undefined && (sig !== null || table.now() - startedAt >= OOM_ASK_MS) && await closeGroup(group, unit, sig !== null)) {
       pushLine(table, record, "system", OUT_OF_MEMORY);
     }
     record.status = "exited";

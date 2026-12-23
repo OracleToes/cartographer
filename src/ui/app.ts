@@ -57,7 +57,7 @@ import {
   collapseLiveSession,
   leanRebuildStatus,
   interruptRun,
-  releaseQueuedInputs,
+  stopRun,
   openLiveSession,
   setProjectModes,
   resumeSession,
@@ -2088,6 +2088,17 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
   };
 
+  /** Say why something failed; a failed session says so itself, in the header that this message would cover, and in the transcript. */
+  const sayFailed = async (what: string, error: unknown): Promise<void> => {
+    if (error instanceof SessionFailed) return;
+    // The error that broke the session comes as it is, a moment before the session is known to have failed.
+    const moment = new Promise<undefined>((resolve) => { setTimeout(resolve, 50, undefined); });
+    if ((await Promise.race([state.session.harness.closed, moment]))?.kind !== "failed") {
+      pushStatus(`${what} failed: ${errorText(error)}`);
+      tui.requestRender();
+    }
+  };
+
   const runSubmission = async (message: string, skillName?: string, rule = false) => {
     // A collapse in progress is no reason to refuse the message: it is admitted
     // as soon as the new session exists.
@@ -2120,7 +2131,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       }
       await waitForRunEnd(state.session);
     } catch (error) {
-      if (epoch === state.collapseEpoch && !state.collapsing) pushStatus(`the run failed: ${errorText(error)}`);
+      if (epoch === state.collapseEpoch && !state.collapsing) void sayFailed("the run", error);
     }
     state.activity.endSubmission();
     headerState.running = state.running;
@@ -2245,7 +2256,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       // A pause is a transient UI notice, never a message to the agent.
       pushStatus(outcome.line);
     } catch (error) {
-      pushStatus(`pause failed: ${errorText(error)}`);
+      void sayFailed("pause", error);
     }
     await rebuildTranscript();
     tui.requestRender();
@@ -2287,7 +2298,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         }
         await waitForRunEnd(state.session);
       } catch (error) {
-        if (epoch === state.collapseEpoch && !state.collapsing) pushStatus(`the run failed: ${errorText(error)}`);
+        if (epoch === state.collapseEpoch && !state.collapsing) void sayFailed("the run", error);
       }
       state.activity.endSubmission();
       headerState.running = state.running;
@@ -2299,7 +2310,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       await refreshSidebar();
       tui.requestRender();
     } catch (error) {
-      if (!shutdownRequested) pushStatus(`resume failed: ${errorText(error)}`);
+      if (!shutdownRequested) void sayFailed("resume", error);
       tui.requestRender();
     }
   };
@@ -2320,7 +2331,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // and settles after the person may have left, so a failure here is the
     // status line's business, never the process's.
     void runSubmission(message, skillName, rule).catch((error: unknown) => {
-      if (!shutdownRequested) pushStatus(`the run failed: ${errorText(error)}`);
+      if (!shutdownRequested) void sayFailed("the run", error);
     });
   };
 
@@ -2982,11 +2993,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       // targets the newly opened session rather than a closing harness.
       // A message queued behind the stopped run is sent now: the abort leaves
       // it in the inbox, where nothing would place it before the next message.
-      void admitting(async () => {
-        const interrupted = await interruptRun(state.session);
-        const released = await releaseQueuedInputs(state.session);
-        return { interrupted, released };
-      })
+      void admitting(() => stopRun(state.session))
         .then(
           ({ interrupted, released }) => {
             const sent = released === 0 ? "" : ` · ${released} queued message(s) sent`;

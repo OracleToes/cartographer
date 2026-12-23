@@ -114,6 +114,8 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
    * this session's state lives.
    */
   paused: boolean;
+  /** The pause ended a run, or kept a rebuilt session from starting: the end of the pause starts the agent again. */
+  cutByPause?: boolean;
   lastReportedInput: number | undefined;
   lastReportedOutput?: number | undefined;
   /**

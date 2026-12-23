@@ -2,11 +2,11 @@
 // memory takes the terminal pane, and Carto in it, down with it.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findJobGroups, rememberGroups } from "../dist/runtime/job-group.js";
+import { closeGroup, findJobGroups, rememberGroups } from "../dist/runtime/job-group.js";
 import { createJobTable, runCommand, startJob, stopJob, stopAllJobs } from "../dist/runtime/jobs.js";
 
 // Asked of systemd and not of the code under test: when that finds no groups any more, these must fail, not be skipped.
@@ -62,8 +62,60 @@ test("a command stopped as it starts leaves no group behind", { skip }, async (t
   }
   const left = () => units.filter((unit) => !/^inactive/.test(spawnSync("systemctl", ["--user", "show", "-p", "ActiveState", "--value", unit], { encoding: "utf8" }).stdout));
   let now = left();
-  for (let i = 0; i < 20 && now.length > 0; i += 1) { await new Promise((next) => setTimeout(next, 50)); now = left(); }
+  for (let i = 0; i < 40 && now.length > 0; i += 1) { await new Promise((next) => setTimeout(next, 50)); now = left(); }
   assert.deepEqual(now, []);
+});
+
+// Break caught: a busy systemd keeps the start of a stopped command's group waiting, for 14 seconds once; then the start
+// fails, and systemd lists the failed group until the machine restarts. The test above meets this only now and then, so
+// here the start waits behind another unit.
+test("the waiting start of a group whose command was stopped is called off", { skip }, async () => {
+  const unit = `carto-test-${process.pid}.scope`;
+  const slow = `carto-test-slow-${process.pid}.service`;
+  const state = () => spawnSync("systemctl", ["--user", "show", "-p", "Job", "-p", "ActiveState", unit], { encoding: "utf8" }).stdout;
+  const until = async (ready) => { for (let i = 0; i < 100 && !ready(); i += 1) await new Promise((next) => setTimeout(next, 20)); };
+  spawnSync("systemd-run", ["--user", "--quiet", "--no-block", `--unit=${slow}`, "-p", "Type=oneshot", "/bin/sleep", "300"]);
+  try {
+    const starting = spawn("systemd-run", ["--user", "--scope", "--quiet", "-p", `After=${slow}`, `--unit=${unit}`, "--", "/bin/sh", "-c", "sleep 300"], { stdio: "ignore" });
+    await until(() => /Job=[1-9]/.test(state()));
+    assert.match(state(), /Job=[1-9]/, "its start waits");
+    const ended = new Promise((resolve) => { starting.on("close", resolve); });
+    starting.kill();
+    await ended;
+    assert.equal(await closeGroup(join(findJobGroups().folder, unit), unit, true), false);
+    await until(() => !/Job=[1-9]/.test(state()));
+  } finally {
+    // What still waits can start now, and fails.
+    spawnSync("systemctl", ["--user", "stop", slow]);
+  }
+  await new Promise((next) => setTimeout(next, 100));
+  const after = state();
+  spawnSync("systemctl", ["--user", "reset-failed", unit, slow]);
+  assert.match(after, /ActiveState=inactive/);
+});
+
+// Breaks caught: systemd has not even read of the group when it is told, and is not told again; Carto ends right after
+// the stop, and nothing is called off.
+test("the start of a stopped command's group is called off again when systemd did not know it, also after Carto has ended", { skip: process.platform === "win32" }, async (t) => {
+  const bin = mkdtempSync(join(tmpdir(), "carto-systemctl-"));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  // It answers nothing about the group for a while, and knows it only the second time.
+  writeFileSync(join(bin, "systemctl"), `#!/bin/sh\ncase "$2" in show) exec sleep 5;; esac\necho "$2 $4" >> '${bin}/log'\ntest "$(grep -c "$4" '${bin}/log')" = 2\n`, { mode: 0o755 });
+  const carto = `
+    import { createJobTable, startJob, stopJob } from ${JSON.stringify(new URL("../dist/runtime/jobs.js", import.meta.url).href)};
+    const jobs = createJobTable({ root: ${JSON.stringify(bin)}, groups: { folder: ${JSON.stringify(join(bin, "gone"))} } });
+    await startJob(jobs, { command: "sleep 300", waitMs: 0 });
+    console.log(jobs.entries.get("J1").tree.tag);
+    await stopJob(jobs, "J1");
+    process.exit(0);`;
+  // systemd-run is a stand-in too: no group is made.
+  writeFileSync(join(bin, "systemd-run"), "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n", { mode: 0o755 });
+  const said = spawnSync(process.execPath, ["--input-type=module", "-e", carto], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(said.status, 0, said.stderr);
+  const told = () => (existsSync(join(bin, "log")) ? readFileSync(join(bin, "log"), "utf8").trim().split("\n") : []);
+  for (let i = 0; i < 80 && told().length < 2; i += 1) await new Promise((next) => setTimeout(next, 25));
+  const unit = `carto-${said.stdout.trim()}.scope`;
+  assert.deepEqual(told(), [`stop ${unit}`, `stop ${unit}`]);
 });
 
 test("stopping a job reaches a program that left its session and cleared its environment", { skip }, async (t) => {

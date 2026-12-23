@@ -32,6 +32,7 @@ import {
   closeLiveSession,
   collapseLiveSession,
   interruptRun,
+  togglePause,
   openLiveSession,
   restoreEphemeral,
   resumeSession,
@@ -423,7 +424,7 @@ describe("automatic collapse", { concurrency: 4 }, () => {
   test("a pause is kept through the collapse: the person's message is delivered, a state block is not", async () => {
     const env = await fixture();
     const { faux, models, captured, factory, ref } = fauxFor();
-    // The last answer is spare: a request the pause should have held back would take it.
+    // The last answer is for the end of the pause; a request the pause should have held back would take it.
     faux.setResponses([overflow(factory), sleepCall(factory), sleepCall(factory)]);
     const opts = options({ ...env, models, ref });
     const session = await openLiveSession(opts);
@@ -442,6 +443,10 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       assert.deepEqual([still.carried, still.resumed, next.state.paused], [0, false, true]);
       await waitForRunEnd(next);
       assert.equal(captured.length, 2, "the model was not asked");
+      // Break caught: the pause ends, and the rebuilt session goes on waiting for a message.
+      const { submission } = await togglePause(next, false);
+      await submission.wait(BACKGROUND_CONTEXT);
+      assert.equal(captured.length, 3, "the end of the pause starts it");
     } finally {
       await closeLiveSession(next ?? session).catch(() => undefined);
       await env.cleanup();

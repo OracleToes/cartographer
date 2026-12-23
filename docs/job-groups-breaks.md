@@ -25,3 +25,5 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 15 | A root program that a job started with `sudo` counts as part of the job, and `^C` cannot stop it: the job then stays in the list | low, read only | verifier |
 | 16 | Over ssh without lingering, a logout ends the person's systemd and the jobs in it, also when Carto itself lives on in `screen` | low, not tested | verifier |
 | 17 | No test covers a late or missing answer from `systemctl` (#10): it would cost seconds of the time limit. Both were seen working by hand | open gap | verifier |
+| 18 | The process that calls off a late start has two guards no test covers: `detached`, and its check that the group's folder is still missing | open gap | verifier |
+| 19 | ctrl+c twice while a `bash` call still runs its command leaves a blank terminal until that command ends: `getRecord` refuses a pending job, `stopAllJobs` swallows that, and nothing stops the command. ctrl+x first avoids it. Older than the call-off | high, high harm | verifier |

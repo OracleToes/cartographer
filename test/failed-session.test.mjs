@@ -12,7 +12,7 @@ import { saveGlobalConfig } from "../dist/runtime/config.js";
 const frame = (choice) => `data: ${JSON.stringify({ choices: [{ index: 0, finish_reason: null, ...choice }] })}\n\n`;
 
 const TERMINAL = String.raw`
-import fcntl, os, pty, re, select, signal, struct, sys, termios, time
+import fcntl, glob, os, pty, re, select, signal, sqlite3, struct, sys, termios, time
 pid, fd = pty.fork()
 if pid == 0:
     os.execv(sys.argv[1], [sys.argv[1], 'bin/carto.mjs', '--root', sys.argv[2]])
@@ -30,9 +30,29 @@ def until(needle):
         seen += re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]', '', chunk.decode('utf8', 'replace'))
 try:
     until('message')
-    os.write(fd, b'hello\r')
-    # The agent worked on its own when it failed, so no note about a message covers the header.
+    idle = {'idle, a message': b'hello\r', 'idle, resume': b'\x12', 'paused, go on': b'\x16'}.get(sys.argv[3])
+    if sys.argv[3] == 'paused, go on':
+        # Only the end of a pause that ended a run writes to the store.
+        os.write(fd, b'hello\r')
+        until('· running')
+        os.write(fd, b'\x16')
+        until('● paused')
+    if idle:
+        time.sleep(0.3)
+        db = sqlite3.connect(glob.glob(sys.argv[2] + '/.brain/context/*.sqlite')[0])
+        db.execute("CREATE TRIGGER broken BEFORE INSERT ON live_document_revisions BEGIN SELECT RAISE(ABORT, 'the disk went away'); END")
+        db.commit(); db.close()
+    os.write(fd, idle or b'hello\r')
     until('● session failed')
+    # A short message with the same words was drawn over the header for three seconds.
+    if re.search('(the run|resume|pause) failed', seen): print('THE HEADER WAS COVERED'); sys.exit(1)
+    if sys.argv[3] != 'try the keys':
+        os.write(fd, b'\x03')
+        until('press ^c again to leave')
+        os.write(fd, b'\x03')
+        until('cause: Error: the disk went away')
+        print('LEFT WITH', os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+        sys.exit(0)
     until('The session failed, and the agent has stopped: the disk went away.')
     os.write(fd, b'kept words\r')
     until('not sent: the session failed')
@@ -69,6 +89,9 @@ const calls = (res, name, args) => {
 };
 
 const breakStore = (context) => store(context, "CREATE TRIGGER broken BEFORE INSERT ON live_document_revisions BEGIN SELECT RAISE(ABORT, 'the disk went away'); END");
+
+/** The agent runs a command that is still running when it is paused. */
+const longCommand = (res) => calls(res, "bash", { command: "sleep 15" });
 
 /** The store fails in the middle of an answer. */
 const broken = (res, context) => {
@@ -123,8 +146,8 @@ const project = async (answer, scenario) => {
     return { code, errors };
   };
   // The workspace in a real terminal: `hello` is sent, and no key is pressed until it says that the session has failed.
-  const terminal = () => new Promise((resolve) => {
-    execFile("python3", ["-c", TERMINAL, process.execPath, root], { env: { ...process.env, CARTO_HOME: home, TERM: "xterm-256color" } },
+  const terminal = (then = "try the keys") => new Promise((resolve) => {
+    execFile("python3", ["-c", TERMINAL, process.execPath, root, then], { env: { ...process.env, CARTO_HOME: home, TERM: "xterm-256color" } },
       (error, stdout, stderr) => resolve({ missing: error?.code === "ENOENT", output: stdout + stderr }));
   });
   try {
@@ -173,14 +196,14 @@ describe("a failed session", { concurrency: true }, () => {
   });
 
   // Breaks caught: the workspace goes on showing "working" after the session failed and says nothing; a message sent
-  // then is lost; leaving hides the cause.
+  // then is lost; leaving hides the cause; a note about the message that was being answered covers the header.
   test("the workspace says at once that its session failed, keeps a message sent then, and leaves with the cause", { timeout: 20_000 }, async (t) => {
     if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
-    await project(brokenAlone(), async (_run, _context, terminal) => {
-      const { missing, output } = await terminal();
+    await Promise.all([[brokenAlone(), "try the keys"], [broken, "leave"], [() => undefined, "idle, a message"], [() => undefined, "idle, resume"], [longCommand, "paused, go on"]].map(([answer, then]) => project(answer, async (_run, _context, terminal) => {
+      const { missing, output } = await terminal(then);
       if (missing) return t.skip("python3 is needed for the POSIX PTY test");
       assert.match(output, /LEFT WITH 1/);
-    });
+    })));
   });
 
   // Break caught: the first message the agent sends after the reader left ends Carto in the middle of the run.

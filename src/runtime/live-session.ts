@@ -628,6 +628,8 @@ export async function submitInput(session: LiveSession, text: UserInput, whenBus
   session.state.plainTextPending = false;
   session.state.chatCalledThisRun = false;
   session.state.textNudgeGiven = false;
+  // Its run takes up the work that a pause had ended.
+  session.state.cutByPause = false;
   // Text written before this message is not an answer to it.
   session.state.unsentText = 0;
   session.state.restRefused = false;
@@ -1381,6 +1383,8 @@ export interface PauseOutcome {
   readonly resumed: boolean;
   /** How many messages of the person an unpause sent on, because the pause had ended the run they waited behind. */
   readonly released?: number;
+  /** The run an unpause started, because the pause had ended the one before and nothing was waiting behind it. */
+  readonly submission?: Awaited<ReturnType<typeof admitInput>>;
   /** One line, plain, for the transcript and the headless driver. */
   readonly line: string;
 }
@@ -1396,9 +1400,10 @@ export interface PauseOutcome {
  * pause lasts.
  *
  * Unpausing lets the held body go on, or, where the pause ended the run, sends
- * what the person queued behind it. The agent rested while paused is a durable
- * task, so its own timer is what wakes it; nothing here starts work that
- * neither of them asked for.
+ * what the person queued behind it; with nothing queued it starts the agent
+ * again from a fresh state block, so the work the pause cut off goes on. The
+ * agent rested while paused is a durable task, so its own timer is what wakes
+ * it; nothing here starts work that neither of them asked for.
  */
 /** Persist first so a failed write never silently changes the active mode. */
 export function setProjectModes(session: LiveSession, update: Partial<ProjectSettings>): ProjectSettings {
@@ -1412,7 +1417,17 @@ export function setProjectModes(session: LiveSession, update: Partial<ProjectSet
   return settings;
 }
 
-export async function togglePause(session: LiveSession, to?: boolean): Promise<PauseOutcome> {
+export function togglePause(session: LiveSession, to?: boolean): Promise<PauseOutcome> {
+  // One after the other: a second press can come before the first has stopped the run.
+  const before = pausing.get(session);
+  const turn = before === undefined ? pauseOrGoOn(session, to) : before.then(() => pauseOrGoOn(session, to));
+  const over = turn.then(() => undefined, () => undefined).then(() => { if (pausing.get(session) === over) pausing.delete(session); });
+  pausing.set(session, over);
+  return turn;
+}
+const pausing = new WeakMap<LiveSession, Promise<void>>();
+
+async function pauseOrGoOn(session: LiveSession, to?: boolean): Promise<PauseOutcome> {
   const paused = session.state.paused;
   const want = to ?? !paused;
   if (want === paused) {
@@ -1443,7 +1458,8 @@ export async function togglePause(session: LiveSession, to?: boolean): Promise<P
     session.freeze.abandon();
     const live = await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT);
     const interrupted = live?.run !== undefined;
-    if (interrupted) await interruptRun(session);
+    // Not when the run ended by itself just then: that work is over.
+    if (interrupted) session.state.cutByPause = await interruptRun(session);
     return {
       paused: true,
       changed: true,
@@ -1459,6 +1475,10 @@ export async function togglePause(session: LiveSession, to?: boolean): Promise<P
   // With no stream to go on with, the pause ended the run, and what the person
   // sent behind it would wait for their next message.
   const released = resumed ? 0 : await releaseQueuedInputs(session);
+  // Nothing was waiting: the work goes on from a fresh state block, as after a restart.
+  const start = session.state.cutByPause === true && !resumed && released === 0;
+  session.state.cutByPause = false;
+  const submission = start ? await admitInput(session, STATE_BLOCK_MARKER, "followUp") : undefined;
   return {
     paused: false,
     changed: true,
@@ -1466,7 +1486,8 @@ export async function togglePause(session: LiveSession, to?: boolean): Promise<P
     interrupted: false,
     resumed,
     released,
-    line: resumed ? "on again — the agent goes on with its stream" : released > 0 ? "on again — what you sent goes to the agent now" : "on again — the agent may work again",
+    ...(submission === undefined ? {} : { submission }),
+    line: resumed ? "on again — the agent goes on with its stream" : start ? "on again — the agent goes on with its work" : released > 0 ? "on again — what you sent goes to the agent now" : "on again — the agent may work again",
   };
 }
 
@@ -1505,6 +1526,7 @@ export async function resumeSession(session: LiveSession): Promise<ResumeOutcome
   }
   const wasPaused = session.state.paused;
   session.state.paused = false;
+  session.state.cutByPause = false;
   session.state.rebuiltAutomatically = false;
   session.state.rebuiltLean = false;
   const submission = await admitInput(session, STATE_BLOCK_MARKER, "followUp");
@@ -1550,6 +1572,16 @@ export async function releaseQueuedInputs(session: LiveSession): Promise<number>
   if (live?.run !== undefined) return 0;
   await session.conversation.submit({ type: "continue" }, BACKGROUND_CONTEXT);
   return queued;
+}
+
+/**
+ * Stop the run because the person asked: what they had queued behind it is sent,
+ * and the end of a pause does not start the stopped work again.
+ */
+export async function stopRun(session: LiveSession): Promise<{ interrupted: boolean; released: number }> {
+  const interrupted = await interruptRun(session);
+  session.state.cutByPause = false;
+  return { interrupted, released: await releaseQueuedInputs(session) };
 }
 
 /** The transcript without state-block markers — what a person-facing view may show. */
@@ -1895,6 +1927,7 @@ export async function collapseLiveSession(
     next.state.rebuiltLean = lean;
     // A pause is the person's, and it outlives a collapse: nothing starts of its own.
     next.state.paused = paused;
+    next.state.cutByPause = paused && carry.length === 0;
     // The person's own words are never held back by a pause, which only stops
     // the agent starting on its own; a state block is that, so it waits.
     if (carry.length === 0 && !paused) await admitInput(next, STATE_BLOCK_MARKER, "followUp");

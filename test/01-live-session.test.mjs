@@ -27,6 +27,7 @@ import {
   collapseLiveSession,
   closeLiveSession,
   interruptRun,
+  stopRun,
   releaseQueuedInputs,
   openLiveSession,
   resumeSession,
@@ -2203,6 +2204,61 @@ test("letting go of a pause that ended the run sends the message that waited beh
     const behind = await submitInput(session, "and one behind it", "steer");
     assert.equal((await during.wait(BACKGROUND_CONTEXT)).status, "unanswered");
     assert.equal(await sent(behind), "done");
+  } finally {
+    await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+// Breaks caught: the pause ended the run and nothing waited behind it, so letting go of the pause left the agent idle; or
+// letting go starts the agent although a message took up the work, or although the person had stopped the run.
+test("letting go of a pause that ended the run, with nothing waiting, starts the agent again", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, ref } = fauxSetup();
+  const dropped = () => fauxAssistantMessage([], { stopReason: "error", errorMessage: "fetch failed" });
+  const rests = (context) => { captured.push(structuredClone(context.messages)); return fauxAssistantMessage([fauxToolCall("sleep", {}, { id: `rest-${captured.length}` })], { stopReason: "toolUse" }); };
+  faux.setResponses([dropped, rests, dropped, rests, dropped, rests]);
+  const session = await openLiveSession({ root, brain, models, model: ref });
+  const cut = async (line) => {
+    await submitInput(session, line);
+    // The request failed and waits to be tried again: no reply is there to hold.
+    for (let i = 0; i < 200; i += 1) {
+      if ((await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT))?.generation?.retry !== undefined) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal((await togglePause(session)).interrupted, true);
+  };
+  try {
+    await cut("the first line");
+    const on = await togglePause(session);
+    assert.match(on.line, /goes on with its work/);
+    assert.equal((await on.submission.wait(BACKGROUND_CONTEXT)).status, "done");
+    await waitForRunEnd(session);
+    assert.equal(captured.length, 1);
+    assert.match(JSON.stringify(captured[0]), /the first line/);
+
+    await cut("the second line");
+    await (await submitInput(session, "sent during the pause")).wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+    const after = await togglePause(session);
+    assert.equal(after.submission, undefined, "the message had taken up the work");
+    assert.match(after.line, /may work again/);
+    assert.equal(captured.length, 2);
+
+    // Break caught: two presses in one burst; the second was done before the first had stopped the run, and the agent sat idle.
+    await submitInput(session, "the line before two presses");
+    const [first, second] = await Promise.all([togglePause(session), togglePause(session)]);
+    assert.deepEqual([first.paused, second.paused, session.state.paused], [true, false, false]);
+    assert.ok(second.resumed || second.submission !== undefined || !first.interrupted, "what the first press stopped goes on");
+    assert.equal(session.state.cutByPause, false);
+    await waitForRunEnd(session);
+    faux.setResponses([dropped, rests]);
+    captured.length = 2;
+
+    await cut("the third line");
+    await stopRun(session);
+    assert.equal((await togglePause(session)).submission, undefined, "the person had stopped the work");
+    assert.equal(captured.length, 2);
   } finally {
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();

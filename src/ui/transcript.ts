@@ -667,7 +667,8 @@ export class TranscriptView implements Component, Focusable {
   /**
    * Every card deepens one step, or every card folds when any of them is more
    * than folded. One key for "show me the working", pressed again to put it
-   * back.
+   * back. A card inside a folded round is not on screen, so it does not count
+   * as open.
    */
   toggleAllCards(): void {
     const ids = this.cardIds();
@@ -676,7 +677,9 @@ export class TranscriptView implements Component, Focusable {
     const anyOpen =
       ids.some((id) => {
         const card = this.cardById(id);
-        return card !== undefined && this.viewOf(card) !== "folded";
+        const turn = card === undefined ? undefined : turnOf(card);
+        const hidden = turn !== undefined && (this.turnViews.get(turn) ?? "folded") === "folded";
+        return card !== undefined && !hidden && this.viewOf(card) !== "folded";
       }) ||
       turns.some((turn) => (this.turnViews.get(turn) ?? "folded") !== "folded");
     for (const id of ids) this.views.set(id, anyOpen ? "folded" : "open");
