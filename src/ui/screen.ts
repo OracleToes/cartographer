@@ -55,12 +55,9 @@ function selectTextOnly(tui: unknown): void {
   if (columns === undefined || whole === undefined || bounds === undefined || source === undefined) return;
   inside.getSelectionColumns = (line, row, selection, from, to) => {
     const selected = columns(line, row, selection, from, to);
-    const own = bounds()?.start;
-    if (own?.scrollView === undefined) return selected;
-    // To paint it, pi-tui asks in rows and columns of the screen, where the pane's row has a scrollbar over it.
-    const across = selection.start.col - own.col;
-    const text = rowText(source({ ...own, row: row - selection.start.row + own.row }));
-    return { start: Math.max(selected.start, across + text.start), end: Math.min(selected.end, across + text.end) };
+    if (selection.start.scrollView === undefined) return selected;
+    const text = rowText(line, from, to);
+    return { start: Math.max(selected.start, text.start), end: Math.min(selected.end, text.end) };
   };
   inside.getActiveSelectionText = () => {
     const selection = bounds();

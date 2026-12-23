@@ -887,7 +887,7 @@ export class TranscriptView implements Component, Focusable {
     const windowed = view !== "full" && total > shown;
     if (windowed) {
       const hidden = total - shown;
-      const rule = `${indent}${gutter}${tokens.faint(`⋯ ${hidden} line${hidden === 1 ? "" : "s"} ${card.live === true ? "earlier" : "more"} · click to show`)}`;
+      const rule = `${indent}${gutter}${tokens.faint(`⋯ ${hidden} line${hidden === 1 ? "" : "s"} ${card.live === true ? "earlier" : "more"} · click to show`)}${TEXT_START}`;
       if (card.live === true) {
         range.more = lines.length + start;
         lines.push(rule);

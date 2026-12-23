@@ -47,8 +47,8 @@ export function wrapText(text: string, width: number): string[] {
 interface RowText {
   start: number;
   end: number;
-  /** The spaces that belong to the text, before its first letter. */
-  indent: number;
+  /** The space that belongs to the text, before its first letter. */
+  lead: string;
   /** The view said where the text begins. */
   marked: boolean;
   /** The line goes on in the next row, after this many spaces. */
@@ -57,37 +57,40 @@ interface RowText {
 
 const MARKS = /(\x1b\[10(?:;10)+m)/;
 
-/** The text of a pane's row. */
-export function rowText(line: string): RowText {
-  let start = 0;
-  let end = visibleWidth(line);
+/**
+ * The text of a pane's row, or of a screen's row between the two columns the
+ * pane has there. A word longer than the pane is drawn under an empty row that
+ * has only the `dropped` spaces of its line: they are this row's then.
+ */
+export function rowText(line: string, from = 0, to = visibleWidth(line), dropped = 0): RowText {
+  let start = from;
+  let end = Math.min(to, visibleWidth(line));
   let marked = false;
-  let code: number | undefined;
-  let wrap: { at: number; spaces: number } | undefined;
+  let code: string | undefined;
+  let wrapped: number | undefined;
   let column = 0;
   for (const part of line.split(MARKS)) {
     if (!MARKS.test(part)) {
       column += visibleWidth(part);
       continue;
     }
+    if (column < from || column > to) continue;
     if (part === TEXT_START) {
       start = column;
       marked = true;
       code = undefined;
     } else if (part === CODE_START) {
-      code = Math.max(0, column - start - CODE_INDENT);
+      code = " ".repeat(Math.max(0, column - start + dropped - CODE_INDENT));
       start = column;
     } else if (part === TEXT_END) end = Math.min(end, column);
-    else wrap = { at: column, spaces: part.split(";").length - WRAPPED };
+    else wrapped = part.split(";").length - WRAPPED;
   }
   const cells = stripTerminalSequences(sliceByColumn(line, start, Math.max(0, end - start), true));
-  // A row that does not say it can still begin with the cursor's bar.
-  const before = marked || code !== undefined ? 0 : (/^ *▌ ?/.exec(cells)?.[0].length ?? 0);
-  const text = cells.slice(before);
-  const indent = text.length - text.trimStart().length;
-  const first = Math.min(end, start + before + indent);
-  const last = first + visibleWidth(text.trim());
-  return { start: first, end: last, indent: indent + (code ?? 0), marked, ...(wrap !== undefined && last > first && wrap.at >= last ? { wrapped: wrap.spaces } : {}) };
+  // A row that does not say where its text begins can begin with the cursor's bar, in the place of a space.
+  const text = marked || code !== undefined ? cells : cells.replace(/^ *▌/, (bar) => " ".repeat(bar.length));
+  const lead = text.slice(0, text.length - text.trimStart().length);
+  const first = Math.min(end, start + visibleWidth(lead));
+  return { start: first, end: first + visibleWidth(text.trim()), lead: (code ?? " ".repeat(dropped)) + lead, marked, ...(wrapped === undefined ? {} : { wrapped }) };
 }
 
 /** A row under a selection, and the columns the selection has in it. */
@@ -97,6 +100,14 @@ export interface SelectedRow {
   end: number;
 }
 
+/** What all of these begin with. */
+const shared = (leads: readonly string[]): number => {
+  const [first = "", ...others] = leads;
+  let length = first.length;
+  for (const lead of others) while (!lead.startsWith(first.slice(0, length))) length -= 1;
+  return length;
+};
+
 /**
  * The selected rows as text. A line the pane wrapped is one line again. Lines
  * keep their indentation relative to each other, so selected code is still
@@ -104,24 +115,27 @@ export interface SelectedRow {
  * starts after its indentation. `before` is the row above the selection.
  */
 export function selectionText(rows: readonly SelectedRow[], before = ""): string {
-  let goesOn = rowText(before).wrapped;
-  const read = rows.map((row) => {
-    const text = rowText(row.line);
-    const start = Math.max(row.start, text.start);
-    const said = stripTerminalSequences(sliceByColumn(row.line, start, Math.max(0, Math.min(row.end, text.end) - start), true)).trimEnd();
-    const joined = text.end > text.start ? goesOn : undefined;
-    goesOn = text.wrapped;
-    return { ...text, said, joined, fromStart: row.start <= text.start };
-  });
+  const read: Array<RowText & { said: string; joined: number | undefined; whole: boolean }> = [];
+  let above = rowText(before);
+  for (const { line, start, end } of rows) {
+    const under = above.end <= above.start ? above.wrapped : undefined;
+    const text = rowText(line, 0, undefined, under);
+    const from = Math.max(start, text.start);
+    const said = stripTerminalSequences(sliceByColumn(line, from, Math.max(0, Math.min(end, text.end) - from), true)).trimEnd();
+    const goesOn = text.end > text.start ? above.wrapped : undefined;
+    above = text;
+    if (text.end <= text.start && text.wrapped !== undefined) continue;
+    read.push({ ...text, said, joined: under === undefined ? goesOn : undefined, whole: start <= text.start });
+  }
   // Rows that say where their text begins and rows that do not are measured apart.
   const margin = (marked: boolean): number =>
-    Math.min(...read.filter((row) => row.end > row.start && row.joined === undefined && row.marked === marked).map((row) => row.indent), Number.MAX_SAFE_INTEGER);
+    shared(read.filter((row) => row.end > row.start && row.joined === undefined && row.marked === marked).map((row) => row.lead));
   const margins = { marked: margin(true), bare: margin(false) };
   return read
     .map((row, index) => {
       if (row.joined !== undefined) return row.said === "" ? "" : `${index === 0 ? "" : " ".repeat(row.joined)}${row.said}`;
-      const indent = row.said === "" || !row.fromStart ? 0 : row.indent - (row.marked ? margins.marked : margins.bare);
-      return `${index === 0 ? "" : "\n"}${" ".repeat(indent)}${row.said}`;
+      const lead = row.said === "" || !row.whole ? "" : row.lead.slice(row.marked ? margins.marked : margins.bare);
+      return `${index === 0 ? "" : "\n"}${lead}${row.said}`;
     })
     .join("");
 }

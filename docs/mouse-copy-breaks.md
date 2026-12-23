@@ -9,7 +9,7 @@ work by every view) and with the clipboard (`src/ui/clipboard.ts`). Nothing here
 | 2 | A terminal ignores OSC 52, or refuses a long one, and the copy is lost without a word | Some terminals | No terminal confirms it; the status names a file that has the text |
 | 3 | A click that slips by one cell is a drag: it copies two letters over the clipboard and does not open the card | Low with a mouse, more likely by touch | pi-tui counts any move as a drag |
 | 4 | Two quick clicks on a card's header, meant to open and fold it, open it and copy a word over the clipboard | Certain within half a second | The second click is a double click, which selects |
-| 5 | A row of a list that has `▌` at the start of its text loses it when copied | Very low | Rows that do not say where their text begins can begin with the cursor's bar |
+| 5 | A row that has `▌` at the start of its text, where the view does not say where text begins, has a space there when copied | Very low | Rows that do not say where their text begins can begin with the cursor's bar |
 | 6 | Inside tmux the text goes to the client tmux thinks is current, which may not be the one the person is at | Low, with two clients attached | tmux chooses |
 | 7 | A stale `DISPLAY` makes a native tool wait up to two seconds before the copy | Low | The tools are tried one after another, on the same thread |
 | 8 | A later pi-tui has other methods inside, and margins, bars and line breaks are highlighted and copied again | Certain on such an update; the tests fail then | `selectTextOnly` replaces two private methods of pi-tui and calls two more, and `renderMarkdown` replaces one: it has no option for this |
@@ -23,4 +23,4 @@ work by every view) and with the clipboard (`src/ui/clipboard.ts`). Nothing here
 | 16 | A table is copied with its borders | Certain, on purpose | Without them the columns run together; `y` gives the Markdown |
 | 17 | The symbols inside a list row are copied: the branches of the tree, the status mark of a Ledger record | Certain, on purpose | They say something; only what stands before a text is left out |
 | 18 | A terminal does something with "primary font" (SGR 10), which marks the rows, or prints it | Very low | It is standard and the font is never another one; seen working in tmux only |
-| 19 | More than 12 spaces at the place of a wrap are copied as 12 | Very low | The count goes into the mark, and a terminal reads at most 16 values |
+| 19 | More than 12 spaces at the place of a wrap are copied as 12, and a tab there as one space | Very low | The count goes into the mark, and a terminal reads at most 16 values |

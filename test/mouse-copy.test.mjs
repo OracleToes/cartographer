@@ -3,6 +3,9 @@
 // copy, or a highlight, that takes in what Carto drew around the text.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { emptyBrain } from "../dist/domain/records.js";
 import { ArchiveView } from "../dist/ui/archive-view.js";
 import { AtlasView } from "../dist/ui/atlas-view.js";
@@ -15,9 +18,17 @@ import { Screen } from "../dist/ui/screen.js";
 import { SkillsView } from "../dist/ui/skills-view.js";
 import { TranscriptView } from "../dist/ui/transcript.js";
 import { TreeView } from "../dist/ui/tree-view.js";
+import { openTo } from "./tree-help.mjs";
 
 const plain = (line) => line.replace(/\x1b\[[0-9;]*m|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\]133;.\x07/g, "");
 const none = () => {};
+
+/** The last rows of a component that is taller than the screen. */
+class Bottom {
+  constructor(whole) { this.whole = whole; }
+  render(width) { return this.whole.render(width).slice(-12); }
+  invalidate() {}
+}
 
 /** What a panel leaves its text: a border at the left, and at the right one that is the scrollbar. */
 const WIDTH = 78;
@@ -112,6 +123,7 @@ test("Atlas and Ledger text can be selected in the list and in the detail, and a
   atlas.onFocus = () => { focused += 1; };
   await screen(atlas.listPane, async ({ drag, click }) => {
     assert.match(await drag("title one", "title one"), /title one/);
+    assert.equal(await drag("title one", "title two"), "A?  title one\nA?  title two", "the cursor's bar is in the place of a space");
     assert.ok(focused > 0, "a press still gives the view the keys");
     await click("title two");
     assert.match(atlas.selectedText(), /title two/);
@@ -235,8 +247,9 @@ test("a copy is the text as it was written: a wrapped line is one line again, an
   });
 });
 
+const long = `${"word ".repeat(30)}end`;
+
 test("every pane that wraps gives its lines back whole", async () => {
-  const long = `${"word ".repeat(30)}end`;
   const spaced = `${"x".repeat(60)}      ${"y".repeat(30)}`;
   const transcript = new TranscriptView();
   transcript.setEntries([
@@ -256,9 +269,61 @@ test("every pane that wraps gives its lines back whole", async () => {
 
   const brain = emptyBrain();
   brain.atlas.push({ id: "one", title: "t", text: `${long}\n\nnext`, links: [], attachments: [], createdAt: 1, updatedAt: 1 });
+  const lines = `${long}\n  next`;
   const atlas = new AtlasView();
   atlas.setData(brain, []);
   await screen(atlas.detailPane, async ({ drag }) => assert.equal(await drag("word", "next"), `${long}\n\nnext`));
+
+  const skills = new SkillsView();
+  skills.setData({ skills: [{ name: "n", description: "d", path: "/p", body: lines, group: "" }], enabled: [], roots: [] });
+  await screen(skills.detailPane, async ({ drag }) => assert.equal(await drag("word", "next"), lines));
+
+  const context = new ContextView();
+  context.setData({ brain: emptyBrain(), projectionText: "", systemPrompt: lines, tools: [], transcriptMessages: [], toolWorkItems: [], stateBlockText: "" });
+  await screen(context.detailPane, async ({ drag }) => assert.equal(await drag("word", "next"), lines));
+
+  const root = mkdtempSync(join(tmpdir(), "carto-mouse-"));
+  try {
+    writeFileSync(join(root, "one.txt"), lines);
+    const { view: tree } = await openTo({ root });
+    tree.detailPane.render(WIDTH);
+    for (let i = 0; i < 100 && !plain(tree.detailPane.render(WIDTH).join("\n")).includes("next"); i += 1) await new Promise((done) => setTimeout(done, 5));
+    await screen(tree.detailPane, async ({ drag }) => assert.equal(await drag("word", "next"), lines));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  const archive = new ArchiveView();
+  archive.setData({ brain: emptyBrain(), items: [{ id: "i", ephemeral: { kind: "toolResult", handle: "R1", text: lines, id: "i" }, archivedAt: 1, generation: 1 }] });
+  archive.handleInput("\r");
+  await screen(archive, async ({ drag }) => assert.match(await drag("full item", "Stored item"), new RegExp(`^  ${long}\n    next$|${long}\n  next\n`, "m")));
+});
+
+test("text that is indented with tabs, or has a word longer than the pane, is copied whole", async () => {
+  const go = "func main() {\n\tif x {\n\t\treturn y\n\t}\n}";
+  const url = `https://example.org/${"path/".repeat(20)}`;
+  const card = new TranscriptView();
+  card.setEntries([{ kind: "tool", id: "r2", name: "bash", args: "", output: `${go}\n    ${url}one-end`, resultId: "r2", turn: 2 }]);
+  card.toggleAllCards();
+  await screen(card, async ({ drag, lit }) => {
+    assert.equal(await drag("func main", "one-end"), `${go}\n    ${url}one-end`);
+    assert.equal(await drag("if x", "\t}"), "if x {\n\treturn y\n}");
+    assert.deepEqual(lit(), ["if x {", "return y", "}"]);
+  });
+  const said = `- step\n  \`\`\`\n  a\n  ${url}one-end\n     ${url}two-end\n  \`\`\``;
+  const chat = new TranscriptView();
+  chat.setEntries([{ kind: "agent", text: said, recordId: "a", handle: "C3", turn: 1 }]);
+  await screen(chat, async ({ drag }) => assert.equal(await drag("step", "two-end"), said.slice(0, said.lastIndexOf("\n"))));
+});
+
+test("a long card's last row does not run into the line that counts the rest", async () => {
+  const view = new TranscriptView();
+  view.setEntries([{ kind: "tool", id: "r2", name: "bash", args: "", output: `${"x\n".repeat(16)}${"word ".repeat(400)}`, resultId: "r2", turn: 2 }]);
+  view.toggleAllCards();
+  await screen(new Bottom(view), async ({ drag, shown }) => {
+    assert.match(shown(), /click to show/);
+    assert.match(await drag("x", "click to show"), /^(?:x\n)+(?:word )+word\n$/);
+  });
 });
 
 test("the live window's own scrollbar is no text, and neither is the rule above it", async () => {
