@@ -1644,7 +1644,10 @@ Cartographer ships these skills in `skills/`:
 
 - `last30days` describes the `last30days` research command; the command itself
   is installed by the person.
-- `delete-comments` is a procedure to audit and remove code comments.
+- `delete-comments` is a procedure to sort code comments, delete or move them,
+  and keep new ones out with a lint rule.
+- `running-apps` teaches a small model to run one instance of an app at a time,
+  to read its output, and to stop it.
 - `lean-reading` teaches a small model to find code with `rg -n` and read only
   the line range it needs, instead of pinning or keeping whole large files.
 - `proof-before-done` teaches a small model to run the build and tests, and quote
@@ -1653,6 +1656,9 @@ Cartographer ships these skills in `skills/`:
 - `cli-tools` names the command-line tools to use in `bash` for searching, for
   one change in many files, for data files, timing and Rust tests, each with an
   example and the plain tool to use when it is not installed.
+- `tests-audit` teaches a small model to go through a project's tests one part at
+  a time, to keep each test that catches a real break, and to remove or merge the
+  rest without losing the only guard for one.
 
 **Creation is separate from editing.** `create` writes a file that must not
 exist and refuses a path that already does. The package's own `write` tool
