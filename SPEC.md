@@ -2077,9 +2077,11 @@ are carried out in the order they were written: a script can send a message and
 `/quit` and still get its answer. A run that the agent went on with by itself,
 after a restart or a timed rest, does not hold `/quit` back; it goes on at the
 next start. What waited when a pause came, and a steer sent during it, waits
-until the pause ends. A message, `/collapse`, `/quit` or the end of the input
+until the pause ends. `/pause off` lets a held reply go on, and where the pause
+ended the run it starts the agent again; what waited follows. A message,
+`/collapse`, `/quit` or the end of the input
 ends the pause: a held reply is dropped, and what waited is sent. `/resume` ends
-it too, and the agent goes on. A line that is not for the agent, such as `/jobs`
+it too, and starts the agent also when nothing was cut off. A line that is not for the agent, such as `/jobs`
 or `/mode`, is carried out at once and leaves the pause as it is. A wipe during
 a pause drops what waited, and says so.
 

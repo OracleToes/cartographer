@@ -103,7 +103,7 @@ const HELP = [
 ].join("\n");
 
 /** Lines that are not for the agent: typed during a pause, they are carried out at once and do not end it. */
-const LEAVES_PAUSE = /^\/(help|jobs|mode|model|skills?|scratch|wipe)( |$)/;
+const COMMAND = /^\/(help|jobs|skills?|wipe|wipe confirm|scratch clear|scratch confirm|(mode|model|skill)( .*)?)$/;
 
 /** The message of a `/steer <message>` line; undefined when the line is not one. */
 function steerMessageOf(line: string): string | undefined {
@@ -263,17 +263,9 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     queue = run.catch(() => undefined);
     return run;
   };
-  /** The same for a line: what is ahead of it can be a long run, and `/pause` and `/steer` must reach that one too. */
-  const exclusiveLine = (work: () => Promise<void>): Promise<void> => {
-    lines.waitsForRun();
-    return exclusive(() => {
-      lines.goesOn();
-      return work();
-    });
-  };
 
   let replacing: Promise<void> | undefined;
-  /** A `/pause` or `/steer` that is acting on the session right now. */
+  /** A line that acts beside the worker, such as `/pause` or `/steer`, for as long as it touches the session. */
   let acting: Promise<unknown> = Promise.resolve();
   /** Mark the session as being replaced for as long as `work` takes. */
   const whileReplacing = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -304,7 +296,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
    * limits — then keep going with the run that collapse starts, until nothing
    * more is asked or the bound on automatic collapse says stop.
    */
-  const settle = async (): Promise<void> => {
+  const settleRuns = async (): Promise<void> => {
     if (closing) return;
     for (;;) {
       await waitForRunEnd(session);
@@ -322,6 +314,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       try {
         await whileReplacing(async () => {
           session = await runCollapse(session, sessionOptions(), output, verdict.reason, true, verdict.trigger);
+          // The rebuilt session waits because of the pause, not because the work is over.
+          if (session.state.paused) cutByPause = true;
         });
         await printVisibleChat();
       } catch (err) {
@@ -332,9 +326,11 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       if (closing) break;
       await watchSession();
     }
-    if (!closing && options.refreshCapacity === true) {
-      await refreshWindow();
-    }
+  };
+  /** The same after a run that a line started: the server can say the model's window now. */
+  const settle = async (): Promise<void> => {
+    await settleRuns();
+    if (!closing) await refreshWindow();
   };
 
   // The agent also runs without a line: a timed rest wakes it. Watching the
@@ -367,8 +363,14 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       }).catch((err: unknown) => writeLine(error, `(the run failed: ${err instanceof Error ? err.message : String(err)})`));
     });
   };
-  /** Steers sent during a pause that left no run to give them to; they go out when the pause ends. */
+  /** Steers sent during a pause; they go out when it ends. */
   const pausedSteers: string[] = [];
+  /** The pause ended a run, or kept one from starting: the end of the pause starts the agent again. */
+  let cutByPause = false;
+  /** A run was started that no line waits for: the next line does. */
+  let owed = false;
+  /** Lets go of a line that waits for an answer the wiped session will not give. */
+  let abandonAnswer = (): void => undefined;
 
   const wipeSession = async (): Promise<void> => {
     if (options.resetProjectBrain === undefined) {
@@ -383,6 +385,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     closing = true;
     await stopWatch();
     await interruptRun(session);
+    abandonAnswer();
     await queue;
     // A watch already being installed when reset began must also be stopped.
     await stopWatch();
@@ -401,65 +404,87 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       if (record.author === "agent" || record.author === "system") seenChat.add(record.id);
     }
     closing = false;
-    lines.release();
+    cutByPause = false;
+    owed = false;
     await watchSession();
     if (result.error !== undefined) writeLine(error, `(wipe failed: ${result.error}; reopened the remaining project state)`);
     else writeLine(output, `carto: wiped ${options.root}/.brain; fresh session ready.`);
   };
 
-  /** Resolves when `/pause` or `/steer` may act: no line is half handed over and no session half replaced. */
-  const agentReachable = async (): Promise<void> => {
-    for (;;) {
-      await lines.settled();
-      if (replacing === undefined) return;
-      await replacing;
-    }
-  };
-  /** A steer or the end of a pause can have started a run that no line waits for: the next line does. */
-  let owed = false;
-  const sendSteer = async (message: string): Promise<void> => {
+  type Submission = Awaited<ReturnType<typeof submitInput>>;
+  /** Wait until the message's run has ended, and say why when it failed. */
+  const answered = async (submission: Submission): Promise<void> => {
     const reported = endsReported;
-    const sent = submitInput(session, message, "steer");
-    acting = sent;
-    const submission = await sent;
-    // With nothing running it starts a run of its own, and the next line waits for that too.
+    const gone = new Promise<undefined>((resolve) => { abandonAnswer = () => resolve(undefined); });
+    const settled = await Promise.race([submission.wait(BACKGROUND_CONTEXT), gone]);
+    if (settled !== undefined) reportEnd(settled, reported);
+  };
+  /** The same for a run no line waits for now. */
+  const answeredLater = (submission: Submission): void => {
     owed = true;
+    const reported = endsReported;
     void submission.wait(BACKGROUND_CONTEXT).then((settled) => reportEnd(settled, reported)).catch(() => undefined);
   };
 
-  /** End the pause: the held reply goes on, or what was sent to the agent meanwhile starts it. */
-  const unpause = async (): Promise<string> => {
-    const toggled = togglePause(session, false);
-    acting = toggled;
-    const { line } = await toggled;
-    owed = true;
-    for (const message of pausedSteers.splice(0)) await sendSteer(message);
-    return line;
+  /** Act on the session beside the worker, once no line is half handed over and no session half replaced. */
+  const beside = async <T>(act: () => Promise<T>): Promise<T | undefined> => {
+    while (lines.busy() || replacing !== undefined) await (replacing ?? lines.changed());
+    if (closing || failure !== undefined) return undefined;
+    // In the same step as the check: nothing comes between them.
+    const work = act();
+    acting = work;
+    return work;
   };
-  /** The same for a line that does not let a held reply go on. */
+
+  const sendSteer = async (message: string): Promise<void> => answeredLater(await submitInput(session, message, "steer"));
+  const sendPausedSteers = async (): Promise<void> => {
+    for (const message of pausedSteers.splice(0)) await sendSteer(message);
+  };
+
+  /** Start the agent without a message, unless it is at work. */
+  const startAgent = async (): Promise<void> => {
+    const outcome = await resumeSession(session);
+    if (outcome.submission !== undefined) answeredLater(outcome.submission);
+  };
+
+  /** End the pause so that the agent goes on: with the reply that was held, with what was sent meanwhile, or by itself. */
+  const goOn = async (always: boolean): Promise<void> => {
+    const start = always || cutByPause;
+    // Before the held reply ends, so that they join the run it belongs to.
+    if (session.freeze.frozen()) await sendPausedSteers();
+    const outcome = await togglePause(session, false);
+    owed = true;
+    cutByPause = false;
+    writeLine(output, outcome.line);
+    const steered = pausedSteers.length > 0;
+    await sendPausedSteers();
+    if (start && !outcome.resumed && !steered) await startAgent();
+  };
+  /** End the pause for a line that takes its place: a held reply is dropped, and what was sent meanwhile goes out. */
   const endPause = async (): Promise<void> => {
     if (session.freeze.frozen()) {
       writeLine(output, "(the held reply ends here)");
       // Stopping the run, not only its stream: a stream that breaks off is asked for again.
-      acting = interruptRun(session);
-      await acting;
+      await interruptRun(session);
     }
-    await unpause();
+    await togglePause(session, false);
+    owed = true;
+    cutByPause = false;
+    await sendPausedSteers();
   };
 
   const pause = async (to: boolean | undefined): Promise<void> => {
-    await agentReachable();
-    if (closing) return;
     const want = to ?? !session.state.paused;
+    // First of all: the pause can end the run, and then the next line would go out.
+    if (want) lines.hold();
+    cancelConfirmation();
     try {
-      if (want) {
-        // Before the pause itself: it can end the run, and then the next line would go out.
-        lines.hold();
-        const toggled = togglePause(session, true);
-        acting = toggled;
-        writeLine(output, (await toggled).line.replaceAll("^v", "/pause off").replace("a line or command you send ends it", "a message you send ends it"));
+      if (!want && session.state.paused) {
+        await goOn(false);
       } else {
-        writeLine(output, await unpause());
+        const outcome = await togglePause(session, want);
+        if (outcome.interrupted) cutByPause = true;
+        writeLine(output, outcome.line.replaceAll("^v", "/pause off").replace("a line or command you send ends it", "a message you send ends it"));
       }
     } catch (err) {
       writeLine(error, `(the pause failed: ${err instanceof Error ? err.message : String(err)})`);
@@ -468,56 +493,48 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   };
 
   const steer = async (message: string): Promise<void> => {
-    await agentReachable();
-    if (closing) return;
-    if (session.state.paused && !session.freeze.frozen()) {
-      pausedSteers.push(message);
-      return writeLine(output, "(the agent is paused: it gets this at /pause off)");
-    }
-    await sendSteer(message);
+    cancelConfirmation();
+    if (!session.state.paused) return sendSteer(message);
+    pausedSteers.push(message);
+    writeLine(output, "(the agent is paused: it gets this at /pause off)");
   };
 
-  const resumeFromPause = async (): Promise<void> => {
-    const goesOn = session.freeze.frozen();
-    const line = await unpause();
-    const live = goesOn || (await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT))?.run !== undefined;
-    if (live) writeLine(output, line);
-    // Nothing goes on by itself: start the agent, before the lines that wait.
-    else lines.addFirst("/resume");
-    lines.release();
+  /** Any line but the confirmation itself calls off a wipe or a clear that waits for one. */
+  const cancelConfirmation = (): void => {
+    if (wipeArmed) { wipeArmed = false; writeLine(output, "(wipe cancelled)"); }
+    if (scratchClearArmed) { scratchClearArmed = false; writeLine(output, "(scratch clear cancelled)"); }
   };
 
-  /** Carry out a line that is not for the agent; false when it is one of the others. */
-  const command = async (line: string): Promise<boolean> => {
+  /** Carry out a line that is not for the agent (`COMMAND`). */
+  const command = async (line: string): Promise<void> => {
     if (line === "/wipe") {
       wipeArmed = true;
       writeLine(output, `Wipe ${options.root}/.brain? This permanently deletes the Brain, archive, history and project settings, and removes the scratch folder .scratch/carto; project files and global config remain. Type /wipe confirm to delete and start fresh; any other line cancels.`);
-      return true;
+      return;
     }
     if (line === "/wipe confirm") {
-      if (!wipeArmed) { writeLine(error, "(run /wipe first; confirmation was not armed)"); return true; }
+      if (!wipeArmed) { writeLine(error, "(run /wipe first; confirmation was not armed)"); return; }
       wipeArmed = false;
       await wipeSession();
-      return true;
+      return;
     }
     if (line === "/scratch clear") {
       scratchClearArmed = true;
       writeLine(output, `Clear ${options.root}/.scratch/carto? This deletes everything in the agent's scratch folder — probes, captured output and spill files — and recreates the folder empty. Project files stay. Type /scratch confirm to delete; any other line cancels.`);
-      return true;
+      return;
     }
     if (line === "/scratch confirm") {
-      if (!scratchClearArmed) { writeLine(error, "(run /scratch clear first; confirmation was not armed)"); return true; }
+      if (!scratchClearArmed) { writeLine(error, "(run /scratch clear first; confirmation was not armed)"); return; }
       scratchClearArmed = false;
       const result = await clearScratch(options.root, options.scratch);
       if (result.error !== undefined) writeLine(error, `(clear scratch: ${result.error})`);
       else writeLine(output, `carto: cleared ${options.root}/.scratch/carto; the folder is empty again.`);
-      return true;
+      return;
     }
-    if (wipeArmed) { wipeArmed = false; writeLine(output, "(wipe cancelled)"); }
-    if (scratchClearArmed) { scratchClearArmed = false; writeLine(output, "(scratch clear cancelled)"); }
+    cancelConfirmation();
     if (line === "/help") {
       writeLine(output, HELP);
-      return true;
+      return;
     }
     if (line === "/jobs") {
       const list = summarizeJobs(jobs);
@@ -534,7 +551,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
           writeLine(output, `${job.handle} "${job.label}" · ${state}`);
         }
       }
-      return true;
+      return;
     }
     if (line === "/mode" || line.startsWith("/mode ")) {
       const argument = line.slice("/mode".length).trim();
@@ -545,29 +562,115 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
           // Saved now; the agent's tools and prompt change at the next collapse (§10).
           const on = setProjectModes(session, { sleep: argument === "sleep-on" }).sleep;
           writeLine(output, on ? "sleep on — the agent gets it at the next collapse" : "sleep off — the agent loses it at the next collapse");
-        } else if (argument !== "") { writeLine(error, "(/mode edit, read-only, strict, relaxed, sleep-on, or sleep-off)"); return true; }
+        } else if (argument !== "") { writeLine(error, "(/mode edit, read-only, strict, relaxed, sleep-on, or sleep-off)"); return; }
         const sleepNow = session.state.sleep !== false;
         const sleepNext = session.state.sleepSetting !== false;
         writeLine(output, `mode: ${session.state.readOnly ? "read-only" : "edit"} · file scope: ${session.state.pathScope ?? "strict"} · sleep: ${sleepNow ? "on" : "off"}${sleepNow === sleepNext ? "" : ` (${sleepNext ? "on" : "off"} at the next collapse)`}`);
       } catch (err) { writeLine(error, `(mode not changed: ${err instanceof Error ? err.message : String(err)})`); }
-      return true;
+      return;
     }
     if (line === "/skill" || line === "/skills" || line.startsWith("/skill ")) {
       const name = line.startsWith("/skill ") ? line.slice("/skill".length).trim() : "";
       const known = scanSkills();
       try {
         if (name !== "") {
-          if (!known.some((skill) => skill.name === name)) { writeLine(error, `(no skill named ${name}; /skill lists them)`); return true; }
+          if (!known.some((skill) => skill.name === name)) { writeLine(error, `(no skill named ${name}; /skill lists them)`); return; }
           const on = setProjectModes(session, { skills: toggledSkills(session.state.skills, name) }).skills.includes(name);
           writeLine(output, `skill ${name}: ${on ? "on" : "off"}`);
-          return true;
+          return;
         }
         if (known.length === 0) writeLine(output, `(no skills found in ${skillRoots().join(" or ")})`);
         for (const skill of known) writeLine(output, `${session.state.skills?.includes(skill.name) === true ? "on " : "off"} ${skill.name}${skill.description === "" ? "" : ` · ${skill.description}`}`);
       } catch (err) { writeLine(error, `(skill not changed: ${err instanceof Error ? err.message : String(err)})`); }
-      return true;
+      return;
     }
-    return false;
+    if (line === "/model" || line.startsWith("/model ")) {
+      const argument = line.slice("/model".length).trim();
+      if (argument === "") {
+        const indexed = await indexModels(options.models, { refresh: true, active: activeModel });
+        if (indexed.errors.length > 0) {
+          for (const err of indexed.errors) writeLine(error, `(model refresh ${err.provider}: ${err.message})`);
+        }
+        for (const entry of indexed.models) {
+          const mark = entry.active ? "*" : " ";
+          const window = entry.contextWindow > 0 ? entry.contextWindow.toLocaleString() : "window unknown";
+          writeLine(output, `${mark} ${entry.provider}/${entry.modelId} (${window})`);
+        }
+        return;
+      }
+      const { model: resolved, problem } = await findModel(options.models, argument, activeModel, { refreshKnown: true });
+      if (resolved === undefined) {
+        writeLine(error, `(${problem}; run /model to list indexed models)`);
+        return;
+      }
+      try {
+        await switchSessionModel(session, options.models, resolved);
+        activeModel = { ...resolved };
+        try {
+          await options.onModelChange?.(resolved);
+        } catch (persistErr) {
+          writeLine(error, `(model switched, could not save config: ${persistErr instanceof Error ? persistErr.message : String(persistErr)})`);
+        }
+        writeLine(output, `model → ${formatModelRef(resolved)}`);
+      } catch (err) {
+        writeLine(error, `(model switch failed: ${err instanceof Error ? err.message : String(err)})`);
+      }
+      return;
+    }
+  };
+
+  /** Carry out a line for the agent and wait for the run it starts. */
+  const forAgent = async (line: string): Promise<void> => {
+    if (line === "/collapse") {
+      await whileReplacing(async () => {
+        session = await runCollapse(session, sessionOptions(), output, "person requested (/collapse)");
+      });
+      await watchSession();
+      return printVisibleChat();
+    }
+    if (line === "/resume") {
+      try {
+        const { submission } = await resumeSession(session);
+        lines.waitsForRun();
+        if (submission !== undefined) await answered(submission);
+      } catch (err) {
+        writeLine(error, `(resume failed: ${err instanceof Error ? err.message : String(err)})`);
+      }
+      return settle();
+    }
+    // `/use <skill> <message>`: the message goes in with that skill's page in front of it.
+    let message = line;
+    let called: ReturnType<typeof scanSkills>[number] | undefined;
+    if (line === "/use" || line.startsWith("/use ")) {
+      const [, name = "", rest = ""] = /^\/use\s+(\S+)\s*([\s\S]*)$/.exec(line) ?? [];
+      called = scanSkills().find((skill) => skill.name === name);
+      if (called === undefined || rest.trim() === "") {
+        writeLine(error, called === undefined && name !== "" ? `(no skill named ${name}; /skill lists them)` : "(/use <skill> <message>)");
+        return;
+      }
+      message = rest.trim();
+    }
+    // `/rule <message>`: the message goes in as any other, and its Chat record
+    // is written already pinned by the person (§3.2), so it stays in the head
+    // through every collapse until the person unpins or retires it.
+    const ruleText = ruleMessageOf(line);
+    const rule = ruleText !== undefined;
+    if (ruleText !== undefined) {
+      if (ruleText === "") {
+        writeLine(error, "(/rule <message>)");
+        return;
+      }
+      message = ruleText;
+    }
+    try {
+      const submission = called === undefined ? await submitInput(session, message, "followUp", { rule }) : await submitSkillInput(session, called, message);
+      if (rule) writeLine(output, `(${await ruleSentLine(session.brain, message)})`);
+      lines.waitsForRun();
+      await answered(submission);
+    } catch (err) {
+      writeLine(error, `(the run failed: ${err instanceof Error ? err.message : String(err)})`);
+    }
+    await settle();
   };
 
   /** One line, as it is read: what must reach a run acts here, the rest waits its turn. */
@@ -580,21 +683,23 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       const argument = line.slice("/pause".length).trim();
       const to = argument === "on" ? true : argument === "off" ? false : argument === "" ? undefined : null;
       if (to === null) return writeLine(error, "(/pause, /pause on, or /pause off)");
-      return pause(to);
+      return beside(() => pause(to));
     }
     const steered = steerMessageOf(line);
     if (steered === "") return writeLine(error, "(/steer <message>)");
-    if (steered !== undefined) return steer(steered);
-    if (lines.held()) {
-      await agentReachable();
-      // Here, not with the lines that wait: a held reply keeps those waiting.
-      if (LEAVES_PAUSE.test(line)) return void await command(line);
-      if (line === "/resume") return resumeFromPause();
-      await endPause();
-      lines.add(line);
-      return lines.release();
+    if (steered !== undefined) return beside(() => steer(steered));
+    if (!lines.held()) return lines.add(line);
+    // During a pause the worker takes nothing, so what is not for the agent is carried out here.
+    if (COMMAND.test(line)) await beside(() => command(line));
+    else {
+      await beside(async () => {
+        cancelConfirmation();
+        if (line === "/resume") return goOn(true);
+        await endPause();
+        lines.add(line);
+      });
     }
-    lines.add(line);
+    if (!session.state.paused) lines.release();
   };
   let intake: Promise<void> = Promise.resolve();
   const takeIn = (work: () => Promise<void> | void): void => {
@@ -605,129 +710,50 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   rl.on("line", (raw) => takeIn(() => accept(raw)));
   // Nobody is left to end a pause.
   rl.on("close", () => takeIn(async () => {
-    if (failure === undefined && lines.held()) {
-      await agentReachable();
-      if (lines.held()) await endPause().catch(() => undefined);
-    }
+    if (lines.held()) await beside(endPause).catch(() => undefined);
     lines.end();
   }));
 
-  const nextLine = async (): Promise<string | undefined> => {
-    const line = await lines.next();
-    if (owed) {
-      owed = false;
-      await exclusiveLine(async () => {
-        lines.waitsForRun();
-        await settle();
-      });
-      lines.goesOn();
-    }
-    return line;
-  };
-
   await watchSession();
   try {
-    for (let line = await nextLine(); line !== undefined; line = await nextLine()) {
+    for (;;) {
+      const next = await lines.next();
       if (failure !== undefined) break;
-      if (await command(line)) continue;
-      if (line === "/quit" || line === "/exit") break;
-      if (line === "/resume") {
-        // Strict non-action when already running.
-        const live = await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT).catch(() => undefined);
-        if (live?.run !== undefined) continue;
-        await exclusiveLine(async () => {
-          try {
-            const outcome = await resumeSession(session);
-            if (outcome.kind !== "started" || outcome.submission === undefined) return;
-            lines.waitsForRun();
-            const reported = endsReported;
-            reportEnd(await outcome.submission.wait(BACKGROUND_CONTEXT), reported);
-            await waitForRunEnd(session);
-          } catch (err) {
-            writeLine(error, `(resume failed: ${err instanceof Error ? err.message : String(err)})`);
-          }
+      await acting.catch(() => undefined);
+      if (owed) {
+        lines.waitsForRun();
+        await exclusive(async () => {
+          owed = false;
           await settle();
         });
         continue;
       }
-      if (line === "/model" || line.startsWith("/model ")) {
-        const argument = line.slice("/model".length).trim();
-        if (argument === "") {
-          const indexed = await indexModels(options.models, { refresh: true, active: activeModel });
-          if (indexed.errors.length > 0) {
-            for (const err of indexed.errors) writeLine(error, `(model refresh ${err.provider}: ${err.message})`);
-          }
-          for (const entry of indexed.models) {
-            const mark = entry.active ? "*" : " ";
-            const window = entry.contextWindow > 0 ? entry.contextWindow.toLocaleString() : "window unknown";
-            writeLine(output, `${mark} ${entry.provider}/${entry.modelId} (${window})`);
-          }
-          continue;
+      if (next === undefined) break;
+      const line = next.text;
+      if (line === "/quit" || line === "/exit" || COMMAND.test(line)) {
+        if (!lines.take(next)) continue;
+        if (!COMMAND.test(line)) {
+          cancelConfirmation();
+          break;
         }
-        const { model: resolved, problem } = await findModel(options.models, argument, activeModel, { refreshKnown: true });
-        if (resolved === undefined) {
-          writeLine(error, `(${problem}; run /model to list indexed models)`);
-          continue;
-        }
-        try {
-          await switchSessionModel(session, options.models, resolved);
-          activeModel = { ...resolved };
-          try {
-            await options.onModelChange?.(resolved);
-          } catch (persistErr) {
-            writeLine(error, `(model switched, could not save config: ${persistErr instanceof Error ? persistErr.message : String(persistErr)})`);
-          }
-          writeLine(output, `model → ${formatModelRef(resolved)}`);
-        } catch (err) {
-          writeLine(error, `(model switch failed: ${err instanceof Error ? err.message : String(err)})`);
-        }
+        await command(line);
         continue;
       }
-      if (line === "/collapse") {
-        await exclusiveLine(async () => {
-          session = await runCollapse(session, sessionOptions(), output, "person requested (/collapse)");
-          await watchSession();
-          await printVisibleChat();
-        });
+      // Strict non-action when already running.
+      if (line === "/resume" && (await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT).catch(() => undefined))?.run !== undefined) {
+        lines.take(next);
         continue;
       }
-      // `/use <skill> <message>`: the message goes in with that skill's page in front of it.
-      let message = line;
-      let called: ReturnType<typeof scanSkills>[number] | undefined;
-      if (line === "/use" || line.startsWith("/use ")) {
-        const [, name = "", rest = ""] = /^\/use\s+(\S+)\s*([\s\S]*)$/.exec(line) ?? [];
-        called = scanSkills().find((skill) => skill.name === name);
-        if (called === undefined || rest.trim() === "") {
-          writeLine(error, called === undefined && name !== "" ? `(no skill named ${name}; /skill lists them)` : "(/use <skill> <message>)");
-          continue;
-        }
-        message = rest.trim();
-      }
-      // `/rule <message>`: the message goes in as any other, and its Chat record
-      // is written already pinned by the person (§3.2), so it stays in the head
-      // through every collapse until the person unpins or retires it.
-      const ruleText = ruleMessageOf(line);
-      const rule = ruleText !== undefined;
-      if (ruleText !== undefined) {
-        if (ruleText === "") {
-          writeLine(error, "(/rule <message>)");
-          continue;
-        }
-        message = ruleText;
-      }
-
-      await exclusiveLine(async () => {
-        try {
-          const submission = called === undefined ? await submitInput(session, message, "followUp", { rule }) : await submitSkillInput(session, called, message);
-          if (rule) writeLine(output, `(${await ruleSentLine(session.brain, message)})`);
-          lines.waitsForRun();
-          const reported = endsReported;
-          reportEnd(await submission.wait(BACKGROUND_CONTEXT), reported);
-          await waitForRunEnd(session);
-        } catch (err) {
-          writeLine(error, `(the run failed: ${err instanceof Error ? err.message : String(err)})`);
-        }
-        await settle();
+      lines.waitsForRun();
+      await exclusive(async () => {
+        // A message follows the run in progress, also one that the agent went on with by itself.
+        if (line !== "/collapse" && line !== "/resume") await settleRuns();
+        // A wipe waits for this step to end, so this step does not wait for the wipe.
+        if (closing) return;
+        await acting.catch(() => undefined);
+        if (owed || !lines.take(next)) return;
+        cancelConfirmation();
+        await forAgent(line);
       });
     }
   } finally {

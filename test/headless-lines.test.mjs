@@ -68,7 +68,8 @@ async function carto(scenario) {
     input.end("/quit\n");
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
-    await done.catch(() => undefined);
+    // A Carto that hangs must fail its test, not keep the suite waiting.
+    await Promise.race([done.catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, 5_000).unref(); })]);
     await brain.close();
     rmSync(root, { recursive: true, force: true });
   }
@@ -120,7 +121,9 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
     });
   });
 
-  test("a pause between two steps ends the run, and what waited is sent when the pause ends", async () => {
+  // Breaks caught: what waits goes out during the pause; `/pause off` leaves the work the pause cut off lying, so a
+  // `/quit` behind it ends Carto with the message unanswered.
+  test("a pause between two steps ends the run; `/pause off` starts it again, and then what waited is sent", async () => {
     await carto(async ({ send, request, sees, requests, ended }) => {
       send("start the work", "WAITING_LINE");
       call((await request()).res, "bash", { command: "sleep 20" });
@@ -129,11 +132,123 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
       await sees("the agent is interrupted where it stands");
       await new Promise((resolve) => { setTimeout(resolve, 200); });
       assert.equal(requests(), 1, "nothing goes out during the pause");
-      send("/pause off");
+      send("/pause off", "/quit");
       const second = await request();
-      assert.match(second.body, /WAITING_LINE/);
+      assert.doesNotMatch(second.body, /WAITING_LINE/, "the work goes on first");
       call(second.res, "sleep", {});
-      send("/quit");
+      const third = await request();
+      assert.match(third.body, /WAITING_LINE/);
+      call(third.res, "sleep", {});
+      assert.equal(await ended(), 0);
+    });
+  });
+
+  // Break caught: the line behind a run that a steer started was taken from the queue early, and went out in the pause.
+  for (const line of ["WAITING_LINE", "/collapse", "/quit"]) {
+    test(`a pause also holds ${line} behind a run that a steer started`, async () => {
+      await carto(async ({ send, request, sees, text, requests, ended }) => {
+        send("/steer STEER_LINE");
+        call((await request()).res, "bash", { command: "sleep 20" });
+        send(line);
+        await new Promise((resolve) => { setTimeout(resolve, 150); });
+        send("/pause on");
+        await sees("the agent is interrupted where it stands");
+        await new Promise((resolve) => { setTimeout(resolve, 200); });
+        assert.equal(requests(), 1);
+        assert.doesNotMatch(text(), /context collapsed/);
+        send("/pause off", "/quit");
+        call((await request()).res, "sleep", {});
+        if (line === "WAITING_LINE") call((await request()).res, "sleep", {});
+        assert.equal(await ended(), 0);
+        if (line === "/collapse") assert.match(text(), /context collapsed/);
+      });
+    });
+  }
+
+  // Break caught: a message that waited for a run the agent started itself went out when the pause ended that run.
+  test("a pause also holds a message behind a run the agent started itself", async () => {
+    await carto(async ({ send, request, sees, requests, ended }) => {
+      send("start the work");
+      call((await request()).res, "sleep", { seconds: 1 });
+      call((await request()).res, "bash", { command: "sleep 20" });
+      send("WAITING_LINE");
+      await new Promise((resolve) => { setTimeout(resolve, 150); });
+      send("/pause on");
+      await sees("the agent is interrupted where it stands");
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+      assert.equal(requests(), 2);
+      send("/pause off", "/quit");
+      call((await request()).res, "sleep", {});
+      const last = await request();
+      assert.match(last.body, /WAITING_LINE/);
+      call(last.res, "sleep", {});
+      assert.equal(await ended(), 0);
+    });
+  });
+
+  // Break caught: `/pause` right behind `/resume` says it is on, and the agent works all the same.
+  test("`/pause` right behind `/resume` holds, and `/resume` starts the agent again", async () => {
+    await carto(async ({ send, request, sees, requests, ended }) => {
+      send("start the work");
+      call((await request()).res, "bash", { command: "sleep 20" });
+      await new Promise((resolve) => { setTimeout(resolve, 150); });
+      send("/pause", "/resume", "/pause", "/jobs");
+      await sees("J1 ");
+      // The agent may have asked in between; then that request was cut off.
+      const before = requests();
+      await new Promise((resolve) => { setTimeout(resolve, 200); });
+      assert.equal(requests(), before);
+      send("/resume", "/quit");
+      for (let cut = 1; cut < before; cut += 1) await request();
+      call((await request()).res, "sleep", {});
+      assert.equal(await ended(), 0);
+    });
+  });
+
+  // Break caught: a command with an argument, typed during a pause, is dropped without a word.
+  test("during a pause `/model` changes the model, and a line that only looks like a command goes to the agent", async () => {
+    await carto(async ({ send, request, sees, ended }) => {
+      send("/pause", "/model nothing-of-the-kind");
+      await sees("run /model to list indexed models");
+      send("/jobs of the LOOKALIKE kind", "/quit");
+      const first = await request();
+      assert.match(first.body, /LOOKALIKE/);
+      call(first.res, "sleep", {});
+      assert.equal(await ended(), 0);
+    });
+  });
+
+  // Break caught: a line between the question and the confirmation did not call the wipe off.
+  for (const between of ["/pause", "/steer STEER_LINE"]) {
+    test(`${between} between \`/wipe\` and \`/wipe confirm\` cancels the wipe`, async () => {
+      await carto(async ({ send, request, sees, text, ended }) => {
+        send("/wipe", between, "/wipe confirm", "/quit");
+        if (between !== "/pause") call((await request()).res, "sleep", {});
+        await sees("(wipe cancelled)");
+        assert.equal(await ended(), 0);
+        assert.match(text(), /confirmation was not armed/);
+        assert.doesNotMatch(text(), /fresh session ready/);
+      });
+    });
+  }
+
+  // Break caught: the wipe waited for a message that waited for the held run, and Carto hung for good.
+  test("a wipe during a pause of a run the agent started itself drops the message behind it", async () => {
+    await carto(async ({ send, request, sees, ended }) => {
+      send("start the work");
+      call((await request()).res, "sleep", { seconds: 1 });
+      (await request()).res.write(chunk({ role: "assistant", content: "Part one " }));
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+      send("WAITING_LINE");
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+      send("/pause", "/steer STEER_LINE", "/wipe", "/wipe confirm");
+      await sees("2 waiting lines are dropped");
+      await sees("fresh session ready");
+      send("NEW_LINE", "/quit");
+      const fresh = await request();
+      assert.match(fresh.body, /NEW_LINE/);
+      assert.doesNotMatch(fresh.body, /WAITING_LINE|STEER_LINE/);
+      call(fresh.res, "sleep", {});
       assert.equal(await ended(), 0);
     });
   });
@@ -225,16 +340,28 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
     });
   });
 
-  // Break caught: a steer with no run to steer is lost, or `/quit` ends Carto before it is answered.
-  test("`/steer` with nothing running starts a run, and `/quit` waits for it", async () => {
-    await carto(async ({ send, request, sees, ended }) => {
-      send("/steer", "/steer STEER_LINE", "/quit");
-      const first = await request();
-      assert.match(first.body, /STEER_LINE/);
-      assert.doesNotMatch(first.body, /\/steer STEER_LINE/);
-      call(first.res, "sleep", {});
-      await sees("(/steer <message>)");
-      assert.equal(await ended(), 0);
+  // Break caught: a steer with no run to steer is lost, or Carto ends before it is answered.
+  for (const how of ["/quit", "the end of the input"]) {
+    test(`\`/steer\` with nothing running starts a run, and ${how} waits for it, also for one sent during a pause`, async () => {
+      await carto(async ({ send, end, request, sees, ended }) => {
+        const leave = () => (how === "/quit" ? send("/quit") : end());
+        send("/steer", "/steer STEER_LINE");
+        const first = await request();
+        assert.match(first.body, /STEER_LINE/);
+        assert.doesNotMatch(first.body, /\/steer STEER_LINE/);
+        send("/steer JOINS_THE_RUN");
+        await new Promise((resolve) => { setTimeout(resolve, 100); });
+        send("/pause", "/steer SENT_IN_THE_PAUSE");
+        leave();
+        const second = await request();
+        assert.match(second.body, /JOINS_THE_RUN/);
+        call(second.res, "bash", { command: "echo step" });
+        const third = await request();
+        assert.match(third.body, /SENT_IN_THE_PAUSE/);
+        call(third.res, "sleep", {});
+        await sees("(/steer <message>)");
+        assert.equal(await ended(), 0);
+      });
     });
-  });
+  }
 });
