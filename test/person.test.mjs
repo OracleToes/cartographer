@@ -79,6 +79,7 @@ test("the instructions name the person, and never the old words", () => {
   assert.ok(text.endsWith("\n\nThe loop is for work OracleToes asks for. A question is not work: answer it in `chat`, and change nothing unless asked.\nWhen nothing is left to do, `sleep`.\nIn read-only mode, change no project files except in scratch."), "the prompt ends with the three agreed lines");
   assert.doesNotMatch(text, /\bU is\b|, U\)/, "there is no U handle");
   assert.doesNotMatch(text, OLD_WORDS);
+  assert.ok(text.includes("\n\nBefore you start a step, look at the skills in the state. If one fits, read its page first.\n\nWork in this loop:\n"), "the skills are looked at before the loop starts");
   assert.equal(text.split("Then call `collapse`").length - 1, 2, "plan and tidy each name the collapse call");
   assert.ok(text.includes("\n2. Plan: write the goal in Atlas. Split the work into steps you can build and check one at a time. A step is one part, such as one function or one section, also when every part goes in the same file. Write each step as its own Atlas node. Size each step by what you found. Then call `collapse`, so you start building lean.\n"), "step 2 is exact");
   assert.ok(text.includes("\n3. Build: take the next step of the plan and build only that step. Start a new file as a skeleton, then add one step at a time with `edit`. A long write comes out with mistakes and has to be done again. Read a file before you edit it.\n"), "step 3 is exact");
@@ -109,7 +110,7 @@ test("only an index session's instructions say the Atlas is an index to read fro
   const INDEX_WORDS = "The Atlas in your context is an index: it shows each node's title and first line, not its whole text. `read` a node by its handle, such as `read A3`, before you rely on it or rewrite it. Start each node with one line that says what the node holds.\n\n";
   const index = cartoInstructions("OracleToes", true, "index");
   assert.equal(index.replace(INDEX_WORDS, ""), full, "the index prompt is the full one plus one paragraph");
-  assert.ok(index.includes(`are not part of the text.\n\n${INDEX_WORDS}Work in this loop:`), "the paragraph sits after the handles and before the loop");
+  assert.ok(index.includes(`are not part of the text.\n\n${INDEX_WORDS}Before you start a step, look at the skills`), "the paragraph sits after the handles and before the skills and the loop");
   assert.equal(cartoInstructions("OracleToes", false, "index").replace(INDEX_WORDS, ""), cartoInstructions("OracleToes", false), "the sleep setting and the mode do not disturb each other");
 });
 

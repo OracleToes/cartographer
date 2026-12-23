@@ -79,6 +79,7 @@ export function cartoInstructions(person: string, sleep = true, atlasMode?: Atla
           "The Atlas in your context is an index: it shows each node's title and first line, not its whole text. `read` a node by its handle, such as `read A3`, before you rely on it or rewrite it. Start each node with one line that says what the node holds.",
         ]
       : []),
+    "Before you start a step, look at the skills in the state. If one fits, read its page first.",
     `Work in this loop:
 1. Look: read the code that is there before you plan. Find what exists, what it already does, and the conventions it follows. Write what you find in Atlas, each node attached to the files it describes.
 2. Plan: write the goal in Atlas. Split the work into steps you can build and check one at a time. A step is one part, such as one function or one section, also when every part goes in the same file. Write each step as its own Atlas node. Size each step by what you found. Then call \`collapse\`, so you start building lean.
