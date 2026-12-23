@@ -274,28 +274,6 @@ test("interrupting a run whose bash call is open keeps the command as a job, its
 
 // Breaks caught: closing waits for the command of an open bash call, and the terminal stays blank for as long as it
 // runs; the agent takes the stopped command for an answer and goes on; a command starts after the jobs were stopped.
-test("closing while a bash call is open stops its command at once, and nothing more starts", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "echo $$ > .pid; mv .pid .started; exec sleep 15" }, { id: "open-at-close" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "after-close" })], { stopReason: "toolUse" })),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref });
-  try {
-    await submitInput(session, "run something long");
-    await waitUntil(() => existsSync(join(root, ".started")), "the command");
-    const from = performance.now();
-    await closeWithJobs(session, session.jobs);
-    assert.ok(performance.now() - from < 5_000, "closing does not wait for the command to end by itself");
-    assert.throws(() => process.kill(Number(readFileSync(join(root, ".started"), "utf8")), 0), { code: "ESRCH" });
-    assert.equal(captured.length, 1, "the agent does not go on");
-    await assert.rejects(startJob(session.jobs, { command: "true" }), /not run/);
-  } finally {
-    await cleanup();
-  }
-});
-
 test("the live footer reminds of a running job at the configured interval", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, captured, factory, ref } = fauxSetup();
@@ -2330,3 +2308,40 @@ test("pausing while nothing is in flight lands on the next round, and unpausing 
   }
 });
 });
+
+// Not beside the others: a signal ends the commands of every session in this process.
+for (const ending of ["the person", "a signal"]) {
+  test(`closing by ${ending} while a bash call is open stops its command at once, and nothing more starts`, async () => {
+    const { root, brain, cleanup } = await fixture();
+    const { faux, models, captured, factory, ref } = fauxSetup();
+    faux.setResponses([
+      factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "echo $$ > .pid; mv .pid .started; exec sleep 15" }, { id: "open-at-close" })], { stopReason: "toolUse" })),
+      factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "after-close" })], { stopReason: "toolUse" })),
+    ]);
+    const session = await openLiveSession({ root, brain, models, model: ref });
+    // With a listener of ours, the signal does not end this process.
+    const stay = () => {};
+    process.on("SIGHUP", stay);
+    try {
+      await submitInput(session, "run something long");
+      await waitUntil(() => existsSync(join(root, ".started")), "the command");
+      const pid = Number(readFileSync(join(root, ".started"), "utf8"));
+      const from = performance.now();
+      if (ending === "the person") await closeWithJobs(session, session.jobs);
+      else {
+        process.kill(process.pid, "SIGHUP");
+        await waitUntil(() => { try { return !process.kill(pid, 0); } catch { return true; } }, "the command's end");
+        // Time for an agent that was not stopped to answer.
+        await new Promise((done) => setTimeout(done, 250));
+        await closeLiveSession(session).catch(() => undefined);
+      }
+      assert.ok(performance.now() - from < 5_000, "closing does not wait for the command to end by itself");
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      assert.equal(captured.length, 1, "the agent does not go on");
+      await assert.rejects(startJob(session.jobs, { command: "true" }), /not run/);
+    } finally {
+      process.off("SIGHUP", stay);
+      await cleanup();
+    }
+  });
+}

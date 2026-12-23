@@ -138,8 +138,10 @@ export interface JobTable {
   longWaits: AbortController;
   /** Handles of the jobs a wait was already refused for (`refuseJobWaitOnce`): the next wait on one is made. */
   readonly waitsRefused: Set<string>;
-  /** Carto is closing (`stopAllJobs`): no command starts any more. */
+  /** Carto is closing (`stopAllJobs`, or a signal that ends it): no command starts any more. */
   ended: boolean;
+  /** Closes the session these jobs belong to. Called when a signal ends Carto, before its commands are stopped. */
+  closeSession?: () => void;
 }
 
 /**
@@ -163,9 +165,14 @@ const END_GRACE_MS = 200;
  * still running after `END_GRACE_MS` gets SIGKILL. `then` runs after that.
  * A stray that holds a terminal (a tmux server, an editor) is left alone.
  * With `sync`, at the `exit` event where no timer can fire, the grace is a
- * blocking wait, and only when something was signalled.
+ * blocking wait, and only when something was signalled. Otherwise the session
+ * closes first, or the agent would answer the command that was stopped here.
  */
 function terminateAll(sync: boolean, then?: () => void): void {
+  for (const table of activeTables) {
+    table.ended = true;
+    if (!sync) table.closeSession?.();
+  }
   const running = [...activeTables].flatMap((table) => [...table.entries.values()].filter((record) => record.status === "running"));
   activeTables.clear();
   const signalAll = (signal: NodeJS.Signals): boolean => {
