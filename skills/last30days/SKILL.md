@@ -1,6 +1,6 @@
 ---
 name: last30days
-description: Research what people have said about a topic in the last 30 days (Reddit, X, YouTube, Hacker News, GitHub, the web and more) with the `last30days` command. Useful for recent opinion, news, releases and trends.
+description: Use when the person asks what people say about a topic, or for recent news or opinion on it. Searches the last 30 days of Reddit, X, YouTube, Hacker News, GitHub, the web and more with the `last30days` command.
 ---
 
 # last30days
@@ -16,8 +16,13 @@ last30days "<topic>"
 ```
 
 A run can take minutes. If the result says `still running as J<n>`, it is a
-job: read its output later with `bash`, `job` J<n> and an empty command. If it
-says `exited (<code>)`, the output is already there.
+job. Go on with other work: the state names the job when it exits, and then you
+read it with `bash` and `job` J<n>. With nothing else to do, wait for it with
+`job` J<n> and `until: "exit"`. If the result says `exited (<code>)`, the output
+is already there.
+
+The report leaves your context at the next `collapse`. Write what you need from
+it in Atlas first, each finding with its link.
 
 Every run also prints `[Planner] No --plan passed … YOU ARE the planner`.
 Ignore it: the run went on, and the report follows. Never pass `--plan`.
@@ -27,7 +32,8 @@ Options that change a run:
 - `--quick` is faster and shallower. `--deep` is slower and finds more.
 - `--emit=compact` (the default) prints a short ranked report. `--emit=md`
   prints the full report in Markdown. `--emit=json` prints structured data.
-- `--output <file>` writes the report to that file as well. Then `read` only
+- `--output .scratch/carto/report.md` writes the report to that file as well (leave
+  it out if the state says `scratch: off`). Then `read` only
   the part you need, to keep your context small.
 - `--search <a,b,c>` limits the run to the named sources, for example
   `--search reddit,hackernews,github`.
@@ -74,5 +80,5 @@ clone at `<dir>`, this is the same command:
 python3 <dir>/skills/last30days/scripts/last30days.py "<topic>"
 ```
 
-If there is no clone on this machine, the person needs to know that before any
-research can run.
+If there is no clone on this machine, tell the person in `chat`. Do not install
+it yourself.

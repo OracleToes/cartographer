@@ -27,19 +27,23 @@ Run one instance of an app at a time.
 
 ## Start it
 
-1. Start it with `bash` and `wait` 5, without `&` or `nohup`.
-2. `still running as J<n>` is not an error: the app runs as job J<n>.
-3. Read new output with `bash`, `job` J<n> and an empty `command`. Use
+1. Build first, in a call of its own: `cargo build`, then `cargo run`. Otherwise
+   the output is the compiler's, and a failed build looks like a crash.
+2. Start it with `bash` and `wait` 5, without `&` or `nohup`. A server that says
+   when it is ready: give `until` that text, such as `until: "listening on"`.
+3. `still running as J<n>` is not an error: the app runs as job J<n>.
+4. Read new output with `bash`, `job` J<n> and an empty `command`. Use
    `wait` 1 to read a silent app.
-4. A game, GUI or server often prints nothing. Ignore the "may be waiting for
+5. A game, GUI or server often prints nothing. Ignore the "may be waiting for
    input" hint. Do not type into it or send `^D`.
-5. `exited` means it stopped or crashed. The output shows the error.
+6. `exited` means it stopped or crashed. The output shows the error.
 
 ## Look at it
 
 - Take a screenshot only with a command the README or the project scripts
-  name. Do not guess one. Write the image into the folder of the `scratch:`
-  line in the state, not into the project.
+  name. Do not guess one. Write the image into
+  `.scratch/carto/`, not into the project's own folders. If the state says `scratch: off`,
+  write it into the project and delete it after you looked.
 - Then `read` the image. No such command, or `read` refuses it? Tell the
   person you could not look.
 

@@ -59,8 +59,11 @@ description: Use before you tell the person that a fix, feature or task is done,
 ## When a check fails or does not run
 
 - Say so plainly: "The build fails: <error line>." or "I did not run the tests."
+- An old test that fails after your change may be right. Find out what it
+  protects before you touch it. Change it only when the request asks for the new
+  behaviour, and name the test and the change in `chat`.
 - Never delete, skip or weaken a test to make it pass. Never change an expected
-  value only so that it matches wrong output.
+  value to match wrong output. Never change correct code to match a wrong text.
 - If a test also failed before your change, say so. Do not fix it unless the
   person asks.
 - Fix the cause and run the check again. After two tries at the same failure,
