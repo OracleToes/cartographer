@@ -15,6 +15,7 @@ import { panel, PaneScrollView, scrolling } from "../dist/ui/frame.js";
 import { JobsView } from "../dist/ui/jobs-view.js";
 import { LedgerView } from "../dist/ui/ledger-view.js";
 import { Screen } from "../dist/ui/screen.js";
+import { rowText, TEXT_END, TEXT_START } from "../dist/ui/selection.js";
 import { SkillsView } from "../dist/ui/skills-view.js";
 import { TranscriptView } from "../dist/ui/transcript.js";
 import { TreeView } from "../dist/ui/tree-view.js";
@@ -370,4 +371,11 @@ test("a text that is drawn again has the rows of its own width and ink", () => {
   assert.ok(renderMarkdown(long, 30).length > wide.length);
   assert.notDeepEqual(renderMarkdown(long, 60, tokens.agent), wide);
   assert.deepEqual(renderMarkdown(long, 60), wide);
+});
+
+// Break caught: with panes side by side, a pane goes by the marks of the pane beside it and loses its highlight.
+test("a pane on a screen row has its own text only", () => {
+  const row = `│ ${TEXT_START}left ${TEXT_END}││ right  ${TEXT_END}│`;
+  assert.deepEqual([rowText(row, 1, 8), rowText(row, 9, 18)].map(({ start, end }) => [start, end]), [[2, 6], [10, 15]]);
+  assert.deepEqual([rowText(`│ left  ││ ${TEXT_START}right │`, 1, 8)].map(({ start, end }) => [start, end]), [[2, 6]]);
 });
