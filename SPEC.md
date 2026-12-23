@@ -1620,7 +1620,8 @@ cloned repository of skills works as it is) and in the `skills/` folder it ships
 with; when two have the same name, the person's is used. The person turns a
 skill on or off per project, from the palette or with `/skill <name>` in
 headless; the names are kept in the project settings. A skill that is on has one
-line in the full block and a change is a line in the next footer (§5.3); the agent reads its page with `skill`.
+line in the full block and a change is a line in the next footer (§5.3); the agent reads its page with `skill`. The system prompt tells it to look at
+the skills before it starts a step, because a list alone does not say when to use it.
 Nothing about a skill is in the frozen head, so a toggle takes effect at the
 agent's next request and rebuilds nothing. A skill's page is an ordinary tool
 result in the context. The agent cannot turn a skill on or off.
@@ -1644,7 +1645,10 @@ Cartographer ships these skills in `skills/`:
 
 - `last30days` describes the `last30days` research command; the command itself
   is installed by the person.
-- `delete-comments` is a procedure to audit and remove code comments.
+- `delete-comments` is a procedure to sort code comments, delete or move them,
+  and keep new ones out with a lint rule.
+- `running-apps` teaches a small model to run one instance of an app at a time,
+  to read its output, and to stop it.
 - `lean-reading` teaches a small model to find code with `rg -n` and read only
   the line range it needs, instead of pinning or keeping whole large files.
 - `proof-before-done` teaches a small model to run the build and tests, and quote
@@ -1653,6 +1657,9 @@ Cartographer ships these skills in `skills/`:
 - `cli-tools` names the command-line tools to use in `bash` for searching, for
   one change in many files, for data files, timing and Rust tests, each with an
   example and the plain tool to use when it is not installed.
+- `tests-audit` teaches a small model to go through a project's tests one part at
+  a time, to keep each test that catches a real break, and to remove or merge the
+  rest without losing the only guard for one.
 
 **Creation is separate from editing.** `create` writes a file that must not
 exist and refuses a path that already does. The package's own `write` tool
