@@ -1,0 +1,16 @@
+# Headless reads lines during a run: possible breaks (unfixed)
+
+Branch `fix/headless-reads-during-run` (2026-12-22). Why: headless took the next line only when the whole run had ended,
+so in VESSEL three messages and a `/pause` had no effect for about 40 minutes. Now lines are read at once; `/pause` and
+`/steer` act during the run, and every other line waits its turn (`src/runtime/line-queue.ts`).
+
+| # | Way it could break | Likelihood | Source |
+|---|---|---|---|
+| 1 | A script that pipes a message and `/pause` together pauses the run at its start. Before, the pause came after the run | low, on purpose | builder |
+| 2 | `/steer` is read at the next step: while the model writes one very long reply, the message waits for its end | medium, by design of a steer | builder |
+| 3 | A message sent without `/steer` still waits for the whole run, and nothing tells the sender so | medium | builder |
+| 4 | A pause between two steps ends the run. `/pause off` with nothing waiting does not start it again; that needs a message or `/resume`. The same in the terminal | medium | builder |
+| 5 | `/steer` that arrives as the run ends starts a run of its own, and the lines behind it wait for that one | low, harmless | builder |
+| 6 | A message and a steer whose two runs both fail: only one reason is printed | very low | builder |
+| 7 | `/steer` takes no skill and makes no rule: `/steer /rule …` sends the words as they are | low | builder |
+| 8 | In the terminal, a message sent while a reply is held breaks off only the stream, not the run. Whether the model is then asked twice was not checked | unknown | builder |

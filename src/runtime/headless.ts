@@ -2,13 +2,20 @@
  * The headless driver: a bare line-based stdin/stdout loop, for driving the
  * agent where there is no screen.
  *
+ * Lines are read at once, also while the agent works. `/pause` and `/steer` act
+ * when they are read; every other line waits for the run to end, and then they
+ * are carried out in the order they were written, so a script can send a
+ * message and `/quit` and still get its answer.
+ *
  * Line semantics:
+ *   /steer     — /steer <message> gives the run the message at its next step.
  *   /collapse  — the person collapses the context on the spot: run the
  *                ceremony, print the plain report, keep going.
  *   /pause     — /pause holds the run where it is and /pause off lets it go on
  *                (§9): nothing is committed or discarded, and the agent is not
- *                told. A line typed while the agent is held lets the held reply
- *                go and is the next thing the agent reads.
+ *                told. What waited when the pause came goes on waiting until
+ *                /pause off. A message, /collapse or /quit typed during the pause
+ *                lets go of a held reply and of the lines that wait.
  *   /help      — the commands.
  *   /quit      — end the session (also on stdin EOF).
  *   anything else — a person message to the agent.
@@ -54,6 +61,7 @@ import { runEndText } from "./run-end.js";
 import { clearScratch } from "./paths.js";
 import type { ModelRef } from "./config.js";
 import { advertisesCapacity, findModel, formatModelRef, indexModels } from "./model-catalog.js";
+import { createLineQueue } from "./line-queue.js";
 import { createJobTable, formatExit, stopAllJobs, summarizeJobs } from "./jobs.js";
 import { scanSkills, skillRoots, toggledSkills } from "./skills.js";
 
@@ -82,7 +90,8 @@ const HELP = [
   "  /jobs      list persistent piped jobs",
   "  /resume    start or resume the agent with a fresh state block (no message)",
   "  /collapse  collapse the context now — the Brain rebuilds it",
-  "  /pause     hold the run where it is (/pause off lets it go on)",
+  "  /steer     /steer <message> reaches the agent while it works; any other line waits until it is done",
+  "  /pause     hold the run where it is, also while the agent works (/pause off lets it go on)",
   "  /mode      show modes; /mode edit, read-only, strict, relaxed, sleep-on or sleep-off changes them",
   "  /skill     list skills; /skill <name> turns one on or off for this project",
   "  /use       /use <skill> <message> sends the message with that skill's page in front of it",
@@ -92,6 +101,14 @@ const HELP = [
   "  /help      see this",
   "  /quit      end the session",
 ].join("\n");
+
+/** Lines that ask or set something and leave the run alone: typed during a pause, they do not end it. */
+const LEAVES_PAUSE = /^\/(help|jobs|mode|model|skills?|scratch|wipe)$|^\/(mode|model|skill|scratch) /;
+
+/** The message of a `/steer <message>` line; undefined when the line is not one. */
+function steerMessageOf(line: string): string | undefined {
+  return line === "/steer" || /^\/steer\s/.test(line) ? line.slice("/steer".length).trim() : undefined;
+}
 
 function writeLine(stream: Writable, line: string): void {
   stream.write(`${line}\n`);
@@ -223,6 +240,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   // editing); without it a person may reach a promptless screen with no way
   // to type. Piped use stays non-terminal.
   const rl = createInterface({ input: options.input, terminal: inputIsTTY });
+  const lines = createLineQueue();
   let linesSeen = 0;
   let wipeArmed = false;
   let scratchClearArmed = false;
@@ -233,16 +251,51 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   const fail = (err: SessionFailed): void => {
     failure ??= err;
     rl.close();
+    lines.stop();
   };
 
   // Everything that touches the session runs one at a time: a line, and the
-  // collapse a run ended in. A line that arrives during a collapse waits in the
-  // reader and is the next thing the rebuilt agent is given.
+  // collapse a run ended in. `/pause` and `/steer` are the exceptions: they must
+  // reach a run in progress, and wait only while a collapse replaces the session.
   let queue: Promise<unknown> = Promise.resolve();
   const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
     const run = queue.then(work, work);
     queue = run.catch(() => undefined);
     return run;
+  };
+  /** The same for a line: what is ahead of it can be a long run, and `/pause` and `/steer` must reach that one too. */
+  const exclusiveLine = (work: () => Promise<void>): Promise<void> => {
+    lines.waitsForRun();
+    return exclusive(() => {
+      lines.goesOn();
+      return work();
+    });
+  };
+
+  let replacing: Promise<void> | undefined;
+  /** A `/pause` or `/steer` that is acting on the session right now. */
+  let acting: Promise<unknown> = Promise.resolve();
+  /** Mark the session as being replaced for as long as `work` takes. */
+  const whileReplacing = async <T>(work: () => Promise<T>): Promise<T> => {
+    let over = (): void => undefined;
+    replacing = new Promise((resolve) => { over = resolve; });
+    try {
+      await acting.catch(() => undefined);
+      return await work();
+    } finally {
+      replacing = undefined;
+      over();
+    }
+  };
+
+  // A message and a steer can end in the same failed run: the reason is said once.
+  let endsReported = 0;
+  const reportEnd = (settled: Parameters<typeof runEndText>[0], reportedBefore: number): void => {
+    // A run that ended because the context ran out is not "nothing left
+    // to do": the collapse that follows is the answer.
+    if (settled.status === "done" || session.state.collapseRequested !== null || endsReported !== reportedBefore) return;
+    endsReported += 1;
+    writeLine(error, `(${runEndText(settled)})`);
   };
 
   /**
@@ -267,7 +320,9 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         break;
       }
       try {
-        session = await runCollapse(session, sessionOptions(), output, verdict.reason, true, verdict.trigger);
+        await whileReplacing(async () => {
+          session = await runCollapse(session, sessionOptions(), output, verdict.reason, true, verdict.trigger);
+        });
         await printVisibleChat();
       } catch (err) {
         if (err instanceof SessionFailed) return fail(err);
@@ -312,8 +367,6 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       }).catch((err: unknown) => writeLine(error, `(the run failed: ${err instanceof Error ? err.message : String(err)})`));
     });
   };
-  await watchSession();
-
   const wipeSession = async (): Promise<void> => {
     if (options.resetProjectBrain === undefined) {
       writeLine(error, "(wipe unavailable: this host cannot replace the project Brain)");
@@ -342,17 +395,117 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       if (record.author === "agent" || record.author === "system") seenChat.add(record.id);
     }
     closing = false;
+    lines.release();
     await watchSession();
     if (result.error !== undefined) writeLine(error, `(wipe failed: ${result.error}; reopened the remaining project state)`);
     else writeLine(output, `carto: wiped ${options.root}/.brain; fresh session ready.`);
   };
 
+  /** Resolves when `/pause` or `/steer` may act: no line is half handed over and no session half replaced. */
+  const agentReachable = async (): Promise<void> => {
+    for (;;) {
+      await lines.settled();
+      if (replacing === undefined) return;
+      await replacing;
+    }
+  };
+  /** A steer that comes as its run ends starts one of its own: the next line waits for that too. */
+  let steered = false;
+  const letHeldReplyGo = async (): Promise<void> => {
+    if (!session.freeze.frozen()) return;
+    writeLine(output, "(the held reply ends here)");
+    // Stopping the run, not only its stream: a stream that breaks off is asked for again.
+    await interruptRun(session);
+  };
+
+  const pause = async (to: boolean | undefined): Promise<void> => {
+    await agentReachable();
+    if (closing) return;
+    const want = to ?? !session.state.paused;
+    // Before the pause itself: it can end the run, and then the next line would go out.
+    if (want) lines.hold();
+    const toggled = togglePause(session, want);
+    acting = toggled;
+    try {
+      writeLine(output, (await toggled).line.replaceAll("^v", "/pause off"));
+    } catch (err) {
+      writeLine(error, `(the pause failed: ${err instanceof Error ? err.message : String(err)})`);
+    }
+    if (!session.state.paused) lines.release();
+  };
+
+  const steer = async (line: string, message: string): Promise<void> => {
+    await agentReachable();
+    if (closing) return;
+    const target = session;
+    const reported = endsReported;
+    const sent = (async () => {
+      const live = await target.harness.snapshot(LiveDoc, target.conversation.id, BACKGROUND_CONTEXT);
+      return live?.run === undefined ? undefined : submitInput(target, message, "steer");
+    })();
+    acting = sent;
+    const submission = await sent;
+    // Nothing to steer: it is an ordinary message, and the next one.
+    if (submission === undefined) return lines.addFirst(line);
+    steered = true;
+    void submission.wait(BACKGROUND_CONTEXT).then((settled) => reportEnd(settled, reported)).catch(() => undefined);
+  };
+
+  /** One line, as it is read: what must reach a run acts here, the rest waits its turn. */
+  const accept = async (raw: string): Promise<void> => {
+    if (failure !== undefined) return;
+    linesSeen += 1;
+    const line = raw.trim();
+    if (line === "") return;
+    if (line === "/pause" || line.startsWith("/pause ")) {
+      const argument = line.slice("/pause".length).trim();
+      const to = argument === "on" ? true : argument === "off" ? false : argument === "" ? undefined : null;
+      if (to === null) return writeLine(error, "(/pause, /pause on, or /pause off)");
+      return pause(to);
+    }
+    const steered = steerMessageOf(line);
+    if (steered === "") return writeLine(error, "(/steer <message>)");
+    if (steered !== undefined) return steer(line, steered);
+    if (lines.held()) {
+      if (LEAVES_PAUSE.test(line)) return lines.addFirst(line);
+      if (line === "/resume" && (session.freeze.frozen() || lines.size() > 0)) return pause(false);
+      if (line === "/resume") return lines.addFirst(line);
+      lines.add(line);
+      await letHeldReplyGo();
+      return lines.release();
+    }
+    lines.add(line);
+  };
+  let intake: Promise<void> = Promise.resolve();
+  const takeIn = (work: () => Promise<void> | void): void => {
+    intake = intake.then(work).catch((err: unknown) => {
+      if (failure === undefined && !closing) writeLine(error, `(the line failed: ${err instanceof Error ? err.message : String(err)})`);
+    });
+  };
+  rl.on("line", (raw) => takeIn(() => accept(raw)));
+  // Nobody is left to end a pause.
+  rl.on("close", () => takeIn(async () => {
+    if (failure === undefined) await letHeldReplyGo().catch(() => undefined);
+    lines.end();
+  }));
+
+  const nextLine = async (): Promise<string | undefined> => {
+    const line = await lines.next();
+    if (steered) {
+      steered = false;
+      await exclusiveLine(async () => {
+        lines.waitsForRun();
+        await settle();
+      });
+      lines.goesOn();
+    }
+    return line;
+  };
+
+  await watchSession();
   try {
-    for await (const raw of rl) {
+    for (let line = await nextLine(); line !== undefined; line = await nextLine()) {
       if (failure !== undefined) break;
-      linesSeen += 1;
-      const line = raw.trim();
-      if (line === "") continue;
       if (line === "/wipe") {
         wipeArmed = true;
         writeLine(output, `Wipe ${options.root}/.brain? This permanently deletes the Brain, archive, history and project settings, and removes the scratch folder .scratch/carto; project files and global config remain. Type /wipe confirm to delete and start fresh; any other line cancels.`);
@@ -432,43 +585,17 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         } catch (err) { writeLine(error, `(skill not changed: ${err instanceof Error ? err.message : String(err)})`); }
         continue;
       }
-      if (line === "/pause" || line.startsWith("/pause ")) {
-        const argument = line.slice("/pause".length).trim();
-        const to = argument === "on" ? true : argument === "off" ? false : argument === "" ? undefined : null;
-        if (to === null) {
-          writeLine(error, "(/pause, /pause on, or /pause off)");
-          continue;
-        }
-        // Not behind the lock: a pause must land while the agent is working.
-        try {
-          writeLine(output, (await togglePause(session, to)).line);
-        } catch (err) {
-          writeLine(error, `(the pause failed: ${err instanceof Error ? err.message : String(err)})`);
-        }
-        continue;
-      }
       if (line === "/resume") {
-        // Unfreezing a held mid-stream reply must run outside `exclusive`,
-        // because the held run is currently holding that lock.
-        if (session.state.paused && session.freeze.frozen()) {
-          try {
-            writeLine(output, (await resumeSession(session)).line);
-          } catch (err) {
-            writeLine(error, `(resume failed: ${err instanceof Error ? err.message : String(err)})`);
-          }
-          continue;
-        }
-        // Strict non-action when already running and not held.
+        // Strict non-action when already running.
         const live = await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT).catch(() => undefined);
         if (live?.run !== undefined) continue;
-        await exclusive(async () => {
+        await exclusiveLine(async () => {
           try {
             const outcome = await resumeSession(session);
             if (outcome.kind !== "started" || outcome.submission === undefined) return;
-            const settled = await outcome.submission.wait(BACKGROUND_CONTEXT);
-            if (settled.status !== "done" && session.state.collapseRequested === null) {
-              writeLine(error, `(${runEndText(settled)})`);
-            }
+            lines.waitsForRun();
+            const reported = endsReported;
+            reportEnd(await outcome.submission.wait(BACKGROUND_CONTEXT), reported);
             await waitForRunEnd(session);
           } catch (err) {
             writeLine(error, `(resume failed: ${err instanceof Error ? err.message : String(err)})`);
@@ -511,7 +638,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         continue;
       }
       if (line === "/collapse") {
-        await exclusive(async () => {
+        await exclusiveLine(async () => {
           session = await runCollapse(session, sessionOptions(), output, "person requested (/collapse)");
           await watchSession();
           await printVisibleChat();
@@ -519,7 +646,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         continue;
       }
       // `/use <skill> <message>`: the message goes in with that skill's page in front of it.
-      let message = line;
+      let message = steerMessageOf(line) ?? line;
       let called: ReturnType<typeof scanSkills>[number] | undefined;
       if (line === "/use" || line.startsWith("/use ")) {
         const [, name = "", rest = ""] = /^\/use\s+(\S+)\s*([\s\S]*)$/.exec(line) ?? [];
@@ -543,23 +670,13 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         message = ruleText;
       }
 
-      await exclusive(async () => {
-        // A line written while the agent is held in its stream lets go of that
-        // stream first (§9): the held reply ends here, and this line is the next
-        // thing the agent reads.
-        if (session.freeze.frozen()) {
-          session.freeze.abandon();
-          writeLine(output, "(the held reply ends here — your line is the next thing)");
-        }
+      await exclusiveLine(async () => {
         try {
           const submission = called === undefined ? await submitInput(session, message, "followUp", { rule }) : await submitSkillInput(session, called, message);
           if (rule) writeLine(output, `(${await ruleSentLine(session.brain, message)})`);
-          const settled = await submission.wait(BACKGROUND_CONTEXT);
-          // A run that ended because the context ran out is not "nothing left
-          // to do": the collapse that follows is the answer.
-          if (settled.status !== "done" && session.state.collapseRequested === null) {
-            writeLine(error, `(${runEndText(settled)})`);
-          }
+          lines.waitsForRun();
+          const reported = endsReported;
+          reportEnd(await submission.wait(BACKGROUND_CONTEXT), reported);
           await waitForRunEnd(session);
         } catch (err) {
           writeLine(error, `(the run failed: ${err instanceof Error ? err.message : String(err)})`);
@@ -569,6 +686,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     }
   } finally {
     closing = true;
+    rl.close();
+    lines.stop();
     await watch?.stop().catch(() => undefined);
     await queue;
     await stopAllJobs(jobs);

@@ -2063,6 +2063,16 @@ sent.
 
 **Cancel** is an interrupt plus dropping what was queued.
 
+**Headless** reads its lines while the agent works. `/pause`, `/pause on` and
+`/pause off` act when they are read, and `/steer <message>` sends the message to
+the run as a steer; with nothing running it is an ordinary message. Every other
+line, `/quit` too, waits until the run has ended, and the lines are carried out
+in the order they were written: a script can send a message and `/quit` and still
+get its answer. Lines that waited when a pause came wait until it ends. A
+message, `/collapse`, `/quit` or the end of the input during a pause ends a held
+reply and sends what waited; a line that only asks or sets something, such as
+`/jobs` or `/mode`, does not.
+
 **A run that fails** (the server is off, the key is refused, the model is gone)
 says why in the transcript, in the place where it failed, and the line stays
 there until Carto closes or the context collapses. It is for the person: it is not in Chat, and

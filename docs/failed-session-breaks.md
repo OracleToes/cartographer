@@ -19,5 +19,5 @@ not confirmed.
 | 4 | In the terminal UI a message that was already on its way when the session failed is not put back in the input box | low | builder |
 | 5 | A reader that takes nothing for 10 seconds loses what was not read yet when Carto ends | very low | builder |
 | 6 | A script that starts Carto again whenever it ends will loop while the store stays broken | low | builder |
-| 7 | `/quit` and `/exit` wait behind an answer that is still streaming or held by `/pause`; with an answer that never ends Carto does not end. The same before this branch | medium | verifier |
+| 7 | `/quit` and `/exit` wait until the whole run has ended; with a model that never finishes Carto does not end. On purpose, so that a script gets its answer: `/pause on` and then `/quit` ends it at once | medium | verifier |
 | 8 | A `/collapse` that fails before the old session is closed ends headless Carto, though the session still works. The same before this branch | low | verifier |
