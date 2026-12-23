@@ -1379,6 +1379,8 @@ export interface PauseOutcome {
   readonly interrupted: boolean;
   /** An unpause let a held reply go on, rather than merely letting the agent run again. */
   readonly resumed: boolean;
+  /** How many messages of the person an unpause sent on, because the pause had ended the run they waited behind. */
+  readonly released?: number;
   /** One line, plain, for the transcript and the headless driver. */
   readonly line: string;
 }
@@ -1463,6 +1465,7 @@ export async function togglePause(session: LiveSession, to?: boolean): Promise<P
     held: false,
     interrupted: false,
     resumed,
+    released,
     line: resumed ? "on again — the agent goes on with its stream" : released > 0 ? "on again — what you sent goes to the agent now" : "on again — the agent may work again",
   };
 }
@@ -1525,6 +1528,12 @@ export async function interruptRun(session: LiveSession): Promise<boolean> {
   return result === "marked";
 }
 
+/** How many messages of the person wait in the session for a run to take them. */
+export async function queuedInputs(session: LiveSession): Promise<number> {
+  const inbox = await session.harness.snapshot(InboxDoc, session.conversation.id, BACKGROUND_CONTEXT);
+  return (inbox?.items ?? []).filter((item) => item.mode !== "write").length;
+}
+
 /**
  * Send what the person queued behind a stopped or failed run. Pi's task abort ends the
  * run where it is and leaves the inbox as it was: nothing places a queued
@@ -1535,8 +1544,7 @@ export async function interruptRun(session: LiveSession): Promise<boolean> {
  * queued, or when a run is already under way and will place them itself.
  */
 export async function releaseQueuedInputs(session: LiveSession): Promise<number> {
-  const inbox = await session.harness.snapshot(InboxDoc, session.conversation.id, BACKGROUND_CONTEXT);
-  const queued = (inbox?.items ?? []).filter((item) => item.mode !== "write").length;
+  const queued = await queuedInputs(session);
   if (queued === 0) return 0;
   const live = await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT);
   if (live?.run !== undefined) return 0;
