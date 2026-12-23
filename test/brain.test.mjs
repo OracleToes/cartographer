@@ -17,28 +17,11 @@ test("chat.update replaces text and stamps updatedAt; unknown id throws", () => 
   assert.throws(() => applyWrite(brain, { kind: "chat.update", id: "nope", text: "x", updatedAt: at(2) }, at(2)), BrainError);
 });
 
-test("ledger.upsert creates then replaces", () => {
-  let brain = applyWrite(emptyBrain(), { kind: "ledger.upsert", entry: ledger("g1", "instruction", "keep the tests green", at(1)) }, at(1));
-  assert.equal(brain.ledger[0].kind, "instruction");
-  brain = applyWrite(brain, { kind: "ledger.upsert", entry: ledger("g1", "instruction", "keep the build green", at(2)) }, at(2));
-  assert.equal(brain.ledger.length, 1);
-  assert.equal(brain.ledger[0].text, "keep the build green");
-});
-
-test("atlas.upsert stores links as written; unconnected nodes float freely", () => {
-  const brain = applyWrite(emptyBrain(), { kind: "atlas.upsert", node: node("a1", "title", "c", at(1), ["ghost"]) }, at(1));
-  assert.equal(brain.atlas[0].links.length, 1);
-  assert.equal(brain.atlas[0].links[0], "ghost");
-  const floating = applyWrite(brain, { kind: "atlas.upsert", node: node("a2", "solo", "c", at(2)) }, at(2));
-  assert.equal(floating.atlas.length, 2);
-  assert.equal(floating.atlas[1].links.length, 0);
-});
-
 test("links survive deletion as written (no cascade); stale is a marker on the entry", () => {
   let brain = applyWrite(emptyBrain(), { kind: "atlas.upsert", node: node("a1", "one", "c", at(1)) }, at(1));
   brain = applyWrite(brain, { kind: "atlas.upsert", node: node("a2", "two", "c", at(2), ["a1"]) }, at(2));
   brain = applyWrite(brain, { kind: "delete", target: "atlas", id: "a1" }, at(3));
-  // No cascade: the link to the deleted node stays as written; the agent tends it.
+  // No cascade, and no check of what a link names: the link to the deleted node stays as written; the agent tends it.
   assert.equal(brain.atlas.length, 1);
   assert.equal(brain.atlas[0].links.length, 1);
   assert.equal(brain.atlas[0].links[0], "a1");
@@ -64,6 +47,7 @@ test("an update keeps the mark the person placed, and drops the agent's own", ()
     brain = applyWrite(brain, { kind: "ledger.upsert", entry: entry("b") }, at(3));
     brain = applyWrite(brain, { kind: "atlas.upsert", node: node("a1", "one", "b", at(3), [], []) }, at(3));
     assert.deepEqual([brain.ledger[0].text, brain.atlas[0].text], ["b", "b"], "the update is written");
+    assert.deepEqual([brain.ledger.length, brain.atlas.length], [1, 1], "in place of the old record");
     assert.deepEqual([brain.ledger[0].mark, brain.atlas[0].mark], [kept, kept], `the mark of the ${author}`);
   }
 });
@@ -77,7 +61,6 @@ test("deleting an unknown record in any Brain layer throws", () => {
     );
   }
 });
-
 
 test("an unpin releases the item for the next collapse's sweep; a re-pin, a drop or the sweep take it back out", () => {
   const item = (id, pinned) => ({ id, text: `text of ${id}`, kind: "toolResult", createdAt: at(1), pinned });
