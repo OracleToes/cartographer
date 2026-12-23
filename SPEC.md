@@ -1653,6 +1653,9 @@ Cartographer ships these skills in `skills/`:
 - `cli-tools` names the command-line tools to use in `bash` for searching, for
   one change in many files, for data files, timing and Rust tests, each with an
   example and the plain tool to use when it is not installed.
+- `tests-audit` teaches a small model to go through a project's tests one part at
+  a time, to keep each test that catches a real break, and to remove or merge the
+  rest without losing the only guard for one.
 
 **Creation is separate from editing.** `create` writes a file that must not
 exist and refuses a path that already does. The package's own `write` tool
