@@ -23,8 +23,8 @@ which part they mean.
   or a limit of the platform, is a Decision Record, not an Excuse. Without it the
   next agent "cleans up" the code and breaks it. Give its pointer a reason:
   `// -> ADR-0007 -- looks odd, must stay: driver bug`.
-- Could a type, a test or a lint rule hold the decision instead? Add it to the
-  Ledger note with the hacks. Do not write it now.
+- Could a type, a test or a lint rule hold the decision instead? Add that
+  idea to the Ledger note with the hacks. Do not build the type, test or rule now.
 - List a hack: keep one open Ledger `note` for all of them, and add each with
   `append`: the file, the function and what is wrong. Do not fix it now. If the
   project keeps its own list of issues, add it there too.
