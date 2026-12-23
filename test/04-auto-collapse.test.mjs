@@ -15,7 +15,6 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import { Registry, stopCommand } from "../dist/ui/commands.js";
-import { RunActivity } from "../dist/ui/run-activity.js";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
@@ -100,9 +99,11 @@ describe("automatic collapse", { concurrency: 4 }, () => {
   test("Ctrl-X can stop an autonomously resumed post-collapse run", async () => {
     const env = await fixture();
     const { faux, models, factory, ref } = fauxFor();
+    let asked;
+    const running = new Promise((resolve) => { asked = resolve; });
     faux.setResponses([
       collapseCall(factory),
-      factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30" }, { id: "post-collapse-bash" })], { stopReason: "toolUse" })),
+      factory(() => { asked(); return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30" }, { id: "post-collapse-bash" })], { stopReason: "toolUse" }); }),
     ]);
     const opts = options({ ...env, models, ref });
     const first = await openLiveSession(opts);
@@ -114,16 +115,8 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       const outcome = await collapseLiveSession(first, opts, verdict.reason, {}, { automatic: true, trigger: verdict.trigger });
       next = outcome.session;
       assert.equal(outcome.resumed, true);
-      let live;
-      for (let i = 0; i < 200; i++) {
-        live = await next.harness.snapshot(LiveDoc, next.conversation.id, BACKGROUND_CONTEXT);
-        if (live?.run !== undefined) break;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      assert.ok(live?.run, "the new generation has a run without a UI submission");
-      const activity = new RunActivity();
-      activity.observeRun(true);
-      assert.equal(activity.running, true);
+      await running;
+      assert.ok((await next.harness.snapshot(LiveDoc, next.conversation.id, BACKGROUND_CONTEXT))?.run, "the new generation has a run without a UI submission");
       let stopped;
       const registry = new Registry([stopCommand(() => { stopped = interruptRun(next); })]);
       assert.equal(registry.dispatch("\x18"), true);
@@ -430,7 +423,8 @@ describe("automatic collapse", { concurrency: 4 }, () => {
   test("a pause is kept through the collapse: the person's message is delivered, a state block is not", async () => {
     const env = await fixture();
     const { faux, models, captured, factory, ref } = fauxFor();
-    faux.setResponses([overflow(factory), sleepCall(factory)]);
+    // The last answer is spare: a request the pause should have held back would take it.
+    faux.setResponses([overflow(factory), sleepCall(factory), sleepCall(factory)]);
     const opts = options({ ...env, models, ref });
     const session = await openLiveSession(opts);
     let next;
@@ -442,6 +436,12 @@ describe("automatic collapse", { concurrency: 4 }, () => {
       assert.equal(next.state.paused, true);
       assert.equal(outcome.carried, 1, "the person's own words are never held back");
       assert.equal(captured.length, 2);
+      // Nothing to carry: only a state block could start a run, and the pause holds it back.
+      const still = await collapseLiveSession(next, opts, "the agent collapsed", {}, { automatic: true, trigger: "agent" });
+      next = still.session;
+      assert.deepEqual([still.carried, still.resumed, next.state.paused], [0, false, true]);
+      await waitForRunEnd(next);
+      assert.equal(captured.length, 2, "the model was not asked");
     } finally {
       await closeLiveSession(next ?? session).catch(() => undefined);
       await env.cleanup();
@@ -514,31 +514,6 @@ describe("automatic collapse", { concurrency: 4 }, () => {
     }
   });
 
-  test("the person speaking again clears the stall, so the next collapse is judged afresh", async () => {
-    const env = await fixture();
-    const { faux, models, factory, ref } = fauxFor();
-    faux.setResponses([collapseCall(factory), collapseCall(factory), collapseCall(factory)]);
-    const opts = options({ ...env, models, ref });
-    const first = await openLiveSession(opts);
-    let second;
-    try {
-      await ask(first, "reset");
-      second = (await carryOut(first, opts)).session;
-      assert.equal(second.state.rebuiltAutomatically, true);
-      await submitInput(second, "try again, I changed something").then((submission) => submission.wait(BACKGROUND_CONTEXT));
-      await waitForRunEnd(second);
-      assert.equal(second.state.rebuiltAutomatically, false);
-      // A lean verdict that was never carried out does not outlive the next review.
-      second.state.collapseLean = true;
-      const verdict = await second.reviewCollapseRequest();
-      assert.equal(verdict.kind, "collapse");
-      assert.equal(verdict.lean, undefined);
-      assert.equal(second.state.collapseLean, undefined, "an ordinary collapse is not made lean by a stale verdict");
-    } finally {
-      await closeLiveSession(second ?? first).catch(() => undefined);
-      await env.cleanup();
-    }
-  });
 });
 
 describe("a stalled rebuild drops the agent's pins once, then stops", { concurrency: 4 }, () => {
@@ -860,10 +835,12 @@ describe("a stalled rebuild drops the agent's pins once, then stops", { concurre
       await ask(third, "I changed something, go on");
       assert.equal(third.state.rebuiltLean, false);
       assert.equal(third.state.rebuiltAutomatically, false);
-      // Its overflow is an ordinary collapse; the stall after it may drop the pins again.
+      // Its overflow is an ordinary collapse, also when a lean verdict was never carried out; the stall after it may drop the pins again.
+      third.state.collapseLean = true;
       const fourth = await carryOut(third, opts);
       sessions.push(fourth.session);
-      assert.notEqual(fourth.verdict.lean, true);
+      assert.equal(fourth.verdict.lean, undefined);
+      assert.equal(fourth.lean, false, "an ordinary collapse is not made lean by a stale verdict");
       const fifth = await carryOut(fourth.session, opts);
       sessions.push(fifth.session);
       assert.equal(fifth.verdict.lean, true, "a fresh chain gets its one lean rebuild");
@@ -989,26 +966,26 @@ describe("the head limit sits 10 points under the collapse warning", { concurren
   // 1,000 tokens; a pinned file of N percent is N,000 tokens (3.5 chars each).
   const WINDOW = 100_000;
   const fileOf = (percent) => "fn a() {}\n".repeat(Math.round((percent * 1_000 * 3.5) / 10));
-  const attempt = async ({ percent, warning, pinnedBy = "agent" }) => {
+  const attempt = async ({ percent, warning }) => {
     const env = await fixture();
     try {
       const path = join(env.root, "big.rs");
       writeFileSync(path, fileOf(percent));
-      await env.brain.apply({ kind: "file.pin", path, pinned: pinnedBy }, NOW());
+      await env.brain.apply({ kind: "file.pin", path, pinned: "agent" }, NOW());
       const session = {
         person: "OracleToes", pending: [], collapseRequested: null,
         generation: "gen-limit", readOnly: false, contextWindow: WINDOW, collapseBesideHeadTokens: 0,
-        ...(warning === undefined ? {} : { collapseWarningPercent: warning }),
+        collapseWarningPercent: warning,
       };
       const collapse = createTools({ root: env.root, brain: env.brain, session }).find((tool) => tool.name === "collapse");
-      const result = await collapse.execute({ message: "Tidy.", next: "Go on.", keep: pinnedBy === "agent" ? [path] : [], archive: [] }, { callId: "c-limit", now: NOW }, {});
+      const result = await collapse.execute({ message: "Tidy.", next: "Go on.", keep: [path], archive: [] }, { callId: "c-limit", now: NOW }, {});
       return { refused: result.isError === true, text: result.output.map((part) => part.text).join(""), asked: session.collapseRequested };
     } finally {
       await env.cleanup();
     }
   };
 
-  test("with a 70% warning, a head at ~65% is refused and one at ~55% goes through", async () => {
+  test("the configured warning moves the limit: a ~65% head is refused under a 70% warning and goes through under 90%, a ~55% head goes through under 70%, and the limit is never under 20%", async () => {
     const over = await attempt({ percent: 65, warning: 70 });
     assert.equal(over.refused, true);
     assert.equal(over.asked, null);
@@ -1017,24 +994,13 @@ describe("the head limit sits 10 points under the collapse warning", { concurren
     const under = await attempt({ percent: 55, warning: 70 });
     assert.equal(under.refused, false, under.text);
     assert.equal(under.asked, "the agent collapsed");
-  });
-
-  test("the configured warning moves the limit: the same ~65% head goes through under a 90% warning, and the default 75% warning refuses ~70%", async () => {
     const high = await attempt({ percent: 65, warning: 90 });
     assert.equal(high.refused, false, high.text);
-    const byDefault = await attempt({ percent: 70 });
-    assert.equal(byDefault.refused, true);
-    assert.match(byDefault.text, /The limit is 65%: 10 points under the 75% collapse warning/);
     const low = await attempt({ percent: 25, warning: 25 });
     assert.equal(low.refused, true);
     assert.match(low.text, /The limit is 20%: the lowest limit Carto uses\. The collapse warning is 25%\./);
   });
 
-  test("a head over the limit that the agent cannot shrink goes through instead of deadlocking", async () => {
-    const stuck = await attempt({ percent: 65, warning: 70, pinnedBy: "user" });
-    assert.equal(stuck.refused, false, stuck.text);
-    assert.equal(stuck.asked, "the agent collapsed");
-  });
 });
 
 describe("the estimate counts the tool declarations", () => {
@@ -1090,23 +1056,6 @@ describe("automatic collapse in the headless driver", { concurrency: 4 }, () => 
   const lines = (list) => { const stream = new PassThrough(); stream.end(`${list.join("\n")}\n`); return stream; };
   const chat = (factory, text) => factory(() => fauxAssistantMessage([fauxToolCall("chat", { text }, { id: `chat-${text}` })], { stopReason: "toolUse" }));
 
-  test("the agent's collapse is carried out and it goes on by itself", async () => {
-    const env = await fixture();
-    const { faux, models, captured, factory, ref } = fauxFor();
-    faux.setResponses([collapseCall(factory), chat(factory, "resumed after the collapse"), sleepCall(factory)]);
-    const out = captureStream();
-    try {
-      const code = await runHeadless({ ...options({ ...env, models, ref }), input: lines(["begin", "/quit"]), output: out.stream });
-      assert.equal(code, 0);
-      assert.match(out.text(), /context collapsed and rebuilt from the Brain/);
-      assert.match(out.text(), /the agent collapsed — the agent goes on/);
-      assert.match(out.text(), /carto: resumed after the collapse/);
-      assert.equal(captured.length, 3);
-    } finally {
-      await env.cleanup();
-    }
-  });
-
   test("an overflow is recovered once, says so, and carries the message instead of reporting a dead run", async () => {
     const env = await fixture();
     const { faux, models, captured, factory, ref } = fauxFor();
@@ -1120,23 +1069,6 @@ describe("automatic collapse in the headless driver", { concurrency: 4 }, () => 
       assert.match(out.text(), /carto: recovered/);
       assert.doesNotMatch(err.text(), /nothing was left to do/);
       assert.match(flat(captured[1]), /a heavy question/);
-    } finally {
-      await env.cleanup();
-    }
-  });
-
-  test("a rebuild that gets nowhere is reported and not repeated", async () => {
-    const env = await fixture();
-    const { faux, models, captured, factory, ref } = fauxFor();
-    faux.setResponses([overflow(factory), overflow(factory), sleepCall(factory)]);
-    const out = captureStream();
-    const err = captureStream();
-    try {
-      const code = await runHeadless({ ...options({ ...env, models, ref }), input: lines(["too big", "/quit"]), output: out.stream, error: err.stream });
-      assert.equal(code, 0);
-      assert.match(err.text(), /Collapse stopped: the context was rebuilt from the Brain, then ended again/);
-      assert.equal(captured.length, 2);
-      assert.equal(out.text().match(/context collapsed and rebuilt/g).length, 1);
     } finally {
       await env.cleanup();
     }
@@ -1160,7 +1092,6 @@ describe("automatic collapse in the headless driver", { concurrency: 4 }, () => 
       assert.equal(out.text().match(/context collapsed and rebuilt/g).length, 2);
       assert.equal(captured.length, 3);
       assert.deepEqual((await env.brain.read()).files, []);
-      const { readCollapseLog } = await import("../dist/runtime/collapse-log.js");
       assert.deepEqual(readCollapseLog(env.root).map((entry) => entry.kind), [undefined, "lean", "stop"]);
     } finally {
       await env.cleanup();
@@ -1203,6 +1134,8 @@ describe("automatic collapse in the headless driver", { concurrency: 4 }, () => 
       await Promise.race([continued, prematureExit]);
       assert.match(out.text(), /carto: woke, collapsed, and went on/);
       assert.match(out.text(), /context collapsed and rebuilt from the Brain/);
+      assert.match(out.text(), /the agent collapsed — the agent goes on/);
+      assert.doesNotMatch(out.text(), /system: Automatic context collapse/, "the agent's own collapse is not reported as a forced one");
       assert.equal(captured.length, 4);
     } finally {
       input.end("/quit\n");

@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { emptyBrain } from "../dist/domain/records.js";
 import { openBrain } from "../dist/runtime/brain-store.js";
+import { TreeView } from "../dist/ui/tree-view.js";
 
 async function openTreeHandles(db, root) {
   const store = await openBrain(db);
@@ -21,11 +23,11 @@ function project() {
   return { base, root, db: join(root, ".brain", "brain.sqlite"), cleanup: () => rmSync(base, { recursive: true, force: true }) };
 }
 
-test("assign gives handles in the order given, and a known path keeps its handle", async () => {
+test("assign gives handles in the order given, files and folders counted apart, and a known path keeps its handle", async () => {
   const p = project();
   const t = await openTreeHandles(p.db, p.root);
   try {
-    assert.deepEqual(await t.assign([join(p.root, "b.ts"), join(p.root, "a.ts"), join(p.root, "a.ts")], "file"), ["F1", "F2", "F2"]);
+    assert.deepEqual(await t.assign([join(p.root, "b.ts"), "src", join(p.root, "a.ts"), ".", "a.ts"], ["file", "dir", "file", "dir", "file"]), ["F1", "D1", "F2", "D2", "F2"]);
     assert.deepEqual(await t.assign(["a.ts", "src/c.ts"], "file"), ["F2", "F3"]);
     assert.equal(await t.handleOfPath("src/c.ts"), "F3");
     assert.equal(await t.handleOfPath("nope.ts"), undefined);
@@ -36,41 +38,20 @@ test("assign gives handles in the order given, and a known path keeps its handle
   } finally { await t.close(); p.cleanup(); }
 });
 
-test("F and D counters are independent", async () => {
-  const p = project();
-  const t = await openTreeHandles(p.db, p.root);
-  try {
-    assert.deepEqual(await t.assign(["a.ts", "src", "b.ts", "."], ["file", "dir", "file", "dir"]), ["F1", "D1", "F2", "D2"]);
-  } finally { await t.close(); p.cleanup(); }
-});
-
-test("handles are stable across reopen, and the counter continues", async () => {
+test("a retired number is never given again, not to the same path and not after a reopen; the others keep theirs", async () => {
   const p = project();
   let t = await openTreeHandles(p.db, p.root);
   await t.assign(["a.ts", "b.ts"], "file");
-  await t.retire("a.ts");
+  assert.equal(await t.retire("b.ts"), true);
+  assert.equal(await t.retire("b.ts"), false);
   await t.close();
   t = await openTreeHandles(p.db, p.root);
   try {
-    assert.equal(await t.handleOfPath("b.ts"), "F2");
-    assert.equal((await t.pathOfHandle("F1")).state, "retired");
-    assert.deepEqual(await t.assign(["src/c.ts"], "file"), ["F3"]);
-  } finally { await t.close(); p.cleanup(); }
-});
-
-test("retire reports retired, never reuses the number, and a recreated path gets a new one", async () => {
-  const p = project();
-  const t = await openTreeHandles(p.db, p.root);
-  try {
-    await t.assign(["a.ts"], "file");
-    assert.equal(await t.retire("a.ts"), true);
-    assert.equal(await t.retire("a.ts"), false);
-    assert.equal(await t.handleOfPath("a.ts"), undefined);
-    const gone = await t.pathOfHandle("F1");
-    assert.equal(gone.state, "retired");
-    assert.equal(gone.rel, "a.ts");
-    assert.deepEqual(await t.assign(["a.ts"], "file"), ["F2"]);
-    assert.equal((await t.pathOfHandle("F1")).state, "retired");
+    assert.equal(await t.handleOfPath("a.ts"), "F1");
+    assert.equal(await t.handleOfPath("b.ts"), undefined);
+    assert.deepEqual(await t.assign(["b.ts"], "file"), ["F3"]);
+    const gone = await t.pathOfHandle("F2");
+    assert.deepEqual([gone.state, gone.rel], ["retired", "b.ts"]);
   } finally { await t.close(); p.cleanup(); }
 });
 
@@ -139,15 +120,16 @@ test("an empty path or the root as a file is rejected and retires nothing", asyn
   } finally { await t.close(); p.cleanup(); }
 });
 
-test("retiring a directory retires what is under it by path prefix, and never a sibling that shares the name's start", async () => {
+test("a folder found gone retires what was under it, and never a sibling that shares the name's start", async () => {
   const p = project();
   mkdirSync(join(p.root, "srcx"));
   writeFileSync(join(p.root, "srcx", "d.ts"), "x");
   const t = await openTreeHandles(p.db, p.root);
   try {
-    await t.assign(["src", "srcx"], "dir");
+    const [src] = await t.assign(["src", "srcx"], "dir");
     const [c, d, a] = await t.assign(["src/c.ts", "srcx/d.ts", "a.ts"], "file");
-    assert.ok((await t.retire("src")));
+    rmSync(join(p.root, "src"), { recursive: true });
+    assert.equal((await t.resolve(src)).state, "retired");
     assert.equal((await t.pathOfHandle(c)).state, "retired");
     assert.equal((await t.pathOfHandle(d)).state, "active");
     assert.equal((await t.pathOfHandle(a)).state, "active");
@@ -157,4 +139,90 @@ test("retiring a directory retires what is under it by path prefix, and never a 
     assert.equal((await t.pathOfHandle(inner)).state, "retired");
     assert.notEqual((await t.assign(["src/c.ts"], "file"))[0], c, "a recreated path gets a fresh number");
   } finally { await t.close(); p.cleanup(); }
+});
+
+// ── The Tree view, which shows these handles and gives none ─────────────────
+
+const plain = (text) => text.replace(/\u001b\[[0-9;]*m/g, "");
+
+async function rig() {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "carto-view-handles-")));
+  const root = join(base, "proj");
+  mkdirSync(join(root, ".brain"), { recursive: true });
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "a.ts"), "a");
+  writeFileSync(join(root, "src", "b.ts"), "b");
+  const dbPath = join(root, ".brain", "brain.sqlite");
+  let brain = await openBrain(dbPath);
+  const src = (name) => join(root, "src", name);
+  const r = {
+    root, src,
+    /** Number these files, as the agent's file tools do. */
+    use: async (...names) => (await brain.treeHandles(root)).assign(names.map(src), "file"),
+    get brain() { return brain; },
+    // A fresh view each time: what a person sees on opening the Tree view.
+    browse: async () => {
+      const view = new TreeView();
+      await view.refresh({ root, brain: emptyBrain() }, await brain.treeHandles(root));
+      return plain(view.render(120).join("\n"));
+    },
+    handleIn: (shown, name) => new RegExp(`(F\\d+|D\\d+)\\s+${name.replace(".", "\\.")}`).exec(shown)?.[1],
+    reopen: async () => { await brain.close(); brain = await openBrain(dbPath); },
+    cleanup: async () => { await brain.close(); rmSync(base, { recursive: true, force: true }); },
+  };
+  return r;
+}
+
+test("the Tree shows the number a file has, whoever gave it: the agent, another chat, or a run before this one", async () => {
+  const r = await rig();
+  const other = await openBrain(join(r.root, ".brain", "brain.sqlite"));
+  try {
+    await r.use("a.ts");
+    writeFileSync(r.src("c.ts"), "c");
+    await (await other.treeHandles(r.root)).assign([r.src("c.ts")], "file");
+    for (const when of ["now", "after a restart"]) {
+      const shown = await r.browse();
+      assert.deepEqual(["a.ts", "b.ts", "c.ts"].map((name) => r.handleIn(shown, name)), ["F1", undefined, "F2"], when);
+      if (when === "now") await r.reopen();
+    }
+  } finally { await other.close(); await r.cleanup(); }
+});
+
+test("a refresh writes nothing while nothing is gone, not even for a numbered file that git ignores", async () => {
+  const r = await rig();
+  try {
+    writeFileSync(r.src("ignored.log"), "x");
+    writeFileSync(join(r.root, ".gitignore"), "*.log\n");
+    await r.use("a.ts", "ignored.log");
+    const real = await r.brain.treeHandles(r.root);
+    const refuse = async () => { throw new Error("the Tree gives no number"); };
+    const view = new TreeView();
+    const notices = [];
+    view.onNotice = (text) => notices.push(text);
+    await view.refresh({ root: r.root, brain: emptyBrain() }, { ...real, assign: refuse, retire: refuse });
+    assert.deepEqual(notices, []);
+    assert.equal(await real.handleOfPath(r.src("ignored.log")), "F2");
+  } finally { await r.cleanup(); }
+});
+
+test("a table that cannot be read leaves the tree shown, says so once, and never rejects", async () => {
+  const r = await rig();
+  try {
+    const real = await r.brain.treeHandles(r.root);
+    await r.use("a.ts");
+    const data = { root: r.root, brain: emptyBrain() };
+    const broken = { ...real, knownHandles: async () => { throw new Error("database is locked"); } };
+    const view = new TreeView();
+    const notices = [];
+    view.onNotice = (text) => notices.push(text);
+    await view.refresh(data, broken);
+    await view.refresh(data, broken);
+    const shown = plain(view.render(120).join("\n"));
+    assert.match(shown, /a\.ts/);
+    assert.doesNotMatch(shown, /\bF\d+\b/);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0], /database is locked/);
+    await view.refresh(data, real);
+    assert.match(plain(view.render(120).join("\n")), /\bF1\b/, "the next good refresh recovers");
+  } finally { await r.cleanup(); }
 });

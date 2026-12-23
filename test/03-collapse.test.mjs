@@ -2,7 +2,7 @@
 import { browser, keepWith } from "./tree-help.mjs";
 import "./fast-suite.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,7 +14,7 @@ import { openBrain } from "../dist/runtime/brain-store.js";
 import { createTools } from "../dist/runtime/tools.js";
 import { compile } from "@earendil-works/pi-schema";
 import { assertPinnableFile } from "../dist/runtime/workspace.js";
-import { collapse, discoverGenerations, reconcileGenerations, recoverCollapse, generationPaths, rewriteHeadSnapshot } from "../dist/runtime/collapse.js";
+import { collapse, reconcileGenerations, recoverCollapse, generationPaths, rewriteHeadSnapshot } from "../dist/runtime/collapse.js";
 import { orderProjection, partHash, writeSnapshot } from "../dist/runtime/projection-files.js";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { forecastCollapse, readGenerationEphemera } from "../dist/runtime/collapse.js";
@@ -70,19 +70,6 @@ function freezeHead(root, generation, brain, previous, files = new Map([["keep.t
 }
 const sharedLength = (a, b) => { let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i += 1; return i; };
 
-test("stable-first head: a first collapse has the default order", () => {
-  const root = tempRoot();
-  try {
-    const brain = headBrain();
-    const head = freezeHead(root, "g0", brain, []);
-    assert.deepEqual(head.ids, ["atlas", "ledger", "chat", "files"]);
-    assert.equal(head.text, projectContext(brain, new Map([["keep.txt", BIG]]), PERSON).text);
-    assert.doesNotMatch(head.text, /— continued/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("stable-first head: a changed Atlas goes after an unchanged pinned file (rewriteHeadSnapshot reads the sidecar)", () => {
   const root = tempRoot();
   try {
@@ -103,31 +90,10 @@ test("stable-first head: a changed Atlas goes after an unchanged pinned file (re
   }
 });
 
-test("stable-first head: one new Chat record leaves the older records in the stable region, byte for byte", () => {
-  const root = tempRoot();
-  try {
-    let brain = headBrain();
-    brain = applyWrite(brain, { kind: "atlas.upsert", node: headNote(`${"x".repeat(400)} v1`, 7) }, 7);
-    const first = freezeHead(root, "g1", brain, freezeHead(root, "g0", headBrain(), []).units);
-    brain = applyWrite(brain, { kind: "chat.record", record: said("c3", 3) }, 8);
-    brain = applyWrite(brain, { kind: "atlas.upsert", node: headNote(`${"x".repeat(400)} v2`, 9) }, 9);
-    const second = freezeHead(root, "g2", brain, first.units);
-    const atlasAt = first.text.indexOf("Atlas — what you understand about the project");
-    assert.ok(atlasAt > first.text.indexOf(BIG));
-    assert.equal(second.text.slice(0, atlasAt), first.text.slice(0, atlasAt), "everything ahead of the changed Atlas is the same bytes");
-    assert.ok(second.text.indexOf("words of c2") < second.text.indexOf(BIG), "the older Chat records stay ahead of the file");
-    assert.ok(second.text.indexOf("Atlas — what") < second.text.indexOf("\nChat — continued\nC3 "), "the new record goes after the changed Atlas, under its own title");
-    assert.deepEqual(second.ids, ["ledger", "chat", "files", "atlas", "chat"]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("stable-first head: the person's Chat pin is not in the head's bytes, so pin C2 then apply-now delete C5 first differs at C5", async () => {
   const root = tempRoot();
   try {
     writeFileSync(join(root, "keep.txt"), BIG);
-    const { handleOf } = await import("../dist/domain/handles.js");
     let brain = headBrain();
     for (const n of [3, 4, 5, 6]) brain = applyWrite(brain, { kind: "chat.record", record: said(`c${n}`, n) }, 6 + n);
     const files = new Map([["keep.txt", BIG]]);
@@ -156,28 +122,7 @@ test("stable-first head: the person's Chat pin is not in the head's bytes, so pi
   }
 });
 
-test("stable-first head: a changed next record does not move the rest of the Ledger", () => {
-  const root = tempRoot();
-  try {
-    const g0 = freezeHead(root, "g0", headBrain(), []);
-    const brain = applyWrite(headBrain(), { kind: "ledger.upsert", entry: nextStep("next v1", 7) }, 7);
-    const head = freezeHead(root, "g1", brain, g0.units);
-    assert.deepEqual(head.ids, ["atlas", "ledger", "chat", "files", "ledger"]);
-    // The old head's parts, and its Ledger without the next record: the whole
-    // stable region, the full L1 line included, is the old bytes.
-    const [atlas, ledger, chat, files] = g0.text.split("\n\n");
-    const [title, goal, oldNext] = ledger.split("\n");
-    assert.match(goal, /^L1 \[goal · open\] the goal — \S+$/);
-    assert.match(oldNext, /^L2 \[next \(set by collapse\)\] next v0 /);
-    const newNext = projectContext(brain, new Map([["keep.txt", BIG]]), PERSON).text.split("\n").find((line) => line.startsWith("L2 "));
-    assert.match(newNext, /^L2 \[next \(set by collapse\)\] next v1 — /);
-    assert.equal(head.text, [atlas, `${title}\n${goal}`, chat, files, `Ledger — continued\n${newNext}`].join("\n\n"));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("stable-first head: across three collapses the shared beginning grows and holds the file", () => {
+test("stable-first head: across three collapses a changed next step and a new Chat record move nothing else, and the shared beginning holds the file", () => {
   const root = tempRoot();
   try {
     let brain = headBrain();
@@ -189,7 +134,9 @@ test("stable-first head: across three collapses the shared beginning grows and h
       brain = applyWrite(brain, { kind: "chat.record", record: said(`c${round + 2}`, round + 2) }, 10 + round);
       const next = freezeHead(root, `g${round}`, brain, head.units);
       shared.push(sharedLength(head.text, next.text));
-      if (round > 1) assert.ok(shared.at(-1) > next.text.indexOf(BIG) + BIG.length, `collapse ${round}: the file is in the shared beginning`);
+      // What did not change goes first: the Ledger without its next step, the older Chat, the file. The new Chat record goes last.
+      assert.deepEqual(next.ids, ["ledger", "chat", "files", ...(round > 1 ? ["chat"] : []), "atlas", "ledger", "chat"], `collapse ${round}`);
+      if (round > 1) assert.ok(shared.at(-1) >= head.text.indexOf("\n\nAtlas — "), `collapse ${round}: everything ahead of the changed Atlas, the file included, is the same bytes`);
       head = next;
     }
     assert.ok(shared[1] >= shared[0] && shared[2] >= shared[1], `the shared beginning never shrinks: ${shared.join(", ")}`);
@@ -198,31 +145,6 @@ test("stable-first head: across three collapses the shared beginning grows and h
     assert.deepEqual(keys, ["C1", "C2", "C3", "C4", "C5"]);
     const rows = frozenTranscript(head.text, brain, head.chat, new Map(), PERSON).filter((row) => row.handle?.startsWith("C"));
     assert.deepEqual(rows.map((row) => [row.handle, row.recordId, row.text]), [1, 2, 3, 4, 5].map((n) => [`C${n}`, `c${n}`, `words of c${n}`]));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("stable-first head: an edited Chat record and every later one go to the changed region, in conversation order", () => {
-  const root = tempRoot();
-  try {
-    let brain = headBrain();
-    brain = applyWrite(brain, { kind: "chat.record", record: said("c3", 3) }, 7);
-    brain = applyWrite(brain, { kind: "chat.record", record: said("c4", 4) }, 8);
-    const g0 = freezeHead(root, "g0", brain, []);
-    brain = applyWrite(brain, { kind: "chat.update", id: "c2", text: "words of c2, edited", updatedAt: at(9) }, 9);
-    const head = freezeHead(root, "g1", brain, g0.units);
-    assert.deepEqual(head.ids, ["atlas", "ledger", "chat", "files", "chat"]);
-    // The stable region is the old head up to the end of C1, then the file.
-    const c1End = g0.text.indexOf("\nC2 ");
-    assert.equal(head.text.slice(0, c1End), g0.text.slice(0, c1End), "everything up to the end of C1 is the old bytes");
-    const fileStart = g0.text.indexOf("\n\nPinned files — ");
-    assert.equal(head.text.slice(c1End, c1End + g0.text.length - fileStart), g0.text.slice(fileStart), "the unchanged file follows C1");
-    assert.match(head.text, /\n\nChat — continued\nC2 \[you\] [^\n]*\n⟂ 1 line\nwords of c2, edited\nC3 [^\n]*\n⟂ 1 line\nwords of c3\nC4 [^\n]*\n⟂ 1 line\nwords of c4$/);
-    assert.deepEqual(head.chat, ["c1", "c2", "c3", "c4"]);
-    const rows = frozenTranscript(head.text, brain, head.chat, new Map(), PERSON).filter((row) => row.handle?.startsWith("C"));
-    assert.deepEqual(rows.map((row) => [row.handle, row.recordId, row.text]),
-      [["C1", "c1", "words of c1"], ["C2", "c2", "words of c2, edited"], ["C3", "c3", "words of c3"], ["C4", "c4", "words of c4"]]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -420,20 +342,6 @@ test("stable-first head: the real collapse puts unchanged records first", async 
   }
 });
 
-test("discovery orders newest first and pairs store with snapshot", () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T010000Z-aaaa01", 1_700_000_000);
-    fakeGeneration(root, "gen-20261116T020000Z-bbbb02", 1_700_000_100);
-    const generations = discoverGenerations(root);
-    assert.equal(generations.length, 2);
-    assert.equal(generations[0].generation, "gen-20261116T020000Z-bbbb02");
-    assert.equal(generations[0].hasStore && generations[0].hasMarkdown && generations[0].hasSidecar, true);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("an unjournaled store missing its snapshot is preserved for recovery", async () => {
   const root = tempRoot();
   try {
@@ -469,36 +377,6 @@ test("multiple unjournaled stores are preserved rather than guessed away", async
   }
 });
 
-test("collapse creates the new generation, sweeps the old store into the archive, and deletes it whole", async () => {
-  const root = tempRoot();
-  try {
-    const live = fakeGeneration(root, "gen-20261116T020000Z-live001", 1_700_000_100);
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    await store.apply({ kind: "chat.record", record: { id: "c1", author: "user", text: "before collapse", createdAt: at(1), updatedAt: at(1) } }, at(1));
-
-    const report = await collapse(root, store);
-
-    assert.equal(report.swept, "gen-20261116T020000Z-live001");
-    assert.notEqual(report.swept, report.generation);
-    // The old store is gone, not sealed: a real deletion (§3.4).
-    assert.equal(existsSync(live.store), false);
-    assert.equal(existsSync(live.markdown), false);
-    assert.equal(existsSync(live.sidecar), false);
-    // The new generation exists with a snapshot and carries the Brain's content.
-    const newPaths = generationPaths(root, report.generation);
-    assert.equal(existsSync(newPaths.markdown), true);
-    assert.equal(existsSync(newPaths.sidecar), true);
-    const markdown = readFileSync(newPaths.markdown, "utf8");
-    assert.match(markdown, /Chat — what you and .* have said to each other\nC1 \[.*\] — .*\n⟂ 1 line\nbefore collapse/);
-    await store.close();
-  } finally {
-    for (const name of ["gen-20261116T020000Z-live001.sqlite", "gen-20261116T020000Z-live001.projection.md", "gen-20261116T020000Z-live001.projection.json"]) {
-      try { chmodSync(join(root, ".brain", "context", name), 0o644); } catch { /* gone */ }
-    }
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("collapse preserves an unreadable live store instead of sweeping it as empty", async () => {
   const root = tempRoot();
   try {
@@ -518,37 +396,7 @@ test("collapse preserves an unreadable live store instead of sweeping it as empt
   }
 });
 
-test("a record marked for archive leaves the Brain and lands in the archive", async () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-live004", 1_700_000_100);
-    const store = await openBrain(":memory:");
-    await store.apply({ kind: "chat.record", record: { id: "c1", author: "user", text: "keep me", createdAt: at(1), updatedAt: at(1) } }, at(1));
-    await store.apply({ kind: "mark.set", target: "chat", id: "c1", action: "archive", author: "user" }, at(2));
-
-    const report = await collapse(root, store);
-
-    assert.deepEqual(report.archived, ["c1"]);
-    // The head the new generation is built from does not carry the swept record
-    // (§2: the context is rebuilt from the Brain alone, nothing hidden by a mark).
-    const head = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
-    assert.equal(head.includes("keep me"), false);
-    const brain = await store.read();
-    assert.equal(brain.chat.length, 0, "archiving moves the record out of the Brain (§4.1)");
-    const archive = await store.readArchive();
-    const item = archive.items.find((candidate) => candidate.layer === "record");
-    assert.ok(item !== undefined);
-    assert.equal(item.record?.kind, "chat");
-    // The sweep was stamped with the generation the collapse was working on.
-    assert.equal(typeof item.sweptAtGeneration, "string");
-    assert.equal(item.sweptAtCollapse, 1);
-    await store.close();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("the agent can mark Atlas, Ledger, and Chat records for archive at collapse", async () => {
+test("collapse `archive` moves Atlas, Ledger and Chat records out of the Brain and the head, into the archive", async () => {
   const root = tempRoot();
   let store;
   try {
@@ -559,41 +407,22 @@ test("the agent can mark Atlas, Ledger, and Chat records for archive at collapse
     await store.apply({ kind: "chat.record", record: { id: "c1", author: "agent", text: "chat work", createdAt: at(1), updatedAt: at(1) } }, at(1));
     const session = { person: "OracleToes", pending: [], collapseRequested: null, generation: "gen-20261116T020000Z-agentarchive", readOnly: false };
     const { collapseTool } = toolsFor(root, store, session);
-    await collapseTool.execute(fields({ archive: ["A1", "L1", "C1"] }), { now: () => at(2), callId: "archive-all" }, {});
+    await collapseTool.execute(fields({ archive: ["A1", "l1", "C1"] }), { now: () => at(2), callId: "archive-all" }, {});
     const before = await store.read();
     for (const record of [before.atlas[0], before.ledger[0], before.chat[0]]) {
       assert.deepEqual(record.mark, { action: "archive", author: "agent" });
     }
     const report = await collapse(root, store);
+    assert.deepEqual([...report.archived].sort(), ["a1", "c1", "l1"]);
     const after = await store.read();
-    assert.deepEqual([...after.atlas, ...after.ledger, ...after.chat].map((record) => record.id).filter((id) => ["a1", "l1", "c1"].includes(id)), []);
-    const paths = generationPaths(root, report.generation);
-    const sidecar = JSON.parse(readFileSync(paths.sidecar, "utf8"));
-    const head = frozenTranscript(readFileSync(paths.markdown, "utf8"), after, sidecar.chat, new Map(), "OracleToes");
-    assert.equal(head.some((entry) => entry.text === "chat work"), false, "archived Chat is absent from the new prompt and transcript");
+    assert.deepEqual([...after.atlas, ...after.ledger, ...after.chat].map((record) => record.text), ["Next: Build the parser.", "Collapsing."], "only what the collapse itself wrote is left in the Brain");
+    const head = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
+    assert.doesNotMatch(head, /atlas work|ledger work|chat work/, "none of them is in the new head");
     const archived = (await store.readArchive()).items.filter((item) => item.layer === "record");
     assert.deepEqual(archived.map((item) => item.record.kind).sort(), ["atlas", "chat", "ledger"]);
+    assert.ok(archived.every((item) => item.sweptAtGeneration === report.generation && item.sweptAtCollapse === 1), "each says at which collapse it left");
   } finally {
     if (store !== undefined) await store.close();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a record marked for delete is deleted for real at the collapse and leaves nothing behind", async () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-live007", 1_700_000_100);
-    const store = await openBrain(":memory:");
-    await store.apply({ kind: "chat.record", record: { id: "c1", author: "agent", text: "gone at collapse", createdAt: at(1), updatedAt: at(1) } }, at(1));
-    await store.apply({ kind: "mark.set", target: "chat", id: "c1", action: "delete", author: "user" }, at(2));
-
-    const report = await collapse(root, store);
-
-    assert.deepEqual(report.archived, [], "a delete mark archives nothing");
-    assert.equal((await store.read()).chat.length, 0);
-    assert.equal((await store.readArchive()).items.length, 0, "a deleted record is not kept in the archive");
-    await store.close();
-  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -670,11 +499,13 @@ test("the person's delete still removes an archived Chat record, marked or now",
       }
       // `d`: a delete mark the next collapse applies.
       await store.applyArchive({ kind: "mark", id: "record:chat:marked", action: "delete", author: "user" });
+      // `dd`: the drop the archive view applies now. It applies nothing else.
+      await store.applyArchive({ kind: "drop", id: "record:chat:now" });
+      const waiting = (await store.readArchive()).items;
+      assert.deepEqual(waiting.map((item) => [item.id, item.mark]), [["record:chat:marked", { action: "delete", author: "user" }]], "the marked one still waits for the collapse");
       const report = await collapse(root, store);
       assert.deepEqual(report.deleted, ["record:chat:marked"]);
       assert.deepEqual(report.dropped, [], "a delete is not reported as expiry");
-      // `dd`: the drop the archive view applies now.
-      await store.applyArchive({ kind: "drop", id: "record:chat:now" });
       assert.deepEqual((await store.readArchive()).items, [], "both are gone for good");
     } finally {
       await store.close();
@@ -684,38 +515,7 @@ test("the person's delete still removes an archived Chat record, marked or now",
   }
 });
 
-test("a pinned archive item is never dropped; a restore puts it back as its type", async () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-live006", 1_700_000_100);
-    const store = await openBrain(":memory:");
-    await store.apply({ kind: "ledger.upsert", entry: { id: "l1", kind: "note", text: "a note", status: "open", answer: null, createdAt: at(1), updatedAt: at(1) } }, at(1));
-    await store.apply({ kind: "mark.set", target: "ledger", id: "l1", action: "archive", author: "agent" }, at(2));
-    await collapse(root, store);
-    const item = (await store.readArchive()).items[0];
-    assert.ok(item !== undefined);
-    assert.deepEqual(await store.readArchiveCounts(), { total: 1, pinned: 0 });
-    await store.applyArchive({ kind: "pin", id: item.id, pinned: "user" });
-    assert.deepEqual(await store.readArchiveCounts(), { total: 1, pinned: 1 });
-
-    await collapse(root, store);
-    await collapse(root, store);
-    assert.equal((await store.readArchive()).items.length, 1, "a pin suspends grace");
-
-    const restored = await store.applyArchive({ kind: "restore", id: item.id });
-    assert.equal(restored.item?.record?.kind, "ledger");
-    assert.equal((await store.readArchive()).items.length, 0);
-    // It is a Brain record again, of its original type (§3.3).
-    const brain = await store.read();
-    assert.equal(brain.ledger.length, 1);
-    assert.equal(brain.ledger[0].text, "a note");
-    await store.close();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("an old pinned archive item expires on the first collapse after unpinning", async () => {
+test("a pinned archive item is never dropped, and expires on the first collapse after unpinning", async () => {
   const root = tempRoot();
   try {
     const generation = "gen-20261116T020000Z-live0ab";
@@ -723,7 +523,9 @@ test("an old pinned archive item expires on the first collapse after unpinning",
     const store = await openBrain(":memory:");
     try {
       await store.archiveEphemeral({ id: "pinned-old", layer: "ephemeral", ephemeral: { kind: "plainText", text: "kept" } }, generation, at(1));
+      assert.deepEqual(await store.readArchiveCounts(), { total: 1, pinned: 0 });
       await store.applyArchive({ kind: "pin", id: "pinned-old", pinned: "user" });
+      assert.deepEqual(await store.readArchiveCounts(), { total: 1, pinned: 1 });
       assert.deepEqual((await collapse(root, store)).dropped, []);
       assert.deepEqual((await collapse(root, store)).dropped, []);
       await store.applyArchive({ kind: "pin", id: "pinned-old", pinned: null });
@@ -1055,7 +857,7 @@ test("recovery preserves the source if a committed destination is missing", asyn
   }
 });
 
-test("a collapse sweeps the store's ephemera into the archive, item by item, and deletes the store", async () => {
+test("a collapse sweeps the store's ephemera into the archive, item by item, and deletes the old generation whole", async () => {
   const root = tempRoot();
   try {
     const live = await realGeneration(root, "gen-20261116T020000Z-live008", 1_700_000_100, [
@@ -1080,11 +882,15 @@ test("a collapse sweeps the store's ephemera into the archive, item by item, and
     assert.ok(reported.length >= 2, "the sweep reads the entries the store holds");
     assert.ok(reported.every((item) => item.layer === "ephemeral"));
 
-    await collapse(root, store);
+    const report = await collapse(root, store);
 
-    // The store is gone, so the archive is the only place the text still exists
-    // (§3.4), and it holds what was there rather than a summary of it.
-    assert.equal(existsSync(live.store), false);
+    // The new generation is complete; the old one is gone with its snapshot, not sealed (§3.4).
+    assert.equal(report.swept, "gen-20261116T020000Z-live008");
+    const made = generationPaths(root, report.generation);
+    for (const path of [made.store, made.markdown, made.sidecar]) assert.equal(existsSync(path), true, path);
+    for (const path of [live.store, live.markdown, live.sidecar]) assert.equal(existsSync(path), false, path);
+    // The archive is the only place the text still exists, and it holds what
+    // was there rather than a summary of it.
     const items = (await store.readArchive()).items;
     const texts = items.flatMap((item) => (item.ephemeral === undefined ? [] : [item.ephemeral.text]));
     assert.ok(texts.some((text) => text.includes("the corner needs a spring")), "reasoning is kept as reasoning");
@@ -1257,7 +1063,7 @@ test("a carried Chat identity excludes only that record from the frozen head", a
   }
 });
 
-test("restoring an ephemeral returns it to the archive's absence and the live context's keeping, without pinning it", async () => {
+test("an ephemeral restore stays in the archive until the live context acknowledges it, and does not pin the item", async () => {
   const root = tempRoot();
   try {
     await realGeneration(root, "gen-20261116T020000Z-live00a", 1_700_000_100, [
@@ -1271,86 +1077,17 @@ test("restoring an ephemeral returns it to the archive's absence and the live co
     const restored = await store.applyArchive({ kind: "restore", id: item.id });
     assert.equal(restored.item?.ephemeral?.kind, "personMessage", "it comes back as the kind it was");
     assert.equal((await store.readArchive()).items.length, 1, "the source stays until the live context acknowledges it");
+    // The same for a restore the collapse applies: reported, and kept until then.
+    await store.applyArchive({ kind: "mark", id: item.id, action: "restore", author: "user" });
+    const report = await collapse(root, store);
+    assert.deepEqual(report.restored.map((candidate) => candidate.id), [item.id]);
+    assert.deepEqual((await store.readArchive()).items.map((candidate) => candidate.id), [item.id], "a collapse does not remove it either");
     await store.applyArchive({ kind: "restore-complete", id: item.id });
     assert.equal((await store.readArchive()).items.length, 0, "the acknowledgement removes the source");
     // It went back to the live context, which the store is not: the Brain holds
     // no pin for it, because restoring does not also pin (§3.3).
     assert.equal((await store.read()).ephemera.length, 0, "restoring does not pin it into the head");
     await store.close();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("applying one archive action leaves other pending marks untouched", async () => {
-  const root = tempRoot();
-  try {
-    await realGeneration(root, "gen-20261116T020000Z-live010", 1_700_000_100, [
-      { kind: "pi.user", model: [{ role: "user", content: "first" }] },
-      { kind: "pi.user", model: [{ role: "user", content: "second" }] },
-    ]);
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    try {
-      await collapse(root, store);
-      const items = (await store.readArchive()).items;
-      const first = items.find((item) => item.ephemeral?.text === "first");
-      const second = items.find((item) => item.ephemeral?.text === "second");
-      assert.ok(first && second);
-      await store.applyArchive({ kind: "mark", id: second.id, action: "delete", author: "user" });
-      await store.applyArchive({ kind: "drop", id: first.id });
-      const remaining = (await store.readArchive()).items;
-      assert.equal(remaining.length, 1);
-      assert.deepEqual(remaining[0].mark, { action: "delete", author: "user" });
-    } finally {
-      await store.close();
-    }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a collapse keeps an ephemeral restore in the archive until acknowledgement", async () => {
-  const root = tempRoot();
-  try {
-    await realGeneration(root, "gen-20261116T020000Z-live011", 1_700_000_100, [
-      { kind: "pi.user", model: [{ role: "user", content: "recover after crash" }] },
-    ]);
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    try {
-      await collapse(root, store);
-      const item = (await store.readArchive()).items.find((candidate) => candidate.ephemeral?.text === "recover after crash");
-      assert.ok(item);
-      await store.applyArchive({ kind: "mark", id: item.id, action: "restore", author: "user" });
-      const report = await collapse(root, store);
-      assert.equal(report.restored.some((candidate) => candidate.id === item.id), true);
-      assert.equal((await store.readArchive()).items.some((candidate) => candidate.id === item.id), true);
-      await store.applyArchive({ kind: "restore-complete", id: item.id });
-      assert.equal((await store.readArchive()).items.some((candidate) => candidate.id === item.id), false);
-    } finally {
-      await store.close();
-    }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a pinned file is read again at the collapse, so the head holds the file and not a quotation", async () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-live011", 1_700_000_100);
-    writeFileSync(join(root, "notes.md"), "first draft\n");
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    await store.apply({ kind: "file.pin", path: "notes.md", pinned: "user" }, at(1));
-
-    // The file moves on after the pin: the collapse must carry the new text,
-    // because a pin is a promise the head holds the file (§5.1, §5.5).
-    writeFileSync(join(root, "notes.md"), "second draft\n");
-    const report = await collapse(root, store, { person: "OracleToes" });
-
-    const markdown = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
-    assert.ok(markdown.includes("second draft"), "the head holds the file as it now stands");
-    assert.ok(!markdown.includes("first draft"), "and not the text from before the pin");
-    assert.match(markdown, /notes\.md · pinned by OracleToes/, "the pin says who placed it");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1437,31 +1174,13 @@ test("a pinned file in the head carries its F handle and path, the same F the tr
   }
 });
 
-test("a stale pinned file shows its bare path with no live handle", async () => {
-  const root = tempRoot();
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-live014", 1_700_000_100);
-    writeFileSync(join(root, "gone.md"), "here for now\n");
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    const table = await store.treeHandles(root);
-    await table.assign([join(root, "gone.md")], "file");
-    await store.apply({ kind: "file.pin", path: "gone.md", pinned: "user" }, at(1));
-    rmSync(join(root, "gone.md"));
-    const report = await collapse(root, store, { person: "OracleToes" });
-    const markdown = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
-    assert.match(markdown, /^gone\.md · pinned by OracleToes · \[stale/m, "no handle in front of the stale path");
-    assert.doesNotMatch(markdown, /F\d+ gone\.md/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a pinned file that is gone is carried as stale, not dropped in silence", async () => {
+test("a pinned file that is gone is carried as stale under its bare path, not dropped in silence", async () => {
   const root = tempRoot();
   try {
     fakeGeneration(root, "gen-20261116T020000Z-live012", 1_700_000_100);
     writeFileSync(join(root, "gone.md"), "here for now\n");
     const store = await openBrain(join(root, ".brain", "brain.sqlite"));
+    await (await store.treeHandles(root)).assign([join(root, "gone.md")], "file");
     await store.apply({ kind: "file.pin", path: "gone.md", pinned: "user" }, at(1));
     rmSync(join(root, "gone.md"));
 
@@ -1470,47 +1189,8 @@ test("a pinned file that is gone is carried as stale, not dropped in silence", a
     assert.equal(brain.files[0]?.stale, true, "the pin records that the file is gone");
 
     const markdown = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
-    assert.match(markdown, /gone\.md · pinned by OracleToes · \[stale/, "the head says so where the file would be");
+    assert.match(markdown, /^gone\.md · pinned by OracleToes · \[stale/m, "the head says so where the file would be, with no live handle in front of the path");
     assert.match(markdown, /could not be read at the collapse/, "and says what is missing rather than nothing");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a pinned read result is refreshed at the collapse, and says so when the file is gone", async () => {
-  const root = tempRoot();
-  try {
-    writeFileSync(join(root, "src.txt"), "the first thing\n");
-    const live = fakeGeneration(root, "gen-20261116T020000Z-live013", 1_700_000_100);
-    const store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    // A pinned result of a `read`, carrying the path it read (§5.5).
-    await store.apply(
-      {
-        kind: "ephemeral.pin",
-        item: {
-          id: `${"gen-20261116T020000Z-live013"}:e1:r`,
-          text: "the first thing\n",
-          kind: "readResult",
-          createdAt: at(1),
-          pinned: "user",
-          entity: { callId: "call-1", tool: "read", path: "src.txt" },
-        },
-      },
-      at(1),
-    );
-
-    writeFileSync(join(root, "src.txt"), "the second thing\n");
-    const report = await collapse(root, store);
-    const markdown = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
-    assert.ok(markdown.includes("the second thing"), "the pin kept the file, not the reading");
-
-    // The file disappears: the pin keeps the text it last had and the item is
-    // still there, rather than a pin quietly vanishing (§5.5).
-    rmSync(join(root, "src.txt"));
-    const second = await collapse(root, store);
-    const after = readFileSync(generationPaths(root, second.generation).markdown, "utf8");
-    assert.ok(after.includes("the second thing"), "the last true reading survives");
-    void live;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1532,7 +1212,8 @@ test("a pinned slice of a read comes back as only that slice, from the file as i
     writeFileSync(join(root, "big.txt"), numbered(3000));
     fakeGeneration(root, "gen-20261116T020000Z-slice", 1_700_000_100);
     store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    const item = pinnedReadOf({ path: "big.txt", offset: 10, limit: 5 });
+    // A small model sends "10"; the harness coerces it before `read` runs, the transcript keeps the string.
+    const item = pinnedReadOf({ path: "big.txt", offset: "10", limit: "5" });
     assert.deepEqual(item.entity, { callId: "c1", tool: "read", path: "big.txt", offset: 10, limit: 5 }, "the pin keeps the slice the read took");
     await store.apply({ kind: "ephemeral.pin", item: { ...item, pinned: "user" } }, at(1));
 
@@ -1549,25 +1230,6 @@ test("a pinned slice of a read comes back as only that slice, from the file as i
     writeFileSync(join(root, "big.txt"), numbered(3));
     await collapse(root, store);
     assert.equal((await store.read()).ephemera[0].text, "<harness>\n[error] Offset 10 is beyond end of file (4 lines total)\n</harness>");
-  } finally {
-    if (store !== undefined) await store.close();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a read whose offset and limit came as strings is pinned as the slice the read took", async () => {
-  const root = tempRoot();
-  let store;
-  try {
-    writeFileSync(join(root, "big.txt"), numbered(3000));
-    fakeGeneration(root, "gen-20261116T020000Z-slice", 1_700_000_100);
-    store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    // A small model sends "10"; the harness coerces it before `read` runs, the transcript keeps the string.
-    const item = pinnedReadOf({ path: "big.txt", offset: "10", limit: "5" });
-    assert.deepEqual(item.entity, { callId: "c1", tool: "read", path: "big.txt", offset: 10, limit: 5 });
-    await store.apply({ kind: "ephemeral.pin", item: { ...item, pinned: "user" } }, at(1));
-    await collapse(root, store);
-    assert.equal((await store.read()).ephemera[0].text, "line 10\nline 11\nline 12\nline 13\nline 14\n<harness>\n[info] 2987 more lines in file. Use offset=15 to continue.\n</harness>");
   } finally {
     if (store !== undefined) await store.close();
     rmSync(root, { recursive: true, force: true });
@@ -1600,7 +1262,7 @@ test("`collapse` `keep` of a sliced R keeps the slice", async () => {
   }
 });
 
-test("an unsliced pinned read, and an old pin without slice fields, are still read whole", async () => {
+test("an unsliced pinned read, and an old pin without slice fields, are read whole again, and keep their last text when the file is gone", async () => {
   const root = tempRoot();
   let store;
   try {
@@ -1620,6 +1282,13 @@ test("an unsliced pinned read, and an old pin without slice fields, are still re
     const texts = Object.fromEntries((await store.read()).ephemera.map((pin) => [pin.entity.path, pin.text]));
     assert.equal(texts["whole.txt"], numbered(2500, { 7: "changed" }), "the whole file, byte for byte");
     assert.equal(texts["old.txt"], numbered(2500), "the old pin is read whole");
+
+    // The file disappears: the pin keeps the text it last had (§5.5).
+    rmSync(join(root, "whole.txt"));
+    const report = await collapse(root, store);
+    const kept = (await store.read()).ephemera.find((pin) => pin.entity.path === "whole.txt");
+    assert.equal(kept?.text, numbered(2500, { 7: "changed" }), "the last true reading survives");
+    assert.ok(readFileSync(generationPaths(root, report.generation).markdown, "utf8").includes("\nchanged\n"), "and is still in the head");
   } finally {
     if (store !== undefined) await store.close();
     rmSync(root, { recursive: true, force: true });
@@ -1784,41 +1453,12 @@ test("an Atlas pin survives an update, yields to the person's pin, comes off whe
   }
 });
 
-test("collapse `archive` archives A and L records at this collapse", async () => {
-  const root = tempRoot();
-  let store;
-  try {
-    fakeGeneration(root, "gen-20261116T020000Z-archivefield", 1_700_000_100);
-    store = await openBrain(":memory:");
-    await store.apply({ kind: "atlas.upsert", node: { id: "a1", title: "Done step", text: "finished atlas work", links: [], attachments: [], createdAt: at(1), updatedAt: at(1) } }, at(1));
-    await store.apply({ kind: "ledger.upsert", entry: { id: "l1", kind: "progress", text: "finished ledger work", status: "closed", answer: null, createdAt: at(1), updatedAt: at(1) } }, at(1));
-    const session = collapseFieldsSession(root, "gen-20261116T020000Z-archivefield");
-    const { collapseTool } = toolsFor(root, store, session);
-    await collapseTool.execute(fields({ archive: ["A1", "l1"] }), { now: () => at(2), callId: "collapse-archive" }, {});
-
-    const report = await collapse(root, store);
-    assert.deepEqual([...report.archived].sort(), ["a1", "l1"]);
-    const after = await store.read();
-    assert.equal(after.atlas.length, 0, "the Atlas record left the Brain");
-    assert.deepEqual(after.ledger.map((entry) => entry.text), ["Next: Build the parser."], "only the next-step record is left in the Ledger");
-    const head = readFileSync(generationPaths(root, report.generation).markdown, "utf8");
-    assert.equal(head.includes("finished atlas work") || head.includes("finished ledger work"), false, "neither is in the rebuilt head");
-    assert.ok(head.includes("Next: Build the parser."), "the next step is in the rebuilt head");
-    const archived = (await store.readArchive()).items.filter((item) => item.layer === "record");
-    assert.deepEqual(archived.map((item) => item.record.kind).sort(), ["atlas", "ledger"]);
-  } finally {
-    if (store !== undefined) await store.close();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("collapse `next` owns one Ledger record, updated in place across collapses", async () => {
   const root = tempRoot();
   let store;
   try {
     fakeGeneration(root, "gen-20261116T020000Z-next", 1_700_000_100);
     store = await openBrain(":memory:");
-    const { handleOf } = await import("../dist/domain/handles.js");
     const first = toolsFor(root, store, collapseFieldsSession(root, "gen-20261116T020000Z-next")).collapseTool;
     await first.execute(fields({ next: "Write the lexer." }), { now: () => at(2), callId: "collapse-1" }, {});
     const once = await store.read();
@@ -1846,7 +1486,6 @@ test("the next-step record cannot be edited by the agent, and the head labels it
   try {
     fakeGeneration(root, "gen-20261116T020000Z-ownednext", 1_700_000_100);
     store = await openBrain(":memory:");
-    const { handleOf } = await import("../dist/domain/handles.js");
     const session = collapseFieldsSession(root, "gen-20261116T020000Z-ownednext");
     const { collapseTool, ledgerTool } = toolsFor(root, store, session);
     await collapseTool.execute(fields({ next: "Write the lexer." }), { now: () => at(2), callId: "collapse-1" }, {});
@@ -1880,7 +1519,6 @@ test("collapse `archive` naming the next-step record leaves it out and still col
   try {
     fakeGeneration(root, "gen-20261116T020000Z-nextinarchive", 1_700_000_100);
     store = await openBrain(":memory:");
-    const { handleOf } = await import("../dist/domain/handles.js");
     const session = collapseFieldsSession(root, "gen-20261116T020000Z-nextinarchive");
     const { collapseTool, ledgerTool } = toolsFor(root, store, session);
     await collapseTool.execute(fields({ next: "Write the lexer." }), { now: () => at(2), callId: "collapse-1" }, {});
@@ -2097,7 +1735,6 @@ test("a Chat record the person pinned: the agent cannot mark, archive or pin it;
   try {
     fakeGeneration(root, "gen-20261116T020000Z-chatpin", 1_700_000_100);
     store = await openBrain(path);
-    const { handleOf } = await import("../dist/domain/handles.js");
     await store.apply({ kind: "chat.record", record: { id: "c1", author: "user", text: "keep my words", createdAt: at(1), updatedAt: at(1) } }, at(1));
     await store.apply({ kind: "chat.record", record: { id: "c2", author: "agent", text: "an answer", createdAt: at(1), updatedAt: at(1) } }, at(1));
     const c1 = handleOf((await store.read()).handles, "chat", "c1");

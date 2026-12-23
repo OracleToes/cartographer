@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 
 import { isKeyRelease, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 
@@ -21,16 +21,24 @@ import { LedgerView } from "../dist/ui/ledger-view.js";
 import { connectTree, keepFromDeleting, treeCommands } from "../dist/ui/tree-actions.js";
 import { TreeView } from "../dist/ui/tree-view.js";
 
+/** What another program or the disk does takes real time: this waits for it. */
+const realTimeout = setTimeout;
 const until = async (what, holds) => {
-  for (let tries = 0; tries < 400; tries += 1) {
+  for (let tries = 0; tries < 5_000; tries += 1) {
     if (await holds()) return;
-    await new Promise((next) => setTimeout(next, 5));
+    await new Promise((next) => realTimeout(next, 2));
   }
   assert.fail(`never happened: ${what}`);
 };
 
-/** Longer than the rig's `readMs` and `quietMs`. */
-const quiet = () => new Promise((next) => setTimeout(next, 30));
+// The question before a delete is about time. Carto's clock goes on here only when a test says
+// so: the tests hold for the times a person meets, and a loaded machine cannot answer a question.
+let now = performance.now();
+performance.now = () => now;
+mock.timers.enable({ apis: ["setTimeout"] });
+const wait = (ms) => { now += ms; mock.timers.tick(ms); };
+/** Long enough for a question to take an answer, and for an answer to be taken; not for the question a refused trash puts. */
+const later = () => wait(1_000);
 
 /** The Tree wired as `app.ts` wires it, over a project of these files. */
 async function rig(t, paths, { gio, gitignore, room = 24 } = {}) {
@@ -49,13 +57,11 @@ async function rig(t, paths, { gio, gitignore, room = 24 } = {}) {
     chmodSync(join(bin, "gio"), 0o755);
   }
   const brain = await openBrain(join(root, ".brain", "brain.sqlite"));
-  t.after(async () => { await brain.close(); rmSync(base, { recursive: true, force: true }); });
+  const letGo = () => writeFileSync(join(bin, "go"), "");
+  t.after(async () => { letGo(); await brain.close(); rmSync(base, { recursive: true, force: true }); });
   const files = new ProjectFiles(root);
   const view = new TreeView();
   view.setRoom(room);
-  view.readMs = 20;
-  view.readAgainMs = 20;
-  view.quietMs = 20;
   const said = [];
   const edited = [];
   const copied = [];
@@ -69,6 +75,10 @@ async function rig(t, paths, { gio, gitignore, room = 24 } = {}) {
     env: { PATH: gio === undefined ? join(base, "nothing") : `${bin}:/usr/bin:/bin` },
   };
   connectTree(view, host);
+  // Heard as the view asks for it: the disk follows a moment later, so a file that is still there proves nothing yet.
+  const deletes = [];
+  const remove = view.onDelete;
+  view.onDelete = (path, permanent) => { deletes.push(path.slice(root.length + 1)); remove(path, permanent); };
   view.onWalk = () => void files.walk(() => view.walked());
   const registry = new Registry([
     ...treeCommands(view, host),
@@ -87,11 +97,11 @@ async function rig(t, paths, { gio, gitignore, room = 24 } = {}) {
   await refresh();
   const lines = (width = 100) => view.listPane.render(width).map(stripTerminalSequences);
   return {
-    root, view, files, brain, table, said, edited, copied, press, refresh, registry, lines, taken: join(bin, "taken"),
+    root, view, files, brain, table, said, edited, copied, deletes, press, refresh, registry, lines, taken: join(bin, "taken"), letGo,
     get left() { return left; },
     get changes() { return changes; },
     /** The two presses of a delete, as a person makes them. */
-    twice: async () => { press("d"); await quiet(); press("d"); },
+    twice: () => { press("d"); later(); press("d"); later(); },
     /** Run `act` and wait until the host has read everything again. */
     acted: async (act) => { const before = changes; await act(); await until("the act is over", () => changes > before); },
     at: () => view.selectedText(),
@@ -107,6 +117,8 @@ async function rig(t, paths, { gio, gitignore, room = 24 } = {}) {
   };
 }
 
+/** A trash that is at work until the test calls `letGo`. */
+const HELD = 'while [ ! -e "$(dirname "$0")/go" ]; do sleep 0.01; done';
 const ENTER = "\r";
 const ESC = "\x1b";
 
@@ -251,24 +263,24 @@ test("a folder shown whole retires the handle of a file that is gone; a cut fold
 
 test("one `d` deletes nothing, and another key, a click or a file that went away takes the question back", async (t) => {
   const r = await rig(t, ["a.txt", "b.txt"], { gio: "works" });
-  const all = () => existsSync(join(r.root, "a.txt")) && existsSync(join(r.root, "b.txt"));
+  const all = () => r.deletes.length === 0;
   const drawn = [];
   r.view.onChange = () => { drawn.push(r.alert()); };
   r.press("d");
   assert.equal(drawn.length, 1, "the question is drawn: the registry took the key, so the view must ask for it");
   assert.match(r.alert(), /one moment, then d: move to the trash/);
   assert.match(r.detail(), /Press d again to move a\.txt to the trash/);
-  await quiet();
+  later();
   assert.match(drawn.at(-1), /^d again: move to the trash/, "and drawn again when it can be answered");
   // Pressed as slowly as a person does, so that nothing but the key between them stops the second `d`.
   for (const other of ["j", "k", "y", "t", "p", "e", "i", "\x1b[B"]) {
     r.press("g", "d");
-    await quiet();
+    later();
     r.press(other);
     assert.equal(r.view.waitsToDelete(), false, `${JSON.stringify(other)} says no`);
-    await quiet();
+    later();
     r.press("d");
-    await quiet();
+    later();
     assert.ok(all(), `after ${JSON.stringify(other)} the next d only asks`);
     r.press("x");
   }
@@ -284,59 +296,50 @@ test("one `d` deletes nothing, and another key, a click or a file that went away
   rmSync(join(r.root, "a.txt"));
   await r.refresh();
   assert.deepEqual([r.at(), r.view.waitsToDelete()], ["b.txt", false], "the question does not pass to another file");
-  assert.ok(existsSync(join(r.root, "b.txt")));
+  later();
+  assert.ok(all());
 });
 
 test("letting go of a key is not a press of it, where the terminal tells", async (t) => {
   const r = await rig(t, ["a.txt", "b.txt"]);
   r.press("d");
-  await quiet();
+  later();
   r.press("\x1b[100;1:3u");
-  await quiet();
-  assert.ok(existsSync(join(r.root, "a.txt")), "one long press deletes nothing");
+  later();
+  assert.deepEqual(r.deletes, [], "one long press deletes nothing");
   assert.equal(r.view.waitsToDelete(), true);
   // The key before it is let go after `d` is down.
   r.press("\x1b[107;1:3u");
   assert.equal(r.view.waitsToDelete(), true);
-  await r.acted(() => r.press("d", "\x1b[100;1:3u"));
+  await r.acted(() => { r.press("d", "\x1b[100;1:3u"); later(); });
   assert.ok(!existsSync(join(r.root, "a.txt")), "two normal presses delete");
   await r.acted(() => r.press("p"));
   r.press("\x1b[112;1:3u");
-  await quiet();
+  later();
   assert.equal((await r.brain.read()).files.filter((file) => file.pinned === "user").length, 1, "one press pins, and does not unpin");
 });
 
 test("a held `d`, and presses of `d` in a row, delete nothing in a terminal that does not tell a repeat from a press", async (t) => {
   const r = await rig(t, ["a.txt", "b.txt"]);
-  const all = () => existsSync(join(r.root, "a.txt")) && existsSync(join(r.root, "b.txt"));
-  const { readMs, quietMs } = new TreeView();
-  assert.ok(readMs >= 700 && quietMs >= 150, "longer than the first wait of a held key, and than the time between its repeats");
-  const wait = (ms) => new Promise((next) => setTimeout(next, ms));
-  // One press held for exactly one repeat, then presses that go on: each puts the question again.
-  r.view.readMs = 100;
-  r.press("d");
-  for (let press = 0; press < 5; press += 1) {
-    await wait(40);
-    r.press("d");
+  const all = () => r.deletes.length === 0;
+  for (const [what, first, every, repeats] of [
+    ["held for exactly one repeat", 600, 0, 1],
+    ["pressed again and again", 280, 280, 6],
+    ["held where the first repeat comes later than the question waits", 900, 100, 10],
+  ]) {
+    r.press("x", "d");
+    wait(first);
+    for (let repeat = 0; repeat < repeats; repeat += 1) {
+      r.press("d");
+      wait(every);
+    }
+    later();
+    assert.ok(all(), what);
+    assert.equal(r.view.waitsToDelete(), true, `${what}: the question stays`);
   }
-  await wait(40);
-  assert.ok(all());
-  assert.equal(r.view.waitsToDelete(), true, "the question stays");
-  // A first repeat that comes later than the question waits: the others follow it at once.
-  r.view.readMs = 20;
-  r.view.quietMs = 100;
-  r.press("x", "d");
-  await wait(50);
-  for (let repeat = 0; repeat < 10; repeat += 1) {
-    r.press("d");
-    await wait(10);
-  }
-  await wait(130);
-  assert.ok(all());
   // Another key after the answer still takes it back.
   r.press("d", ESC);
-  await wait(130);
-  r.view.quietMs = 20;
+  later();
   assert.ok(all());
   await r.acted(r.twice);
   assert.ok(!existsSync(join(r.root, "a.txt")), "two presses still delete");
@@ -353,8 +356,8 @@ test("the second `d` moves a file or a folder to the trash, and the cursor takes
   writeFileSync(join(r.root, "dir/new.txt"), "");
   r.press("d");
   await until("the new file is counted", () => /move dir and the 3 files in it to the trash/.test(r.detail()));
-  await quiet();
-  await r.acted(() => r.press("d"));
+  later();
+  await r.acted(() => { r.press("d"); later(); });
   assert.ok(!existsSync(join(r.root, "dir")) && existsSync(join(r.taken, "dir/in/side.txt")));
   assert.equal(r.at(), "a.txt");
   await r.acted(r.twice);
@@ -380,8 +383,8 @@ test("without a trash the question says the delete is final before the second pr
   assert.match(r.alert(), /then d: delete for good/);
   assert.match(r.detail(), /for good\. This machine has no trash\. It cannot\s+be undone/);
   assert.ok(existsSync(join(r.root, "a.txt")));
-  await quiet();
-  await r.acted(() => r.press("d"));
+  later();
+  await r.acted(() => { r.press("d"); later(); });
   assert.ok(!existsSync(join(r.root, "a.txt")) && existsSync(join(r.root, "b.txt")));
 });
 
@@ -396,25 +399,18 @@ test("a trash that refuses deletes nothing and asks again; only a new press dele
   await r.acted(r.twice);
   // The question changed under the finger: a press that was meant for the first one does not answer it.
   r.press("d");
-  await quiet();
-  assert.ok(existsSync(join(r.root, "a.txt")));
+  later();
+  assert.deepEqual(r.deletes, ["a.txt", "a.txt"], "only the two that the trash refused");
   // It stands longer than the first one before it can be answered, so a steady rhythm does not run into it.
-  assert.ok(new TreeView().readAgainMs >= 2_000);
-  r.view.readAgainMs = 100;
-  r.press("x");
-  await r.acted(r.twice);
-  await quiet();
   assert.match(r.alert(), /one moment, then d: delete for good/, "and it does not ask for the key before it takes it");
-  r.press("d");
-  await quiet();
-  assert.ok(existsSync(join(r.root, "a.txt")));
-  await new Promise((next) => setTimeout(next, 100));
-  await r.acted(() => r.press("d"));
+  wait(2_000);
+  assert.match(r.alert(), /^d again: delete for good/);
+  await r.acted(() => { r.press("d"); later(); });
   assert.ok(!existsSync(join(r.root, "a.txt")) && existsSync(join(r.root, "b.txt")));
 
   // The cursor moved while the trash was at work: its refusal must not arm the file it is on now.
-  const slow = await rig(t, ["a.txt", "b.txt"], { gio: "sleep 0.1; exit 1" });
-  await slow.acted(async () => { await slow.twice(); await quiet(); slow.press("j"); });
+  const slow = await rig(t, ["a.txt", "b.txt"], { gio: `${HELD}; exit 1` });
+  await slow.acted(() => { slow.twice(); slow.press("j"); slow.letGo(); });
   assert.equal(slow.view.waitsToDelete(), false);
   assert.ok(existsSync(join(slow.root, "a.txt")) && existsSync(join(slow.root, "b.txt")));
 });
@@ -447,11 +443,11 @@ test("what is deleted loses its pins, the person's and the agent's, and no other
 });
 
 test("a delete that is still running is not started again", async (t) => {
-  const r = await rig(t, ["a.txt", "b.txt"], { gio: 'echo run >> "$(dirname "$0")/runs"; sleep 0.3; mv -- "$3" "$(dirname "$0")/taken/"' });
-  await r.twice();
-  await quiet();
+  const r = await rig(t, ["a.txt", "b.txt"], { gio: `echo run >> "$(dirname "$0")/runs"; ${HELD}; mv -- "$3" "$(dirname "$0")/taken/"` });
+  r.twice();
   await r.acted(r.twice);
-  assert.match(r.said.at(-1), /already being deleted: a\.txt/);
+  assert.ok(r.said.includes("already being deleted: a.txt"));
+  r.letGo();
   await until("the first one ends", () => r.said.some((text) => /moved a\.txt to the trash/.test(text)));
   assert.equal(readFileSync(join(r.taken, "../runs"), "utf8"), "run\n");
   assert.ok(existsSync(join(r.root, "b.txt")));
@@ -469,9 +465,9 @@ test("a file that went away is not said to be in the trash, and a name that is n
   const r = await rig(t, ["a.txt"], { gio: "works" });
   writeFileSync(Buffer.concat([Buffer.from(`${r.root}/caf`), Buffer.from([0xe9])]), "");
   r.press("d");
-  await quiet();
+  later();
   rmSync(join(r.root, "a.txt"));
-  await r.acted(() => r.press("d"));
+  await r.acted(() => { r.press("d"); later(); });
   assert.match(r.said.at(-1), /nothing deleted: no file is found under the name a\.txt/);
   assert.ok(r.lines().some((line) => line.includes("caf\ufffd")), "it is listed, so a question about its folder counts it");
   // Such a folder is not a file, and what holds it does not claim to know how much goes.
@@ -480,7 +476,7 @@ test("a file that went away is not said to be in the trash, and a name that is n
   await r.refresh();
   r.goTo("box");
   r.press("d");
-  await quiet();
+  later();
   await until("it is counted", () => !r.files.walking);
   assert.match(r.detail(), /move box and everything in it to the trash/);
 });
@@ -557,7 +553,7 @@ test("the cursor stays on its file while files come and go above it", async (t) 
 });
 
 test("every row is exactly as wide as the pane from 24 columns up, whatever a name holds", async (t) => {
-  const r = await rig(t, ["a/b/c/d/e/f/a-very-long-name-that-does-not-fit-anywhere.ts", "wide/漢字漢字漢字漢字漢字漢字漢字.txt", "x\ny\x1b[31m.txt", ...Array.from({ length: 40 }, (_, index) => `many/f${index}`)], { room: 30 });
+  const r = await rig(t, ["a/b/c/d/e/f/a-very-long-name-that-does-not-fit-anywhere.ts", "wide/漢字漢字漢字漢字漢字漢字漢字.txt", "x\ny\x1b[31m.txt", ...Array.from({ length: 12 }, (_, index) => `many/f${index}`)], { room: 12 });
   symlinkSync(join(r.root, "a"), join(r.root, "link"));
   await r.table.assign([join(r.root, "many/f0")], "file");
   await r.refresh();

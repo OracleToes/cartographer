@@ -41,7 +41,7 @@ What is true now:
 
 What each new test catches:
 - "an engine death reported inside a stream is a server failure, and is marked so pi retries it": the words not recognised; the mark missing, put on another provider's message, or put on an overflow or an ordinary error.
-- "headless: an engine death in the middle of a stream is unloaded and retried, and the run goes on" (starts the real `bin/carto.mjs --headless` against a fake llama-swap whose first answer breaks off with the fork's error object): no retry, no unload, or the retry before the unload. Broken on purpose (the hook call removed): the test failed.
+- "an engine death in the middle of a stream is unloaded and retried, and the run goes on" (a session in the test's own process, over real HTTP, against a fake llama-swap whose first answer breaks off with the fork's error object): no retry, no unload, or the retry before the unload. Broken on purpose (the hook call removed): the test failed.
 
 More ways it could break (unfixed):
 

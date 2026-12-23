@@ -9,7 +9,7 @@ What is true now: the last paragraph begins "The loop is for work Momo asks for.
 | Test | Break it catches |
 |---|---|
 | `person.test.mjs` "the instructions name the person, and never the old words" | the agreed text of step 5, of the repeat paragraph and of the last three lines changes by accident |
-| `person.test.mjs` "the instructions put a question outside the loop, and ask for a commit only in a git repository" | the question rule is moved in front of the no-skipping line (so no-skipping is read last and wins); the rule stops naming the loop; the commit is asked for without the git condition, or in more than one place |
+| `person.test.mjs` "the instructions name the person, and never the old words" (it took over the checks of a second test on 2026-12-22) | the question rule is moved in front of the no-skipping line (so no-skipping is read last and wins); the rule stops naming the loop; the commit is asked for without the git condition, or in more than one place |
 | `sleep-toggle.test.mjs` "the tool list and prompt the Context view shows follow the snapshot it is given" and "off: nothing the model is sent names sleep, and a no-tool answer still continues the run" | with sleep off, the question line and the read-only line are no longer adjacent |
 
 ## Unfixed

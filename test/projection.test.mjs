@@ -10,22 +10,6 @@ import { emptyBrain } from "../dist/domain/records.js";
 const at = (iso) => Date.parse(iso);
 const timed = (id, author, text, iso) => ({ id, author, text, createdAt: at(iso), updatedAt: at(iso) });
 
-test("the projection carries Atlas structure, handles, timestamps, never raw ids", () => {
-  let brain = emptyBrain();
-  brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: "raw-node-id-1", title: "The collapse boundary", text: "Collapse is person-triggered or agent-triggered", links: [], attachments: [{ kind: "file", path: "MINI.md" }], createdAt: at("2026-11-16T04:00:00.000Z"), updatedAt: at("2026-11-16T04:30:00.000Z") } }, at("2026-11-16T04:30:00.000Z"));
-  brain = applyWrite(brain, { kind: "atlas.upsert", node: { id: "raw-node-id-2", title: "Frozen", text: "The projection never changes between collapses", links: ["raw-node-id-1"], attachments: [], createdAt: at("2026-11-16T05:00:00.000Z"), updatedAt: at("2026-11-16T05:00:00.000Z") } }, at("2026-11-16T05:00:00.000Z"));
-  const projection = projectContext(brain);
-  assert.match(projection.text, /A1 The collapse boundary — 2026-11-16T04:30:00.000Z/);
-  assert.match(projection.text, /A2 Frozen — 2026-11-16T05:00:00.000Z/);
-  assert.match(projection.text, /attach: MINI\.md/);
-  assert.match(projection.text, /link: A1/);
-  assert.doesNotMatch(projection.text, /raw-node-id/);
-
-  const afterDeletion = projectContext(applyWrite(brain, { kind: "delete", target: "atlas", id: "raw-node-id-1" }, at("2026-11-16T05:01:00.000Z")));
-  assert.match(afterDeletion.text, /link: \(gone\)/);
-  assert.doesNotMatch(afterDeletion.text, /raw-node-id/);
-});
-
 test("the head holds every Chat record, the person's and the agent's, in the order said, under handles", () => {
   let brain = emptyBrain();
   brain = applyWrite(brain, { kind: "chat.record", record: timed("raw-chat-id", "user", "the person's words\nover two lines", "2026-11-16T04:00:00.000Z") }, at("2026-11-16T04:00:00.000Z"));
@@ -140,7 +124,8 @@ test("the head's working-item handles come from its Pinned part only, never from
 
 // A Brain for the Atlas index: one long node (30 lines, linked and attached), one node of one short line.
 function atlasIndexBrain(longText) {
-  const node = (id, title, text, links, attachments, ms) => ({ kind: "atlas.upsert", node: { id, title, text, links, attachments, createdAt: ms, updatedAt: ms } });
+  // Changed an hour after it was made, so a header with the wrong one of the two times is seen.
+  const node = (id, title, text, links, attachments, ms) => ({ kind: "atlas.upsert", node: { id, title, text, links, attachments, createdAt: ms - 3_600_000, updatedAt: ms } });
   let brain = emptyBrain();
   brain = applyWrite(brain, node("n-short", "Build command", "Run `make` in the root.", [], [], at("2026-01-01T00:00:00Z")), 1);
   brain = applyWrite(brain, node("n-long", "Parser design", longText, ["n-short"], [{ kind: "file", path: "src/parser.ts" }], at("2026-01-02T00:00:00Z")), 2);
@@ -148,7 +133,7 @@ function atlasIndexBrain(longText) {
 }
 
 test("a head built without an Atlas mode, or in full mode, has the bytes it always had", () => {
-  // Catches: the index work changing a full head, which would invalidate every cached head and change what the benchmark's baseline measures.
+  // Catches: a raw record id or the wrong time in a full head; the index work changing a full head, which would invalidate every cached head and change what the benchmark's baseline measures.
   const brain = atlasIndexBrain("The parser checks input.\nIt has two passes.\n  An indented line.");
   const expected = [
     "Atlas — what you understand about the project",

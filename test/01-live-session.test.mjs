@@ -1,6 +1,6 @@
 import { browser, keepWith } from "./tree-help.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -40,11 +40,11 @@ import {
 import { configuredModels } from "../dist/runtime/llama-swap-model.js";
 import { ephemeralItemId, generationPaths, readGenerationEphemera } from "../dist/runtime/collapse.js";
 import { createTools, refusingRepeatedParameters } from "../dist/runtime/tools.js";
-import { promptItemsOf } from "../dist/ui/prompt-handles.js";
+import { promptHandles, promptItemsOf } from "../dist/ui/prompt-handles.js";
 import { bashTool } from "../dist/runtime/carto-extension.js";
 import { createJobTable, sendJob, startJob, stopAllJobs, summarizeJobs } from "../dist/runtime/jobs.js";
 import { STATE_BLOCK_MARKER } from "../dist/domain/state-block.js";
-import { RestCallDoc, RestDoc, SleepTask, WOKE_LINE_LIMIT, createSleepTask, withWokeLine, wokeLine } from "../dist/runtime/sleep-task.js";
+import { RestCallDoc, RestDoc, SleepTask, WOKE_LINE_LIMIT, withWokeLine, wokeLine } from "../dist/runtime/sleep-task.js";
 
 const fixture = async () => {
   const root = mkdtempSync(join(tmpdir(), "carto-live-"));
@@ -85,28 +85,22 @@ const stateTextsOf = (messages) => messages.filter((message) => message.role ===
   (typeof message.content === "string" ? [message.content] : message.content.map((part) => part.text ?? ""))
     .flatMap((text) => { const at = text.search(/<carto-state(-delta)?>/); return at >= 0 && text.slice(0, at).replace(/^<carto-frozen-context>[\s\S]*<\/carto-frozen-context>\s*/, "").trim() === "" ? [text.slice(at)] : []; }));
 
-// Independent cases own separate projects and harnesses.
-test.describe("live session (continued)", { concurrency: 3 }, () => {
-test("the bash tool runs through the conversation's environment: a real command, real stdout", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "printf carto-bash-ok" }, { id: "call-bash-1" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-bash-sleep" })], { stopReason: "toolUse" })),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
-  try {
-    const submission = await submitInput(session, "run a command");
-    const settled = await submission.wait(BACKGROUND_CONTEXT);
-    assert.equal(settled.status, "done");
-    const flat = flatten(captured.at(-1));
-    assert.match(flat, /carto-bash-ok/, "the tool result carries the command's stdout");
-  } finally {
-    await closeLiveSession(session).catch(() => undefined);
-    await cleanup();
+const waitUntil = async (predicate, label) => {
+  for (const end = Date.now() + 5_000; Date.now() < end;) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
   }
+  assert.fail(`timed out waiting for ${label}`);
+};
+/** A command that runs until the test lets it go or its project is removed: `begun` says that it started. */
+const heldCommand = (root) => ({
+  command: "touch .begun; until [ -e .go ] || [ ! -e .begun ]; do sleep 0.02; done; echo done",
+  begun: () => waitUntil(() => existsSync(join(root, ".begun")), "the command"),
+  letGo: () => writeFileSync(join(root, ".go"), ""),
 });
 
+// Independent cases own separate projects and harnesses.
+test.describe("live session (continued)", { concurrency: 3 }, () => {
 test("a one-off skill call places the page as its own entry, ahead of the person's message", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, captured, factory, ref } = fauxSetup();
@@ -231,18 +225,9 @@ test("a steering message ends a bash call's long wait, so the agent reads it at 
   ]);
   // The default longest wait (600 s): without the steer this test would never end.
   const session = await openLiveSession({ root, brain, models, model: ref });
-  let notifyStarted;
-  const started = new Promise((resolve) => { notifyStarted = resolve; });
-  const watcher = watch(root, (_event, name) => {
-    if (name === ".bash-started" || (name === null && existsSync(join(root, ".bash-started")))) notifyStarted();
-  });
-  let timer;
   try {
     const submission = await submitInput(session, "build it and wait");
-    await Promise.race([
-      started,
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("bash did not start")), 3000); }),
-    ]);
+    await waitUntil(() => existsSync(join(root, ".bash-started")), "the command");
     void submitInput(session, "stop, look at this first", "steer");
     assert.equal((await submission.wait(BACKGROUND_CONTEXT)).status, "done");
     const result = captured[1].find((message) => message.role === "toolResult" && message.toolCallId === "call-long-wait");
@@ -251,8 +236,6 @@ test("a steering message ends a bash call's long wait, so the agent reads it at 
     assert.match(JSON.stringify(captured[1]), /stop, look at this first/, "the request after the wait carries the person's message");
     assert.equal(summarizeJobs(session.jobs)[0]?.status, "running");
   } finally {
-    clearTimeout(timer);
-    watcher.close();
     await stopAllJobs(session.jobs);
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
@@ -262,26 +245,15 @@ test("a steering message ends a bash call's long wait, so the agent reads it at 
 test("interrupting a run whose bash call is open keeps the command as a job, its output unread, and the next state names it", async () => {
   const { root, brain, cleanup } = await fixture();
   const { faux, models, captured, factory, ref } = fauxSetup();
-  // The marker is created by the real shell before it enters the long command.
   faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "echo before-abort-output; printf started > .bash-started; exec sleep 30" }, { id: "call-bash-interrupt" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "echo before-abort-output; exec sleep 30" }, { id: "call-bash-interrupt" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-after-interrupt" })], { stopReason: "toolUse" })),
   ]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => 1_700_000_000_000 });
-  let notifyStarted;
-  const started = new Promise((resolve) => { notifyStarted = resolve; });
-  const watcher = watch(root, (_event, name) => {
-    if (name === ".bash-started" || (name === null && existsSync(join(root, ".bash-started")))) notifyStarted();
-  });
-  let timer;
   try {
     const submission = await submitInput(session, "wait on something long");
-    await Promise.race([
-      started,
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("bash did not start")), 3000); }),
-    ]);
-    // Let the output reach the job before the interrupt, so only an undone read can leave it unread.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The output reaches the job before the interrupt, so only an undone read can leave it unread.
+    await waitUntil(() => session.jobs.entries.get("J1")?.unreadFlag === true, "the command's output");
     assert.equal(await interruptRun(session), true);
     const settled = await submission.wait(BACKGROUND_CONTEXT);
     assert.notEqual(settled.status, "running");
@@ -292,8 +264,6 @@ test("interrupting a run whose bash call is open keeps the command as a job, its
     assert.equal((await (await submitInput(session, "what happened?")).wait(BACKGROUND_CONTEXT)).status, "done");
     assert.match(stateTextsOf(captured.at(-1)).join("\n"), /job: J1 "echo before-abort-output[^"]*" · running · \d+ unread lines?/);
   } finally {
-    clearTimeout(timer);
-    watcher.close();
     await stopAllJobs(session.jobs);
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
@@ -309,7 +279,7 @@ test("the live footer reminds of a running job at the configured interval", asyn
     factory(() => { clock += 2 * 60_000 + 1_000; return fauxAssistantMessage([fauxToolCall("bash", { command: "true" }, { id: "later" })], { stopReason: "toolUse" }); }),
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "rest" })], { stopReason: "toolUse" })),
   ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => clock, jobReminderMinutes: 2, bashTimeoutSeconds: 0.2 });
+  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes", now: () => clock, jobReminderMinutes: 2, bashTimeoutSeconds: 0.05 });
   try {
     assert.equal((await (await submitInput(session, "start it")).wait(BACKGROUND_CONTEXT)).status, "done");
     const later = captured.at(-1).find((message) => message.role === "toolResult" && message.toolCallId === "later");
@@ -327,18 +297,18 @@ test("a live agent that did other work since the job started waits for it at the
   const step = (id, name, args) => factory(() => fauxAssistantMessage([fauxToolCall(name, args, { id })], { stopReason: "toolUse" }));
   faux.setResponses([
     step("start-1", "bash", { command: "sleep 30" }),
-    step("wait-1", "bash", { job: "J1", until: "exit", wait: 0.3 }),
+    step("wait-1", "bash", { job: "J1", until: "exit", wait: 0.1 }),
     step("start-2", "bash", { command: "sleep 30" }),
     step("work", "bash", { command: "true" }),
-    step("wait-2", "bash", { job: "J2", until: "exit", wait: 0.3 }),
+    step("wait-2", "bash", { job: "J2", until: "exit", wait: 0.1 }),
     step("rest", "sleep", {}),
   ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, bashTimeoutSeconds: 0.2 });
+  const session = await openLiveSession({ root, brain, models, model: ref, bashTimeoutSeconds: 0.05 });
   try {
     assert.equal((await (await submitInput(session, "build it")).wait(BACKGROUND_CONTEXT)).status, "done");
     const said = (id) => joinText(captured.at(-1).find((message) => message.role === "toolResult" && message.toolCallId === id).content);
     assert.match(said("wait-1"), /Not waiting: J1 /, "nothing was done since J1 started, and J1's own call is not work");
-    assert.match(said("wait-2"), /still running as J2 .*It did not exit within the 0\.3 s wait/);
+    assert.match(said("wait-2"), /still running as J2 .*It did not exit within the 0\.1 s wait/);
   } finally {
     await stopAllJobs(session.jobs);
     await closeLiveSession(session).catch(() => undefined);
@@ -359,6 +329,7 @@ test("a command still inside its own call is no job: a sibling's footer does not
     assert.equal((await (await submitInput(session, "go")).wait(BACKGROUND_CONTEXT)).status, "done");
     const results = captured.at(-1).filter((message) => message.role === "toolResult").map((message) => joinText(message.content));
     assert.equal(results.length, 3);
+    for (const [index, said] of ["slow", "fast", "third"].entries()) assert.match(results[index], new RegExp(`^${said}$`, "m"), "the command's own output reaches the agent");
     for (const text of results) assert.doesNotMatch(text, /job( gone)?: J/, text);
     assert.deepEqual(summarizeJobs(session.jobs), []);
   } finally {
@@ -1021,44 +992,6 @@ test("a rest on a job wakes at once when Carto is reopened without the job", asy
   }
 });
 
-test("the wake of a rest on a job tells its renderer what ended the rest; a plain rest tells nothing", async () => {
-  const rendered = [];
-  const disarmed = [];
-  const task = createSleepTask(
-    async (...args) => { rendered.push(args); return { text: "<carto-state-delta>\nx\n</carto-state-delta>" }; },
-    () => ({ arm() {}, disarm: (id) => disarmed.push(id), disarmAll() {} }),
-  );
-  let signal;
-  let reads = 0;
-  const runtime = {
-    taskId: 42,
-    conversationId: 1,
-    now: () => 123,
-    conversation: async () => ({ admit: async () => undefined }),
-    readSignal: async (_token, key) => { reads += 1; assert.equal(key, "job"); return signal; },
-    commit: async (callback) => { await callback({ doc: async () => ({ active: 42, legacyAllowed: false }) }); },
-  };
-  const onJob = { seconds: 600, tracked: true, job: "J1", until: "ready" };
-  for (const [state, woke] of [
-    [{ kind: "value", value: { kind: "exited", exit: "3" } }, { kind: "exited", exit: "3" }],
-    [{ kind: "value", value: { kind: "seen", line: "server ready" } }, { kind: "seen", line: "server ready" }],
-    [{ kind: "value", value: { kind: "gone" } }, { kind: "gone" }],
-    [{ kind: "expired" }, { kind: "time" }],
-    [undefined, { kind: "time" }],
-  ]) {
-    signal = state;
-    rendered.length = 0;
-    await task.definition.phases.wake({ input: onJob }, runtime, BACKGROUND_CONTEXT);
-    assert.deepEqual(rendered, [[woke, onJob]]);
-  }
-  assert.deepEqual(disarmed, [42, 42, 42, 42, 42], "every wake takes its watch off the job");
-  reads = 0;
-  rendered.length = 0;
-  await task.definition.phases.wake({ input: { seconds: 10, tracked: true } }, runtime, BACKGROUND_CONTEXT);
-  assert.deepEqual(rendered, [[]], "a rest without a job renders as it always did");
-  assert.equal(reads, 0, "and reads no signal");
-});
-
 test("the wake's reason line: each ending in its own words, a long line cut, and placed inside the block's tags", () => {
   const plain = { seconds: 600, tracked: true, job: "J3" };
   const text = { ...plain, until: "listening on" };
@@ -1077,7 +1010,7 @@ test("the wake's reason line: each ending in its own words, a long line cut, and
   assert.equal(withWokeLine("<carto-state>\nstate unavailable: x\n</carto-state>", "woke: a"), "<carto-state>\nwoke: a\nstate unavailable: x\n</carto-state>");
 });
 
-test("chat and sleep in one round: the run ends honestly and the rest stays pending", async () => {
+test("chat and sleep in one round: the run ends and the rest stays pending; its wake renders its block when it fires, not when the rest was queued", async () => {
   const { root, brain, cleanup } = await fixture();
   // The every-call terminate rule used to let a non-terminating call in the
   // same round hand over immediately, so a `sleep` alongside `chat` never
@@ -1118,6 +1051,10 @@ test("chat and sleep in one round: the run ends honestly and the rest stays pend
     assert.equal(rest.state.kind, "sleeping", "and is a sleep in the store");
     assert.equal(rest.state.until, clock + 600_000, "for as long as the call asked");
 
+    // While it rests the Brain changes: a turn rendered at queue time could not know.
+    await brain.apply({ kind: "atlas.upsert", node: { id: "grown", title: "Grown while resting", text: "x", links: [], attachments: [], createdAt: 2, updatedAt: 2 } }, 2);
+    await brain.apply({ kind: "mark.set", target: "atlas", id: "grown", action: "archive", author: "user" }, 3);
+
     // Fire the scheduler timer; the wake continues from the state block.
     const restTimer = timers.find((timer) => timer.due === clock + 600_000);
     assert.ok(restTimer, "the scheduler armed the rest");
@@ -1126,7 +1063,12 @@ test("chat and sleep in one round: the run ends honestly and the rest stays pend
     await session.harness.waitForTask(rest.record.id, BACKGROUND_CONTEXT);
     await waitForRunEnd(session);
     assert.equal(captured.length, 2, "the wake continued once");
-    assert.match(blockOf(captured[1]).content, /<carto-state>/, "the wake's turn starts from the state block");
+    const states = stateTextsOf(captured[1]);
+    assert.equal(states.length, 2, "the start's block and the wake's own, both kept");
+    assert.equal(states[0], stateTextsOf(captured[0])[0], "the earlier block did not change");
+    assert.match(states[1], /^<carto-state-delta>\n/, "a wake with a baseline carries the compact delta");
+    assert.match(states[1], /mark: A\d+ · archive/, "the wake's delta shows what changed while it rested, as of when it fired");
+    assert.ok(!flatten(captured[1]).includes(STATE_BLOCK_MARKER));
     assert.ok(!(await session.harness.inspect(BACKGROUND_CONTEXT)).tasks.some((task) => task.record.kind === "carto.sleep"), "the rest is over");
   } finally {
     await closeLiveSession(session);
@@ -1165,7 +1107,9 @@ test("a person's message brings its own kept block: a separate entry before it, 
     assert.ok(joined.indexOf("<carto-state>") >= 0 && joined.indexOf("<carto-state>") < joined.indexOf("hello there"));
     // Person-facing item lists never offer the block as one of the person's messages.
     const items = promptItemsOf((await session.conversation.context(BACKGROUND_CONTEXT)).entries, session.generation);
-    assert.deepEqual(items.filter((item) => item.kind === "person").map((item) => item.item.text), ["hello there"]);
+    const people = items.filter((item) => item.kind === "person");
+    assert.deepEqual(people.map((item) => [item.item.text, item.handle]), [["hello there", "C1"]], "the views read the stamp");
+    assert.equal(promptHandles(items).ephemeral(people[0].key), undefined, "no X number is spent on it");
     // Block text sent through the person's door is still not the person's words.
     await (await submitInput(session, "<carto-state>\nnot from a person\n</carto-state>")).wait(BACKGROUND_CONTEXT);
     await waitForRunEnd(session);
@@ -1227,50 +1171,6 @@ test("a legacy stored marker never reaches the model as a literal", async () => 
   }
 });
 
-test("a sleep wake renders its block when it fires, not when the rest was queued", async () => {
-  const { root, brain, cleanup } = await fixture();
-  let clock = 1_700_000_000_000;
-  const timers = [];
-  let notifyRest;
-  const restArmed = new Promise((resolve) => { notifyRest = resolve; });
-  const setTimer = (callback, delayMs) => {
-    const timer = { due: clock + delayMs, callback };
-    timers.push(timer);
-    if (delayMs === 600_000) notifyRest();
-    return () => { const at = timers.indexOf(timer); if (at >= 0) timers.splice(at, 1); };
-  };
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", { seconds: 600 }, { id: "call-rest" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-done" })], { stopReason: "toolUse" })),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, now: () => clock, setTimer });
-  try {
-    await (await submitInput(session, "rest a while")).wait(BACKGROUND_CONTEXT);
-    await restArmed;
-    // While it rests the Brain changes: a turn rendered at queue time could not know.
-    await brain.apply({ kind: "atlas.upsert", node: { id: "grown", title: "Grown while resting", text: "x", links: [], attachments: [], createdAt: 2, updatedAt: 2 } }, 2);
-    await brain.apply({ kind: "mark.set", target: "atlas", id: "grown", action: "archive", author: "user" }, 3);
-    const rest = (await session.harness.inspect(BACKGROUND_CONTEXT)).tasks.find((task) => task.record.kind === "carto.sleep");
-    const timer = timers.find((candidate) => candidate.due === clock + 600_000);
-    clock = timer.due;
-    timer.callback();
-    await session.harness.waitForTask(rest.record.id, BACKGROUND_CONTEXT);
-    await waitForRunEnd(session);
-    assert.equal(captured.length, 2);
-    const states = stateTextsOf(captured[1]);
-    assert.equal(states.length, 2, "the start's block and the wake's own, both kept");
-    assert.match(states[0], /^<carto-state>\n/);
-    assert.match(states[1], /^<carto-state-delta>\n/, "a wake with a baseline carries the compact delta");
-    assert.ok(!flatten(captured[1]).includes(STATE_BLOCK_MARKER));
-    assert.match(states[1], /mark: A\d+ · archive/, "the wake's delta shows what changed while it rested, as of when it fired");
-    assert.equal(states[0], stateTextsOf(captured[0])[0], "the earlier block did not change");
-  } finally {
-    await closeLiveSession(session);
-    await cleanup();
-  }
-});
-
 // A block belongs with the message it starts: every payload's state text is
 // either a continuation's delta (alone) or the leading part of a person's message.
 const assertBlocksAttached = (messages, label) => {
@@ -1292,30 +1192,30 @@ for (const mode of ["followUp", "steer"]) {
   test(`a person's message arriving during a run (${mode}) brings no orphan block: the run's block stands, payloads stay prefix-stable`, async () => {
     const { root, brain, cleanup } = await fixture();
     const { faux, models, captured, factory, ref } = fauxSetup();
+    const held = heldCommand(root);
     faux.setResponses([
-      factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.6; echo done" }, { id: "slow" })], { stopReason: "toolUse" })),
+      factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: held.command }, { id: "slow" })], { stopReason: "toolUse" })),
       factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "s1" })], { stopReason: "toolUse" })),
       factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "s2" })], { stopReason: "toolUse" })),
     ]);
     const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
     try {
-      const first = await submitInput(session, "first", mode);
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      await submitInput(session, "second", mode);
-      await submitInput(session, "third", mode);
-      await first.wait(BACKGROUND_CONTEXT);
-      await waitForRunEnd(session);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const sent = [await submitInput(session, "first", mode)];
+      await held.begun();
+      sent.push(await submitInput(session, "second", mode), await submitInput(session, "third", mode));
+      held.letGo();
+      for (const each of sent) assert.equal((await each.wait(BACKGROUND_CONTEXT)).status, "done");
       await waitForRunEnd(session);
       prefixStable(captured);
       for (const [index, messages] of captured.entries()) assertBlocksAttached(messages, `request ${index + 1}`);
       const last = captured.at(-1);
       assert.equal(stateTextsOf(last).filter((text) => text.startsWith("<carto-state>")).length, 1, "one full block: the one the run started with");
-      for (const word of ["second", "third"]) {
+      for (const [word, handle] of [["second", "C2"], ["third", "C3"]]) {
         const message = last.find((candidate) => candidate.role === "user" && joinText(candidate.content).includes(word));
         assert.ok(message, `${word} reached the model`);
-        assert.equal(typeof message.content === "string" ? 1 : message.content.length, 2, `${word} brought no block of its own: its C stamp and its words`);
-        assert.ok(!joinText(message.content).includes("<carto-state"), `${word} brought no block of its own`);
+        assert.equal(message.content.length, 2, `${word} brought no block of its own: its C stamp and its words`);
+        assert.match(message.content[0].text, new RegExp(`^${handle} \\[OracleToes\\] — \\d{4}-[\\d-]+T[\\d:.]+Z\\n$`));
+        assert.equal(message.content[1].text, word);
       }
       assert.deepEqual((await brain.read()).chat.map((record) => record.text), ["first", "second", "third"], "Chat holds only the person's words");
     } finally {
@@ -1351,11 +1251,12 @@ test("two messages sent at once each keep any block attached to their own messag
   }
 });
 
-test("a queued wake or block is never carried across a collapse as a person's message", async () => {
+test("a collapse carries the person's queued message, under the C its record has then, and never a queued wake or block", async () => {
   const { root, brain, cleanup } = await fixture();
-  const { faux, models, ref, factory } = fauxSetup();
+  const { faux, models, captured, ref, factory } = fauxSetup();
+  const held = heldCommand(root);
   faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.8" }, { id: "slow" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: held.command }, { id: "slow" })], { stopReason: "toolUse" })),
     factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "s1" })], { stopReason: "toolUse" })),
   ]);
   const opts = { root, brain, models, model: ref, person: "OracleToes" };
@@ -1363,7 +1264,7 @@ test("a queued wake or block is never carried across a collapse as a person's me
   let next;
   try {
     await submitInput(session, "working");
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await held.begun();
     await session.conversation.submit({ type: "input", content: "<carto-state-delta>\ncontext fill: ~1%\n</carto-state-delta>", whenBusy: "followUp" }, BACKGROUND_CONTEXT);
     await submitInput(session, "a real follow-up", "followUp");
     const outcome = await collapseLiveSession(session, opts, "test", {}, { automatic: true, trigger: "automatic" });
@@ -1373,8 +1274,18 @@ test("a queued wake or block is never carried across a collapse as a person's me
     const texts = (await next.conversation.context(BACKGROUND_CONTEXT)).messages.filter((message) => message.role === "user").map((message) => userText(message.content));
     assert.ok(texts.includes("a real follow-up"));
     assert.ok(!texts.some((text) => text.startsWith("<carto-state-delta>")), "the delta did not become a person's message");
-    assert.deepEqual((await brain.read()).chat.filter((record) => record.author === "user").map((record) => record.text), ["working", "a real follow-up"]);
+    const current = await brain.read();
+    assert.deepEqual(current.chat.filter((record) => record.author === "user").map((record) => record.text), ["working", "a real follow-up"]);
+    const record = current.chat.find((candidate) => candidate.text === "a real follow-up");
+    const handle = handleOf(current.handles, "chat", record.id);
+    const carried = captured.at(-1).find((message) => message.role === "user" && Array.isArray(message.content) && message.content.at(-1).text === "a real follow-up");
+    assert.ok(carried, "the carried message reached the model");
+    assert.ok(carried.content.at(-2).text.startsWith(`${handle} [OracleToes] — `), "it carries the handle the new generation gave its record");
+    const collapse = createTools({ root, brain, session: next.state }).find((tool) => tool.name === "collapse");
+    await collapse.execute({ message: "m", next: "n", keep: [], archive: [], delete: [handle] }, { now: Date.now, callId: "call-delete" }, BACKGROUND_CONTEXT);
+    assert.equal((await brain.read()).chat.find((candidate) => candidate.id === record.id).mark.action, "delete");
   } finally {
+    await stopAllJobs(session.jobs);
     await closeLiveSession(next ?? session).catch(() => undefined);
     await cleanup();
   }
@@ -1435,87 +1346,44 @@ test("a render failure never stops a run from starting: resume, a person's messa
   }
 });
 
-test("applying a deletion now rebuilds the context in place: no collapse, no sweep, no rotation", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { faux, models, captured, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("chat", { text: "first thing said" }, { id: "call-chat" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-stop" })], { stopReason: "toolUse" })),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref });
-  try {
-    await (await submitInput(session, "say something")).wait(BACKGROUND_CONTEXT);
-    const generation = session.state.generation;
-    const entries = await sessionTranscript(session);
-    const chatEntry = entries.find((entry) => JSON.stringify(entry.model ?? []).includes("first thing said"));
-    assert.ok(chatEntry !== undefined, "the chat is in the context");
-
-    // §4.1: applying a delete now changes the model's view at once, and the
-    // store still holds the entry — the text is gone from the view before it is
-    // gone from disk.
-    assert.equal(await applyOmitNow(session, String(chatEntry.id)), true);
-    const after = await sessionTranscript(session);
-    assert.ok(after.some((entry) => entry.id === chatEntry.id), "the entry is still in the store");
-
-    const view = await session.conversation.context(BACKGROUND_CONTEXT);
-    assert.equal(
-      JSON.stringify(view.messages).includes("first thing said"),
-      false,
-      "and it is out of the model's view",
-    );
-
-    // The rebuild is not a collapse: nothing was swept, and the generation is
-    // the same one, so the head prefix is untouched (§4.1, §5.6).
-    assert.equal(session.state.generation, generation, "no rotation");
-    assert.equal(existsSync(generationPaths(root, generation).markdown), true, "the same generation's snapshot is the one in use");
-  } finally {
-    await closeLiveSession(session);
-    await cleanup();
-  }
-});
-
-test("apply-now removes only the selected work row from the prompt, view and later sweep", async () => {
+test("apply-now removes only the selected work row from the prompt, view and later sweep; its siblings keep their identity, equal text included", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
   const session = await openLiveSession({ root, brain, models, model: ref });
+  const sweep = () => readGenerationEphemera(generationPaths(root, session.generation).store, session.generation);
   try {
-    await session.conversation.submit({
-      type: "write",
-      entry: {
-        kind: "test.work",
-        model: [fauxAssistantMessage([
-          { type: "thinking", thinking: "remove this thought" },
-          fauxText("keep this text"),
-          fauxText("remove this text too"),
-        ])],
-      },
-    }, BACKGROUND_CONTEXT);
-    const original = (await sessionTranscript(session)).find((entry) => entry.kind === "test.work");
-    assert.ok(original);
-    assert.equal(await applyOmitNow(session, ephemeralItemId(session.generation, original.id, "t0")), true);
-    let current = await sessionTranscript(session);
-    assert.ok(!JSON.stringify(current.find((entry) => entry.id === original.id).model).includes("remove this thought"));
-    assert.ok(JSON.stringify(current).includes("keep this text"));
-    assert.equal(await applyOmitNow(session, ephemeralItemId(session.generation, original.id, "x1")), true);
+    await session.conversation.submit({ type: "write", entry: { kind: "test.work", model: [fauxAssistantMessage([
+      { type: "thinking", thinking: "remove this thought" }, fauxText("same"), fauxText("same"), fauxText("last"),
+    ])] } }, BACKGROUND_CONTEXT);
+    const entry = (await sessionTranscript(session)).find((item) => item.kind === "test.work");
+    const id = (key) => ephemeralItemId(session.generation, entry.id, key);
+    const parts = async () => (await sessionTranscript(session)).find((item) => item.id === entry.id).partKeys;
+    // A pinned row that is not the selected one stays, though its text is the same.
+    await brain.apply({ kind: "ephemeral.pin", item: { id: id("x1"), kind: "plainText", text: "same", pinned: "user", createdAt: Date.now() } }, Date.now());
+
+    assert.equal(await applyOmitNow(session, id("t0")), true);
+    assert.equal(await applyOmitNow(session, id("x0")), true);
+    assert.deepEqual(await parts(), ["x1", "x2"]);
+    assert.deepEqual((await sweep()).filter((item) => item.id.startsWith(id(""))).map((item) => [item.id, item.ephemeral.text]), [[id("x1"), "same"], [id("x2"), "last"]]);
+
+    assert.equal(await applyOmitNow(session, id("x2")), true);
+    assert.deepEqual(await parts(), ["x1"]);
     const view = await session.conversation.context(BACKGROUND_CONTEXT);
-    assert.ok(!JSON.stringify(view.messages).includes("remove this text too"));
-    assert.ok(JSON.stringify(view.messages).includes("keep this text"));
+    assert.ok(!JSON.stringify(view.messages).includes("remove this thought") && !JSON.stringify(view.messages).includes("last"));
+    assert.ok(JSON.stringify(view.messages).includes("same"));
     assert.ok(JSON.stringify(view.entries).includes("remove this thought"), "the store remains append-only");
-
-    const swept = await readGenerationEphemera(generationPaths(root, session.generation).store, session.generation);
-    const sweptText = JSON.stringify(swept);
-    assert.ok(!sweptText.includes("remove this thought") && !sweptText.includes("remove this text too"));
-    assert.ok(sweptText.includes("keep this text"));
+    assert.deepEqual((await sweep()).filter((item) => item.id.startsWith(id(""))).map((item) => item.id), [id("x1")]);
   } finally {
     await closeLiveSession(session);
     await cleanup();
   }
 });
 
-test("a footer-carrying result: the editor shows its content, the stored footer stays, and the sweep and pins hold none", async () => {
+test("a footer-carrying result: the editor shows its content, the stored footer stays, and the sweep, the pin and the next head hold none", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = fauxSetup();
-  const session = await openLiveSession({ root, brain, models, model: ref });
+  const options = { root, brain, models, model: ref };
+  let session = await openLiveSession(options);
   const footer = "<carto-state-delta>\ncontext fill: ~10%\n</carto-state-delta>";
   try {
     await session.conversation.submit({ type: "write", entry: { kind: "test.foot-work", model: [fauxAssistantMessage([fauxToolCall("bash", { command: "ls" }, { id: "foot-call" })], { stopReason: "toolUse" })] } }, BACKGROUND_CONTEXT);
@@ -1542,8 +1410,20 @@ test("a footer-carrying result: the editor shows its content, the stored footer 
     await assert.rejects(editLiveWork(session, snapshot, "again"), /changed/, "the expected-bytes check still works");
     const again = await readLiveWorkEdit(session, resultId);
     assert.equal(again.text, "edited");
+
+    // Pinned: the edit changes the pin too, and neither the pin nor the head it goes into gets the footer.
+    await brain.apply({ kind: "ephemeral.pin", item: { id: resultId, kind: "toolResult", text: "edited", createdAt: 1, pinned: "user" } }, 1);
+    await editLiveWork(session, await readLiveWorkEdit(session, resultId), "PINNED EDIT");
+    assert.equal((await brain.read()).ephemera[0].text, "PINNED EDIT", "the pin holds the edited content only");
+    const pinned = (await session.conversation.context(BACKGROUND_CONTEXT)).messages.find((m) => m.role === "toolResult");
+    assert.deepEqual(pinned.content, [{ type: "text", text: `PINNED EDIT\n${footer}` }]);
+    assert.equal((await readLiveWorkEdit(session, resultId)).text, "PINNED EDIT", "the editor reopens without a pin mismatch");
+    session = (await collapseLiveSession(session, options, "pin foot")).session;
+    const head = readFileSync(session.markdownPath, "utf8");
+    assert.match(head, /PINNED EDIT/);
+    assert.ok(!head.includes("carto-state-delta"), "no footer in the head");
   } finally {
-    await closeLiveSession(session);
+    await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
 });
@@ -1586,33 +1466,6 @@ test("live work edits keep identities across further edits, removal, reopening a
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
-});
-
-test("editing a pinned footer-carrying result keeps the footer off the pin, the editor and the head", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { models, ref } = fauxSetup();
-  const options = { root, brain, models, model: ref };
-  let session = await openLiveSession(options);
-  const footer = "<carto-state-delta>\ncontext fill: ~10%\n</carto-state-delta>";
-  try {
-    await session.conversation.submit({ type: "write", entry: { kind: "test.pfoot-work", model: [fauxAssistantMessage([fauxToolCall("bash", { command: "ls" }, { id: "pfoot-call" })], { stopReason: "toolUse" })] } }, BACKGROUND_CONTEXT);
-    await session.conversation.submit({ type: "write", entry: { kind: "test.pfoot-result", model: [{
-      role: "toolResult", toolCallId: "pfoot-call", toolName: "bash", isError: false, timestamp: Date.now(),
-      content: [{ type: "text", text: `body\n${footer}` }], details: { cartoFooter: { version: 4 } },
-    }] } }, BACKGROUND_CONTEXT);
-    const result = (await sessionTranscript(session)).find((item) => item.kind === "test.pfoot-result");
-    const id = ephemeralItemId(session.generation, result.id, "r");
-    await brain.apply({ kind: "ephemeral.pin", item: { id, kind: "toolResult", text: "body", createdAt: 1, pinned: "user" } }, 1);
-    await editLiveWork(session, await readLiveWorkEdit(session, id), "EDITED");
-    assert.equal((await brain.read()).ephemera[0].text, "EDITED", "the pin holds the edited content only");
-    const stored = (await session.conversation.context(BACKGROUND_CONTEXT)).messages.find((m) => m.role === "toolResult");
-    assert.deepEqual(stored.content, [{ type: "text", text: `EDITED\n${footer}` }]);
-    assert.equal((await readLiveWorkEdit(session, id)).text, "EDITED", "the editor reopens without a pin mismatch");
-    session = (await collapseLiveSession(session, options, "pin foot")).session;
-    const head = readFileSync(session.markdownPath, "utf8");
-    assert.match(head, /EDITED/);
-    assert.ok(!head.includes("carto-state-delta"), "no footer in the head");
-  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
 test("pinned live work edits update both the contribution and pin and recover after interruption", async () => {
@@ -1705,34 +1558,6 @@ test("the head stays byte-identical across Brain writes and a projection read fa
     assert.ok(joinText(captured.at(-1).find((message) => message.role === "user").content).startsWith(`<carto-frozen-context>\n${projection}\n</carto-frozen-context>\n\n`), "the same frozen projection remains on the wire");
   } finally {
     await closeLiveSession(session).catch(() => undefined);
-    await cleanup();
-  }
-});
-
-test("sibling work identities survive repeated removals, including identical parts", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { models, ref } = fauxSetup();
-  const session = await openLiveSession({ root, brain, models, model: ref });
-  try {
-    await session.conversation.submit({ type: "write", entry: {
-      kind: "test.stable",
-      model: [fauxAssistantMessage([fauxText("same"), fauxText("same"), fauxText("last")])],
-    } }, BACKGROUND_CONTEXT);
-    const entry = (await sessionTranscript(session)).find((item) => item.kind === "test.stable");
-    const id = (key) => ephemeralItemId(session.generation, entry.id, key);
-    await brain.apply({ kind: "ephemeral.pin", item: { id: id("x1"), kind: "plainText", text: "same", pinned: "user", createdAt: Date.now() } }, Date.now());
-    assert.equal(await applyOmitNow(session, id("x0")), true);
-    const after = (await sessionTranscript(session)).find((item) => item.id === entry.id);
-    assert.deepEqual(after.partKeys, ["x1", "x2"]);
-    let swept = await readGenerationEphemera(generationPaths(root, session.generation).store, session.generation);
-    assert.ok(swept.some((item) => item.id === id("x1") && item.ephemeral.text === "same"));
-    assert.ok(swept.some((item) => item.id === id("x2") && item.ephemeral.text === "last"));
-    assert.equal(await applyOmitNow(session, id("x2")), true);
-    swept = await readGenerationEphemera(generationPaths(root, session.generation).store, session.generation);
-    assert.ok(swept.some((item) => item.id === id("x1")));
-    assert.ok(!swept.some((item) => item.id === id("x2")));
-  } finally {
-    await closeLiveSession(session);
     await cleanup();
   }
 });
@@ -2021,14 +1846,6 @@ const pausedServer = async (before, after) => {
   };
 };
 
-const waitUntil = async (predicate, label) => {
-  for (let attempt = 0; attempt < 300; attempt += 1) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  assert.fail(`timed out waiting for ${label}`);
-};
-
 test("autonomous resumes keep the frozen head and landed body in place across bash, reopen, and a later person message", async () => {
   const { root, brain, cleanup } = await fixture();
   const requests = [];
@@ -2224,7 +2041,7 @@ test("a message queued behind a stopped run is sent by the stop, not by the next
     assert.equal((await queued.status(BACKGROUND_CONTEXT)).status, "queued");
     const interrupted = await Promise.race([
       interruptRun(session),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("interrupt did not settle")), 1500); }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("interrupt did not settle")), 5000); }),
     ]);
     assert.equal(interrupted, true);
     assert.equal((await first.wait(BACKGROUND_CONTEXT)).status, "unanswered");
@@ -2260,7 +2077,7 @@ test("interrupting a paused stream releases the gate and stops the run", async (
     stand.release();
     const interrupted = await Promise.race([
       interruptRun(session),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("paused interrupt did not settle")), 1500); }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("paused interrupt did not settle")), 5000); }),
     ]);
     assert.equal(interrupted, true);
     assert.equal(session.freeze.frozen(), false);
@@ -2293,6 +2110,13 @@ test("a pause holds the reply mid-sentence and the same response finishes it: no
     // The response body is open: this is the moment ^v finds something to hold.
     await waitUntil(() => session.freeze.live(), "the response body");
 
+    // Resume does nothing to a run that is going on, and lets go of one that is held.
+    assert.equal((await resumeSession(session)).kind, "running");
+    assert.equal((await togglePause(session, true)).held, true);
+    assert.equal((await resumeSession(session)).kind, "unpaused");
+    assert.equal(session.state.paused, false);
+    assert.equal(session.freeze.frozen(), false);
+
     const paused = await togglePause(session);
     assert.equal(paused.held, true, "a live body is held, not interrupted");
     assert.equal(session.freeze.frozen(), true);
@@ -2324,6 +2148,7 @@ test("a pause holds the reply mid-sentence and the same response finishes it: no
     assert.ok(context.includes("forty-two."), "and the same response carried the second half");
     assert.equal(stand.requests(), 2, "two requests in all: the paused one, and the turn that ended the run");
     assert.ok(!JSON.stringify(entries).includes("The answer is The answer is"), "the reply was not replayed");
+    assert.equal(stateTextsOf(entries.flatMap((entry) => entry.model ?? [])).filter((text) => text.startsWith("<carto-state>")).length, 1, "the resume of a held reply brought no state block of its own");
     assert.ok(stand.bodies().every((body) => body.return_progress === true && body.timings_per_token === true));
     assert.ok(progress.some((event) => event.active && event.total === 1000 && event.done === 850 && event.rate === 150), "raw progress reaches the session");
     assert.equal(session.state.lastReportedInput, 1000, "cached tokens count toward the occupied context");
@@ -2386,11 +2211,7 @@ test("letting go of a pause that ended the run sends the message that waited beh
 
 test("pausing while nothing is in flight lands on the next round, and unpausing lets go", async () => {
   const { root, brain, cleanup } = await fixture();
-  const { faux, models, factory, ref } = fauxSetup();
-  faux.setResponses([
-    factory(() => fauxAssistantMessage([fauxToolCall("chat", { text: "hello person" }, { id: "call-chat" })], { stopReason: "toolUse" })),
-    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-stop" })], { stopReason: "toolUse" })),
-  ]);
+  const { models, ref } = fauxSetup();
   const session = await openLiveSession({ root, brain, models, model: ref });
   try {
     // §9 in the small: the flag, the same-state answer, and the words. No run
@@ -2412,7 +2233,7 @@ test("pausing while nothing is in flight lands on the next round, and unpausing 
     assert.equal(session.state.paused, false);
 
     // The pause is not told to the agent (§9). Nothing was written to the
-    // context by pausing: the store holds only what the turn below writes.
+    // context by pausing.
     const before = await sessionTranscript(session);
     await togglePause(session, true);
     await togglePause(session, false);

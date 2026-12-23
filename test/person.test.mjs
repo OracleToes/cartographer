@@ -84,19 +84,8 @@ test("the instructions name the person, and never the old words", () => {
   assert.ok(text.includes("\n2. Plan: write the goal in Atlas. Split the work into steps you can build and check one at a time. A step is one part, such as one function or one section, also when every part goes in the same file. Write each step as its own Atlas node. Size each step by what you found. Then call `collapse`, so you start building lean.\n"), "step 2 is exact");
   assert.ok(text.includes("\n3. Build: take the next step of the plan and build only that step. Start a new file as a skeleton, then add one step at a time with `edit`. A long write comes out with mistakes and has to be done again. Read a file before you edit it.\n"), "step 3 is exact");
   assert.ok(text.includes("\n5. Record: first take your own throwaway code out of the project, and delete large copies you made in scratch and no longer need. Keep the tests, your one tool, and anything you are not sure is yours. If you changed the code or the check after a check ran, run that check again before you quote its result. Then, in the Ledger, write what is done, how you know (the command you ran and what it printed), what you did not check, and what might break. A cause you have not tested is a guess: call it one. If the project is a git repository, commit what the step changed.\n6. Tidy: make Atlas and Ledger match what is true now. When something you said in Chat was wrong, say so in `chat`. Then call `collapse`: name the next step, what to keep, and what to archive, a wrong Chat record too.\n\n"), "steps 5 and 6 are exact");
-  assert.ok(text.includes("\n\nRepeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.\nBefore you say the work is done, read what OracleToes asked for again, in the message or the plan file itself, and check each point. Say which points you did not check and which are not met.\nNever skip a step of the loop, and never reason your way around one, even when skipping looks faster or more efficient.\n\nThe loop is for work OracleToes asks for."), "the repeat paragraph is exact and set apart by blank lines");
-});
-
-// Breaks caught: the no-skipping line reads as covering a question too, so a
-// question starts a plan; the commit is asked for in a project with no repository.
-test("the instructions put a question outside the loop, and ask for a commit only in a git repository", () => {
-  const text = cartoInstructions("OracleToes");
-  const never = text.indexOf("Never skip a step of the loop");
-  const question = text.indexOf("A question is not work: answer it in `chat`, and change nothing unless asked.");
-  assert.ok(never > 0 && question > never, "the question rule is read after the no-skipping line, so it is the last word on the loop");
-  assert.match(text, /The loop is for work OracleToes asks for\. A question is not work/, "the rule names the loop it sets aside");
-  assert.equal(text.split("commit").length - 1, 1, "git is named once");
-  assert.match(text, /\n5\. Record: [^\n]*If the project is a git repository, commit what the step changed\.\n/, "the commit is part of Record and conditional");
+  assert.ok(text.includes("\n\nRepeat steps 3 to 6 for each step of the plan.\nAfter a collapse, read the Ledger and go on from where it says. Do not start again at step 1.\nBefore you say the work is done, read what OracleToes asked for again, in the message or the plan file itself, and check each point. Say which points you did not check and which are not met.\nNever skip a step of the loop, and never reason your way around one, even when skipping looks faster or more efficient.\n\nThe loop is for work OracleToes asks for."), "the repeat paragraph is exact and set apart by blank lines; the question rule comes after the no-skipping line, so a question starts no plan");
+  assert.equal(text.split("commit").length - 1, 1, "a commit is asked for once, in step 5, and only in a git repository");
 });
 
 // Breaks caught: an index head with no word that its Atlas entries are cut, so
@@ -157,7 +146,6 @@ test("every tool the agent sees is written in the person's name, not a role word
     const session = {
       person: "OracleToes",
       pending: [],
-      
       collapseRequested: null,
       generation: "gen-test",
       readOnly: false,

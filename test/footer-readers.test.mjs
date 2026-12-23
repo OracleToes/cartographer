@@ -73,14 +73,6 @@ test("footer readers: a result without a footer snapshot keeps footer-shaped out
   assert.equal(footerOfParts(plain.content, { details: undefined }), undefined);
 });
 
-test("a round's results are numbered in call order, not in the order they were committed", () => {
-  const assistant = { role: "assistant", content: ["a", "b", "c"].map((id) => ({ type: "toolCall", id, name: "bash", arguments: {} })) };
-  const result = (id) => ({ role: "toolResult", toolCallId: id, content: [{ type: "text", text: `out ${id}` }] });
-  const entries = [{ id: 1, model: [assistant] }, { id: 2, model: [result("b")] }, { id: 3, model: [result("c")] }, { id: 4, model: [result("a")] }];
-  const items = promptItemsOf(entries, "g");
-  assert.deepEqual(items.filter((i) => i.kind === "result").map((i) => i.item.text), ["out a", "out b", "out c"]);
-});
-
 // A differential test against pi-durable's own ordering (a deep import, test-only: the function is not exported).
 test("wireOrdered sends the same messages as pi-durable's orderToolResults, over many commit orders with an omitted, a missing and a duplicate result", () => {
   const assistant = (ids, at) => ({ role: "assistant", content: ids.map((id) => ({ type: "toolCall", id, name: "bash", arguments: {} })), timestamp: at });

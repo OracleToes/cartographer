@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { execFile, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -14,7 +14,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { visibleWidth } from "@earendil-works/pi-tui";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
-import { loadGlobalConfig, saveGlobalConfig, updateConfigModel } from "../dist/runtime/config.js";
+import { saveGlobalConfig } from "../dist/runtime/config.js";
 import { runHeadless } from "../dist/runtime/headless.js";
 import { closeLiveSession, openLiveSession, submitInput, switchSessionModel, waitForRunEnd } from "../dist/runtime/live-session.js";
 import { configuredModels } from "../dist/runtime/llama-swap-model.js";
@@ -36,46 +36,6 @@ const fixture = async () => {
     },
   };
 };
-
-test("loadGlobalConfig honors modelOverride in memory without touching config.json; updateConfigModel updates only model", async () => {
-  const home = mkdtempSync(join(tmpdir(), "carto-config-model-"));
-  try {
-    await saveGlobalConfig(
-      {
-        version: 1,
-        model: "llama-swap/ModelA",
-        llamaSwapEndpoint: "http://localhost:8888/v1",
-        contextWindow: 65_536,
-        collapseWarningPercent: 75,
-        userName: "OracleToes",
-      },
-      home,
-    );
-
-    const overridden = await loadGlobalConfig({ home, modelOverride: "llama-swap/ModelB" });
-    assert.equal(overridden.config.model, "llama-swap/ModelB");
-    assert.equal(overridden.config.contextWindow, 65_536);
-    const untouched = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
-    assert.equal(untouched.model, "llama-swap/ModelA");
-
-    // A key this version does not know (a newer one, or a misspelt one) is the person's text, and stays.
-    writeFileSync(join(home, "config.json"), JSON.stringify({ ...untouched, contextwindow: 9, localProvider: { desktop: "http://x" } }));
-    const updated = await updateConfigModel("llama-swap/ModelC", home);
-    assert.equal(updated, true);
-    assert.deepEqual(JSON.parse(readFileSync(join(home, "config.json"), "utf8")), { ...untouched, contextwindow: 9, localProvider: { desktop: "http://x" }, model: "llama-swap/ModelC" });
-    const onDisk = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
-    assert.equal(onDisk.model, "llama-swap/ModelC");
-    assert.equal(onDisk.llamaSwapEndpoint, "http://localhost:8888/v1");
-    assert.equal(onDisk.contextWindow, 65_536);
-    assert.equal(onDisk.collapseWarningPercent, 75);
-    assert.equal(onDisk.userName, "OracleToes");
-
-    // Repeating the same model is a clean no-op.
-    assert.equal(await updateConfigModel("llama-swap/ModelC", home), false);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
 
 test("reopening an existing generation store with a changed model updates pi.agent immediately without collapsing", async () => {
   const { root, brain, cleanup } = await fixture();
@@ -142,75 +102,30 @@ test("reopening an existing generation store with a changed model updates pi.age
   }
 });
 
-// These restart cases use separate projects, homes, servers, and child processes.
-// Run them together so their process-startup costs do not form a serial tail.
-test.describe("model restart and recovery", { concurrency: 2 }, () => {
-test("config model on restart is the model sent over HTTP, not the old generation's model", async () => {
-  const home = mkdtempSync(join(tmpdir(), "carto-model-config-"));
-  const root = mkdtempSync(join(tmpdir(), "carto-model-project-"));
-  const requests = [];
+// Breaks caught: the model in the config not used after a restart, for a request
+// left prepared by a Carto that was killed; the window asked for in a way that
+// names another model or makes the server load one (cli.ts tells the provider
+// which model is active).
+test("a prepared old-model request recovered from the Brain uses the configured model", async () => {
+  const home = mkdtempSync(join(tmpdir(), "carto-recover-model-home-"));
+  const root = mkdtempSync(join(tmpdir(), "carto-recover-model-project-"));
+  const seen = [];
   const propsRequests = [];
+  let firstArrived;
+  let secondArrived;
+  const firstRequest = new Promise((resolve) => { firstArrived = resolve; });
+  const secondRequest = new Promise((resolve) => { secondArrived = resolve; });
+  // A request that never comes must fail this test, not hold up the suite.
+  const within = (promise, what) => Promise.race([promise, new Promise((_, reject) => { setTimeout(() => reject(new Error(`${what} within 10 s`)), 10_000).unref(); })]);
+  let restarted = false;
   const server = createServer((req, res) => {
     if (req.method === "GET" && req.url === "/v1/models") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ data: [{ id: "Swift" }, { id: "DaisyRose" }] }));
     } else if (req.method === "GET" && req.url?.startsWith("/props")) {
       propsRequests.push(req.url);
-      res.writeHead(409);
-      res.end();
-    } else if (req.method === "POST" && req.url === "/v1/chat/completions") {
-      let raw = "";
-      req.on("data", (part) => { raw += part; });
-      req.on("end", () => {
-        requests.push(JSON.parse(raw));
-        const frame = (delta, finish) => `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-        res.writeHead(200, { "content-type": "text/event-stream" });
-        res.write(frame({ role: "assistant", tool_calls: [{ index: 0, id: `sleep-${requests.length}`, type: "function", function: { name: "sleep", arguments: "{}" } }] }, null));
-        res.end(`${frame({}, "tool_calls")}data: [DONE]\n\n`);
-      });
-    } else {
-      res.writeHead(404);
-      res.end();
-    }
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
-  const run = () => new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, ["bin/carto.mjs", "--headless", "--root", root], {
-      cwd: process.cwd(), env: { ...process.env, CARTO_HOME: home }, encoding: "utf8",
-    }, (error, stdout, stderr) => error ? reject(new Error(`${error.message}\n${stderr}`)) : resolve(stdout));
-    child.stdin.end("hello\n");
-  });
-  try {
-    await saveGlobalConfig({ version: 1, model: "llama-swap/Swift", llamaSwapEndpoint: endpoint }, home);
-    assert.match(await run(), /llama-swap\/Swift/);
-    await saveGlobalConfig({ version: 1, model: "llama-swap/DaisyRose", llamaSwapEndpoint: endpoint }, home);
-    assert.match(await run(), /llama-swap\/DaisyRose/);
-    assert.deepEqual(requests.map((request) => request.model), ["Swift", "DaisyRose"], "the actual HTTP model follows the config after reopening the same project");
-    assert.ok(propsRequests.includes("/props?model=Swift&autoload=false"));
-    assert.ok(propsRequests.includes("/props?model=DaisyRose&autoload=false"));
-    assert.ok(propsRequests.every((url) => url.includes("autoload=false")), "window discovery never requests another model to load");
-  } finally {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-    rmSync(home, { recursive: true, force: true });
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a prepared old-model request recovered from the Brain uses the configured model", async () => {
-  const home = mkdtempSync(join(tmpdir(), "carto-recover-model-home-"));
-  const root = mkdtempSync(join(tmpdir(), "carto-recover-model-project-"));
-  const seen = [];
-  let firstArrived;
-  let secondArrived;
-  const firstRequest = new Promise((resolve) => { firstArrived = resolve; });
-  const secondRequest = new Promise((resolve) => { secondArrived = resolve; });
-  let restarted = false;
-  const server = createServer((req, res) => {
-    if (req.method === "GET" && req.url === "/v1/models") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ data: [{ id: restarted ? "DaisyRose" : "Swift", context_length: 32000 }] }));
+      res.end(JSON.stringify({ default_generation_settings: { n_ctx: 32_000 } }));
     } else if (req.method === "POST" && req.url === "/v1/chat/completions") {
       let raw = "";
       req.on("data", (part) => { raw += part; });
@@ -252,7 +167,7 @@ test("a prepared old-model request recovered from the Brain uses the configured 
     await saveGlobalConfig({ version: 1, model: "llama-swap/Swift", llamaSwapEndpoint: endpoint }, home);
     first = start();
     first.child.stdin.write("keep the same conversation\n");
-    await firstRequest;
+    await within(firstRequest, "no first request");
     first.child.kill("SIGKILL");
     assert.equal((await first.exited).signal, "SIGKILL");
 
@@ -278,11 +193,12 @@ test("a prepared old-model request recovered from the Brain uses the configured 
     await saveGlobalConfig({ version: 1, model: "llama-swap/DaisyRose", llamaSwapEndpoint: endpoint }, home);
     restarted = true;
     second = start();
-    await secondRequest;
+    await within(secondRequest, "the recovered request was not sent");
     second.child.stdin.end();
     const outcome = await second.exited;
     assert.equal(outcome.code, 0, outcome.errors);
     assert.deepEqual(seen, ["Swift", "DaisyRose"], "the resumed request must not send the stale checkpoint's model");
+    assert.deepEqual([...new Set(propsRequests)], ["/props?model=Swift&autoload=false", "/props?model=DaisyRose&autoload=false"], "the window is asked of the configured model, and never makes the server load one");
     assert.deepEqual(readdirSync(context).filter((file) => file.endsWith(".sqlite")), stores, "the existing generation was preserved, not collapsed");
   } finally {
     first?.child.kill("SIGKILL");
@@ -292,7 +208,6 @@ test("a prepared old-model request recovered from the Brain uses the configured 
     rmSync(home, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
-});
 });
 
 test("switchSessionModel mid-run lets the in-flight request finish and swaps at the next natural boundary", async () => {

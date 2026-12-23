@@ -15,7 +15,7 @@ Where the code is:
 - `src/runtime/live-session.ts`: the comment on `LiveSessionOptions.atlasMode`.
 
 What each test catches (`test/02-r4-config.test.mjs`):
-- "a config with no atlasMode means the index, and a mode the person wrote is kept": the default set back to full; the default overriding a mode the person wrote.
+- "every setting survives loading, an override for one run, and a model change", and the command line test "started with a config that has no atlasMode…": the default set back to full; the default overriding a mode the person wrote.
 - "started with a config that has no atlasMode, the first head is the Atlas index; with \"full\" it is every line" (starts the real `bin/carto.mjs --headless` twice on a project with one Atlas node on disk, types `/quit`, reads the head Carto wrote; no model is called): the cli not applying the default, which no unit test of the config can see; the cli dropping the mode; the cli naming the index whatever the config says; the default written into the person's config file.
 
 Each was proven by breaking the built code (`dist/cli.js`, `dist/runtime/config.js`) and running the two tests: the cli put back to its line from before this branch, the cli passing no mode, the default `"full"`, the default winning over a written mode, the cli always passing `"index"`. All five were caught.

@@ -14,40 +14,15 @@ function brainWith() {
   return brain;
 }
 
-test("assigned handles are distinct, typed, and resolve to their records", () => {
-  const handles = reconcileHandles(brainWith()).handles;
-  const a = handleOf(handles, "chat", "chat-a");
-  const b = handleOf(handles, "chat", "chat-b");
-  const ledger = handleOf(handles, "ledger", "ledger-1");
-  assert.match(a, /^C\d+$/);
-  assert.match(b, /^C\d+$/);
-  assert.notEqual(a, b);
-  assert.match(ledger, /^L\d+$/);
-  assert.equal(findByHandle(handles, a)?.id, "chat-a");
-  assert.equal(findByHandle(handles, b)?.id, "chat-b");
-  assert.equal(findByHandle(handles, ledger)?.id, "ledger-1");
-  assert.equal(findByHandle(handles, "W9"), undefined);
+test("a record keeps its handle, and a deleted record's number is never given to another", () => {
+  let brain = reconcileHandles(brainWith());
+  assert.deepEqual(brain.handles.entries.map((entry) => [entry.handle, entry.id]), [["C1", "chat-a"], ["C2", "chat-b"], ["L1", "ledger-1"]], "in the order they were made, whatever the order they are stored in");
+
+  // The newest one goes: counting what is left, or the highest number left, would give C2 again.
+  brain = reconcileHandles({ ...brain, chat: brain.chat.filter((record) => record.id !== "chat-b") });
+  assert.equal(findByHandle(brain.handles, "C2"), undefined);
+  brain = reconcileHandles({ ...brain, chat: [...brain.chat, { id: "chat-c", author: "agent", text: "new", createdAt: at(40), updatedAt: at(40) }] });
+  assert.equal(handleOf(brain.handles, "chat", "chat-a"), "C1");
+  assert.equal(handleOf(brain.handles, "chat", "chat-c"), "C3");
+  assert.equal(findByHandle(brain.handles, "C2"), undefined);
 });
-
-test("reconcileHandles keeps existing handles, drops vanished records, numbers newcomers", () => {
-  const brain = brainWith();
-  brain.handles = reconcileHandles(brain).handles;
-  const staleChatA = handleOf(brain.handles, "chat", "chat-a");
-  const chatB = handleOf(brain.handles, "chat", "chat-b");
-
-  // Delete chat-a; chat-b keeps its name and the old name stops resolving.
-  brain.chat = brain.chat.filter((record) => record.id !== "chat-a");
-  let next = reconcileHandles(brain);
-  assert.equal(handleOf(next.handles, "chat", "chat-b"), chatB);
-  assert.equal(findByHandle(next.handles, staleChatA), undefined);
-
-  // A newcomer must not make a stale handle silently address another record.
-  const withNew = { ...next, chat: [...next.chat, { id: "chat-c", author: "agent", text: "new", createdAt: at(40), updatedAt: at(40) }] };
-  next = reconcileHandles(withNew);
-  const chatC = handleOf(next.handles, "chat", "chat-c");
-  assert.match(chatC, /^C\d+$/);
-  assert.notEqual(chatC, staleChatA);
-  assert.notEqual(chatC, chatB);
-  assert.equal(findByHandle(next.handles, staleChatA), undefined);
-});
-
