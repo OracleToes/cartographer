@@ -730,6 +730,7 @@ test("the context view shows a result's footer as its own row under the result, 
   const without = build(plainContent, undefined);
   assert.deepEqual(without.promptSections()[1].nodes.map((node) => node.kind), ["result"], "no cartoFooter, no footer row");
   assert.equal(total(withFooter) - total(without), estimateTokens(footer), "the footer is counted once in the header");
+  assert.deepEqual(build(footed, {}).promptSections()[1].nodes.map((node) => node.kind), ["result"], "output that only looks like a footer is not one");
 });
 
 test("the context view is the prefill: head, body, tail, every entry folds and starts closed", () => {
@@ -2671,7 +2672,7 @@ test("a book at any width: the cursor stays on screen, the lit panel has the key
   const text = Array.from({ length: 40 }, (_, index) => `line ${index} of the text`).join("\n\n");
   // Sixty records under handles from 51: more than any pane holds, and the last ones have three digits.
   for (let index = 1; index <= 60; index += 1) {
-    brain.atlas.push({ id: `a${index}`, title: `node number ${index}`, text, links: [], attachments: [], createdAt: index, updatedAt: index });
+    brain.atlas.push({ id: `a${index}`, title: `node number ${index}`, text, links: [], attachments: [{ kind: "file", path: "src/index.ts" }], createdAt: index, updatedAt: index });
     brain.ledger.push({ id: `l${index}`, kind: "note", text: `node number ${index}\n\n${text}`, status: "open", answer: null, createdAt: index, updatedAt: index });
     brain.handles.entries.push({ kind: "atlas", id: `a${index}`, handle: `A${index + 50}`, timestamp: index }, { kind: "ledger", id: `l${index}`, handle: `L${index + 50}`, timestamp: index });
   }
@@ -2714,11 +2715,14 @@ test("a book at any width: the cursor stays on screen, the lit panel has the key
 
         view.handleInput("j");
         assert.equal(detail.scrollTop, 1, `${at}: j scrolls the detail`);
+        view.handleInput("k");
+        assert.equal(detail.scrollTop, 0, `${at}: k scrolls it back`);
         view.handleInput("\x04");
-        assert.ok(detail.scrollTop > 2, `${at}: ctrl+d scrolls it further`);
+        assert.ok(detail.scrollTop > 1, `${at}: ctrl+d scrolls it further`);
         assert.ok(!(await screen.frame()).some((line) => line.includes("line 39 of")));
         view.handleInput("G");
         assert.ok((await screen.frame()).some((line) => line.includes("line 39 of")), `${at}: the end of a long record is reached with the keys`);
+        if (letter === "A") assert.ok((await screen.frame()).some((line) => line.includes("src/index.ts")), `${at}: the attached file is named`);
         view.handleInput("g");
         assert.equal(detail.scrollTop, 0, `${at}: g goes back to its start`);
         const below = (await screen.frame()).findLastIndex((line) => line.includes("line 0 of"));

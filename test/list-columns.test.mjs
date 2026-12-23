@@ -159,6 +159,7 @@ test("the sidebar's figures end in one column whatever marks stand beside them",
   for (const row of rows) assert.equal(visibleWidth(row), 24);
   oneColumn(rows.filter((row) => /transcript|jobs|context|skills|atlas|ledger|tree/.test(plain(row))), /[\d.k/]*[\dk—](?= )/, 8, "sidebar", true);
   const shown = rows.map(plain);
+  assert.match(shown.join("\n"), /─ workspace ─[^]*─ brain ─/, "both panels carry their name");
   assert.match(shown.find((row) => row.includes("context")), / 1\.3k /, "the context's figure is a compact token count");
   assert.match(shown.find((row) => row.includes("tree")), / 4\/22 /, "the tree's figure is folders and files");
 });
