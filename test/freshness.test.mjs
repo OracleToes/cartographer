@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { utimesSync } from "node:fs";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,33 +12,13 @@ import { refreshFreshness } from "../dist/runtime/collapse.js";
 
 const at = (n) => 1_700_000_000_000 + n * 1_000;
 
-test("attachment drift: a file newer than the entry was written is stale; an older one is fresh; a missing one is stale", () => {
-  const file = "cited.md";
-  const brain = applyWrite(emptyBrain(), {
-    kind: "atlas.upsert",
-    node: { id: "a1", title: "t", text: "c", links: [], attachments: [{ kind: "file", path: file }], createdAt: at(1), updatedAt: at(1) },
-  }, at(1));
-
-  assert.deepEqual(staleAtlasNodeIds(brain, (p) => (p === file ? at(1) - 10_000 : null)), []);
-  assert.deepEqual(staleAtlasNodeIds(brain, (p) => (p === file ? at(1) + 10_000 : null)), ["a1"]);
-  assert.deepEqual(staleAtlasNodeIds(brain, () => null), ["a1"]);
-});
-
-test("non-file attachments carry no signal and are never checked", () => {
+test("a node is stale when a file it names is newer than the node, or missing; a link to a record says nothing", () => {
+  const node = (id, attachments) => ({ id, title: "t", text: "c", links: [], attachments, createdAt: at(1), updatedAt: at(1) });
   let brain = emptyBrain();
-  brain = applyWrite(brain, {
-    kind: "atlas.upsert",
-    node: {
-      id: "a1",
-      title: "t",
-      text: "c",
-      links: [],
-      attachments: [{ kind: "record", id: "l1" }],
-      createdAt: at(1),
-      updatedAt: at(1),
-    },
-  }, at(1));
-  assert.deepEqual(staleAtlasNodeIds(brain, () => null), []);
+  for (const each of [node("a1", [{ kind: "file", path: "cited.md" }]), node("a2", [{ kind: "record", id: "l1" }])]) brain = applyWrite(brain, { kind: "atlas.upsert", node: each }, at(1));
+  assert.deepEqual(staleAtlasNodeIds(brain, () => at(1) - 10_000), []);
+  assert.deepEqual(staleAtlasNodeIds(brain, (path) => (path === "cited.md" ? at(1) + 10_000 : at(1))), ["a1"]);
+  assert.deepEqual(staleAtlasNodeIds(brain, () => null), ["a1"]);
 });
 
 test("a refresh at rebuild marks drifted nodes stale and clears fresh ones; handles survive", async () => {

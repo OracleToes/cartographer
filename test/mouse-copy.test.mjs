@@ -30,7 +30,8 @@ async function screen(component, run) {
   const tui = new TuiAltScreen(terminal, undefined, undefined, { copySelection: createSelectionCopier({ env: {}, run: listen }, () => tui) });
   tui.setLayoutRoot(new VStack([{ component: new ScrollView(component), basis: 0, grow: 1 }]));
   tui.start();
-  const settle = () => new Promise((done) => setTimeout(done, 40));
+  // Until the frame is drawn.
+  const settle = async () => { do await new Promise((done) => setTimeout(done, 2)); while (tui.renderRequested || tui.renderTimer); };
   await settle();
   const rowOf = (what) => {
     const row = component.render(79).findIndex((line) => plain(line).includes(what));
@@ -149,26 +150,11 @@ test("an open card copies without its gutter, and a bar of the text's own stays"
 
   // What `tree` prints, in a pane that draws no gutter.
   const jobs = new JobsView();
-  const lines = ["│   ├── one", "│   └── two"].map((text) => ({ kind: "stdout", text }));
+  const lines = ["top of it", "│   ├── one", "│   └── two"].map((text) => ({ kind: "stdout", text }));
   jobs.setData([{ handle: "J1", label: "tree", command: "tree", pid: 1, status: "exited", exitCode: 0, exitSignal: null, startedAt: 1, exitedAt: 2, unreadLines: 0, lines, pendingPartial: "", leftovers: 0 }]);
   await screen(jobs.detailPane, async ({ drag }) => {
     assert.equal(await drag("one", "two"), "│   ├── one\n│   └── two");
-  });
-});
-
-test("a file's text in the Tree is selected by dragging, with the bars and the indentation it has", async (t) => {
-  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const root = mkdtempSync(join(tmpdir(), "carto-tree-drag-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  writeFileSync(join(root, "a.txt"), "top of it\n│ one\n│   two\n");
-  const view = new TreeView();
-  view.setData({ root, brain: emptyBrain() });
-  for (let tries = 0; tries < 200 && !view.detailPane.render(60).some((line) => plain(line).includes("two")); tries += 1) await new Promise((next) => setTimeout(next, 5));
-  await screen(view.detailPane, async ({ drag }) => {
-    assert.equal(await drag("one", "two"), "│ one\n│   two");
-    assert.equal(await drag("top of it", "two"), "top of it\n│ one\n│   two");
+    assert.equal(await drag("top of it", "two"), "top of it\n│   ├── one\n│   └── two");
   });
 });
 
