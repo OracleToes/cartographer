@@ -2071,7 +2071,8 @@ sent.
 
 **Headless** reads its lines while the agent works. `/pause`, `/pause on` and
 `/pause off` act when they are read, and `/steer <message>` sends the message to
-the run as a steer; with nothing running it starts one. Every other line, `/quit`
+the run as a steer; with nothing running it starts one, after the lines written
+before it. Every other line, `/quit`
 too, waits until the run that a line or a steer started has ended, and the lines
 are carried out in the order they were written: a script can send a message and
 `/quit` and still get its answer. A run that the agent went on with by itself,

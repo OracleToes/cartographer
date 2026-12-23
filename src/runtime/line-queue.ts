@@ -23,8 +23,11 @@ export interface LineQueue {
   waitsForRun(): void;
   /** Whether the worker is in the middle of a line: neither free nor waiting for a run. */
   busy(): boolean;
-  /** Resolves when `busy` may have changed. */
+  /** How many lines wait, the one the worker was shown and has not taken included. */
+  waiting(): number;
+  /** Resolves when `busy` or `waiting` may have changed, or at the next `notify`. */
   changed(): Promise<void>;
+  notify(): void;
   /** Hold what waits: the person paused, and it goes out when they let go. */
   hold(): void;
   release(): void;
@@ -44,11 +47,14 @@ export function createLineQueue(): LineQueue {
   let holding = false;
   let ended = false;
   let watchers: Array<() => void> = [];
-  const setBusy = (now: boolean): void => {
-    busy = now;
+  const notify = (): void => {
     const list = watchers;
     watchers = [];
     for (const resolve of list) resolve();
+  };
+  const setBusy = (now: boolean): void => {
+    busy = now;
+    notify();
   };
   // Showing a line is one synchronous step, so a line read right behind another
   // one already sees the worker busy with it.
@@ -78,12 +84,14 @@ export function createLineQueue(): LineQueue {
     },
     waitsForRun() { setBusy(false); },
     busy: () => busy,
+    waiting: () => waiting.length,
+    notify,
     changed: () => new Promise((resolve) => { watchers.push(resolve); }),
     hold() { holding = true; },
     release() { holding = false; pump(); },
     held: () => holding,
     drop: () => waiting.splice(0).length,
     end() { ended = true; holding = false; pump(); },
-    stop() { waiting = []; ended = true; holding = false; pump(); },
+    stop() { waiting = []; ended = true; holding = false; pump(); notify(); },
   };
 }

@@ -165,6 +165,26 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
     });
   }
 
+  // Break caught: a steer waits behind a message, because nothing says that the agent's own run is a run to steer.
+  test("a steer goes past a waiting message to a run that the agent started itself", async () => {
+    await carto(async ({ send, request, ended }) => {
+      send("start the work");
+      call((await request()).res, "sleep", { seconds: 1 });
+      const own = await request();
+      send("WAITING_LINE", "/steer STEER_LINE", "/quit");
+      await new Promise((resolve) => { setTimeout(resolve, 150); });
+      call(own.res, "bash", { command: "echo step" });
+      const next = await request();
+      assert.match(next.body, /STEER_LINE/);
+      assert.doesNotMatch(next.body, /WAITING_LINE/);
+      call(next.res, "sleep", {});
+      const last = await request();
+      assert.match(last.body, /WAITING_LINE/);
+      call(last.res, "sleep", {});
+      assert.equal(await ended(), 0);
+    });
+  });
+
   // Break caught: a message that waited for a run the agent started itself went out when the pause ended that run.
   test("a pause also holds a message behind a run the agent started itself", async () => {
     await carto(async ({ send, request, sees, requests, ended }) => {
@@ -339,6 +359,31 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
       assert.equal(requests(), 2);
     });
   });
+
+  // Breaks caught: a steer written right behind a line overtakes it and starts a run that the line then waits for; the
+  // `/collapse` in front of it stops that run, and the steer is never answered.
+  for (const line of ["FIRST_LINE", "/collapse", "/resume"]) {
+    test(`a steer written right behind ${line} does not overtake it`, async () => {
+      await carto(async ({ send, request, requests, ended }) => {
+        send("/steer EARLIER");
+        call((await request()).res, "sleep", {});
+        await new Promise((resolve) => { setTimeout(resolve, 100); });
+        send(line, "/steer STEER_LINE", "/quit");
+        let next = await request();
+        if (line === "FIRST_LINE") assert.match(next.body, /FIRST_LINE/);
+        await new Promise((resolve) => { setTimeout(resolve, 100); });
+        if (!next.body.includes("STEER_LINE")) {
+          assert.notEqual(line, "/collapse", "the first request after the collapse has the steer");
+          call(next.res, "bash", { command: "echo step" });
+          next = await request();
+        }
+        assert.match(next.body, /STEER_LINE/, "it joins the run of the line in front of it");
+        call(next.res, "sleep", {});
+        assert.equal(await ended(), 0);
+        assert.ok(requests() <= 3);
+      });
+    });
+  }
 
   // Break caught: a steer with no run to steer is lost, or Carto ends before it is answered.
   for (const how of ["/quit", "the end of the input"]) {

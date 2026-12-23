@@ -16,3 +16,4 @@ so in VESSEL three messages and a `/pause` had no effect for about 40 minutes. N
 | 8 | In the terminal, a message sent while a reply is held breaks off only the stream, not the run. Whether the model is then asked twice was not checked | unknown | builder |
 | 9 | A wipe during a pause counts the lines Carto held; a steer that had already gone to the run is dropped with it and not counted | low, low harm | verifier |
 | 10 | During a pause `/model` asks the server for its models at once; with a slow server the lines behind it, `/pause off` too, wait for the answer | low | builder |
+| 11 | A steer read in the few milliseconds before Carto learns that the agent started a run by itself waits until that news comes (`lines.notify()` in `watchSession`). No test covers that moment | very low | builder |

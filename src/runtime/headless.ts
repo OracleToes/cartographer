@@ -314,6 +314,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       try {
         await whileReplacing(async () => {
           session = await runCollapse(session, sessionOptions(), output, verdict.reason, true, verdict.trigger);
+          unanswered.clear();
           // The rebuilt session waits because of the pause, not because the work is over.
           if (session.state.paused) cutByPause = true;
         });
@@ -347,6 +348,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     await previous?.stop().catch(() => undefined);
     if (closing) return;
     const mine = session;
+    live = false;
     bindSession(mine);
     // A failed session runs nothing more, also when the agent was working on its own and no line waits for it.
     void mine.harness.closed.then((end) => {
@@ -356,7 +358,10 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     if (next === undefined) return;
     watch = next;
     next.start(async (call) => {
-      if (closing || call.kind !== "value" || call.value.run !== undefined) return;
+      if (call.kind !== "value" || mine !== session) return;
+      live = call.value.run !== undefined;
+      lines.notify();
+      if (closing || live) return;
       // Only an idle moment: a line in progress settles its own runs.
       void exclusive(async () => {
         if (mine === session) await settle();
@@ -369,6 +374,10 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   let cutByPause = false;
   /** A run was started that no line waits for: the next line does. */
   let owed = false;
+  /** Messages whose run has not ended; with `live`, whether there is a run to steer. */
+  const unanswered = new Set<unknown>();
+  /** The session has a run now, also one that the agent started itself. */
+  let live = false;
   /** Lets go of a line that waits for an answer the wiped session will not give. */
   let abandonAnswer = (): void => undefined;
 
@@ -406,6 +415,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     closing = false;
     cutByPause = false;
     owed = false;
+    unanswered.clear();
     await watchSession();
     if (result.error !== undefined) writeLine(error, `(wipe failed: ${result.error}; reopened the remaining project state)`);
     else writeLine(output, `carto: wiped ${options.root}/.brain; fresh session ready.`);
@@ -415,20 +425,25 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   /** Wait until the message's run has ended, and say why when it failed. */
   const answered = async (submission: Submission): Promise<void> => {
     const reported = endsReported;
+    unanswered.add(submission);
     const gone = new Promise<undefined>((resolve) => { abandonAnswer = () => resolve(undefined); });
-    const settled = await Promise.race([submission.wait(BACKGROUND_CONTEXT), gone]);
+    const settled = await Promise.race([submission.wait(BACKGROUND_CONTEXT), gone]).finally(() => unanswered.delete(submission));
     if (settled !== undefined) reportEnd(settled, reported);
   };
   /** The same for a run no line waits for now. */
   const answeredLater = (submission: Submission): void => {
     owed = true;
+    unanswered.add(submission);
     const reported = endsReported;
-    void submission.wait(BACKGROUND_CONTEXT).then((settled) => reportEnd(settled, reported)).catch(() => undefined);
+    void submission.wait(BACKGROUND_CONTEXT).then((settled) => reportEnd(settled, reported)).catch(() => undefined).finally(() => {
+      unanswered.delete(submission);
+      lines.notify();
+    });
   };
 
-  /** Act on the session beside the worker, once no line is half handed over and no session half replaced. */
-  const beside = async <T>(act: () => Promise<T>): Promise<T | undefined> => {
-    while (lines.busy() || replacing !== undefined) await (replacing ?? lines.changed());
+  /** Act on the session beside the worker, once no line is half handed over, no session half replaced, and nothing else is in the way. */
+  const beside = async <T>(act: () => Promise<T>, inTheWay = (): boolean => false): Promise<T | undefined> => {
+    while (lines.busy() || replacing !== undefined || inTheWay()) await (replacing ?? lines.changed());
     if (closing || failure !== undefined) return undefined;
     // In the same step as the check: nothing comes between them.
     const work = act();
@@ -498,6 +513,9 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     pausedSteers.push(message);
     writeLine(output, "(the agent is paused: it gets this at /pause off)");
   };
+
+  /** With no run to steer, a steer does not overtake the line that is about to go out: it joins the run that line starts. */
+  const nothingToSteer = (): boolean => !session.state.paused && !live && unanswered.size === 0 && lines.waiting() > 0 && !closing && failure === undefined;
 
   /** Any line but the confirmation itself calls off a wipe or a clear that waits for one. */
   const cancelConfirmation = (): void => {
@@ -624,6 +642,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     if (line === "/collapse") {
       await whileReplacing(async () => {
         session = await runCollapse(session, sessionOptions(), output, "person requested (/collapse)");
+        unanswered.clear();
       });
       await watchSession();
       return printVisibleChat();
@@ -631,8 +650,9 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     if (line === "/resume") {
       try {
         const { submission } = await resumeSession(session);
+        const answer = submission === undefined ? undefined : answered(submission);
         lines.waitsForRun();
-        if (submission !== undefined) await answered(submission);
+        await answer;
       } catch (err) {
         writeLine(error, `(resume failed: ${err instanceof Error ? err.message : String(err)})`);
       }
@@ -665,8 +685,9 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     try {
       const submission = called === undefined ? await submitInput(session, message, "followUp", { rule }) : await submitSkillInput(session, called, message);
       if (rule) writeLine(output, `(${await ruleSentLine(session.brain, message)})`);
+      const answer = answered(submission);
       lines.waitsForRun();
-      await answered(submission);
+      await answer;
     } catch (err) {
       writeLine(error, `(the run failed: ${err instanceof Error ? err.message : String(err)})`);
     }
@@ -687,7 +708,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     }
     const steered = steerMessageOf(line);
     if (steered === "") return writeLine(error, "(/steer <message>)");
-    if (steered !== undefined) return beside(() => steer(steered));
+    if (steered !== undefined) return beside(() => steer(steered), nothingToSteer);
     if (!lines.held()) return lines.add(line);
     // During a pause the worker takes nothing, so what is not for the agent is carried out here.
     if (COMMAND.test(line)) await beside(() => command(line));
