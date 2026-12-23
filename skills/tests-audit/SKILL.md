@@ -28,7 +28,8 @@ much as writing a good one. There is no number of tests to reach or to delete.
 2. Write in the part's Atlas node what the code promises: what the person or
    other code would miss if it broke.
 3. For each test, name the break it catches: "fails if a deleted record comes
-   back". Look at what it asserts, not at its name. Then choose:
+   back". Look at what it asserts, not at its name. To see which tests share a
+   guard, break the code and run all of the part's tests. Then choose:
 
 | The test | Do |
 |---|---|
@@ -36,11 +37,13 @@ much as writing a good one. There is no number of tests to reach or to delete.
 | catches the same break as another test | keep the stronger one; move over any assertion that only the other has |
 | repeats the code: asserts that a function calls what it calls, or exact words nobody relies on | remove, or assert the result instead |
 | tests something that no longer exists | remove |
-| is good but fails now and then | repair: wait for the event, not for a time. Never add a retry |
-| is slow | make it faster; remove it only if it earns nothing |
+| cannot fail: looks for the absence of a text the code can no longer print, or looks before it could be there | repair the assertion |
+| is good but fails now and then | wait for the event, not for a time; never add a retry. If the code is at fault, leave the test and report the bug |
+| is slow | look for one long wait, or cases that could run side by side; remove it only if it earns nothing |
 
 4. Remove helpers, fixtures and mocks that nothing uses any more: `rg` the name.
-5. Run the part's test files, then the whole suite. Then record and commit. Say in the commit which
+5. Run the part's test files, then the whole suite unless the person told you
+   not to. Then record and commit. Say in the commit which
    tests went, and which test now catches each one's break.
 
 ## Before you remove a test
@@ -49,7 +52,10 @@ much as writing a good one. There is no number of tests to reach or to delete.
   you cannot, keep it.
 - Each real boundary (the database, the network, a terminal, another system)
   keeps at least one test. Another one stays if it catches a break of its own.
+- Search the project's documents for its name: one can say why it exists, and
+  must be changed with it.
 - A test for a bug that happened stays, unless another test catches that bug.
+- After a merge, compare the assertions one by one. None may be lost by accident.
 - Not sure: keep it, and list it for the person.
 
 ## Prove a guard
@@ -58,7 +64,8 @@ Do this when reading does not settle whether a test catches its break, and for
 every test you write, merge or change:
 
 1. Break the code on purpose with one small `edit`.
-2. Build if the tests run built code. Run the test. It must fail, for that reason.
+2. Build if the tests run built code. Run the test. It must fail at the assertion
+   you expect: a syntax error in your break fails too, and proves nothing.
 3. Undo the break with `edit`. `git diff` must show no change in that code file.
 
 If the test still passes, first check that the build ran and that the test
