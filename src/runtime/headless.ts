@@ -769,6 +769,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       }
       lines.waitsForRun();
       await exclusive(async () => {
+        // A skill's page is placed only between two steps of a run, and `/pause` could not act until then: the line waits here.
+        if (/^\/use\s/.test(line)) await settleRuns();
         // A wipe waits for this step to end, so this step does not wait for the wipe.
         if (closing) return;
         await acting.catch(() => undefined);

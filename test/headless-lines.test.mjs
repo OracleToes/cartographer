@@ -192,6 +192,27 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
     });
   });
 
+  // Break caught: `/use` waits for a moment to place the skill's page, and nothing behind it is heard until then.
+  test("`/pause` acts at once behind a `/use` line sent during a run the agent started itself", async () => {
+    await carto(async ({ send, request, sees, ended }) => {
+      send("start the work");
+      call((await request()).res, "sleep", { seconds: 1 });
+      const own = await request();
+      own.res.write(chunk({ role: "assistant", content: "Part one " }));
+      send("/use running-apps WAITING_LINE");
+      await new Promise((resolve) => { setTimeout(resolve, 150); });
+      send("/pause");
+      await sees("held in its stream");
+      send("/pause off", "/quit");
+      await sees("on again");
+      call(own.res, "sleep", {});
+      const last = await request();
+      assert.match(last.body, /WAITING_LINE/);
+      call(last.res, "sleep", {});
+      assert.equal(await ended(), 0);
+    });
+  });
+
   // Break caught: a message that waited for a run the agent started itself went out when the pause ended that run.
   test("a pause also holds a message behind a run the agent started itself", async () => {
     await carto(async ({ send, request, sees, requests, ended }) => {
