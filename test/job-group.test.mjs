@@ -94,23 +94,28 @@ test("the waiting start of a group whose command was stopped is called off", { s
   assert.match(after, /ActiveState=inactive/);
 });
 
-// Break caught: systemd has not even read of the group when it is told, so it must be told again; a command that ended by
-// itself is not asked about more than once.
-test("the start of a stopped command's group is called off more than once", { skip: process.platform === "win32" }, async (t) => {
+// Breaks caught: systemd has not even read of the group when it is told, and is not told again; Carto ends right after
+// the stop, and nothing is called off.
+test("the start of a stopped command's group is called off again when systemd did not know it, also after Carto has ended", { skip: process.platform === "win32" }, async (t) => {
   const bin = mkdtempSync(join(tmpdir(), "carto-systemctl-"));
-  const log = join(bin, "log");
-  const path = process.env.PATH;
-  t.after(() => { process.env.PATH = path; rmSync(bin, { recursive: true, force: true }); });
-  writeFileSync(join(bin, "systemctl"), `#!/bin/sh\necho "$*" >> '${log}'\necho success\n`, { mode: 0o755 });
-  process.env.PATH = `${bin}:${path}`;
-  // Only about this group: groups of the tests before may still be asked about.
-  const asked = () => readFileSync(log, "utf8").split("\n").filter((line) => line.endsWith(" carto-test.scope")).map((line) => line.split(" ")[1]);
-  assert.equal(await closeGroup(join(bin, "gone"), "carto-test.scope", false), false);
-  await new Promise((next) => setTimeout(next, 200));
-  assert.deepEqual(asked(), ["show"]);
-  assert.equal(await closeGroup(join(bin, "gone"), "carto-test.scope", true), false);
-  for (let i = 0; i < 80 && asked().length < 5; i += 1) await new Promise((next) => setTimeout(next, 25));
-  assert.deepEqual(asked(), ["show", "show", "stop", "stop", "stop"]);
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  // It answers nothing about the group for a while, and knows it only the second time.
+  writeFileSync(join(bin, "systemctl"), `#!/bin/sh\ncase "$2" in show) exec sleep 5;; esac\necho "$2 $4" >> '${bin}/log'\ntest "$(grep -c "$4" '${bin}/log')" = 2\n`, { mode: 0o755 });
+  const carto = `
+    import { createJobTable, startJob, stopJob } from ${JSON.stringify(new URL("../dist/runtime/jobs.js", import.meta.url).href)};
+    const jobs = createJobTable({ root: ${JSON.stringify(bin)}, groups: { folder: ${JSON.stringify(join(bin, "gone"))} } });
+    await startJob(jobs, { command: "sleep 300", waitMs: 0 });
+    console.log(jobs.entries.get("J1").tree.tag);
+    await stopJob(jobs, "J1");
+    process.exit(0);`;
+  // systemd-run is a stand-in too: no group is made.
+  writeFileSync(join(bin, "systemd-run"), "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n", { mode: 0o755 });
+  const said = spawnSync(process.execPath, ["--input-type=module", "-e", carto], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(said.status, 0, said.stderr);
+  const told = () => (existsSync(join(bin, "log")) ? readFileSync(join(bin, "log"), "utf8").trim().split("\n") : []);
+  for (let i = 0; i < 80 && told().length < 2; i += 1) await new Promise((next) => setTimeout(next, 25));
+  const unit = `carto-${said.stdout.trim()}.scope`;
+  assert.deepEqual(told(), [`stop ${unit}`, `stop ${unit}`]);
 });
 
 test("stopping a job reaches a program that left its session and cleared its environment", { skip }, async (t) => {

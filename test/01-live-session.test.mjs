@@ -2245,6 +2245,16 @@ test("letting go of a pause that ended the run, with nothing waiting, starts the
     assert.match(after.line, /may work again/);
     assert.equal(captured.length, 2);
 
+    // Break caught: two presses in one burst; the second was done before the first had stopped the run, and the agent sat idle.
+    await submitInput(session, "the line before two presses");
+    const [first, second] = await Promise.all([togglePause(session), togglePause(session)]);
+    assert.deepEqual([first.paused, second.paused, session.state.paused], [true, false, false]);
+    assert.ok(second.resumed || second.submission !== undefined || !first.interrupted, "what the first press stopped goes on");
+    assert.equal(session.state.cutByPause, false);
+    await waitForRunEnd(session);
+    faux.setResponses([dropped, rests]);
+    captured.length = 2;
+
     await cut("the third line");
     await stopRun(session);
     assert.equal((await togglePause(session)).submission, undefined, "the person had stopped the work");

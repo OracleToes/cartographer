@@ -20,3 +20,5 @@ so in VESSEL three messages and a `/pause` had no effect for about 40 minutes. N
 | 12 | With a server that is slow to list its models, a steer sent just after a run ended, with a message waiting, holds back a `/pause` behind it for up to about 10 seconds. No run is active then | low, low harm | verifier |
 | 13 | A `/use` line sent while the agent works by itself is kept in memory until that run ends, so it is lost when Carto is killed before that; `/pause` could not act otherwise. A message without `/use` is stored at once | low | builder |
 | 14 | `/use` with a skill name that does not exist, sent while the agent works by itself, gives its error only when that run ends, and the lines behind it wait until then | low, low harm | verifier |
+| 15 | A pause that comes in the very moment a run ends by itself: the end of the pause starts nothing, because that work is over (`cutByPause` takes the answer of `interruptRun`). No test covers that moment | very low | verifier |
+| 16 | A run that the end of a pause started in the terminal and that fails says why in the transcript only; ctrl+r also shows a short note | low, low harm | verifier |

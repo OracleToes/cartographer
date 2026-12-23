@@ -2089,8 +2089,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
 
   /** Say why a run failed; a failed session says so itself, in the header that this message would cover, and in the transcript. */
-  const sayRunFailed = (error: unknown): void => {
-    if (!(error instanceof SessionFailed)) pushStatus(`the run failed: ${errorText(error)}`);
+  const sayRunFailed = async (error: unknown): Promise<void> => {
+    if (error instanceof SessionFailed) return;
+    // The error that broke the session comes as it is, a moment before the session is known to have failed.
+    const moment = new Promise<undefined>((resolve) => { setTimeout(resolve, 50, undefined); });
+    if ((await Promise.race([state.session.harness.closed, moment]))?.kind !== "failed") pushStatus(`the run failed: ${errorText(error)}`);
   };
 
   const runSubmission = async (message: string, skillName?: string, rule = false) => {
@@ -2125,7 +2128,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       }
       await waitForRunEnd(state.session);
     } catch (error) {
-      if (epoch === state.collapseEpoch && !state.collapsing) sayRunFailed(error);
+      if (epoch === state.collapseEpoch && !state.collapsing) void sayRunFailed(error);
     }
     state.activity.endSubmission();
     headerState.running = state.running;
@@ -2292,7 +2295,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         }
         await waitForRunEnd(state.session);
       } catch (error) {
-        if (epoch === state.collapseEpoch && !state.collapsing) sayRunFailed(error);
+        if (epoch === state.collapseEpoch && !state.collapsing) void sayRunFailed(error);
       }
       state.activity.endSubmission();
       headerState.running = state.running;
@@ -2325,7 +2328,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // and settles after the person may have left, so a failure here is the
     // status line's business, never the process's.
     void runSubmission(message, skillName, rule).catch((error: unknown) => {
-      if (!shutdownRequested) sayRunFailed(error);
+      if (!shutdownRequested) void sayRunFailed(error);
     });
   };
 

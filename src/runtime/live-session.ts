@@ -1417,7 +1417,17 @@ export function setProjectModes(session: LiveSession, update: Partial<ProjectSet
   return settings;
 }
 
-export async function togglePause(session: LiveSession, to?: boolean): Promise<PauseOutcome> {
+export function togglePause(session: LiveSession, to?: boolean): Promise<PauseOutcome> {
+  // One after the other: a second press can come before the first has stopped the run.
+  const before = pausing.get(session);
+  const turn = before === undefined ? pauseOrGoOn(session, to) : before.then(() => pauseOrGoOn(session, to));
+  const over = turn.then(() => undefined, () => undefined).then(() => { if (pausing.get(session) === over) pausing.delete(session); });
+  pausing.set(session, over);
+  return turn;
+}
+const pausing = new WeakMap<LiveSession, Promise<void>>();
+
+async function pauseOrGoOn(session: LiveSession, to?: boolean): Promise<PauseOutcome> {
   const paused = session.state.paused;
   const want = to ?? !paused;
   if (want === paused) {

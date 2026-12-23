@@ -12,7 +12,7 @@ import { saveGlobalConfig } from "../dist/runtime/config.js";
 const frame = (choice) => `data: ${JSON.stringify({ choices: [{ index: 0, finish_reason: null, ...choice }] })}\n\n`;
 
 const TERMINAL = String.raw`
-import fcntl, os, pty, re, select, signal, struct, sys, termios, time
+import fcntl, glob, os, pty, re, select, signal, sqlite3, struct, sys, termios, time
 pid, fd = pty.fork()
 if pid == 0:
     os.execv(sys.argv[1], [sys.argv[1], 'bin/carto.mjs', '--root', sys.argv[2]])
@@ -30,11 +30,16 @@ def until(needle):
         seen += re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]', '', chunk.decode('utf8', 'replace'))
 try:
     until('message')
+    if sys.argv[3] == 'broken while idle':
+        time.sleep(0.3)
+        db = sqlite3.connect(glob.glob(sys.argv[2] + '/.brain/context/*.sqlite')[0])
+        db.execute("CREATE TRIGGER broken BEFORE INSERT ON live_document_revisions BEGIN SELECT RAISE(ABORT, 'the disk went away'); END")
+        db.commit(); db.close()
     os.write(fd, b'hello\r')
     until('● session failed')
     # A short message with the same words was drawn over the header for three seconds.
     if 'the run failed' in seen: print('THE HEADER WAS COVERED'); sys.exit(1)
-    if sys.argv[3] == 'leave':
+    if sys.argv[3] != 'try the keys':
         os.write(fd, b'\x03')
         until('press ^c again to leave')
         os.write(fd, b'\x03')
@@ -184,7 +189,7 @@ describe("a failed session", { concurrency: true }, () => {
   // then is lost; leaving hides the cause; a note about the message that was being answered covers the header.
   test("the workspace says at once that its session failed, keeps a message sent then, and leaves with the cause", { timeout: 20_000 }, async (t) => {
     if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
-    await Promise.all([[brokenAlone(), "try the keys"], [broken, "leave"]].map(([answer, then]) => project(answer, async (_run, _context, terminal) => {
+    await Promise.all([[brokenAlone(), "try the keys"], [broken, "leave"], [() => undefined, "broken while idle"]].map(([answer, then]) => project(answer, async (_run, _context, terminal) => {
       const { missing, output } = await terminal(then);
       if (missing) return t.skip("python3 is needed for the POSIX PTY test");
       assert.match(output, /LEFT WITH 1/);
