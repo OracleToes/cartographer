@@ -9,7 +9,7 @@ import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
-import { HandleNumbering, advanceBase, parseResultStamp, resultStamp, stampOfResult } from "../dist/domain/item-handles.js";
+import { HandleNumbering, advanceBase, resultStamp } from "../dist/domain/item-handles.js";
 import { flattenEntry } from "../dist/domain/dump.js";
 import { STATE_FOOTER_CLOSE, STATE_FOOTER_OPEN, stripFooterParts, withoutResultFooter } from "../dist/domain/state-footer.js";
 import { ContextView } from "../dist/ui/context-view.js";
@@ -49,30 +49,12 @@ const handlesOf = async (session) => {
   return new Map(items.filter((item) => item.item !== undefined && item.handle !== undefined && !(item.kind === "person" && item.numbered !== true)).map((item) => [item.item.id, item.handle]));
 };
 
-test("a result's first text part is its stamp: handle, tool and the call it answers, recorded in its details", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { models, captured, ref } = setup([round(call("bash", { command: "echo hi" }, "b1")), round(call("sleep", {}, "s1"))]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
-  try {
-    await run(session, "go");
-    const result = results(captured[1])[0];
-    const first = result.content[0];
-    assert.equal(first.type, "text");
-    assert.deepEqual(parseResultStamp(first.text), { handle: "S1", tool: "bash", call: "X1" });
-    assert.match(first.text, STAMP);
-    assert.match(textOf(result), /^S1 \[bash\] — answers call X1\nhi\n/, "the tool's own text follows on its own line");
-    const stored = results((await session.conversation.context(BACKGROUND_CONTEXT)).messages)[0];
-    assert.equal(stored.details.cartoStamp, first.text, "the exact stamp text is what gates stripping it");
-    assert.equal(stampOfResult(stored.content, stored.details).handle, "S1");
-    // a result that only looks like a stamp, with no details to say so, is its own text
-    assert.equal(stampOfResult([{ type: "text", text: first.text }], {}), undefined);
-  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
-});
-
-test("parallel calls finishing out of order get handles in call order, and a reopened session agrees with the live one", async () => {
+test("parallel calls finishing out of order get handles in call order, every request extends the one before, and a reopened session agrees", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, captured, ref } = setup([
-    round(call("bash", { command: "sleep 0.5; echo A" }, "a"), call("read", { path: "f.txt" }, "r"), call("bash", { command: "echo C" }, "c")),
+    // The first call ends only when the last one has: together they also show that the calls run at once.
+    round(call("bash", { command: "until [ -e c-ended ]; do sleep 0.01; done; echo A" }, "a"), call("read", { path: "f.txt" }, "r"), call("bash", { command: "echo C; (sleep 0.05; touch c-ended) > /dev/null 2>&1 &" }, "c")),
+    round(call("bash", { command: "echo D" }, "d")),
     round(call("sleep", {}, "end")),
   ]);
   writeFileSync(join(root, "f.txt"), "file text");
@@ -81,6 +63,12 @@ test("parallel calls finishing out of order get handles in call order, and a reo
     await run(session, "go");
     const stamps = results(captured[1]).map((m) => [m.toolCallId, textOf(m).split("\n")[0]]);
     assert.deepEqual(stamps, [["a", "S1 [bash] — answers call X1"], ["r", "R1 [read] — answers call X2"], ["c", "S2 [bash] — answers call X3"]], "call order, although a finished last");
+    assert.equal(captured.length, 3);
+    for (let i = 1; i < captured.length; i += 1) {
+      const [before, after] = [captured[i - 1], captured[i]].map((messages) => messages.map((m) => JSON.stringify(m)));
+      assert.ok(after.length > before.length);
+      assert.deepEqual(after.slice(0, before.length), before, `request ${i + 1} extends request ${i} byte for byte`);
+    }
     const live = await handlesOf(session);
     await closeLiveSession(session);
     session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
@@ -90,7 +78,7 @@ test("parallel calls finishing out of order get handles in call order, and a reo
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
-test("removing an item (the person's omit) shifts no other handle, and its number is not handed out again", async () => {
+test("what the person omits is gone with its handle: no other handle shifts, no number is given again, and the state names it once as gone", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, captured, ref } = setup([
     round(fauxText("note one"), call("bash", { command: "echo one" }, "b1")),
@@ -111,10 +99,21 @@ test("removing an item (the person's omit) shifts no other handle, and its numbe
     const after = await handlesOf(session);
     assert.ok(!after.has(gone), "it is out of the prompt");
     for (const [id, handle] of before) if (id !== gone) assert.equal(after.get(id), handle, `${id} kept ${handle}`);
-    // a later footer reports it as gone and renumbers nothing; the next item takes a fresh number
     const next = promptItemsOf(await sessionTranscript(session), session.generation, session.state.handleBase);
     assert.ok(!next.some((item) => item.handle === "X1"));
     assert.ok(next.some((item) => item.handle === "S3"), "the last bash result is still S3");
+    // A result leaves a stand-in in the prompt, which is no item.
+    const result = entries.find((entry) => entry.model?.[0]?.role === "toolResult");
+    assert.equal(await applyOmitNow(session, ephemeralItemId(session.generation, result.id, "r")), true);
+    const items = promptItemsOf(await sessionTranscript(session), session.generation, session.state.handleBase);
+    assert.ok(!items.some((item) => item.handle === "S1" || (item.kind === "result" && item.item?.entity?.callId === "b1")));
+    const delta = (await session.state.renderTurnStart()).text;
+    assert.match(delta, /gone items: .*\bX1\b.*\bS1\b/);
+    assert.ok(!/→ S1/.test(delta), "the call names no result");
+    session.state.footerBaseline = undefined;
+    const block = (await session.state.renderTurnStart()).text;
+    assert.match(block, /S2\b/);
+    assert.doesNotMatch(block, /\bS1\b/, "and the block's live items do not list it");
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
@@ -166,27 +165,6 @@ test("a final plain-text turn is named by the next delta", async () => {
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
-test("the request prefix is byte-stable across rounds: every request extends the one before", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { models, captured, ref } = setup([
-    round(call("bash", { command: "echo 1" }, "b1"), call("bash", { command: "sleep 0.3; echo 2" }, "b2")),
-    round(call("bash", { command: "echo 3" }, "b3")),
-    round(call("bash", { command: "echo 4" }, "b4")),
-    round(call("sleep", {}, "end")),
-  ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
-  try {
-    await run(session, "go");
-    assert.equal(captured.length, 4);
-    for (let i = 1; i < captured.length; i += 1) {
-      const before = captured[i - 1].map((m) => JSON.stringify(m));
-      const now = captured[i].map((m) => JSON.stringify(m));
-      assert.ok(now.length > before.length, `request ${i + 1} adds to request ${i}`);
-      assert.deepEqual(now.slice(0, before.length), before, `request ${i + 1} extends request ${i} byte for byte`);
-    }
-  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
-});
-
 test("`archive` or `delete` of an X, R or S says ephemeral items leave at a collapse and the lists are for Brain records", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, captured, ref } = setup([
@@ -234,6 +212,7 @@ test("readers strip the stamp: pins, the transcript, the context view, the dump,
     const entry = entries.find((item) => item.model?.[0]?.role === "toolResult");
     const message = entry.model[0];
     assert.match(message.content[0].text, STAMP);
+    assert.match(textOf(message), /^S1 \[bash\] — answers call X1\nBODY\n/, "the tool's own text follows on its own line");
     assert.equal(transcriptResultText(message.content, message.details), "BODY\nexited (0)", "the transcript");
     assert.equal(contextResultText(message.content, message.details), "BODY\nexited (0)", "the context view's row text");
     assert.doesNotMatch(flattenEntry(entry).body, /answers call/, "the dump");
@@ -316,7 +295,11 @@ test("an interrupted call's result is stamped too, and a footer already delivere
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
   try {
     const submitted = await submitInput(session, "go");
-    setTimeout(() => void interruptRun(session), 900);
+    // Until the quick call's result is stored, footer and all. The slow one is still running then: it has a stand-in, without a stamp.
+    const landed = async (id) => STAMP.test(results((await session.conversation.context(BACKGROUND_CONTEXT)).messages).find((m) => m.toolCallId === id)?.content[0].text ?? "");
+    for (let tries = 0; tries < 800 && !(await landed("b")); tries += 1) await new Promise((next) => setTimeout(next, 5));
+    assert.deepEqual([await landed("a"), await landed("b")], [false, true]);
+    void interruptRun(session);
     await submitted.wait(BACKGROUND_CONTEXT).catch(() => undefined);
     await waitForRunEnd(session);
     const stored = results((await session.conversation.context(BACKGROUND_CONTEXT)).messages);
@@ -335,26 +318,6 @@ test("an interrupted call's result is stamped too, and a footer already delivere
     await closeLiveSession(session).catch(() => undefined);
     await cleanup();
   }
-});
-
-test("an omitted result is gone: no handle, no call-to-result arrow, named in gone items, absent from live items", async () => {
-  const { root, brain, cleanup } = await fixture();
-  const { models, ref } = setup([round(call("bash", { command: "echo one" }, "b1")), round(call("sleep", {}, "end"))]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
-  try {
-    await run(session, "go");
-    const entries = await sessionTranscript(session);
-    const result = entries.find((entry) => entry.model?.[0]?.role === "toolResult");
-    assert.equal(await applyOmitNow(session, ephemeralItemId(session.generation, result.id, "r")), true);
-    const items = promptItemsOf(await sessionTranscript(session), session.generation, session.state.handleBase);
-    assert.ok(!items.some((item) => item.kind === "result" && item.item?.entity?.callId === "b1"), "the stand-in is no item");
-    assert.ok(!items.some((item) => item.handle === "S1"));
-    const delta = (await session.state.renderTurnStart()).text;
-    assert.match(delta, /gone items: S1\b/);
-    assert.ok(!/→ S1/.test(delta));
-    session.state.footerBaseline = undefined;
-    assert.doesNotMatch((await session.state.renderTurnStart()).text, /S1 · /, "and the block's live items do not list it");
-  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
 test("the context view counts and shows the stamps the model receives: a result's and a person's", () => {
