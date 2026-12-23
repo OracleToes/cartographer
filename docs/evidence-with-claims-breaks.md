@@ -30,12 +30,13 @@ to attach Atlas nodes to files; more on what a result proves in `proof-before-do
 
 Branch `feature/fresh-evidence-and-tidy` (2026-12-22). Why: in VESSEL (WP-7c), Carto changed dots from 1.5 px to
 2 px and still quoted the count of a probe that looked for 1.5 px dots. It also left throwaway probes in the code and a
-clone of the project in `.scratch`. Changes: two sentences in the record step and one point in `proof-before-done`.
+clone of the project in `.scratch`. Changes: three sentences in the record step and one point in `proof-before-done`.
 
 | # | Way it could break | Likelihood | Source |
 |---|---|---|---|
-| 17 | The agent deletes a test, or a file of the person's, as "throwaway code". The words say "your own" and "keep the tests"; nothing enforces them | low, high harm | builder |
+| 17 | The agent deletes a test, or a file of the person's, as "throwaway code". After a collapse it may not know what it made. The words say to keep the tests and anything it is not sure is its own; nothing enforces them | low, high harm | builder |
 | 18 | Leftovers from before the last collapse stay: the agent no longer knows that it made them | medium | builder |
 | 19 | A slow suite runs twice in each step: once in "use it" and again after the clean-up | medium | builder |
 | 20 | A copy made with `git worktree add` is deleted as a folder, and git keeps an entry for it until `git worktree prune` | low | builder |
 | 21 | A copy that a later step needs is deleted and has to be made again | low | builder |
+| 22 | The check is run again but still looks for the old value, as the 1.5 px probe did. Only the skill warns of that, and only when the agent loads it | medium | verifier |
