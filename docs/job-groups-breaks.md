@@ -25,7 +25,7 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 15 | A root program that a job started with `sudo` counts as part of the job, and `^C` cannot stop it: the job then stays in the list | low, read only | verifier |
 | 16 | Over ssh without lingering, a logout ends the person's systemd and the jobs in it, also when Carto itself lives on in `screen` | low, not tested | verifier |
 | 17 | No test covers a late or missing answer from `systemctl` (#10): it would cost seconds of the time limit. Both were seen working by hand | open gap | verifier |
-| 18 | The process that calls off a late start has two guards no test covers: `detached`, and its check that the group's folder is still missing | open gap | verifier |
+| 18 | No test covers that the process which calls off a group is `detached` from Carto: it must outlive Carto and the terminal | open gap | verifier |
 | 19 | No test presses ctrl+c twice in a terminal while a command runs; the closing itself (`closeWithJobs`) has one | open gap | builder |
 | 20 | A command that is asked to stop at closing gets 250 ms before it is killed: one that needs longer to clean up is cut off, as a job is | low, by design | builder |
 | 21 | No test covers a signal that arrives while the very first command is being started (it once left 3 of 240 commands running; 0 of 300 since the signals are listened to first) | open gap: it needs hundreds of tries to show | builder |
