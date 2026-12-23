@@ -39,12 +39,12 @@ much as writing a good one. There is no number of tests to reach or to delete.
 | tests something that no longer exists | remove |
 | cannot fail: looks for the absence of a text the code can no longer print, or looks before it could be there | repair the assertion |
 | is good but fails now and then | wait for the event, not for a time; never add a retry. If the code is at fault, leave the test and report the bug |
-| is slow | look for one long wait, or cases that could run side by side; remove it only if it earns nothing |
+| is slow | time its steps first; look for one long wait, or cases that could run side by side; remove it only if it earns nothing |
 
 4. Remove helpers, fixtures and mocks that nothing uses any more: `rg` the name.
 5. Run the part's test files, then the whole suite unless the person told you
-   not to. Then record and commit. Say in the commit which
-   tests went, and which test now catches each one's break.
+   not to. Then record and commit. Say in the commit which tests went, and which
+   test now catches each one's break.
 
 ## Before you remove a test
 
@@ -55,7 +55,8 @@ much as writing a good one. There is no number of tests to reach or to delete.
 - Search the project's documents for its name: one can say why it exists, and
   must be changed with it.
 - A test for a bug that happened stays, unless another test catches that bug.
-- After a merge, compare the assertions one by one. None may be lost by accident.
+- After a merge, compare the old and the new test (`git show HEAD:<file>`),
+  assertion by assertion. None may be lost by accident.
 - Not sure: keep it, and list it for the person.
 
 ## Prove a guard
@@ -65,13 +66,15 @@ every test you write, merge or change:
 
 1. Break the code on purpose with one small `edit`.
 2. Build if the tests run built code. Run the test. It must fail at the assertion
-   you expect: a syntax error in your break fails too, and proves nothing.
+   you expect: a syntax error in your break fails too, and proves nothing. A test
+   that hangs instead needs a time limit of its own.
 3. Undo the break with `edit`. `git diff` must show no change in that code file.
 
-If the test still passes, first check that the build ran and that the test
-reaches the line you broke. Then try one other break. If it passes again,
-strengthen the test, or list it for the person. Never leave the
-break in while you do something else, and never `collapse` before it is undone.
+If the test still passes, first check that the build ran, that the test reaches
+the line you broke, and that no second check in the code hides the break. Then
+try one other break. If it passes again, strengthen the test, or list it for the
+person. Never leave the break in while you do something else, and never
+`collapse` before it is undone.
 
 ## Never
 
@@ -83,5 +86,6 @@ break in while you do something else, and never `collapse` before it is undone.
 ## Stop
 
 You are done when every part in the plan is done and no test fails that passed
-at the start. Run the whole suite once more. Tell the person in `chat`: tests and time before and after,
-what you removed or merged and why, what you were not sure about, and any bug.
+at the start. Run the whole suite once more. Tell the person in `chat`: tests and
+time before and after, what you removed or merged and why, what you were not sure
+about, and any bug.
