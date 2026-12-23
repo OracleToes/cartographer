@@ -95,8 +95,9 @@ test("the waiting start of a group whose command was stopped is called off", { s
 });
 
 // Breaks caught: systemd has not even read of the group when it is told, and is not told again; Carto ends right after
-// the stop, and nothing is called off.
-test("the start of a stopped command's group is called off again when systemd did not know it, also after Carto has ended", { skip: process.platform === "win32" }, async (t) => {
+// the stop, and nothing is called off; a signal ends Carto with the command, and its group is left to systemd.
+for (const [ending, code] of [["right after the stop", 'await stopJob(jobs, "J1"); process.exit(0);'], ["by a signal", 'process.kill(process.pid, "SIGTERM");']])
+test(`the start of a stopped command's group is called off again when systemd did not know it, also when Carto ends ${ending}`, { skip: process.platform === "win32" }, async (t) => {
   const bin = mkdtempSync(join(tmpdir(), "carto-systemctl-"));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   // It answers nothing about the group for a while, and knows it only the second time.
@@ -106,16 +107,44 @@ test("the start of a stopped command's group is called off again when systemd di
     const jobs = createJobTable({ root: ${JSON.stringify(bin)}, groups: { folder: ${JSON.stringify(join(bin, "gone"))} } });
     await startJob(jobs, { command: "sleep 300", waitMs: 0 });
     console.log(jobs.entries.get("J1").tree.tag);
-    await stopJob(jobs, "J1");
-    process.exit(0);`;
+    ${code}`;
   // systemd-run is a stand-in too: no group is made.
   writeFileSync(join(bin, "systemd-run"), "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n", { mode: 0o755 });
   const said = spawnSync(process.execPath, ["--input-type=module", "-e", carto], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
-  assert.equal(said.status, 0, said.stderr);
+  assert.ok(said.status === 0 || said.signal === "SIGTERM", said.stderr);
+  const told = () => (existsSync(join(bin, "log")) ? readFileSync(join(bin, "log"), "utf8").trim().split("\n") : []);
+  for (let i = 0; i < 80 && told().length < 3; i += 1) await new Promise((next) => setTimeout(next, 25));
+  const unit = `carto-${said.stdout.trim()}.scope`;
+  assert.deepEqual(told(), [`stop ${unit}`, `stop ${unit}`, "reset-failed"]);
+});
+
+// Break caught: a signal ends Carto, and the tmux server a command started, which is left alone, goes with its group.
+test("a group that still has a program in it when a signal ends Carto is not ended", { skip: process.platform === "win32" }, async (t) => {
+  const bin = mkdtempSync(join(tmpdir(), "carto-systemctl-"));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  writeFileSync(join(bin, "systemctl"), `#!/bin/sh\necho "$2 $4" >> '${bin}/log'\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "systemd-run"), "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n", { mode: 0o755 });
+  // Two groups, one of them with a program in it: a number no process has, so nothing is signalled for it.
+  const carto = `
+    import { mkdirSync, writeFileSync } from "node:fs";
+    import { createJobTable, startJob } from ${JSON.stringify(new URL("../dist/runtime/jobs.js", import.meta.url).href)};
+    const jobs = createJobTable({ root: ${JSON.stringify(bin)}, groups: { folder: ${JSON.stringify(bin)} } });
+    for (const members of ["", "999999999\\n"]) {
+      const { handle } = await startJob(jobs, { command: "sleep 300", waitMs: 0 });
+      const unit = "carto-" + jobs.entries.get(handle).tree.tag + ".scope";
+      mkdirSync(${JSON.stringify(bin)} + "/" + unit);
+      writeFileSync(${JSON.stringify(bin)} + "/" + unit + "/cgroup.procs", members);
+      console.log(unit);
+    }
+    process.kill(process.pid, "SIGTERM");`;
+  const said = spawnSync(process.execPath, ["--input-type=module", "-e", carto], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(said.signal, "SIGTERM", said.stderr);
+  const [empty] = said.stdout.trim().split("\n");
   const told = () => (existsSync(join(bin, "log")) ? readFileSync(join(bin, "log"), "utf8").trim().split("\n") : []);
   for (let i = 0; i < 80 && told().length < 2; i += 1) await new Promise((next) => setTimeout(next, 25));
-  const unit = `carto-${said.stdout.trim()}.scope`;
-  assert.deepEqual(told(), [`stop ${unit}`, `stop ${unit}`]);
+  // Both were looked at when the empty one was ended, or a moment later.
+  await new Promise((next) => setTimeout(next, 150));
+  assert.deepEqual(told(), [`stop ${empty}`, "reset-failed"]);
 });
 
 test("stopping a job reaches a program that left its session and cleared its environment", { skip }, async (t) => {

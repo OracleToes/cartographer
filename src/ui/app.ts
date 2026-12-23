@@ -54,6 +54,7 @@ import {
   editLiveChat,
   chatRecordForLiveWork,
   closeLiveSession,
+  closeWithJobs,
   collapseLiveSession,
   leanRebuildStatus,
   interruptRun,
@@ -85,7 +86,6 @@ import {
   snapshotJobs,
   countLeftovers,
   startJob,
-  stopAllJobs,
   stopJob,
   summarizeJobs,
 } from "../runtime/jobs.js";
@@ -1574,8 +1574,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         await transcriptRebuild?.catch(() => undefined);
         await capacityRefreshFlight?.catch(() => undefined);
       }
-      await stopAllJobs(jobs);
-      await closeLiveSession(state.session, code === WIPE_REQUESTED && failed === undefined);
+      await closeWithJobs(state.session, jobs, code === WIPE_REQUESTED && failed === undefined);
       if (failed !== undefined && code !== WIPE_REQUESTED) process.stderr.write(`carto: ${errorWithCauses(failed)}\n`);
       resolveRun?.(failed !== undefined && code === 0 ? 1 : code);
     } catch (error) {

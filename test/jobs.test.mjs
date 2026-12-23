@@ -1228,12 +1228,14 @@ for (const ending of ["a signal", "process.exit"]) {
       if (!HAS_SCRIPT) t.diagnostic("no `script`: the terminal case is not checked");
       const end = ending === "a signal" ? 'process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);' : "process.exit(0);";
       const script = [
-        'import { readFileSync } from "node:fs";',
+        'import { readFileSync, writeFileSync } from "node:fs";',
         `import { createJobTable, runCommand, startJob } from ${JSON.stringify(new URL("../dist/runtime/jobs.js", import.meta.url).href)};`,
         `const jobs = createJobTable({ root: ${JSON.stringify(root)} });`,
         // A command that exits at once and leaves no job, but a detached child.
         `await runCommand(jobs, { command: ${JSON.stringify(ESCAPED(orphanFile, true))}, waitMs: ${SOON} });`,
         ...(HAS_SCRIPT ? [`await runCommand(jobs, { command: ${JSON.stringify(`setsid script -qc 'echo $$ > ${terminalFile}; exec sleep 30' /dev/null > /dev/null 2>&1 < /dev/null &`)}, waitMs: ${SOON} });`] : []),
+        // A call still open: nothing of Carto may hear of its command's end and go on.
+        `void runCommand(jobs, { command: "sleep 30", waitMs: 30_000 }).then(() => writeFileSync(${JSON.stringify(join(root, "answered"))}, ""));`,
         `await startJob(jobs, { command: ${JSON.stringify(`${ESCAPED(escapedFile)} trap '' TERM; echo $$ > ${pidFile}; while :; do sleep 0.05; done`)}, waitMs: 200 });`,
         // The job writes its pid after its trap is set: then it ignores SIGTERM.
         `for (const file of ${JSON.stringify([pidFile, escapedFile, orphanFile, ...(HAS_SCRIPT ? [terminalFile] : [])])}) while (true) { try { if (readFileSync(file, "utf8").trim()) break; } catch {} await new Promise((r) => setTimeout(r, 10)); }`,
@@ -1249,6 +1251,7 @@ for (const ending of ["a signal", "process.exit"]) {
         await ended(pid, "the job's end");
         await ended(escaped, "the escaped child's end");
         await ended(orphan, "the finished command's orphan's end");
+        assert.equal(existsSync(join(root, "answered")), false, "the open call is not answered on the way out");
         if (terminal !== undefined) assert.ok(isAlive(terminal), "the program with a terminal survives Carto's end");
       } finally {
         if (isAlive(pid)) process.kill(-pid, "SIGKILL");
