@@ -26,6 +26,7 @@ import {
   chatRecordForLiveWork,
   collapseLiveSession,
   closeLiveSession,
+  closeWithJobs,
   interruptRun,
   stopRun,
   releaseQueuedInputs,
@@ -267,6 +268,30 @@ test("interrupting a run whose bash call is open keeps the command as a job, its
   } finally {
     await stopAllJobs(session.jobs);
     await closeLiveSession(session).catch(() => undefined);
+    await cleanup();
+  }
+});
+
+// Breaks caught: closing waits for the command of an open bash call, and the terminal stays blank for as long as it
+// runs; the agent takes the stopped command for an answer and goes on; a command starts after the jobs were stopped.
+test("closing while a bash call is open stops its command at once, and nothing more starts", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { faux, models, captured, factory, ref } = fauxSetup();
+  faux.setResponses([
+    factory(() => fauxAssistantMessage([fauxToolCall("bash", { command: "echo $$ > .pid; mv .pid .started; exec sleep 15" }, { id: "open-at-close" })], { stopReason: "toolUse" })),
+    factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "after-close" })], { stopReason: "toolUse" })),
+  ]);
+  const session = await openLiveSession({ root, brain, models, model: ref });
+  try {
+    await submitInput(session, "run something long");
+    await waitUntil(() => existsSync(join(root, ".started")), "the command");
+    const from = performance.now();
+    await closeWithJobs(session, session.jobs);
+    assert.ok(performance.now() - from < 5_000, "closing does not wait for the command to end by itself");
+    assert.throws(() => process.kill(Number(readFileSync(join(root, ".started"), "utf8")), 0), { code: "ESRCH" });
+    assert.equal(captured.length, 1, "the agent does not go on");
+    await assert.rejects(startJob(session.jobs, { command: "true" }), /not run/);
+  } finally {
     await cleanup();
   }
 });

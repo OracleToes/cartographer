@@ -76,7 +76,7 @@ import { STATE_BLOCK_ENTRY_KIND, appendFooter, blockEntryData, blockSnapshotOf, 
 import { createModelTelemetry } from "./model-telemetry.js";
 import { COLLAPSE_WARNING_PERCENT, STATE_BLOCK_MARKER, isStateBlockText, splitContextMessages, thousands } from "../domain/state-block.js";
 import { estimateContextTokens } from "../domain/estimate.js";
-import { createJobTable, endLongWaits, sweepExitedJobs, type JobTable } from "./jobs.js";
+import { createJobTable, endLongWaits, stopAllJobs, sweepExitedJobs, type JobTable } from "./jobs.js";
 import { headEphemeraHandles } from "../ui/context-view.js";
 import { handleOf } from "../domain/handles.js";
 import { atlasNodeQuoted } from "./tools.js";
@@ -1710,6 +1710,16 @@ export async function closeLiveSession(session: LiveSession, requireCleanClose =
   await session.harness.close(BACKGROUND_CONTEXT);
   if (requireCleanClose) await session.database.close();
   else await session.database.close().catch(() => undefined);
+}
+
+/**
+ * Close the session and stop its jobs, on the way out. The session closes
+ * first, so the agent starts nothing more; it then waits for the commands
+ * that still run, and stopping the jobs ends those.
+ */
+export async function closeWithJobs(session: LiveSession, jobs: JobTable, requireCleanClose = false): Promise<void> {
+  const [closed] = await Promise.allSettled([closeLiveSession(session, requireCleanClose), stopAllJobs(jobs)]);
+  if (closed.status === "rejected") throw closed.reason;
 }
 
 export interface CollapseOutcome {

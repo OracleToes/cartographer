@@ -40,7 +40,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc, SessionFailed } from "@earendil-works/pi-durable";
 
 import {
-  closeLiveSession,
+  closeWithJobs,
   collapseLiveSession,
   leanRebuildStatus,
   openLiveSession,
@@ -398,8 +398,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     await stopWatch();
     await interruptRun(session);
     await capacityRefreshFlight?.catch(() => undefined);
-    await stopAllJobs(jobs);
-    await closeLiveSession(session, true);
+    await closeWithJobs(session, jobs, true);
     sessionClosed = true;
     const result = await options.resetProjectBrain();
     brain = result.brain;
@@ -781,9 +780,9 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     lines.stop();
     await watch?.stop().catch(() => undefined);
     await queue;
-    await stopAllJobs(jobs);
     // What a session that already failed says about closing is not the first error.
-    if (!sessionClosed) await closeLiveSession(session).catch((err: unknown) => { if (failure === undefined) throw err; });
+    if (sessionClosed) await stopAllJobs(jobs);
+    else await closeWithJobs(session, jobs).catch((err: unknown) => { if (failure === undefined) throw err; });
   }
   if (failure !== undefined) throw failure;
   if (linesSeen === 0 && !inputIsTTY) {
