@@ -1,21 +1,11 @@
-/**
- * The lines headless has read and not yet carried out.
- *
- * Reading and working are separate: a run can last for hours, and `/pause` and
- * `/steer` must reach it. Every other line waits here and is carried out in the
- * order it was written, one at a time, by the one worker that calls `next`.
- *
- * A line stays in the queue until the moment it is carried out: `next` only
- * shows it, and `take` removes it. So a pause that comes while the worker waits
- * for a run holds that line like the ones behind it, and a wipe drops it.
- */
+// -> ADR-0006 -- §13: reading and working are apart, and a line stays here until it is carried out
 export interface WaitingLine {
   readonly text: string;
 }
 
 export interface LineQueue {
   add(text: string): void;
-  /** The worker is free; resolves with the first line once none is held back, or with undefined when there will be none. */
+  /** The worker is free. Resolves with the first line once none is held, or undefined when none will come. */
   next(): Promise<WaitingLine | undefined>;
   /** Remove the line to carry it out now; false when it is held or was dropped meanwhile. */
   take(line: WaitingLine): boolean;
@@ -56,8 +46,7 @@ export function createLineQueue(): LineQueue {
     busy = now;
     notify();
   };
-  // Showing a line is one synchronous step, so a line read right behind another
-  // one already sees the worker busy with it.
+  // -> ADR-0006 -- §13: one synchronous step, so the next line read sees the worker busy
   const pump = (): void => {
     if (show === undefined || holding) return;
     const line = waiting[0];

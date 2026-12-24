@@ -1,17 +1,5 @@
+// -> ADR-0006 -- §1: one store for each generation, found at every open
 import { leadingBlockPart, personChatBindings, personStamp, userText, withoutBlockPart } from "../domain/chat-identity.js";
-/**
- * The live session (§4, §5.7).
- *
- * One Pi Durable store per generation under `.brain/context/`, one Brain
- * per project. At open, generations are reconciled: a head missing its
- * snapshot never existed as a frozen whole, so the Brain — authoritative —
- * builds the next generation with a fresh snapshot. The live store is
- * discovered, never pointed at by hand.
- *
- * State is one explicit value; behaviour is functions over it. The session
- * record carries the mutable present (the tree anchor, the pending list,
- * the last provider report); the Brain carries the durable past.
- */
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -88,29 +76,20 @@ import { skillPageMessage, type Skill } from "./skills.js";
 import { ensureBrainDirectory, type ScratchDecision } from "./paths.js";
 
 export interface LiveSessionOptions {
-  /**
-   * How the harness arms its timers. Default `setTimeout`; a test passes fake
-   * timers so a durable rest can be woken without waiting the real seconds out,
-   * which is the only way to prove the wait lives in the store (§10).
-   */
+  // -> ADR-0006 -- §4: a test wakes a durable rest without waiting its seconds
+  /** Arms the harness's timers and returns their cancel. Default: `setTimeout`. */
   setTimer?: (callback: () => void, delayMs: number) => () => void;
-  /** Absolute project root. */
+  /** The project root; `openLiveSession` resolves it. */
   root: string;
   /** The open Brain. The session reads and applies through it; the caller owns its lifecycle. */
   brain: BrainStore;
   /** pi-ai model access, e.g. createModels() with a provider set. */
   models: Models;
   model: ModelRef;
-  /**
-   * What the agent calls the person: the configured name, or the account that
-   * launched Carto. Resolved once, here, so every string the model reads names
-   * the same person and nothing guesses a second time.
-   */
+  // -> ADR-0006 -- §16: `cli.ts` decides the name once
+  /** What the agent calls the person. Absent: the account that launched Carto. */
   person?: string;
-  /**
-   * Context fill percentage (1–100) that triggers `[COLLAPSE NEEDED]` in the
-   * the state. Default: 75 (COLLAPSE_WARNING_PERCENT).
-   */
+  /** Context fill (1–100) from which the state says `[COLLAPSE NEEDED]`. Default: 75. */
   collapseWarningPercent?: number;
   /** How long a bash call waits when it names no `wait`, in seconds. */
   bashTimeoutSeconds?: number;
@@ -118,10 +97,8 @@ export interface LiveSessionOptions {
   bashMaxWaitSeconds?: number;
   /** Minutes between the footer's reminders that a job is still running (default 5). */
   jobReminderMinutes?: number;
-  /**
-   * How the head shows the Atlas: "full" or "index". Absent: "full". Carto's
-   * cli always names one (config `atlasMode`, else config.ts DEFAULT_ATLAS_MODE).
-   */
+  // -> ADR-0008 -- §1: the config's default is applied by the caller, not here
+  /** How the head shows the Atlas: "full" or "index". Absent: "full". Carto's cli always names one. */
   atlasMode?: AtlasMode;
   scratch?: ScratchDecision;
   /** Persistent piped jobs owned by the host; preserved across context collapses. */
@@ -139,30 +116,26 @@ export interface LiveSession {
   readonly conversation: Conversation;
   /** The underlying database handle; closed by closeLiveSession. */
   readonly database: Awaited<ReturnType<typeof openNodeSqliteDatabase>>;
-  /** The Brain this session reads and writes: where the person's words are recorded as they are sent (§2.3). */
+  /** The Brain this session reads and writes. A message of the person is recorded there as it is sent. */
   readonly brain: BrainStore;
   /** Persistent piped processes owned by the host; survives collapse. */
   readonly jobs: JobTable;
   /** The session's clock, so a record the host writes is stamped the way the tools stamp theirs. */
   readonly now: () => number;
-  /** The mutable present; named fields, no hidden state (§5.3). */
+  // -> SPEC.md -- §11: state is one explicit value
+  /** The mutable present, read and set by the hooks, the tools and the hosts. */
   readonly state: LiveSessionState;
-  /** The gate every model response body passes through: `^v` holds it (§9). */
+  /** The gate that every model response body passes through; `^v` holds it. */
   readonly freeze: StreamFreeze;
-  /** Set when a run ends with a requested collapse; the host performs it (see collapse request handling). */
+  /** The reason of the requested collapse, or null. Takes the request without judging it. */
   takeCollapseRequest(): string | null;
-  /**
-   * Take the requested collapse and judge it (§4, "Bounded"): nothing was
-   * asked, or collapse (the host passes the verdict to `collapseLiveSession`),
-   * or a lean rebuild when the last automatic rebuild got nowhere and the
-   * agent has pins to drop, or stop and explain when nothing is left to drop.
-   * The request is taken before the first await, so it is judged once. A stop
-   * is written to the collapse log here, so every host logs it the same way.
-   */
+  // -> ADR-0006 -- §9: taken before the first await, so one request is judged once
+  /** Takes the requested collapse and judges it. A "stop" is in the collapse log when this returns. */
   reviewCollapseRequest(): Promise<CollapseVerdict>;
 }
 
-/** What a requested collapse comes to once the bound on automatic collapse has judged it. */
+// -> SPEC.md -- §4: the bound on automatic collapse
+/** What a requested collapse comes to, once the bound has judged it. */
 export type CollapseVerdict =
   | { readonly kind: "none" }
   /** `lean`: rebuild without the agent's pins, because the last automatic rebuild got nowhere. */
@@ -172,7 +145,7 @@ export type CollapseVerdict =
 /** How many of the largest head items a stop names. */
 const STALL_LISTED = 5;
 
-/** One head item as the person reads it: handle or path, what it is, size, and who pinned it. */
+/** One head item as the person reads it: handle or path, kind, size, and whether the pin is theirs. */
 function personItemLine(item: CollapseLogItem): string {
   return `- ${item.name} · ${item.kind} · ${sizeOf(item)}${item.pinnedByPerson === true ? " (your pin)" : ""}`;
 }
@@ -185,11 +158,8 @@ function logItemOf(cost: HeadCost): CollapseLogItem {
   return { name: cost.name, kind: cost.kind, tokens: cost.tokens, ...(cost.fixed?.startsWith("pinned by ") === true ? { pinnedByPerson: true as const } : {}) };
 }
 
-/**
- * The words a host shows when it stops instead of collapsing again (§4,
- * "Bounded"). `afterLean`: the generation that got nowhere was itself rebuilt
- * without the agent's pins. `largest`: what is left in the head, largest first.
- */
+// -> SPEC.md -- §4: what the person reads at a stop
+/** `afterLean`: the stalled head was itself built without the agent's pins. `largest`: largest first. */
 export function stalledCollapseExplanation(reason: string, details: { afterLean?: boolean; largest?: readonly CollapseLogItem[] } = {}): string {
   const largest = details.largest ?? [];
   const lines = [
@@ -205,10 +175,8 @@ export function stalledCollapseExplanation(reason: string, details: { afterLean?
   return lines.join("\n");
 }
 
-/**
- * The words the agent reads in the head after a lean rebuild, as a System
- * Chat record (§4, "Bounded"). `removed`: the agent's pins Carto took away.
- */
+// -> SPEC.md -- §4: what the agent reads in the head after a lean rebuild
+/** The text of the System Chat record. `removed`: the agent's pins that Carto took away. */
 export function leanRebuildText(reason: string, removed: readonly CollapseLogItem[]): string {
   const files = removed.some((item) => item.kind === "pinned file");
   const items = removed.some((item) => item.kind !== "pinned file");
@@ -227,11 +195,8 @@ export function leanRebuildStatus(removed: readonly CollapseLogItem[]): string {
   return `the last rebuild got nowhere, so Carto rebuilt without the agent's pins: ${list}`;
 }
 
-/**
- * What the head would hold if the Brain collapsed now, unit by unit, as the
- * head limit names it. Empty when it cannot be worked out: the caller then
- * names nothing rather than failing the collapse or the stop.
- */
+// -> ADR-0006 -- §9: the caller then names nothing, and neither the collapse nor the stop fails
+/** What the head would hold after a collapse now, unit by unit. Undefined when it cannot be worked out. */
 async function currentHeadCosts(root: string, brain: BrainStore, person: string, atlasMode?: AtlasMode): Promise<HeadCost[] | undefined> {
   try {
     const forecast = forecastCollapse(root, await brain.read(), person, {
@@ -245,12 +210,8 @@ async function currentHeadCosts(root: string, brain: BrainStore, person: string,
   }
 }
 
-/**
- * The agent's pins a lean rebuild removes, as the agent and the person read
- * them: from the forecast, with sizes. When the forecast cannot be worked out,
- * or misses a pin, each pin is named from the Brain itself with its size
- * unknown, so the list is never empty while pins are removed.
- */
+// -> ADR-0006 -- §9: a forecast that fails or misses a pin must not leave the list empty
+/** The pins a lean rebuild removes. Empty when the agent has none, or the Brain cannot be read. */
 async function removedPinsOf(root: string, brain: BrainStore, person: string, atlasMode?: AtlasMode): Promise<CollapseLogItem[]> {
   const current = await brain.read().catch(() => undefined);
   if (current === undefined) return [];
@@ -268,11 +229,8 @@ async function removedPinsOf(root: string, brain: BrainStore, person: string, at
 /** The agent's own pins in a head: what a lean rebuild can drop. */
 const agentPins = (costs: readonly HeadCost[]): HeadCost[] => costs.filter((cost) => cost.pin === true && cost.fixed === undefined);
 
-/**
- * Whether the Brain holds a pin the agent placed that a collapse would carry:
- * what a lean rebuild has to drop. Read from the Brain itself, so a forecast
- * that fails cannot hide a pin. An unreadable Brain counts as none.
- */
+// -> ADR-0006 -- §9: read from the Brain, so a failed forecast hides no pin
+/** Whether a collapse would carry a pin of the agent. False when the Brain cannot be read. */
 async function holdsAgentPins(brain: BrainStore): Promise<boolean> {
   try {
     const current = await brain.read();
@@ -290,8 +248,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   ensureBrainDirectory(root);
   const projectSettings = readProjectSettings(root);
 
-  // Generation: reuse the live one (crash recovery reopens identical bytes),
-  // or build a new one from the Brain — which is authoritative.
+  // -> ADR-0006 -- §1: a crash reopens the identical bytes, and only without a live one the Brain builds the next
   const pendingChatEdit = await options.brain.readPendingEdit();
   const reconciled = await reconcileGenerations(root, options.brain);
   if (pendingChatEdit !== undefined && reconciled.live?.generation !== pendingChatEdit.generation) {
@@ -310,17 +267,13 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     writeSnapshot(root, generation, projection, stamp.getTime(), { sleep: projectSettings.sleep });
   }
   const paths = generationPaths(root, generation);
-  // What this generation fixed about itself when it was built. A resume or a
-  // restart reads it back from the sidecar, never from the current settings,
-  // so the tools and the prompt the model is sent stay byte-stable (§10).
+  // -> ADR-0006 -- §1: read from the sidecar, never from the settings of now
   const facts = readGenerationFacts(paths.sidecar);
   if (options.scratch?.on === true && options.scratch.scratchDir !== undefined) {
     await removeStaleSpillFolders(join(options.scratch.scratchDir, "spills"), generation);
   }
   const frozenText = await readFile(paths.markdown, "utf8");
-  // The frozen head's ephemeral handles. The sidecar records them when it can;
-  // otherwise they are read from the head's own Pinned part (never from a scan of
-  // the raw text, where a pinned file's or a Chat record's lines could match).
+  // -> ADR-0006 -- §1: never from a scan of the raw text, where another line could look the same
   const sidecar = await readFile(paths.sidecar, "utf8").then((text) => JSON.parse(text) as { ephemeralItems?: Array<{ handle: string; item: import("../domain/records.js").PinnedEphemeral }> }).catch(() => ({ ephemeralItems: undefined }));
   const headHandles = sidecar.ephemeralItems !== undefined ? new Set(sidecar.ephemeralItems.map((entry) => entry.handle)) : headEphemeraHandles(frozenText);
   const openingBrain = await options.brain.read();
@@ -336,9 +289,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   const storage = await SqliteStorage.open(database, { prefix: "live_" });
 
   const modelRef = options.model;
-  // 0 = the window is unknown (silent server, no --context-window): pi
-  // unclamps generation, and the UI renders "window unknown" until the
-  // server advertises one (the driver re-discovers after every settled run).
+  // -> ADR-0008 -- §2: 0 is an unknown window
   const contextWindow = options.models.getModel(modelRef.provider, modelRef.modelId)?.contextWindow ?? 0;
   const state: LiveSessionState = {
     activeModel: { ...modelRef },
@@ -359,7 +310,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     sleep: facts.sleep,
     sleepSetting: projectSettings.sleep,
     generation,
-    // Where this generation's X/R/S numbering starts: the counters the last collapse left (never moved mid-generation).
+    // -> SPEC.md -- §5.4: the numbers start above every one an earlier generation used
     handleBase: baseOf(openingBrain.handles.counters),
     headEphemera,
     lastReportedInput: undefined,
@@ -377,11 +328,9 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     lastStateBlock: undefined,
   };
 
-  // One gate per session, around every model call the session makes (§9).
-  // Opened before the harness, so the first request it makes is already gated.
+  // -> ADR-0008 -- §9: one gate for each session, made before the harness can send a request
   const freeze = createStreamFreeze();
-  // Under the gate: a llama-swap model whose server failed is unloaded, and
-  // the next request waits for that, so pi's retry reaches a new process (§11.1).
+  // -> ADR-0008 -- §8: the unload is under the gate, and the next request waits for it
   const gatedModels = freeze.gate(withBackendRecovery(options.models), createModelTelemetry(state), () => state.activeModel);
   const jobs = options.jobs ?? createJobTable({
     root,
@@ -419,30 +368,23 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
           ? { scratchDir: options.scratch.scratchDir }
           : {}),
       }),
-      // The person's delivery call (2026-11-20): queued messages land as ONE
-      // batch at the next boundary, not one-at-a-time (pi's default). Read at
-      // each use by pi, so this applies everywhere including follow-ups.
+      // -> ADR-0006 -- §2: queued messages land as one batch, by the person's decision
       settings: { steeringMode: "all", followUpMode: "all" },
       ...(options.onReport === undefined ? {} : { onReport: options.onReport }),
     }, BACKGROUND_CONTEXT);
     const agent = {
       model: modelRef,
-      // The context is gardened by collapse, never by Pi rewriting the transcript.
+      // -> SPEC.md -- §4: only a collapse rebuilds the context, never pi
       compaction: { enabled: false },
       cwd: root,
     };
     const conversation = await harness.root(BACKGROUND_CONTEXT, { agent });
-    // `harness.root` skips `configure` when reopening an existing generation
-    // store, leaving the persisted `pi.agent` stuck on the previous model.
-    // Reconcile the persisted model with the configured one immediately so a
-    // `config.json` or `--model` change takes effect on restart without a
-    // collapse.
+    // -> ADR-0006 -- §1: looks needless, must stay: a store that exists keeps its old model
     const persisted = (await conversation.agent(BACKGROUND_CONTEXT)).model;
     if (persisted?.provider !== modelRef.provider || persisted?.modelId !== modelRef.modelId) {
       await conversation.configure({ model: modelRef }, BACKGROUND_CONTEXT);
     }
-    // The latest response is durable in Pi's context. Rehydrate its reported
-    // usage on reopen instead of resetting the bar to an unrelated estimate.
+    // -> ADR-0006 -- §1: the reported usage is in pi's context, so the bar needs no estimate
     const prior = (await sharedContext(conversation)).messages;
     const usageEstimate = estimateContextTokens(prior);
     if (usageEstimate.lastUsageIndex !== null) {
@@ -457,12 +399,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         }
       }
     }
-    // The newest of a footer-carrying result and a kept full block is the
-    // baseline the next footer diffs against; a new generation has none. A
-    // block's snapshot rides in its entry's data. A block without one (an
-    // `onYield` continuation cannot attach data) ends the walk with no
-    // baseline: the next footer says "baseline reset" once, which is honest.
-    // Re-gathering would not be equivalent: it describes now, not the block.
+    // -> ADR-0006 -- §1: a block without a snapshot ends the search, and that is honest
     const view = await sharedContext(conversation);
     for (let index = view.entries.length - 1; index >= 0; index -= 1) {
       const entry = view.entries[index];
@@ -476,7 +413,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
       }
     }
     state.readContextMessages = async () => (await sharedContext(conversation)).messages;
-    // A rest on a job (§10): the job table tells the store, and the store wakes the rest.
+    // -> ADR-0006 -- §4: the job table tells the store, and the store wakes the rest
     const signalTo = harness;
     const restWatch = createRestWatch(jobs, (taskId, end) => signalTo.signal(taskId as TaskId, JobWake, JOB_WAKE_KEY, end, BACKGROUND_CONTEXT));
     state.restWatch = restWatch;
@@ -500,8 +437,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         return reason;
       },
       async reviewCollapseRequest() {
-        // Taken before the first await: a second call while this one reads the
-        // Brain finds nothing asked, so one request is judged once.
+        // -> ADR-0006 -- §9: a second call during the awaits finds nothing asked
         const reason = state.collapseRequested;
         const trigger = state.collapseTrigger;
         state.collapseRequested = null;
@@ -509,19 +445,15 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         delete state.collapseLean;
         if (reason === null) return { kind: "none" };
         const resolvedTrigger: "agent" | "automatic" = trigger ?? (reason === "the agent collapsed" ? "agent" : "automatic");
-        // A generation that was itself rebuilt automatically and did nothing
-        // before asking again is the loop this bound exists to break.
+        // -> SPEC.md -- §4: a rebuilt generation that got nowhere is the loop to break
         if (state.rebuiltAutomatically && !generationProgressed(state.work, state.collapseWarningPercent)) {
-          // The request is withdrawn, and with it the J handles its `keep` exempted.
+          // -> SPEC.md -- §4: a withdrawn request takes the jobs in its `keep` with it
           delete state.collapseKeepJobs;
-          // Read before the awaits below: they are what a person's message can overtake.
+          // -> ADR-0006 -- §9: read before the awaits, because the person's message can change it
           const afterLean = state.rebuiltLean;
-          // The person spoke while the Brain was read: that ends the stall chain
-          // (submitInput, resumeSession), so the stalled request is dropped. The
-          // person's own run is what happens next; no lean rebuild, no stale stop.
+          // -> ADR-0006 -- §9: the person spoke while the Brain was read, and that ends the chain
           const overtaken = (): boolean => !state.rebuiltAutomatically;
-          // The usual cause is a head the agent's own pins made too large. Drop
-          // them once per stall chain; a second stall, or no pin to drop, stops.
+          // -> SPEC.md -- §4: the agent's pins are the usual cause, and go once in a chain
           if (!afterLean && await holdsAgentPins(options.brain)) {
             if (overtaken()) return { kind: "none" };
             state.collapseLean = true;
@@ -557,22 +489,19 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
       },
     };
     state.onRunFailed = () => {
-      // A message is not lost when this fails (the session is closing): it stays queued, as before.
+      // -> ADR-0006 -- §5: when this fails the message stays queued, and is not lost
       void releaseQueuedInputs(session).catch(() => undefined);
     };
     state.loadPromptItems = async () => promptItemsOf(await sessionTranscript(session), generation, state.handleBase);
     state.refreshHeadEphemera = async () => {
-      // Apply-now may explicitly re-freeze the head. Adopt its identities at
-      // the next request boundary, never halfway through the preceding call.
+      // -> ADR-0006 -- §6: a head frozen again is taken over at the next request, not halfway through one
       const snapshot = await readFile(paths.sidecar, "utf8").then((text) => JSON.parse(text) as { ephemeralItems?: Array<{ handle: string; item: import("../domain/records.js").PinnedEphemeral }> }).catch(() => ({ ephemeralItems: undefined }));
       if (snapshot.ephemeralItems === undefined) return; // legacy or temporarily unreadable sidecar
       state.headEphemera = new Map(snapshot.ephemeralItems.map(({ handle, item }) => [handle, item]));
     };
     await recoverContextEdit(session);
     harness.resume();
-    // A rest on a job that was sleeping when the host went away has no watch.
-    // Watch again: a job table that a restart emptied answers "gone" at once,
-    // so the rest wakes and says so instead of waiting out its seconds.
+    // -> ADR-0006 -- §4: after a restart the job is gone, so the rest must wake and say so
     const resting = (await harness.snapshot(RestDoc, conversation.id, BACKGROUND_CONTEXT))?.active;
     if (typeof resting === "number") {
       const record = await harness.getTask(resting as TaskId, BACKGROUND_CONTEXT);
@@ -581,9 +510,7 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
         restWatch.arm(resting, { job: input.job, ...(typeof input.until === "string" ? { until: input.until } : {}) });
       }
     }
-    // Only restores already committed by a collapse are retried here. Ordinary
-    // archive marks still wait for collapse. An active run can defer recovery;
-    // its marked source remains safe and will be retried at the next collapse.
+    // -> ADR-0006 -- §7: only restores that a collapse committed; an active run puts them off
     const live = await harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT);
     if (live?.run === undefined) {
       for (const item of (await options.brain.readArchive()).items) {
@@ -600,46 +527,31 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   }
 }
 
-/**
- * Wait for the current chain of runs (and any non-background after-run tasks
- * such as `TreeReadTask`) to settle, without waiting for a sleeping
- * background rest (`SleepTask`).
- */
+// -> ADR-0006 -- §4: a rest is a background task, and is not waited for
+/** Resolves when the runs and the tasks they started have ended, background tasks left out. */
 export async function waitForRunEnd(session: LiveSession): Promise<void> {
   await session.conversation.waitForIdle(BACKGROUND_CONTEXT);
 }
 
-/**
- * Submit a person message; the submission settles when its run answers.
- *
- * `rule` sends it as a standing rule (§3.2): its Chat record is written already
- * pinned by the person, in the same write, so there is no moment at which the
- * agent could mark it for archive or delete.
- */
+// -> SPEC.md -- §3.2: a rule is pinned in the same write, so the agent has no moment to mark it
+/** Sends what the person says now. `rule`: as a standing rule. The submission settles with its run. */
 export async function submitInput(session: LiveSession, text: UserInput, whenBusy: "steer" | "followUp" = "followUp", options: { rule?: boolean } = {}) {
   await recoverContextEdit(session);
-  // The person has spoken: whatever the agent was caught in, this is a new
-  // direction, so a collapse after it is not judged against the stall before it,
-  // and a later stall may drop the agent's pins once again.
+  // -> ADR-0006 -- §3: the person's word ends the chain of stalled collapses
   session.state.rebuiltAutomatically = false;
   session.state.rebuiltLean = false;
-  // A person's word starts a fresh direction, so the plain-text nudge's
-  // one-shot accounting restarts with it rather than carrying a spent flag.
+  // -> ADR-0006 -- §3: a used nudge is not carried into a new direction
   session.state.plainTextPending = false;
   session.state.chatCalledThisRun = false;
   session.state.textNudgeGiven = false;
-  // Its run takes up the work that a pause had ended.
+  // -> ADR-0006 -- §3: this run takes up the work that a pause had ended
   session.state.cutByPause = false;
-  // Text written before this message is not an answer to it.
+  // -> ADR-0006 -- §3: text written before this message is no answer to it
   session.state.unsentText = 0;
   session.state.restRefused = false;
-  // A `bash` call waiting minutes for a job returns now, so a steering message is read at the next boundary, not after the wait (§7).
+  // -> ADR-0002 -- §8: a long wait returns, so a steer is read at the next boundary
   if (whenBusy === "steer") endLongWaits(session.jobs);
-  // Person Chat is the person's own message, recorded as it is sent (§2.3): it
-  // is a Brain record, so it stays until someone deletes it and a collapse
-  // carries it into the head instead of ending the conversation. The message
-  // itself still goes in as the turn the agent answers. A message carried over
-  // a collapse is admitted without passing here, so it is recorded once.
+  // -> ADR-0006 -- §3: recorded as it is sent; a message carried over a collapse does not pass here
   const said = inputText(text);
   let recordId: string | undefined;
   if (said.trim().length > 0 && !isStateBlockText(said)) {
@@ -653,11 +565,7 @@ export async function submitInput(session: LiveSession, text: UserInput, whenBus
   return admitInput(session, text, whenBusy, recordId, { block: true });
 }
 
-/**
- * The message of a `/rule <message>` line, as the headless loop and the
- * workspace's input both read it: `undefined` when the line is not a `/rule`
- * line, and the empty string when it is one with nothing to send.
- */
+/** The message of a `/rule <message>` line: empty when there is none, undefined for any other line. */
 export function ruleMessageOf(line: string): string | undefined {
   if (line !== "/rule" && !/^\/rule\s/.test(line)) return undefined;
   return line.slice("/rule".length).trim();
@@ -671,16 +579,9 @@ export async function ruleSentLine(brain: Pick<BrainStore, "read">, message: str
   return `sent as a rule: ${handle ?? "its Chat record"} is pinned — the agent cannot archive or delete it`;
 }
 
-/**
- * A one-off skill call: place the skill's page in the context as an entry of
- * its own, then submit the person's message after it.
- *
- * The page is an ordinary ephemeral item: it has a handle, it can be pinned,
- * archived or deleted like any other, and a collapse sweeps it unless it is
- * pinned. It is not a Chat record and nothing goes in the head. If the page
- * cannot be placed the message is not sent, so the agent is never asked to use
- * a page it does not have.
- */
+// -> SPEC.md -- §7: a skill called once: its page is an ephemeral item, not Chat and not in the head
+// -> ADR-0006 -- §3: without the page the message is not sent
+/** Places the skill's page and then sends the message. Throws when the page cannot be placed. */
 export async function submitSkillInput(session: LiveSession, skill: Skill, text: UserInput, whenBusy: "steer" | "followUp" = "followUp") {
   await recoverContextEdit(session);
   if (whenBusy === "steer") endLongWaits(session.jobs);
@@ -702,31 +603,20 @@ export async function submitSkillInput(session: LiveSession, skill: Skill, text:
   return submitInput(session, text, whenBusy);
 }
 
-/**
- * A fresh full block for an admission, or `undefined` when this session has no
- * renderer. The renderer itself never throws (it falls back to a block that
- * says state is unavailable).
- */
+/** A fresh full block; undefined when this session has no renderer. Never throws. */
 async function renderBlockFor(session: LiveSession): Promise<{ text: string; snapshot?: import("../domain/state-footer.js").StateSnapshot | undefined } | undefined> {
   return session.state.renderBlock?.();
 }
 
-/**
- * What a person's message carries: a compact delta against the baseline (a full
- * block only when there is none), or `undefined` when this session has no
- * renderer. Falls back to a full block if the session has no turn renderer.
- */
+/** A delta for a person's message, a full block without a baseline, undefined without a renderer. */
 async function renderPersonTurnFor(session: LiveSession): Promise<{ text: string; snapshot?: import("../domain/state-footer.js").StateSnapshot | undefined } | undefined> {
   return session.state.renderTurnStart !== undefined ? session.state.renderTurnStart() : session.state.renderBlock?.();
 }
 
-/**
- * A user message's content with the person's text replaced: the first text part
- * after any leading block part, which is kept as it was. Other parts survive.
- */
+/** Puts `text` in place of the person's text parts. Carto's leading parts and other kinds of part stay. */
 function withPersonText<T extends string | Array<{ type: string; text?: string }>>(content: T, text: string): T {
   if (typeof content === "string") return text as T;
-  // Carto's own leading parts (the block or delta, then the handle stamp) stay as they were.
+  // -> withoutBlockPart -- the block or delta, then the handle stamp
   const lead = content.slice(0, content.length - withoutBlockPart(content).length);
   let inserted = false;
   const rest = content.slice(lead.length).flatMap((part) => {
@@ -739,9 +629,9 @@ function withPersonText<T extends string | Array<{ type: string; text?: string }
   return [...lead, ...rest] as T;
 }
 
-/** The handle stamp for a person's Chat record in this generation, or undefined when the record has no handle (it is gone). */
+/** The handle stamp for a person's Chat record; undefined without a handle, or when the Brain cannot be read. */
 async function stampFor(session: LiveSession, recordId: string): Promise<string | undefined> {
-  // Admission never throws: an unreadable Brain sends the message without a stamp.
+  // -> ADR-0006 -- §2: a message goes in without its stamp rather than not at all
   try {
     const brain = await session.brain.read();
     const record = brain.chat.find((candidate) => candidate.id === recordId);
@@ -752,14 +642,11 @@ async function stampFor(session: LiveSession, recordId: string): Promise<string 
   }
 }
 
-/** Admit an input without treating it as the person's new word; the one path every input takes. */
+/** The last admission of each session; the next one waits for it. */
 const admissionQueues = new WeakMap<LiveSession, Promise<unknown>>();
 
-/**
- * Admissions of one session run one at a time, in call order. A delta is
- * rendered against the baseline the previous admission just set, so two
- * messages sent together must not render, or land, out of order.
- */
+// -> ADR-0006 -- §2: one at a time, because a delta compares with the one admitted before
+/** Admits an input without treating it as the person's new word. `block`: bring the state if no run is active. */
 function admitInput(
   session: LiveSession,
   text: UserInput,
@@ -779,26 +666,12 @@ async function admitInputNow(
   recordId?: string,
   options: { block?: boolean } = {},
 ) {
-  // The model sees a fresh full block where a generation starts or a session
-  // resumes, kept in the body as real text so every later request sends the
-  // same bytes. A start with no person message (resume, a collapse's restart)
-  // IS the block: the marker is only the request for one. A person's message
-  // that finds the agent idle carries a compact delta against the baseline (a
-  // full block only when there is none) inside its own entry, as a separate leading text part:
-  // placed together by construction (a separate queued entry could land rounds
-  // before its message), while the Chat record and every reading of the
-  // person's words skip that part. A message that arrives during a run brings
-  // none: the run already holds a block and the footers keep the model current
-  // to the last round, which is exactly as fresh as a block rendered now.
-  // Never throws: a failed render becomes a block that says state is unavailable.
+  // -> ADR-0006 -- §2: the state and the person's words are one entry, so they land together
   const isStart = text === STATE_BLOCK_MARKER;
   const idle = !isStart && options.block === true
     && (await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT))?.run === undefined;
   const rendered = isStart ? await renderBlockFor(session) : idle ? await renderPersonTurnFor(session) : undefined;
-  // The person's message carries its Chat handle, written here once as a part of
-  // the stored entry (the same header the head gives that record), so the model
-  // knows what to call it from the moment it arrives and every later request
-  // repeats the same bytes. Readers of the person's words skip it.
+  // -> ADR-0006 -- §2: the handle is written once, so every later request repeats the same bytes
   const stamp = isStart || recordId === undefined ? undefined : await stampFor(session, recordId);
   const said: UserInput = stamp === undefined ? text
     : [{ type: "text", text: stamp }, ...(typeof text === "string" ? [{ type: "text" as const, text }] : text)];
@@ -810,16 +683,13 @@ async function admitInputNow(
     ? rendered?.snapshot === undefined ? undefined : { kind: STATE_BLOCK_ENTRY_KIND, data: blockData as never }
     : recordId === undefined && rendered?.snapshot === undefined ? undefined
     : { kind: "carto.user", data: { ...(recordId === undefined ? {} : { chatRecordId: recordId }), ...blockData } as never };
-  // Admit the message and invalidate the rest in one commit. Whichever of a
-  // wake or this message reaches the session line first wins; a crash cannot
-  // leave an admitted message alongside an eligible old wake.
+  // -> ADR-0006 -- §4: the message and the end of the rest are one commit
   const { id, oldTasks } = await session.conversation.commit(async (tx) => {
     const rest = await tx.doc(RestDoc, session.conversation.id);
     const oldTasks: TaskId[] = [];
     if (rest.active !== null) oldTasks.push(rest.active as TaskId);
     if (rest.legacyAllowed) {
-      // Upgrade existing sessions without losing or accidentally reviving
-      // conversation-owned rests created by earlier versions.
+      // -> ADR-0006 -- §4: a session of an older version may hold rests that no document names
       let cursor: Cursor | undefined;
       do {
         const page = await tx.scanTasks({ conversationId: session.conversation.id, kind: "carto.sleep" }, 100, cursor);
@@ -837,31 +707,19 @@ async function admitInputNow(
     rest.legacyAllowed = false;
     return { id, oldTasks };
   }, BACKGROUND_CONTEXT);
-  // Aborting frees the dormant task promptly. If interrupted here, the durable
-  // invalidation above still prevents it from starting another run on restart.
+  // -> ADR-0006 -- §4: only frees the task: the commit above already keeps it from starting a run
   await Promise.all(oldTasks.map((id) => session.harness.abortTask(id, BACKGROUND_CONTEXT).catch(() => undefined)));
   const submission = await session.harness.submission(id, BACKGROUND_CONTEXT);
   if (submission === undefined) throw new Error("The admitted message is missing");
   return submission;
 }
 
-/**
- * Apply a deletion now (§4.1): take the entry out of the model's view, and leave
- * everything else where it is.
- *
- * This is a rebuild, not a collapse. Nothing is swept, the generation does not
- * rotate, and no grace is spent; what changes is the prefill, which runs again
- * from the changed entry to the end of the context. The entry itself stays in the store —
- * "the text is gone from the model's view before it is gone from disk" (§4.1) —
- * and the head is untouched, so the frozen part of the projection is
- * byte-identical afterwards. A prune is an epilogue, not a head.
- */
+/** The last edit of each session's live context; the next one waits for it. */
 const omitQueues = new WeakMap<LiveSession, Promise<unknown>>();
 
+/** Takes an item out of the model's view now. False when it is not there, or pi did not place the edit. */
 export async function applyOmitNow(session: LiveSession, itemId: string): Promise<boolean> {
-  // Pi queues context writes while a run is active. Serialize our edits and
-  // wait for placement before reading the next contribution, otherwise two
-  // quick actions replace the same old value and resurrect one another.
+  // -> ADR-0006 -- §6: two quick edits must not bring back what the first removed
   const previous = omitQueues.get(session) ?? Promise.resolve();
   const operation = previous.catch(() => undefined).then(() => omitOneNow(session, itemId));
   omitQueues.set(session, operation);
@@ -872,7 +730,7 @@ export async function applyOmitNow(session: LiveSession, itemId: string): Promis
   }
 }
 
-/** Snapshot the exact Pi contribution before handing it to an external editor. */
+/** One live item as the editor got it. `expected`: the JSON of pi's exact contribution at that moment. */
 export interface LiveWorkEdit {
   itemId: string;
   generation: string;
@@ -931,7 +789,8 @@ export async function readLiveWorkEdit(session: LiveSession, itemId: string): Pr
   throw new Error("The selected live item is no longer available for editing.");
 }
 
-/** Apply a context-only edit, preserving siblings and the original part identity. */
+// -> ADR-0006 -- §6: the other parts and the part's own key stay
+/** Edits a live item and its pin. Throws when the item, the pin or the context changed meanwhile. */
 export async function editLiveWork(session: LiveSession, snapshot: LiveWorkEdit, text: string): Promise<void> {
   const previous = omitQueues.get(session) ?? Promise.resolve();
   const operation = previous.catch(() => undefined).then(async () => {
@@ -949,9 +808,9 @@ export async function editLiveWork(session: LiveSession, snapshot: LiveWorkEdit,
     const message = messages[0];
     let partJson: string | undefined;
     if (snapshot.kind === "result" && message?.role === "toolResult") {
-      // The editor showed the content without its state footer; the stored one stays on the end.
+      // -> ADR-0006 -- §6: the editor never showed the footer, and it stays last
       const stored = appendFooter(text, footerOfParts(message.content, { details: message.details }));
-      // The result's stamp stays first: the editor never showed it and the agent still reads it.
+      // -> ADR-0006 -- §6: the editor never showed the stamp, and it stays first
       const stampPart = stripStampParts(message.content, message.details) === message.content ? undefined : message.content.find((part) => part.type === "text");
       let inserted = false;
       const edited = message.content.filter((part) => part !== stampPart).flatMap<(typeof message.content)[number]>((part) => {
@@ -998,7 +857,7 @@ export async function editLiveWork(session: LiveSession, snapshot: LiveWorkEdit,
   try { await operation; } finally { if (omitQueues.get(session) === operation) omitQueues.delete(session); }
 }
 
-/** The Brain record and the exact live contribution it currently names. */
+/** The Brain record and the exact live contribution it names, as the editor got them. */
 export interface LiveChatEdit {
   record: ChatRecord;
   generation: string;
@@ -1047,7 +906,8 @@ export async function readLiveChatEdit(session: LiveSession, record: ChatRecord)
   return { record, generation: session.generation, entryId: candidate.entryId, itemId, partKey: candidate.key, before: JSON.stringify(candidate.messages), tail: entries.at(-1)?.id, ...(pin === undefined ? {} : { pin }) };
 }
 
-/** Resolve a selected live chat-tool call to its Brain record, not a duplicate pin. */
+// -> ADR-0006 -- §6: a `chat` call is edited through its record, not through a pin on a copy
+/** The Brain record of a live `chat` call; undefined for any other item. */
 export async function chatRecordForLiveWork(session: LiveSession, itemId: string): Promise<ChatRecord | undefined> {
   for (const entry of await sessionTranscript(session)) {
     const prefix = `${session.generation}:${entry.id}:`;
@@ -1061,7 +921,8 @@ export async function chatRecordForLiveWork(session: LiveSession, itemId: string
   return undefined;
 }
 
-/** Complete a journaled Pi replacement, or leave it intact if it cannot be proven safe. */
+// -> ADR-0006 -- §6: a journal finishes an edit that was cut off between the two stores
+/** Finishes a journaled edit. Throws, and keeps the journal and both copies, when that is not safe. */
 export async function recoverContextEdit(session: LiveSession): Promise<void> {
   const journal = await session.brain.readPendingEdit();
   if (journal === undefined) return;
@@ -1148,8 +1009,7 @@ async function omitOneNow(session: LiveSession, itemId: string): Promise<boolean
     if (String(entry.id) !== itemId && partKey === undefined) continue;
     if (messages.length === 0) return false;
 
-    // Pi edits a whole entry. A row can instead be one part of an assistant
-    // message, so replace that contribution with its other parts intact.
+    // -> ADR-0006 -- §6: pi edits a whole entry, and a row can be one part of it
     let replacement = messages;
     if (partKey === "x0" && messages.length === 1 && messages[0]?.role === "user") {
       replacement = [];
@@ -1193,22 +1053,8 @@ async function omitOneNow(session: LiveSession, itemId: string): Promise<boolean
   return false;
 }
 
-/**
- * Apply a Brain record's archive or delete mark now (§4.1).
- *
- * The mark's own application, done at once: an archived record leaves the
- * Brain and enters the archive in one transaction, a deleted one leaves the
- * Brain and goes nowhere. Then the head is re-frozen for the generation that is
- * still open, because a Brain record is in the head and the model's view has to
- * change with the Brain — that rebuild is the whole cost of applying now, and
- * it is paid from the changed entry forward, never from the first byte.
- *
- * Nothing else moves. This is not a collapse: the store stays, the generation
- * stays, nothing is swept and no grace is spent.
- *
- * Returns whether a record was there to act on; false when it was already gone,
- * which is not an error — the person may have acted on it a moment ago.
- */
+// -> ADR-0006 -- §6: the head is written again, because the model's view changes with the Brain
+/** Archives or deletes a Brain record now. False when it is already gone, or its live text could not be removed. */
 export async function applyRecordActionNow(
   session: LiveSession,
   brain: BrainStore,
@@ -1257,7 +1103,7 @@ export type EphemeralSource = "head" | "live";
 
 /** What the person's action on one ephemeral item did. */
 export type EphemeralActionResult =
-  /** The item is not where the person pointed. */
+  /** The item is not where the person pointed, or a live item to delete could not be removed. */
   | "gone"
   /** Marked for deletion at the collapse. */
   | "marked"
@@ -1270,15 +1116,8 @@ export type EphemeralActionResult =
   /** The live item could not be removed, so its pin is unchanged (an archive-now has already copied it). */
   | "not-removed";
 
-/**
- * The person archives or deletes one ephemeral item, now or at the collapse
- * (§3.1, §4.1). Deleting at the collapse is a mark. Acting now removes the item
- * from the model's view, from its pin and from the released list, so the
- * collapse neither carries it nor archives it again; archive-now copies it to
- * the archive first. An item only the Brain holds (pinned in an earlier
- * generation) is archived from its pin, stamped with the active model, so the
- * person can restore it. `frozen` is the item as the frozen head shows it.
- */
+// -> ADR-0006 -- §8: the collapse must neither carry the item nor archive it again
+/** Archives an item now, or deletes it: `now` false is a mark. `frozen`: the item as the head shows it. */
 export async function applyEphemeralActionNow(
   session: LiveSession,
   id: string,
@@ -1301,8 +1140,7 @@ export async function applyEphemeralActionNow(
   if (source === "head") {
     const item = held ?? released ?? frozen;
     if (item === undefined) return "gone";
-    // Copy before omitting: an interrupted live write may leave a duplicate,
-    // but never destroys the only copy.
+    // -> ADR-0006 -- §8: copy first: a write that is cut off may leave a duplicate, never nothing
     if (action === "archive") await brain.archiveEphemeral(live ?? archivedPinOf(item, modelStampOf(session)), session.generation, at);
     if (live !== undefined && !(await applyOmitNow(session, id))) return "not-removed";
     let next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, at);
@@ -1323,18 +1161,8 @@ export async function applyEphemeralActionNow(
   return action === "archive" ? "archived" : "deleted";
 }
 
-/**
- * The person pins or unpins one ephemeral item (§3.2). Unpinning releases it,
- * whoever pinned it: the next collapse archives it (§3.1). Pinning keeps the
- * item as `candidate` gives it, the way the head or the live context shows it,
- * and takes it back out of the released list.
- *
- * A `read` of an Atlas node quotes a Brain record, not a file: a pin on the
- * quotation would be read again at the collapse as a file named `A3`, found
- * missing, and called stale. With `root` given, the person's pin goes on the
- * node instead, as `collapse`'s `keep` does (tools.ts), and a second press
- * takes it off; the result names the node.
- */
+// -> ADR-0006 -- §8: a read of an Atlas node pins the node, or it would come back as a stale file
+/** Pins or unpins one item for the person. `candidate`: the item as the head or the live context shows it. */
 export async function togglePersonEphemeralPin(
   brain: Pick<BrainStore, "read" | "apply">,
   id: string,
@@ -1361,15 +1189,7 @@ export async function togglePersonEphemeralPin(
   return "pinned";
 }
 
-/**
- * What a pause did, in the words the person is shown (§9).
- *
- * `held` and `interrupted` are both real pauses: the first caught a live
- * response body and is still holding it, the second caught the run between
- * requests, so nothing is being read and nothing new may start. An `interrupted`
- * pause did cost the work in flight — that is the price of pausing between
- * requests rather than mid-reply, and it is said plainly rather than hidden.
- */
+// -> ADR-0006 -- §5: `held` and `interrupted` are both pauses, and the second costs work
 export interface PauseOutcome {
   /** Whether the agent is paused now. */
   readonly paused: boolean;
@@ -1381,44 +1201,29 @@ export interface PauseOutcome {
   readonly interrupted: boolean;
   /** An unpause let a held reply go on, rather than merely letting the agent run again. */
   readonly resumed: boolean;
-  /** How many messages of the person an unpause sent on, because the pause had ended the run they waited behind. */
+  /** How many queued inputs an unpause sent on, because the pause had ended the run they waited behind. */
   readonly released?: number;
-  /** The run an unpause started, because the pause had ended the one before and nothing was waiting behind it. */
+  /** The run an unpause started: the pause had ended the one before, and nothing was waiting. */
   readonly submission?: Awaited<ReturnType<typeof admitInput>>;
   /** One line, plain, for the transcript and the headless driver. */
   readonly line: string;
 }
 
-/**
- * Pause or unpause the agent (§9).
- *
- * Pausing is not an interrupt. When a response body is in flight the gate holds
- * it and the same reply goes on later, token for token; nothing is committed or
- * discarded, and the agent is not told. When nothing is in flight there is no
- * stream to hold, so the pause lands on the round of tool calls: the run is
- * interrupted where it stands, and nothing starts of its own accord while the
- * pause lasts.
- *
- * Unpausing lets the held body go on, or, where the pause ended the run, sends
- * what the person queued behind it; with nothing queued it starts the agent
- * again from a fresh state block, so the work the pause cut off goes on. The
- * agent rested while paused is a durable task, so its own timer is what wakes
- * it; nothing here starts work that neither of them asked for.
- */
-/** Persist first so a failed write never silently changes the active mode. */
+// -> SPEC.md -- §6.1: saved first, so a write that fails leaves the live modes unchanged
 export function setProjectModes(session: LiveSession, update: Partial<ProjectSettings>): ProjectSettings {
   const settings = writeProjectSettings(session.root, update);
   session.state.readOnly = settings.readOnly;
   session.state.pathScope = settings.pathScope;
   session.state.skills = settings.skills;
-  // Only the setting: the generation keeps its own snapshot (`sleep`) until
-  // the next collapse builds one from this (§10).
+  // -> SPEC.md -- §10: this generation keeps the setting it was built with
   session.state.sleepSetting = settings.sleep;
   return settings;
 }
 
+// -> ADR-0006 -- §5: a held reply goes on token for token; with nothing to hold the run ends
+/** Pauses the agent or lets it go on. Without `to` it toggles. */
 export function togglePause(session: LiveSession, to?: boolean): Promise<PauseOutcome> {
-  // One after the other: a second press can come before the first has stopped the run.
+  // -> ADR-0006 -- §5: a second press can come before the first has stopped the run
   const before = pausing.get(session);
   const turn = before === undefined ? pauseOrGoOn(session, to) : before.then(() => pauseOrGoOn(session, to));
   const over = turn.then(() => undefined, () => undefined).then(() => { if (pausing.get(session) === over) pausing.delete(session); });
@@ -1452,13 +1257,11 @@ async function pauseOrGoOn(session: LiveSession, to?: boolean): Promise<PauseOut
         line: "paused: the agent is held in its stream, mid-sentence · ^v lets it continue · a line or command you send ends it",
       };
     }
-    // Nothing to hold: the pause lands on the round of tool calls instead. The
-    // run is read from the store, which is where a run exists — the same source
-    // the interrupt uses — so the host keeps no second answer to "is it working".
+    // -> ADR-0006 -- §5: nothing to hold, and the store alone says whether there is a run
     session.freeze.abandon();
     const live = await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT);
     const interrupted = live?.run !== undefined;
-    // Not when the run ended by itself just then: that work is over.
+    // -> ADR-0006 -- §5: a run that ended by itself just then was not cut off
     if (interrupted) session.state.cutByPause = await interruptRun(session);
     return {
       paused: true,
@@ -1472,10 +1275,9 @@ async function pauseOrGoOn(session: LiveSession, to?: boolean): Promise<PauseOut
     };
   }
   const resumed = session.freeze.resume();
-  // With no stream to go on with, the pause ended the run, and what the person
-  // sent behind it would wait for their next message.
+  // -> ADR-0006 -- §5: what the person sent would otherwise wait for their next message
   const released = resumed ? 0 : await releaseQueuedInputs(session);
-  // Nothing was waiting: the work goes on from a fresh state block, as after a restart.
+  // -> ADR-0006 -- §5: the work that was cut off goes on from a fresh state block
   const start = session.state.cutByPause === true && !resumed && released === 0;
   session.state.cutByPause = false;
   const submission = start ? await admitInput(session, STATE_BLOCK_MARKER, "followUp") : undefined;
@@ -1492,28 +1294,14 @@ async function pauseOrGoOn(session: LiveSession, to?: boolean): Promise<PauseOut
 }
 
 export interface ResumeOutcome {
-  /**
-   * - `"running"`: a run is already active (not held) — strict non-action.
-   * - `"unpaused"`: a held mid-stream reply was unpaused without sending a state block.
-   * - `"started"`: admitted `STATE_BLOCK_MARKER` to start/resume the agent without a person message.
-   */
+  /** "running": nothing was done. "unpaused": a held reply goes on. "started": a state block was admitted. */
   readonly kind: "running" | "unpaused" | "started";
   readonly submission?: Awaited<ReturnType<typeof admitInput>>;
   readonly line: string;
 }
 
-/**
- * Start or resume the agent without sending a person message.
- *
- * - If held mid-stream (`^v`), unpauses the held stream without admitting a
- *   state block (sending a block would break the stream).
- * - If already running (and not paused/held), returns `"running"` as a strict
- *   non-action.
- * - Otherwise (idle, sleeping, stopped, or paused while idle), clears pause
- *   and the automatic-collapse stall guard, cancels any dormant `SleepTask`,
- *   and admits `STATE_BLOCK_MARKER` so the agent starts from a fresh
- *   `<carto-state>` with no Chat record written to the Brain.
- */
+// -> ADR-0006 -- §5: a held reply only goes on, because a state block would break it
+/** Starts or resumes the agent without a message. Nothing happens while a run is active and not held. */
 export async function resumeSession(session: LiveSession): Promise<ResumeOutcome> {
   await recoverContextEdit(session);
   if (session.state.paused && session.freeze.frozen()) {
@@ -1537,12 +1325,11 @@ export async function resumeSession(session: LiveSession): Promise<ResumeOutcome
   };
 }
 
-/** Interrupt the current run at its Pi Durable boundary. No-op when idle. */
+/** Stops the run and waits for its end. False when there was none, or it had just ended by itself. */
 export async function interruptRun(session: LiveSession): Promise<boolean> {
   const live = await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT);
   if (live?.run === undefined) return false;
-  // abortTask joins the invocation. A frozen body can be waiting on our gate,
-  // so initiate the abort and release that gate before waiting for the join.
+  // -> ADR-0006 -- §5: abort first, then open the gate, and only then wait: a held reply blocks the end
   const abort = session.harness.abortTask(live.run.taskId, BACKGROUND_CONTEXT);
   if (session.freeze.frozen()) session.freeze.abandon();
   const result = await abort;
@@ -1550,21 +1337,14 @@ export async function interruptRun(session: LiveSession): Promise<boolean> {
   return result === "marked";
 }
 
-/** How many messages of the person wait in the session for a run to take them. */
+/** How many inputs wait in the session for a run to take them; writes to the context do not count. */
 export async function queuedInputs(session: LiveSession): Promise<number> {
   const inbox = await session.harness.snapshot(InboxDoc, session.conversation.id, BACKGROUND_CONTEXT);
   return (inbox?.items ?? []).filter((item) => item.mode !== "write").length;
 }
 
-/**
- * Send what the person queued behind a stopped or failed run. Pi's task abort ends the
- * run where it is and leaves the inbox as it was: nothing places a queued
- * message until the next input, which is how a message sent while the agent
- * was busy stayed stuck after a stop until a restart admitted one. A
- * `continue` places the queued items first and starts the run that answers
- * them. Returns how many person items were released: none when nothing is
- * queued, or when a run is already under way and will place them itself.
- */
+// -> ADR-0006 -- §5: pi leaves the queue lying when a run is stopped or fails
+/** Starts a run for what is queued and returns how many; 0 when nothing is, or a run is active and takes it. */
 export async function releaseQueuedInputs(session: LiveSession): Promise<number> {
   const queued = await queuedInputs(session);
   if (queued === 0) return 0;
@@ -1574,29 +1354,16 @@ export async function releaseQueuedInputs(session: LiveSession): Promise<number>
   return queued;
 }
 
-/**
- * Stop the run because the person asked: what they had queued behind it is sent,
- * and the end of a pause does not start the stopped work again.
- */
+// -> SPEC.md -- §9: a run the person stops stays stopped, and what they queued is sent
+/** Stops the run because the person asked. `released`: how many queued inputs were sent on. */
 export async function stopRun(session: LiveSession): Promise<{ interrupted: boolean; released: number }> {
   const interrupted = await interruptRun(session);
   session.state.cutByPause = false;
   return { interrupted, released: await releaseQueuedInputs(session) };
 }
 
-/** The transcript without state-block markers — what a person-facing view may show. */
-/**
- * Put a restored ephemeral item back into the live context (§3.3).
- *
- * It goes back as the kind it was, as a passive entry in the conversation's own
- * store, which is where it came from — not in the Brain, which never held it.
- * Restoring does not pin it: the next collapse sweeps it again unless the person
- * pins it, and it goes back into the archive with its grace starting again.
- *
- * New archive rows retain the original Pi messages. A result is accompanied by
- * its call because Pi drops orphan results; a fresh call id avoids collisions.
- * Legacy rows without enough metadata are refused rather than lost.
- */
+// -> ADR-0006 -- §7: as the kind it was, in the conversation's store, and not pinned
+/** Puts an archived item back into the live context. False when it cannot; the archive is not changed here. */
 export async function restoreEphemeral(session: LiveSession, item: ArchivedItem): Promise<boolean> {
   const ephemeral = item.ephemeral;
   if (ephemeral === undefined) return false;
@@ -1615,7 +1382,7 @@ export async function restoreEphemeral(session: LiveSession, item: ArchivedItem)
     }
     const assistant = saved[0];
     if (assistant?.role === "assistant") {
-      // Incomplete metadata in legacy or damaged rows is not safe to send.
+      // -> ADR-0006 -- §7: a row that lacks what pi needs is not safe to send
       if (!assistant.api || !assistant.provider || !assistant.model || !assistant.usage || typeof assistant.timestamp !== "number") return false;
       const part = assistant.content[0];
       if (part?.type === "toolCall") {
@@ -1625,8 +1392,7 @@ export async function restoreEphemeral(session: LiveSession, item: ArchivedItem)
         if (result?.role === "toolResult") result.toolCallId = id;
       }
     }
-    // A restored result is stored with the stamp it would have had if it had landed now:
-    // the numbers the log gives the restored call and its result are the next ones.
+    // -> ADR-0006 -- §7: the stamp it would have if it had landed now
     const [restoredCall, restoredResult] = saved;
     if (restoredCall?.role === "assistant" && restoredResult?.role === "toolResult" && restoredCall.content[0]?.type === "toolCall") {
       const numbering = new HandleNumbering(session.state.handleBase);
@@ -1644,8 +1410,7 @@ export async function restoreEphemeral(session: LiveSession, item: ArchivedItem)
     return false;
   }
   try {
-    // Separate entries retain normal Context/sweep identity for the paired
-    // call and result. Deterministic request ids make a partial retry safe.
+    // -> ADR-0006 -- §7: two entries are two ordinary items, and fixed request ids make a retry safe
     for (const [index, message] of model.entries()) {
       const submission = await session.conversation.submit(
         {
@@ -1659,9 +1424,7 @@ export async function restoreEphemeral(session: LiveSession, item: ArchivedItem)
     }
     return true;
   } catch {
-    // A conversation that will not take the write — it is closing, or busy in a
-    // way that refuses one — leaves the item in the archive rather than losing
-    // it, and the person is told by the caller.
+    // -> ADR-0006 -- §7: the item then stays in the archive, and the caller says so
     return false;
   }
 }
@@ -1681,8 +1444,7 @@ export async function sessionTranscript(session: LiveSession): Promise<ReturnTyp
 const transcripts = new WeakMap<ContextView, ReturnType<typeof transcriptOf>>();
 
 function transcriptOf(session: LiveSession, view: ContextView) {
-  // The raw entries remain on disk after an apply-now edit. Views must show
-  // the contributions Pi actually sends, not the superseded raw messages.
+  // -> ADR-0006 -- §6: the raw entries stay on the disk, and the views show what pi sends
   const removed = removedPartKeys(view.entries, session.generation);
   const changed = editedPartValues(view.entries, session.generation);
   const chatIds = new Map<string, string>();
@@ -1705,18 +1467,15 @@ function transcriptOf(session: LiveSession, view: ContextView) {
 }
 
 export async function closeLiveSession(session: LiveSession, requireCleanClose = false): Promise<void> {
-  // The job table outlives this store at a collapse; its rests do not.
+  // -> ADR-0006 -- §12: the job table outlives this store at a collapse; its rests do not
   session.state.restWatch?.disarmAll();
   await session.harness.close(BACKGROUND_CONTEXT);
   if (requireCleanClose) await session.database.close();
   else await session.database.close().catch(() => undefined);
 }
 
-/**
- * Close the session and stop its jobs, on the way out. The session closes
- * first, so the agent starts nothing more; it then waits for the commands
- * that still run, and stopping the jobs ends those.
- */
+// -> ADR-0006 -- §12: the session waits for its commands, and stopping the jobs ends those
+/** Closes the session and stops its jobs, on the way out. Throws when the session did not close. */
 export async function closeWithJobs(session: LiveSession, jobs: JobTable, requireCleanClose = false): Promise<void> {
   const [closed] = await Promise.allSettled([closeLiveSession(session, requireCleanClose), stopAllJobs(jobs)]);
   if (closed.status === "rejected") throw closed.reason;
@@ -1733,7 +1492,7 @@ export interface CollapseOutcome {
   readonly carried: number;
   /** The new generation was started on its own: the carried messages, or a state block. */
   readonly resumed: boolean;
-  /** This collapse was a lean rebuild (§4, "Bounded"). */
+  // -> SPEC.md -- §4: a lean rebuild leaves out the agent's pins
   readonly lean: boolean;
   /** A lean rebuild: the agent's pins it removed, with their sizes. Empty for any other collapse. */
   readonly removedPins: readonly CollapseLogItem[];
@@ -1741,32 +1500,21 @@ export interface CollapseOutcome {
 
 /** How a collapse the agent or the model's limits asked for carries on afterwards. */
 export interface CollapseFollow {
-  /**
-   * The collapse was not the person's act: the person's messages that never
-   * got an answer go with it into the new generation, and the new generation
-   * starts on its own, so nobody has to un-stick the agent.
-   */
+  // -> SPEC.md -- §4: nobody has to un-stick the agent
+  /** Not the person's act: their unanswered messages go along, and the new generation starts by itself. */
   readonly automatic?: boolean;
-  /** Distinguish an agent `collapse` tool call from a forced automatic limit collapse. */
+  /** Whether the agent called `collapse` or a limit forced it. Absent: read from the reason. */
   readonly trigger?: "agent" | "automatic";
-  /**
-   * A lean rebuild (§4, "Bounded"): the last automatic rebuild got nowhere, so
-   * every pin the agent placed is removed before the head is built, and the
-   * agent is told which. Pins the person placed and Brain records stay. Only
-   * with `automatic`. Absent: the session's own last verdict decides, so a
-   * host that passes the verdict's reason and trigger needs nothing more.
-   */
+  // -> ADR-0006 -- §9: the session carries its own verdict, so a host need not
+  /** Rebuild without the agent's pins; only with `automatic`. Absent: the last verdict decides. */
   readonly lean?: boolean;
 }
 
-/** The text of a user input, for the places that need to show or compare it. */
+/** The text of a user input, without the parts Carto put in front. */
 const inputText = userText;
 
-/**
- * The person's messages a collapse would otherwise lose: those still queued in
- * the old store, and those of a run that failed — pi settles them unanswered and
- * the sweep archives them, so the rebuilt agent would never see what it was asked.
- */
+// -> ADR-0006 -- §10: the sweep would archive them, and the rebuilt agent would never see them
+/** The person's messages that are still queued, and those of a run that ended with a model error. */
 async function unansweredInputs(session: LiveSession): Promise<Array<{ content: UserInput; whenBusy: "steer" | "followUp"; recordId?: string }>> {
   const carried: Array<{ content: UserInput; whenBusy: "steer" | "followUp"; recordId?: string }> = [];
   const records = (await session.brain.read()).chat;
@@ -1793,27 +1541,15 @@ async function unansweredInputs(session: LiveSession): Promise<Array<{ content: 
     if (item.mode === "write") continue;
     const data = item.entry?.data as { chatRecordId?: unknown } | undefined;
     const recordId = typeof data?.chatRecordId === "string" ? data.chatRecordId : undefined;
-    // A queued wake's block or delta is Carto's own, not a person's word; the
-    // block a person's message carried is rebuilt fresh for the new generation.
+    // -> ADR-0006 -- §10: a queued wake is Carto's own, and a message's old block is made again
     if (isStateBlockText(inputText(item.content))) continue;
     carried.push({ content: withoutBlockPart(item.content as unknown as UserInput), whenBusy: item.mode, ...(recordId === undefined ? {} : { recordId }) });
   }
   return carried;
 }
 
-/**
- * Collapse the live session (§4): interrupt the run at its boundary, close the
- * store, run the ceremony — freshness marks, new snapshot from the Brain, the
- * marks applied, the old store swept into the archive and deleted whole, the
- * archive's expired items dropped, VACUUM — and reopen on the new generation.
- * The person's path passes any reason (or none); no boundary, no warning. The
- * caller shows the plain report afterwards.
- *
- * An automatic collapse (the agent's, or one the model's limits forced) goes on
- * by itself: the person's unanswered messages are carried into the new
- * generation, and it starts on a state block when there are none. What the
- * agent had not written to the Brain is gone, as the person agreed.
- */
+// -> ADR-0006 -- §10: the order of the steps matters
+/** Collapses the session and opens the next one. After a failure past the close, the old one stays closed. */
 export async function collapseLiveSession(
   session: LiveSession,
   options: LiveSessionOptions,
@@ -1828,8 +1564,7 @@ export async function collapseLiveSession(
   const trigger: CollapseTrigger = !automatic
     ? "person"
     : (follow.trigger ?? (reason === "the agent collapsed" ? "agent" : "automatic"));
-  // Read before anything is withdrawn: aborting settles queued inputs, and the
-  // sweep removes the store that holds the rest.
+  // -> ADR-0006 -- §10: read before the abort withdraws what is queued
   const carry = automatic ? await unansweredInputs(session) : [];
   const paused = session.state.paused;
   const preCollapseEntries = await sessionTranscript(session).catch(() => []);
@@ -1840,7 +1575,7 @@ export async function collapseLiveSession(
     contextWindow: session.state.contextWindow,
     lastReportedInput: session.state.lastReportedInput ?? null,
     lastReportedOutput: session.state.lastReportedOutput ?? 0,
-    // Read before the sweep: the context that holds the later tool work goes with it.
+    // -> ADR-0006 -- §10: read before the sweep takes the context that holds it
     toolWorkSince: await toolWorkSinceReport(session.state),
     toolWorkAtLastReport: session.state.toolWorkAtLastReport,
     work: {
@@ -1855,25 +1590,18 @@ export async function collapseLiveSession(
   if (automatic) await session.conversation.abort(BACKGROUND_CONTEXT, { background: true });
   else await interruptRun(session);
   await closeLiveSession(session);
-  // A lean rebuild (§4, "Bounded"): every pin the agent placed is removed from
-  // the Brain, so this head and every later one is built without it. The
-  // person's pins stay. The agent reads why, and what went, in a System Chat
-  // record frozen into the new head.
+  // -> SPEC.md -- §4: every pin of the agent goes, the person's stay, and the agent reads why
   let removedPins: CollapseLogItem[] = [];
   let leanCeremony: CollapseOptions["lean"];
   if (lean) {
-    // Nothing is written here: the collapse removes the pins and writes this
-    // record in its own transaction, so a failed collapse leaves the Brain as it was.
+    // -> ADR-0006 -- §10: the collapse writes this in its own transaction, so a failed one changes nothing
     removedPins = await removedPinsOf(session.root, options.brain, session.state.person, session.state.atlasMode);
     const at = options.now?.() ?? Date.now();
     leanCeremony = {
       chat: { id: `chat:system-collapse:${snapshotMeta.fromGeneration}:${at}`, author: "system", text: leanRebuildText(reason, removedPins), createdAt: at, updatedAt: at },
     };
   } else if (trigger === "automatic") {
-    // A forced automatic collapse (context overflow, declined compaction, or
-    // recoverable length limit) happened without the agent calling `collapse`, so
-    // record a System Chat message before freezing the new head: both the person
-    // and the rebuilt agent see why the context reset.
+    // -> ADR-0006 -- §10: recorded before the head is frozen, so the rebuilt agent sees why
     const at = options.now?.() ?? Date.now();
     const id = `chat:system-collapse:${snapshotMeta.fromGeneration}:${at}`;
     await options.brain.apply(
@@ -1890,12 +1618,7 @@ export async function collapseLiveSession(
       at,
     );
   }
-  // The Brain moves the marked records itself; what the new generation's frozen
-  // prefill is built from is the Brain as it stands after that move (§3.3).
-  // The head the next generation freezes names the same person every other
-  // string names: one name, carried from the session that built it.
-  // An unpinned item that only the Brain held is archived from its pin, and
-  // its restore payload is stamped with the model in use (§3.1).
+  // -> ADR-0006 -- §10: a pin that only the Brain held is archived with the model in use
   const stamp = modelStampOf(session);
   let report: CollapseReport;
   try {
@@ -1908,7 +1631,7 @@ export async function collapseLiveSession(
       ...(leanCeremony === undefined ? {} : { lean: leanCeremony }),
     });
   } catch (error) {
-    // A failed collapse is logged too, so a stuck run can be read afterwards.
+    // -> ADR-0006 -- §10: so a stuck run can be read afterwards
     appendCollapseLog(session.root, {
       kind: "failed",
       at: new Date(options.now?.() ?? Date.now()).toISOString(),
@@ -1921,11 +1644,7 @@ export async function collapseLiveSession(
     throw error;
   }
   const brainAfter = brainCountsOf(await options.brain.read());
-  // The job sweep (§5.3): every exited job leaves with the generation, except
-  // a J the agent's `collapse` named in `keep`. It runs after the collapse has
-  // committed, so a failed collapse removes nothing, and before the next
-  // generation opens, so its first state block and the jobs view no longer
-  // list them. Running jobs stay.
+  // -> ADR-0006 -- §10: after the commit, so a failed collapse removes no job, and before the next open
   const jobs = options.jobs ?? session.jobs;
   sweepExitedJobs(jobs, session.state.collapseKeepJobs ?? []);
   delete session.state.collapseKeepJobs;
@@ -1933,15 +1652,14 @@ export async function collapseLiveSession(
   let resumed = false;
   if (automatic) {
     next.state.rebuiltAutomatically = true;
-    // One lean rebuild per stall chain: if this generation also gets nowhere, the bound stops.
+    // -> SPEC.md -- §4: one lean rebuild in a chain
     next.state.rebuiltLean = lean;
-    // A pause is the person's, and it outlives a collapse: nothing starts of its own.
+    // -> ADR-0006 -- §10: a pause is the person's, and outlives an automatic collapse
     next.state.paused = paused;
     next.state.cutByPause = paused && carry.length === 0;
-    // The person's own words are never held back by a pause, which only stops
-    // the agent starting on its own; a state block is that, so it waits.
+    // -> ADR-0006 -- §10: a pause holds back a state block, never the person's own words
     if (carry.length === 0 && !paused) await admitInput(next, STATE_BLOCK_MARKER, "followUp");
-    // The carried words start the run, so the first brings a fresh block with it.
+    // -> ADR-0006 -- §10: the first carried message starts the run, so it brings the block
     for (const [index, input] of carry.entries()) await admitInput(next, input.content, input.whenBusy, input.recordId, { block: index === 0 });
     resumed = carry.length > 0 || !paused;
   }
@@ -1972,16 +1690,12 @@ export async function collapseLiveSession(
     lastStateBlock: snapshotMeta.lastStateBlock,
     bodyEntries: snapshotMeta.bodyEntries,
   });
-  // Opening retries committed ephemeral restores and acknowledges each one
-  // only after placement. Do not submit the report's items a second time.
+  // -> ADR-0006 -- §7: the open placed the restores already; `report.restored` must not go in again
   return { session: next, report, reason, carried: automatic ? carry.length : 0, resumed, lean, removedPins };
 }
 
-/**
- * The tool work that arrived after the last provider report. `toolWorkAtLastReport`
- * is the baseline: the tool work the reported input already holds. Only the
- * difference is new, as in the state block (`toolWorkSince`).
- */
+// -> ADR-0006 -- §10: the reported input holds the tool work from before it
+/** Tokens of tool work since the last provider report; 0 when the context cannot be read. */
 async function toolWorkSinceReport(state: Pick<LiveSessionState, "readContextMessages" | "toolWorkAtLastReport">): Promise<number> {
   const read = state.readContextMessages;
   if (read === undefined) return 0;
@@ -1992,12 +1706,8 @@ async function toolWorkSinceReport(state: Pick<LiveSessionState, "readContextMes
   }
 }
 
-/**
- * The fill at a collapse, in percent of the window; null when unknown. It is
- * the state block's own figure (`estimatedContextTokens`): the provider's last
- * report, input and output, plus the tool work since. The baseline is never
- * added: the reported input already contains it.
- */
+// -> ADR-0006 -- §10: the state block's own figure, without the baseline
+/** The fill in percent of the window; null when the input or the window is unknown. */
 export function reportedFillPercent(input: number | undefined, output: number, toolWorkSince: number, window: number): number | null {
   if (input === undefined || window <= 0) return null;
   return Math.round(((input + output + toolWorkSince) / window) * 100);
@@ -2009,14 +1719,8 @@ export interface SwitchModelResult {
   readonly contextWindow: number;
 }
 
-/**
- * Switch the live session's active model.
- *
- * Updating `AgentDoc` via `conversation.configure({ model })` leaves an
- * in-flight stream undisturbed and takes effect on the next request. A
- * per-session lookup also reconciles a prepared llama-swap checkpoint with the
- * selection when that next request starts, including after a restart.
- */
+// -> ADR-0006 -- §11: a reply in flight is not disturbed
+/** Switches the model from the next request on. Throws when the catalog does not have it. */
 export async function switchSessionModel(
   session: LiveSession,
   models: Models,

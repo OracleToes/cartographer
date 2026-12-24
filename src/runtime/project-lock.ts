@@ -1,12 +1,4 @@
-/**
- * One Carto on a project at a time (§2). pi lets one process write a store and
- * has no lock of its own: a second Carto takes over the unfinished run, and the
- * first one fails at its next write (VESSEL, 2026-12-22).
- *
- * The lock is an open SQLite transaction on a file of its own. The operating
- * system drops it when the process ends, however it ends, so a crash leaves
- * nothing to clean up and a pid that is used again means nothing.
- */
+// -> ADR-0006 -- §15: an open transaction, which the system drops however the process ends
 import { appendFileSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -18,17 +10,18 @@ const WAIT_MS = 1_000;
 const SQLITE_BUSY = 5;
 
 export interface ProjectLock {
-  /** After a wipe: when the lock's file went with `.brain`, take the project again, and only then let go of the old one. */
+  /** After a wipe: takes the project again when the lock's file is gone, and only then lets go of the old one. */
   renew(): void;
   release(): void;
 }
 
 const fileId = (path: string): number | undefined => statSync(path, { throwIfNoEntry: false })?.ino;
 
-/** Referenced from here for as long as it is held: a collected connection would drop the lock. */
+// -> ADR-0006 -- §15: a connection that is garbage collected would drop the lock
+/** The connections that hold a lock. */
 const held = new Set<DatabaseSync>();
 
-/** Which Carto has the project, as far as its note says. Only words for the person: the lock itself decides. */
+/** Which Carto has the project, as its note says; empty without a note. The lock itself decides. */
 function describeOwner(notePath: string): string {
   try {
     const note = JSON.parse(readFileSync(notePath, "utf8")) as { pid?: unknown; since?: unknown; headless?: unknown };
@@ -39,9 +32,10 @@ function describeOwner(notePath: string): string {
   }
 }
 
-/** The locked file, or undefined when it is no longer the one at this path: a wipe took it away while this waited. */
+// -> ADR-0006 -- §15: a wipe can take the file away while a second Carto waits for it
+/** The locked file, or undefined when it is no longer the one at this path. */
 function tryLock(root: string, path: string, notePath: string): { database: DatabaseSync; id: number } | undefined {
-  // Made first, so that the file asked about is there before it is opened.
+  // -> ADR-0006 -- §15: made first, so that its identity is known before it is opened
   appendFileSync(path, "");
   const id = fileId(path);
   const database = new DatabaseSync(path, { timeout: WAIT_MS });
@@ -75,7 +69,7 @@ export function lockProject(root: string, headless: boolean): ProjectLock {
   const letGo = (database: DatabaseSync): void => { if (held.delete(database)) database.close(); };
   return {
     renew: () => {
-      // The wipe left the file: this process still holds it, and would wait for itself.
+      // -> ADR-0006 -- §15: this process still holds the file, and would wait for itself
       if (fileId(current.path) === current.id) return;
       const old = current;
       current = take();

@@ -1,7 +1,4 @@
-/**
- * The words for a run that ended without an answer, the same in the
- * transcript, the status line and the line driver.
- */
+// -> ADR-0006 -- §14: one wording for the transcript, the status line and headless
 import { drawable } from "../ui/tokens.js";
 
 /** The longest error text the line about a failed run repeats: some servers answer with a whole page. */
@@ -9,7 +6,7 @@ const RUN_ERROR_MAX = 300;
 
 /** What to tell the person about a run that ended without an answer: the reason, when one was given. */
 export function runEndText(settled: { status: string; reason?: string; detail?: unknown }): string {
-  // A server's own words, which can hold anything: a control code in them would clear the screen they are drawn on.
+  // -> ADR-0006 -- §14: a control code in a server's words would clear the screen
   const detail = drawable(typeof settled.detail === "string" ? settled.detail : "").replace(/\s+/g, " ").trim();
   const why = detail.length > RUN_ERROR_MAX ? `${detail.slice(0, RUN_ERROR_MAX)}…` : detail;
   switch (settled.reason) {
