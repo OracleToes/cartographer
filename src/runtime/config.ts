@@ -1,17 +1,4 @@
-/**
- * Global configuration (`~/.carto/config.json`).
- *
- * The file names the model and, for llama-swap, where it serves and the
- * window Carto should use. The llama-swap server advertises the model's true
- * capacity only after it loads; the configured `contextWindow` always wins —
- * it is a hard override, not a ceiling, and may raise the server's number.
- * With no `contextWindow`, the advertised capacity is the truth, or unknown
- * until the server speaks.
- *
- * No keys: llama-swap is keyless (main's documented approach, rewritten
- * fresh). `localProviders` names more servers of the same kind, for example
- * one on another computer. Any other provider is refused plainly.
- */
+// -> ADR-0008 -- §1: the global config file, which holds no keys; §2 says which window wins
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -22,20 +9,16 @@ import { COLLAPSE_WARNING_PERCENT, JOB_REMINDER_MINUTES } from "../domain/state-
 export const DEFAULT_BASH_TIMEOUT_SECONDS = 10;
 /** The most a single `bash` call may ask to wait with `wait`, unless the config says otherwise. */
 export const DEFAULT_BASH_MAX_WAIT_SECONDS = 600;
-// Pi's Node environment uses a timer whose maximum is 2^31 - 1 milliseconds.
+// -> ADR-0008 -- §1: a Node timer can wait no longer than this
 export const MAX_BASH_TIMEOUT_SECONDS = 2_147_483_647 / 1000;
-/**
- * How the head shows the Atlas when the config does not say. This is Carto's
- * default, applied where the config becomes a session's options (`atlasModeOf`);
- * a session opened without a mode of its own still shows every node whole.
- */
+// -> ADR-0008 -- §1: a session opened without a mode does not get this default
 export const DEFAULT_ATLAS_MODE: AtlasMode = "index";
 
 /** One more llama-swap or llama.cpp server, known by the name it has in `localProviders`. */
 export interface LocalProviderConfig {
   /** The OpenAI-compatible base URL, e.g. "http://desktop:8888/v1". */
   endpoint: string;
-  /** The window pin for this server's models. Unset or 0: the server's advertised capacity. The top-level `contextWindow` is not used. */
+  /** The window pin. Unset or 0: the server's advertised capacity, never the top-level `contextWindow`. */
   contextWindow?: number;
   /** Exact model IDs of this server explicitly configured for image input. */
   visionModels?: string[];
@@ -45,11 +28,8 @@ export interface LocalProviderConfig {
 const RESERVED_PROVIDER_NAMES: readonly string[] = ["llama-swap", "anthropic"];
 const PROVIDER_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
 
-/**
- * True for a llama-swap or llama.cpp server: `llama-swap` itself or a name
- * from `localProviders`. Anthropic is the only other kind of provider, so
- * the name alone decides and no caller needs the config.
- */
+// -> ADR-0008 -- §3: the name alone decides, so no caller needs the config
+/** True for every provider name but `anthropic`, one that is not configured too. */
 export function isLocalProvider(provider: string): boolean {
   return provider !== "anthropic";
 }
@@ -62,34 +42,27 @@ export interface GlobalConfig {
   llamaSwapEndpoint?: string;
   /** More local servers by name. A model on one is "name/modelId". */
   localProviders?: Record<string, LocalProviderConfig>;
-  /** The pinned context window: it always wins (it can raise the server's advertised capacity). Unset: the server's advertised capacity is used. */
+  // -> ADR-0008 -- §2: a hard override, not a ceiling
+  /** The window pin of `llama-swap` models. Unset or 0: the server's advertised capacity. */
   contextWindow?: number;
-  /**
-   * The window pin for `anthropic/` models. It can only lower a model's window.
-   * Unset: `contextWindow` is the pin. 0: no pin, whatever `contextWindow` says.
-   */
+  // -> ADR-0008 -- §2: this pin can only lower a window
+  /** The window pin of `anthropic/` models. Unset: `contextWindow` is the pin. 0: no pin at all. */
   anthropicContextWindow?: number;
   /** Context fill percentage (1–100) that triggers `[COLLAPSE NEEDED]` in the state. Unset: 75. */
   collapseWarningPercent?: number;
   /** Exact llama-swap model IDs explicitly configured for image input. */
   visionModels?: string[];
-  /** How long a bash call waits when it names no `wait`, in seconds (default 10); a command still running then becomes a job. */
+  /** Seconds a bash call waits when it names neither `wait` nor `until` (default 10). */
   bashTimeoutSeconds?: number;
   /** The longest `wait` a bash call may ask for, in seconds (default 600; never less than `bashTimeoutSeconds`). */
   bashMaxWaitSeconds?: number;
   /** Minutes between the footer's reminders that a job is still running (default 5). */
   jobReminderMinutes?: number;
-  /**
-   * How the head shows the Atlas. "index" (the default, `DEFAULT_ATLAS_MODE`):
-   * each node as its title, first line and size; the agent reads a node's
-   * text by its handle. "full": every node whole. Unset stays unset here, so
-   * the file is not rewritten; `atlasModeOf` gives the mode a session runs in.
-   */
+  // -> SPEC.md -- §2.1: what the two modes show, and that the default is not written to the file
+  /** Unset stays unset here; `atlasModeOf` gives the mode a session runs in. */
   atlasMode?: AtlasMode;
-  /**
-   * What the agent calls the person at the keyboard. Unset: the account that
-   * launched Carto, resolved at run time — a name, never a role word.
-   */
+  // -> src/domain/person.ts personName -- a name, never a role word
+  /** What the agent calls the person at the keyboard. Unset: the account that launched Carto, read at run time. */
   userName?: string;
 }
 
@@ -115,12 +88,12 @@ export function parseModelRef(spec: string): ModelRef {
   return { provider: trimmed.slice(0, slash), modelId: trimmed.slice(slash + 1) };
 }
 
-/** True when `model` is on a server from `localProviders` (or on a name that is not configured). */
+/** True for a name from `localProviders`, and for a name that is not configured. */
 function onNamedProvider(provider: string): boolean {
   return !RESERVED_PROVIDER_NAMES.includes(provider);
 }
 
-/** The config key that `--context-window` pins for a run that starts on `model`. */
+/** The key `--context-window` pins for a run that starts on `model`, when that is on no named server. */
 function windowPinKey(model: string): "contextWindow" | "anthropicContextWindow" {
   return model.trim().startsWith("anthropic/") ? "anthropicContextWindow" : "contextWindow";
 }
@@ -157,11 +130,8 @@ export function parseBashMaxWaitSeconds(value: unknown, where: string): number |
   return value;
 }
 
-/**
- * The two waits of a `bash` call: `wait` when the call names none, and the
- * most a call may ask for. The most is never below the default, so a config
- * that raises only `bashTimeoutSeconds` still works as it did.
- */
+// -> ADR-0008 -- §1: a config that raises only `bashTimeoutSeconds` still works
+/** `wait` when a bash call names none, and the most it may ask for, which is never below the default. */
 export function bashWaitLimits(timeout: number | undefined, maxWait: number | undefined): { defaultSeconds: number; maxSeconds: number } {
   const defaultSeconds = parseBashTimeoutSeconds(timeout, "bash") ?? DEFAULT_BASH_TIMEOUT_SECONDS;
   const maxSeconds = Math.max(defaultSeconds, parseBashMaxWaitSeconds(maxWait, "bash") ?? DEFAULT_BASH_MAX_WAIT_SECONDS);
@@ -311,22 +281,15 @@ export interface LoadOptions {
   home?: string;
   /** "provider/modelId"; creates the file when missing, applied in memory otherwise. */
   modelOverride?: string;
-  /**
-   * Applies in memory; written to disk only when the file is being created.
-   * It is the endpoint of the provider of the model the run starts on when
-   * that is a name for `localProviders`, `llamaSwapEndpoint` otherwise.
-   */
+  // -> ADR-0008 -- §6: written to disk only when the file is being created
+  /** The endpoint for the starting model: of its `localProviders` server, else `llamaSwapEndpoint`. */
   llamaSwapEndpointOverride?: string;
-  /**
-   * Applies in memory; written to disk only when the file is being created.
-   * It pins the provider of the model the run starts on: `anthropicContextWindow`
-   * for an `anthropic/` model, the server's own `contextWindow` for a model of
-   * a `localProviders` server, the top-level `contextWindow` otherwise.
-   */
+  // -> ADR-0008 -- §6: written to disk only when the file is being created
+  /** The window pin for the provider of the model the run starts on. */
   contextWindowOverride?: number;
-  /** Applies in memory; written to disk only when the file is being created. Overrides `collapseWarningPercent`. */
+  /** Overrides `collapseWarningPercent`, in memory; written to disk only when the file is being created. */
   collapseWarningPercentOverride?: number;
-  /** Applies in memory; written to disk only when the file is being created. Overrides `userName`. */
+  /** Overrides `userName`, in memory; written to disk only when the file is being created. */
   userNameOverride?: string;
   environment?: NodeJS.ProcessEnv;
 }
@@ -341,7 +304,7 @@ export function unknownProvider(provider: string, config: Pick<GlobalConfig, "lo
   );
 }
 
-/** `localProviders` with the command line's endpoint and window on one server; a name without an endpoint is left unknown. */
+/** `localProviders` with the command line's values on server `name`; unchanged when that has no endpoint. */
 function withProviderOverrides(
   providers: Record<string, LocalProviderConfig> | undefined,
   name: string,
@@ -351,18 +314,14 @@ function withProviderOverrides(
   const current = providers !== undefined && Object.hasOwn(providers, name) ? providers[name] : undefined;
   const address = endpoint ?? current?.endpoint;
   if (address === undefined) return providers;
-  // The same rules as the file: a name from the command line is checked too.
+  // -> ADR-0008 -- §6: the same rules as the file, for a name from the command line too
   return parseLocalProviders(
     { ...providers, [name]: { ...current, endpoint: address, ...(contextWindow === undefined ? {} : { contextWindow }) } },
     "command line",
   );
 }
 
-/**
- * Load the global config. When it is missing and a model override is given,
- * the file is created from the overrides. When it is missing and no model is
- * given, the error says exactly how to create it.
- */
+/** Loads the config. A missing file is created from the overrides; with no model among them it throws. */
 export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ config: GlobalConfig; path: string; created: boolean }> {
   const home = options.home ?? cartoHome(options.environment);
   const path = cartoConfigPath(home);
@@ -454,11 +413,7 @@ export async function loadGlobalConfig(options: LoadOptions = {}): Promise<{ con
   return { config: merged, path, created: false };
 }
 
-/**
- * Update only `model` in an existing global config file, preserving all other
- * fields on disk. No-op if the config file does not exist. Refused for a local
- * server the file has no address for.
- */
+/** Saves only `model`. False: no file, or no change. Throws for a server the file has no address for. */
 export async function updateConfigModel(
   model: string,
   home: string = cartoHome(),
@@ -481,17 +436,16 @@ export async function updateConfigModel(
   }
   const current = parseConfig(parsed, path);
   if (current.model === trimmed) return false;
-  // A server given with --endpoint is known to this run only. Saved as the
-  // model of a file that does not name it, it would stop the next start.
+  // -> ADR-0008 -- §6: a model of a server the file does not name would stop the next start
   const { provider } = parseModelRef(trimmed);
   if (onNamedProvider(provider) && !Object.hasOwn(current.localProviders ?? {}, provider)) {
     throw new ConfigError(`${trimmed} is for this run only. To keep it, add "${provider}" to localProviders in ${path}.`);
   }
-  // The same for llama-swap, unless the file is on llama-swap without an address already.
+  // -> ADR-0008 -- §6: not when the file is on llama-swap without an address already
   if (provider === "llama-swap" && current.llamaSwapEndpoint === undefined && parseModelRef(current.model).provider !== provider) {
     throw new ConfigError(`${trimmed} is for this run only. To keep it, add llamaSwapEndpoint to ${path}.`);
   }
-  // What the file says, and not what was read from it: a key this version does not know, or a misspelt one, stays.
+  // -> ADR-0008 -- §6: a key this version does not know, or a misspelt one, stays
   await saveTo(path, { ...(parsed as GlobalConfig), model: trimmed });
   return true;
 }

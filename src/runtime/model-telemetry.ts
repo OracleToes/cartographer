@@ -10,12 +10,12 @@ export interface ModelTelemetry {
   reportedCachedTokens?: number | undefined;
   prefillRate?: number | undefined;
   decodeRate?: number | undefined;
-  /** The displayed rate came from an earlier request, not this one. */
+  /** The shown rate came from an earlier request, not this one. `decodeRateStale` says the same of its own. */
   prefillRateStale?: boolean | undefined;
   decodeRateStale?: boolean | undefined;
   serverLost?: boolean | undefined;
   onTelemetry?: (() => void) | undefined;
-  /** Fired once per request when the server responds (model loaded / streaming). */
+  /** Called once per request, when the server first answers, with an error too. */
   onResponse?: (() => void) | undefined;
 }
 
@@ -45,7 +45,7 @@ function isGenerationStart(event: Record<string, unknown>): boolean {
   return false;
 }
 
-/** A stream observer; no invented progress when a server omits its extensions. */
+// -> SPEC.md -- §8: a figure the server leaves out is unknown, never invented
 export function createModelTelemetry(state: ModelTelemetry) {
   let current = 0;
   let responded = 0;
@@ -100,8 +100,7 @@ export function createModelTelemetry(state: ModelTelemetry) {
             state.prefillCached = Math.min(reportedCache, total);
             state.reportedCachedTokens = state.prefillCached;
           }
-          // Without a reported cache count we cannot distinguish cached tokens
-          // from freshly computed tokens, so neither paint nor time that split.
+          // -> ADR-0008 -- §11: without a cache count, cached and computed tokens look the same
           if (state.prefilledTokens !== undefined && state.prefillCached !== undefined) {
             const computed = Math.max(0, state.prefilledTokens - state.prefillCached);
             const dComputed = computed - prevComputed;

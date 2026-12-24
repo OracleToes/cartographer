@@ -1,11 +1,4 @@
-/**
- * Provider-backed model indexing and lookup.
- *
- * Reads the models exposed by every registered provider in Pi's `Models`
- * catalog (for example `llama-swap`'s `/v1/models` listing), optionally
- * refreshing from the provider first without failing the caller when the
- * server is unreachable.
- */
+// -> ADR-0008 -- §7: finding a model in what the providers list
 import type { Models } from "@earendil-works/pi-ai/models";
 
 import { isLocalProvider, type ModelRef } from "./config.js";
@@ -27,10 +20,8 @@ export interface IndexedModelsResult {
   readonly errors: ProviderIndexError[];
 }
 
-/**
- * True for a provider whose server advertises a model's window at run time.
- * A local server does; Anthropic's catalog is fixed, so a refresh has nothing to learn.
- */
+// -> ADR-0008 -- §4: Anthropic's catalog is fixed, so a refresh has nothing to learn
+/** True for a provider whose server advertises a model's window at run time. */
 export function advertisesCapacity(provider: string): boolean {
   return isLocalProvider(provider);
 }
@@ -39,7 +30,7 @@ export function formatModelRef(model: ModelRef): string {
   return `${model.provider}/${model.modelId}`;
 }
 
-/** Snapshot every chat model currently in the `Models` catalog, sorted cleanly. */
+/** Every chat model in the catalog now, once each, sorted by provider and then id. */
 export function listIndexedModels(models: Models, active?: ModelRef): IndexedModel[] {
   const seen = new Set<string>();
   const indexed: IndexedModel[] = [];
@@ -62,10 +53,7 @@ export function listIndexedModels(models: Models, active?: ModelRef): IndexedMod
   return indexed;
 }
 
-/**
- * Optionally refresh every registered provider in `models` (or only
- * `providers`), then return the indexed list along with any per-provider refresh errors.
- */
+/** The catalog's models, after a refresh of all or only `providers` if asked. A failed one is in `errors`. */
 export async function indexModels(
   models: Models,
   options: { refresh?: boolean; force?: boolean; providers?: string[]; active?: ModelRef; signal?: AbortSignal } = {},
@@ -100,11 +88,8 @@ export async function indexModels(
   };
 }
 
-/**
- * Resolve a typed model reference (`provider/modelId` or bare `modelId`)
- * against the currently indexed catalog. Returns `undefined` when nothing
- * matches or when a bare id is ambiguous across multiple providers.
- */
+// -> ADR-0008 -- §7: the order in which a typed name is matched
+/** Undefined when nothing matches, or when several do and none of them is on `defaultProvider`. */
 export function resolveIndexedModel(
   models: Models,
   spec: string,
@@ -113,7 +98,7 @@ export function resolveIndexedModel(
   const trimmed = spec.trim();
   if (trimmed.length === 0) return undefined;
 
-  // Exact `provider/modelId` match (model ids may themselves contain `/`).
+  // -> ADR-0008 -- §7: no match here goes on, because a bare id may itself hold a `/`
   const slash = trimmed.indexOf("/");
   if (slash > 0 && slash < trimmed.length - 1) {
     const provider = trimmed.slice(0, slash);
@@ -122,7 +107,6 @@ export function resolveIndexedModel(
     if (exact !== undefined) return { provider: exact.provider, modelId: exact.id };
   }
 
-  // Exact bare `modelId` match (handles ids that themselves contain `/` like `org/model`).
   const all = models.getModels();
   const matches = all.filter((candidate) => candidate.id === trimmed);
   const [match] = matches;
@@ -132,7 +116,6 @@ export function resolveIndexedModel(
     if (preferred !== undefined) return { provider: preferred.provider, modelId: preferred.id };
   }
 
-  // Case-insensitive exact fallback on `provider/modelId` or bare `modelId`.
   const lower = trimmed.toLowerCase();
   const ciFull = all.filter((candidate) => `${candidate.provider}/${candidate.id}`.toLowerCase() === lower);
   const [full] = ciFull;
@@ -156,13 +139,8 @@ export function refreshErrorLine(errors: readonly ProviderIndexError[]): string 
   return `no model list from ${errors.map((error) => error.provider).join(", ")}`;
 }
 
-/**
- * The model a person typed. Only the server that matters is asked for its list:
- * the one the model is known to be on, or the one its name starts with. All are
- * asked only when neither is known, so a computer that is asleep does not hold
- * up a switch to another one. A known model is returned without asking, unless
- * `refreshKnown`. With no match, `problem` says why.
- */
+// -> ADR-0008 -- §7: only the server that matters is asked for its list
+/** The model a person typed, or why there is none. `refreshKnown`: ask the server also for a known model. */
 export async function findModel(
   models: Models,
   spec: string,

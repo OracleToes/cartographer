@@ -1,19 +1,4 @@
-/**
- * A failed llama-swap model is unloaded, so the retry gets a new process (§11.1).
- *
- * pi retries a failed request (pi-durable's retry policy). The retry helps only
- * when the server behind llama-swap is a new one. A llama.cpp server that
- * crashes ends its process, and llama-swap starts another on the next request.
- * A server that stays up while its engine is gone (a Strata server restarts its
- * engine itself and answers 503 meanwhile, or refuses after a few deaths) is
- * never replaced: llama-swap sees a healthy process. Its cache and its state
- * are also the ones the fault left behind.
- *
- * So Carto asks llama-swap to unload the model after such a failure. The next
- * request waits for that unload, and llama-swap then loads the model again and
- * holds the request until the server is ready. Nothing here retries: that
- * stays pi's.
- */
+// -> SPEC.md -- §11.1: a failed llama-swap model is unloaded, and pi's retry reaches a new process
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
@@ -24,27 +9,16 @@ import { isLocalProvider } from "./config.js";
 /** How long an unload may take before the next request goes on without it. */
 export const UNLOAD_TIMEOUT_MS = 15_000;
 
-/**
- * Answers that say "wait", not "broken": a full queue, a rate limit, a server
- * that is starting or a card another program holds. Unloading would only start
- * the load again.
- */
+// -> ADR-0008 -- §8: an unload would only start the load again
+/** Answers that say "wait", not "broken". */
 const BUSY_PATTERN = /(?<![a-z0-9])429(?![a-z0-9])|rate.?limit|too many requests|is starting|try again (?:shortly|in a moment)|in use by another program/i;
 
-/**
- * A server that says its engine is gone. A Strata server whose engine dies
- * while it answers writes an error object into the stream it already began.
- * pi reports that object's text alone, with no status, so nothing in it reads
- * as a server error to pi: the words are the only sign.
- */
+// -> ADR-0008 -- §8: inside a stream these words are the only sign
+/** What a server says when its engine is gone. */
 const ENGINE_DOWN_PATTERN = /\bengine\b[^.;]*\b(?:stopped|ended|exited|restarted|unavailable|not running|did not answer|could not be started|not started again)|GPU reported a fatal error|non-finite|server failed while answering/i;
 
-/**
- * True when a terminal message is a failure of the server behind llama-swap:
- * one pi would retry (a 5xx, a dropped connection, a stream cut short) or one
- * that says the engine is gone, and that is neither a context overflow nor a
- * "wait" answer. An overflow is the request's fault, and a collapse answers it.
- */
+// -> ADR-0008 -- §8: an overflow is the request's fault, and a collapse answers it
+/** True for an error pi would retry, or an engine that is gone; false for an overflow or a "wait" answer. */
 export function backendFailed(message: Pick<AssistantMessage, "stopReason" | "errorMessage">): boolean {
   if (message.stopReason !== "error" || message.errorMessage === undefined) return false;
   if (isContextOverflow(message as AssistantMessage)) return false;
@@ -55,13 +29,8 @@ export function backendFailed(message: Pick<AssistantMessage, "stopReason" | "er
 /** What `markServerFailure` puts before an error text pi would not retry by itself. */
 export const SERVER_FAILURE_PREFIX = "llama-swap server error: ";
 
-/**
- * Makes pi retry a llama-swap server failure it would otherwise end the run
- * on. pi decides from the error text, and the text of an error sent inside a
- * stream names no status. The message is changed in place, in the hook pi runs
- * before it classifies the message (`afterResponse`); the stored error keeps
- * the server's own words after the prefix. Any other message is left alone.
- */
+// -> SPEC.md -- §11.1: pi decides from the text, and an error sent inside a stream names no status
+/** Changes the message in place; must run in `afterResponse`, before pi classifies it. */
 export function markServerFailure(message: Pick<AssistantMessage, "provider" | "stopReason" | "errorMessage">): void {
   if (!isLocalProvider(message.provider) || !backendFailed(message)) return;
   if (isRetryableAssistantError(message as AssistantMessage)) return;
@@ -82,14 +51,8 @@ export interface BackendRecoveryDeps {
   timeoutMs?: number;
 }
 
-/**
- * A shallow copy of the registry whose two streaming calls watch llama-swap
- * models, on every local server. After a backend failure the model is unloaded;
- * every later request of this copy to the same server waits for an unload still
- * under way before it is sent. A request to another server does not wait. A failed
- * unload (llama-swap gone, a bare llama-server with no such route) is ignored:
- * the request goes on as it would have.
- */
+// -> ADR-0008 -- §8: which requests wait for an unload
+/** The registry, but a local model whose server failed is unloaded, and this copy's later requests there wait. */
 export function withBackendRecovery(models: Models, deps: BackendRecoveryDeps = {}): Models {
   const send = deps.fetchImpl ?? globalThis.fetch;
   const timeoutMs = deps.timeoutMs ?? UNLOAD_TIMEOUT_MS;
@@ -102,7 +65,7 @@ export function withBackendRecovery(models: Models, deps: BackendRecoveryDeps = 
         const response = await send(unloadUrl(baseUrl, modelId), { method: "POST", signal: AbortSignal.timeout(timeoutMs) });
         await response.body?.cancel();
       } catch {
-        // Nothing to unload from, or it took too long: the retry is still pi's.
+        // -> ADR-0008 -- §8: a failed unload is ignored, and the retry is still pi's
       }
     })();
     unloading.set(baseUrl, (unloading.get(baseUrl) ?? Promise.resolve()).then(() => sent));

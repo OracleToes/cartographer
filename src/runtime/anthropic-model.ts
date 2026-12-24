@@ -1,23 +1,4 @@
-/**
- * The Anthropic provider.
- *
- * pi-ai already ships the whole provider — the Messages API, the model
- * catalog (ids, windows, output limits, image input, pricing) and API-key
- * auth — so Carto uses `anthropicProvider()` as-is rather than building one
- * (AGENTS.md §2). Auth is read from the environment by pi-ai's own resolver:
- * `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`). No key is ever written to
- * Carto's config.
- *
- * The one thing Carto adds is the context-window pin. For llama-swap the pin
- * is a hard override; here it can only lower the window, never raise it past
- * what the model accepts. A pin is how a person keeps a 1M-token model from
- * filling (and billing) to 1M before Carto asks for a collapse. The pin is
- * `anthropicContextWindow`; when that is unset, `contextWindow` is the pin.
- *
- * Both providers are registered in one run, so the picker can switch between
- * them. Anthropic is registered when the run starts on an Anthropic model, or
- * when the environment holds a credential that pi-ai's resolver accepts.
- */
+// -> ADR-0008 -- §5: pi-ai ships the whole provider, and Carto adds only the window pin
 import type { Model, Api } from "@earendil-works/pi-ai";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -31,11 +12,8 @@ export function anthropicPin(config: GlobalConfig): number | undefined {
   return config.anthropicContextWindow ?? config.contextWindow;
 }
 
-/**
- * True when the environment holds a credential for the Anthropic API: a key, a
- * token, or the three workload-identity values. These are the names pi-ai's
- * resolver reads, in `providers/anthropic`.
- */
+// -> ADR-0008 -- §5: the names pi-ai's resolver reads, and one that it does not
+/** True when the environment holds a key, a token, or the three workload-identity values. */
 export function anthropicCredentialInEnvironment(environment: NodeJS.ProcessEnv = process.env): boolean {
   const set = (name: string): boolean => (environment[name] ?? "") !== "";
   if (set("ANTHROPIC_API_KEY") || set("ANTHROPIC_AUTH_TOKEN") || set("ANTHROPIC_OAUTH_TOKEN")) return true;
@@ -46,7 +24,7 @@ export function anthropicCredentialInEnvironment(environment: NodeJS.ProcessEnv 
   );
 }
 
-/** The catalog window, lowered to the pin when one is set and smaller. */
+/** The catalog window, lowered to a smaller pin. A pin of 0 is none; an unknown window (0) becomes the pin. */
 export function pinnedWindow(catalog: number, pin: number | undefined): number {
   if (pin === undefined || pin <= 0) return catalog;
   return catalog > 0 ? Math.min(catalog, pin) : pin;
@@ -60,13 +38,12 @@ function applyPin<T extends { contextWindow?: number; maxTokens?: number }>(mode
   return { ...model, contextWindow, maxTokens };
 }
 
-/** pi-ai's Anthropic provider, with the configured window pin applied to every chat model. */
+/** pi-ai's Anthropic provider, with the configured window pin applied to every model that has a window. */
 export function anthropicProviderForConfig(config: GlobalConfig): Provider {
   const base = anthropicProvider() as unknown as Provider;
   const pin = anthropicPin(config);
   if (pin === undefined || pin <= 0) return base;
-  // pi-ai's provider is a plain object of closures, so a shallow copy keeps
-  // auth, streaming and refresh exactly pi-ai's own; only the catalog reads change.
+  // -> ADR-0008 -- §5: a shallow copy keeps auth, streaming and refresh pi-ai's own
   const getAllModels = base.getAllModels;
   return {
     ...base,

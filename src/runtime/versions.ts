@@ -1,9 +1,4 @@
-/**
- * The oldest Node and SQLite Carto runs on, checked before a Brain is opened.
- *
- * SQLite is asked for its own version: on Termux Node loads a shared library
- * that changes without Node, so the version Node was built with proves nothing.
- */
+// -> ADR-0008 -- §12: SQLite is asked for its own version
 
 /** Also `engines.node` in package.json. */
 export const MINIMUM_NODE = "26.13.1";
@@ -26,7 +21,7 @@ export async function requireMinimumVersions(): Promise<void> {
   if (isOlder(node, MINIMUM_NODE)) {
     throw new Error(`Carto needs Node ${MINIMUM_NODE} or later, and this is Node ${node}. Update Node, then start Carto again.`);
   }
-  // Only now: an older Node may not have this module.
+  // -> ADR-0008 -- §12: an older Node may not have this module, so not a static import
   const { DatabaseSync } = await import("node:sqlite");
   const database = new DatabaseSync(":memory:");
   try {
