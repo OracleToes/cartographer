@@ -78,7 +78,7 @@ test("the fill lines come with the warning, are the block's own, and a footer ha
   const nocollapse = renderFooter(input({ ...hot, capabilities: ["read"] }), snap()).text;
   assert.match(nocollapse, /\[CONTEXT WARNING\]/);
   assert.doesNotMatch(nocollapse, /after collapse/);
-  assert.match(renderFooter(input({ attention: ["a cue"] }), snap()).text, /^attention:\n  - a cue$/m);
+  assert.match(renderFooter(input({ attention: ["a cue"] }), snap()).text, /^attention:\n {2}- a cue$/m);
   assert.doesNotMatch(renderFooter(input(hot), undefined).text, /channel:/);
 });
 

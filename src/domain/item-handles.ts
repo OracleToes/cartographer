@@ -130,15 +130,15 @@ export class HandleNumbering {
     this.#lastId = id;
     if (message === undefined) return;
     if (message.role === "assistant" && Array.isArray(message.content)) {
-      const keys = partKeysOf(message.content);
       const calls: Array<{ id: string; name: string; x: string }> = [];
-      message.content.forEach((part: unknown, index: number) => {
-        if (!object(part) || !isItemPart(part)) return;
+      for (const [index, key] of partKeysOf(message.content).entries()) {
+        const part: unknown = message.content[index];
+        if (!object(part) || !isItemPart(part)) continue;
         this.#last.X += 1;
         const x = `X${this.#last.X}`;
-        handles.parts.set(keys[index]!, x);
+        handles.parts.set(key, x);
         if (part.type === "toolCall") calls.push({ id: part.id as string, name: part.name as string, x });
-      });
+      }
       // The results are reserved in call order, whenever they finish.
       for (const call of calls) {
         const shell = call.name === "bash";
@@ -200,8 +200,8 @@ export function resultStamp(handle: string, tool: string, callHandle: string): s
 
 /** The parts of a stamp, or undefined when the text is not one. */
 export function parseResultStamp(text: string): { handle: string; tool: string; call: string } | undefined {
-  const match = RESULT_STAMP.exec(text);
-  return match === null ? undefined : { handle: match[1]!, tool: match[2]!, call: match[3]! };
+  const [, handle, tool, call] = RESULT_STAMP.exec(text) ?? [];
+  return handle === undefined || tool === undefined || call === undefined ? undefined : { handle, tool, call };
 }
 
 /** The key a stamped result's details carry the exact stamp text under, which is what gates stripping it. */

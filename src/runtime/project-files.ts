@@ -14,7 +14,7 @@
  * ask git about it, and delete it.
  */
 import { execFile } from "node:child_process";
-import { accessSync, constants, lstatSync, opendirSync, realpathSync } from "node:fs";
+import { accessSync, constants, lstatSync, opendirSync, realpathSync, type Stats } from "node:fs";
 import { lstat, open, rm, stat } from "node:fs/promises";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -221,7 +221,7 @@ export class ProjectFiles {
           const childPath = join(path, child.name);
           const ignored = rules.ignored || isIgnored(rules.chain, childPath, child.name, child.isDirectory());
           if (ignored && !this.ignoredShown) { hidden += 1; continue; }
-          let facts;
+          let facts: Stats;
           try { facts = lstatSync(childPath); } catch {
             // Deleted since the folder was read: it is not an entry any more. But a name that is not
             // UTF-8 cannot be asked for either, and that entry is there: it is shown, and nothing can be done with it.
@@ -290,8 +290,8 @@ export class ProjectFiles {
     if (first) this.found = found;
     const queue: Array<{ path: string; rules: Rules }> = [{ path: this.root, rules: { chain: baseIgnoreChain(this.root), ignored: false } }];
     let told = performance.now();
-    for (let next = 0; next < queue.length; next += 1) {
-      const { path, rules } = queue[next]!;
+    // The queue grows while it is walked: the loop takes what is pushed on it too.
+    for (const { path, rules } of queue) {
       const folder = yield* this.list(path, rules);
       folders.set(path, folder);
       if (first) this.folders.set(path, folder);
@@ -305,11 +305,10 @@ export class ProjectFiles {
         told = performance.now();
       }
     }
-    // Children come after their folder in the queue, so backwards every total is ready when its folder needs it.
+    // Children come after their folder, so backwards every total is ready when its folder needs it.
     const totals = new Map<string, FolderTotal>();
-    for (let index = queue.length - 1; index >= 0; index -= 1) {
+    for (const folder of [...folders.values()].reverse()) {
       yield;
-      const folder = folders.get(queue[index]!.path)!;
       const total: FolderTotal = { bytes: 0, folders: 0, files: 0, partial: folder.problem !== undefined, hidden: folder.hidden, walled: folder.walled };
       for (const entry of folder.entries) {
         if (!entry.directory) {
@@ -317,8 +316,10 @@ export class ProjectFiles {
           total.bytes += entry.size;
           continue;
         }
-        const below = totals.get(entry.path)!;
-        total.folders += 1 + below.folders;
+        total.folders += 1;
+        const below = totals.get(entry.path);
+        if (below === undefined) { total.partial = true; continue; }
+        total.folders += below.folders;
         total.files += below.files;
         total.bytes += below.bytes;
         total.partial ||= below.partial;
@@ -358,7 +359,7 @@ export function searchEntries(root: string, entries: readonly ProjectEntry[], qu
     const path = entry.path.slice(from).toLowerCase();
     return words.every((word) => path.includes(word));
   });
-  const last = words.at(-1)!.split("/").filter((part) => part !== "").at(-1) ?? "";
+  const last = words.at(-1)?.split("/").filter((part) => part !== "").at(-1) ?? "";
   return fuzzyFilter(exact.length > 0 ? exact : [...entries], query, (entry) => entry.path.slice(from), (entry) => {
     const name = entry.name.toLowerCase();
     const inName = name === last || name.startsWith(`${last}.`) ? -40 : name.includes(last) ? 0 : 40;
@@ -450,8 +451,8 @@ export async function gitStatuses(root: string): Promise<Map<string, string>> {
   // `-z`: a path with a space or a newline comes through whole. All untracked files: each new file by name, not its folder.
   const records = (await runGit(root, ["status", "--porcelain", "-z", "--untracked-files=all"]))?.split("\u0000") ?? [];
   for (let index = 0; index < records.length; index += 1) {
-    const record = records[index]!;
-    if (record.length < 4) continue;
+    const record = records[index];
+    if (record === undefined || record.length < 4) continue;
     const code = record.slice(0, 2);
     const path = resolve(top, record.slice(3));
     // The source of a rename or a copy is the next field, not a record of its own.

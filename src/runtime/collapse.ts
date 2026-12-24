@@ -91,7 +91,6 @@ function candidateGenerationIds(root: string): Set<string> {
 }
 
 export function discoverGenerations(root: string): GenerationFiles[] {
-  const directory = contextDirectory(root);
   const generations: GenerationFiles[] = [];
   for (const generation of candidateGenerationIds(root)) {
     const paths = generationPaths(root, generation);
@@ -932,7 +931,7 @@ export function agentPinRemovals(brain: CartoBrain): BrainWrite[] {
  * the call (named by the pin's entity) and its result, or the one message the
  * item was. Usage is zero, because the original response's is gone.
  */
-export function archivedPinOf(item: PinnedEphemeral, model: { api: string; provider: string; model: string }, now: number): IncomingItem {
+export function archivedPinOf(item: PinnedEphemeral, model: { api: string; provider: string; model: string }): IncomingItem {
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
   const callId = item.entity?.callId ?? `call_pin_${item.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(-40)}`;
   const tool = item.entity?.tool ?? (item.kind === "readResult" ? "read" : "bash");
@@ -1084,7 +1083,7 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   const released = planned.releasedEphemera ?? [];
   for (const item of released) {
     if (inStore.has(item.id) || deletions.has(item.id) || pins.has(item.id)) continue;
-    const incoming = archivedPinOf(item, options.model ?? UNKNOWN_MODEL, now);
+    const incoming = archivedPinOf(item, options.model ?? UNKNOWN_MODEL);
     // A person's message the person pinned is Chat too: its record already
     // holds the words, so it is not archived a second time as a line.
     if (!isRecordedPerson(incoming)) swept.push(incoming);

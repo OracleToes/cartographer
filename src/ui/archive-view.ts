@@ -88,7 +88,7 @@ export class ArchiveView implements Component, Focusable {
       return text;
     });
     const index = selectedId === undefined ? -1 : this.items.findIndex((item) => item.id === selectedId);
-    this.selectedIndex = index >= 0 ? index : 0;
+    this.selectedIndex = Math.max(0, index);
     this.armed = undefined;
     this.nowArmed = false;
     this.detailOpen = false;

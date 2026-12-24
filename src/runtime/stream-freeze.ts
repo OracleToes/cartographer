@@ -204,12 +204,12 @@ export function createStreamFreeze(): StreamFreeze {
             onResponse?: (response: unknown, responseModel: unknown) => void | Promise<void>;
             onProviderStreamEvent?: (event: unknown, model: unknown) => void | Promise<void>;
           } = {}) => {
-            const observe = model.provider !== undefined && isLocalProvider(model.provider) && telemetry !== undefined;
-            const id = observe ? telemetry.start(JSON.stringify([model.provider, model.id, model.baseUrl])) : undefined;
+            const observer = model.provider !== undefined && isLocalProvider(model.provider) ? telemetry : undefined;
+            const id = observer?.start(JSON.stringify([model.provider, model.id, model.baseUrl]));
             const stream = inner(model as never, context as never, {
               ...options,
               fetch: gatedFetch(options.fetch ?? globalThis.fetch),
-              ...(observe ? {
+              ...(observer !== undefined && id !== undefined ? {
                 onPayload: async (payload: unknown, payloadModel: unknown) => {
                   const next = (await options.onPayload?.(payload, payloadModel)) ?? payload;
                   if (next !== null && typeof next === "object" && !Array.isArray(next) && (next as Record<string, unknown>).stream !== false) {
@@ -218,17 +218,17 @@ export function createStreamFreeze(): StreamFreeze {
                   return next;
                 },
                 onResponse: async (response: unknown, responseModel: unknown) => {
-                  telemetry!.response(id!);
+                  observer.response(id);
                   await options.onResponse?.(response, responseModel);
                 },
                 onProviderStreamEvent: async (event: unknown, eventModel: unknown) => {
-                  telemetry!.event(id!, event);
+                  observer.event(id, event);
                   await options.onProviderStreamEvent?.(event, eventModel);
                 },
               } : {}),
             } as never);
-            if (id !== undefined) {
-              void stream.result().then((message) => telemetry!.end(id, message.stopReason === "error"), () => telemetry!.end(id, true));
+            if (observer !== undefined && id !== undefined) {
+              void stream.result().then((message) => observer.end(id, message.stopReason === "error"), () => observer.end(id, true));
             }
             return stream;
           },

@@ -924,7 +924,7 @@ export async function readLiveWorkEdit(session: LiveSession, itemId: string): Pr
     if (part?.type === "toolCall") {
       if (part.name === "chat") throw new Error("Chat calls are edited through their Chat record.");
       if (part.thoughtSignature) throw new Error("A signed tool call cannot be safely edited.");
-      return withPin({ ...base, kind: "call", text: JSON.stringify(part.arguments, null, 2) + "\n" }, "toolCall", `${part.name} ${JSON.stringify(part.arguments)}`);
+      return withPin({ ...base, kind: "call", text: `${JSON.stringify(part.arguments, null, 2)}\n` }, "toolCall", `${part.name} ${JSON.stringify(part.arguments)}`);
     }
     break;
   }
@@ -1034,8 +1034,8 @@ export async function readLiveChatEdit(session: LiveSession, record: ChatRecord)
       }
     }
   }
-  if (candidates.length !== 1) throw new Error("The live Chat contribution cannot be identified unambiguously.");
-  const candidate = candidates[0]!;
+  const [candidate] = candidates;
+  if (candidate === undefined || candidates.length !== 1) throw new Error("The live Chat contribution cannot be identified unambiguously.");
   const itemId = ephemeralItemId(session.generation, candidate.entryId, candidate.key);
   const pin = brain.ephemera.find((item) => item.id === itemId);
   if (pin !== undefined) {
@@ -1303,7 +1303,7 @@ export async function applyEphemeralActionNow(
     if (item === undefined) return "gone";
     // Copy before omitting: an interrupted live write may leave a duplicate,
     // but never destroys the only copy.
-    if (action === "archive") await brain.archiveEphemeral(live ?? archivedPinOf(item, modelStampOf(session), at), session.generation, at);
+    if (action === "archive") await brain.archiveEphemeral(live ?? archivedPinOf(item, modelStampOf(session)), session.generation, at);
     if (live !== undefined && !(await applyOmitNow(session, id))) return "not-removed";
     let next = await brain.apply({ kind: "ephemeral.unpin", id, drop: true }, at);
     next = await brain.apply({ kind: "ephemeral.delete-mark", id, marked: false }, at);

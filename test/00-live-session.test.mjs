@@ -443,7 +443,7 @@ test("llama-swap wire payload carries read images as data URLs", async () => {
 
 test("`keep` pins live ephemera by visible handles and carries them across collapse", async () => {
   const { root, brain, cleanup } = await fixture({ inMemoryBrain: true });
-  const { faux, models, captured, factory, ref } = fauxSetup();
+  const { faux, models, factory, ref } = fauxSetup();
   faux.setResponses([
     factory(() => fauxAssistantMessage([
       fauxThinking("a useful thought"), fauxText("a useful note"),
@@ -1011,12 +1011,12 @@ test("drift rides the collapse: the frozen projection carries the marks", async 
       { root, brain, session: outcome.session.state, markdownPath: outcome.session.markdownPath, now: () => 1_700_000_000_000 },
       [],
     );
-    assert.match(block, /stale:\n  A1 · an attached file is newer, missing, or inaccessible; this note may be stale; inspect the attachment/);
+    assert.match(block, /stale:\n {2}A1 · an attached file is newer, missing, or inaccessible; this note may be stale; inspect the attachment/);
     const fresh = outcome.session;
     faux.setResponses([factory(() => fauxAssistantMessage([fauxToolCall("sleep", {}, { id: "call-sleep-3" })], { stopReason: "toolUse" }))]);
     const again = await submitInput(fresh, "and now?");
     await again.wait(BACKGROUND_CONTEXT);
-    assert.match(blockOf(captured.at(-1)).content, /stale:\n  A1 · an attached file is newer, missing, or inaccessible; this note may be stale; inspect the attachment/);
+    assert.match(blockOf(captured.at(-1)).content, /stale:\n {2}A1 · an attached file is newer, missing, or inaccessible; this note may be stale; inspect the attachment/);
     await closeLiveSession(fresh);
   } finally {
     await closeLiveSession(session).catch(() => undefined);

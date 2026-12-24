@@ -273,7 +273,8 @@ export function renderMarkdown(text: string, width: number, color: (text: string
   const kept = drawnMarkdown.get(key) ?? drawMarkdown(text, width, color);
   drawnMarkdown.delete(key);
   drawnMarkdown.set(key, kept);
-  if (drawnMarkdown.size > MOST_DRAWN) drawnMarkdown.delete(drawnMarkdown.keys().next().value!);
+  const oldest = drawnMarkdown.keys().next().value;
+  if (oldest !== undefined && drawnMarkdown.size > MOST_DRAWN) drawnMarkdown.delete(oldest);
   return kept;
 }
 

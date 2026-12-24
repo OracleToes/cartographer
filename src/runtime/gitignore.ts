@@ -59,7 +59,7 @@ function globToRegex(glob: string): RegExp {
   let out = "";
   let index = 0;
   while (index < glob.length) {
-    const char = glob[index]!;
+    const char = glob.charAt(index);
     if (char === "*") {
       if (glob.startsWith("**", index)) {
         index += 2;
@@ -199,15 +199,11 @@ const relativePosix = (refDir: string, absolutePosix: string): string => {
 export function isIgnored(chain: IgnoreChain, absolutePath: string, basename: string, directory: boolean): boolean {
   const posix = posixPath(absolutePath);
   for (let fileIndex = chain.files.length - 1; fileIndex >= 0; fileIndex -= 1) {
-    const file = chain.files[fileIndex]!;
+    const file = chain.files[fileIndex];
+    if (file === undefined) continue;
     const rel = file.refDir === posix ? "." : relativePosix(file.refDir, posix);
-    const rules = file.rules;
-    for (let ruleIndex = rules.length - 1; ruleIndex >= 0; ruleIndex -= 1) {
-      const rule = rules[ruleIndex]!;
-      if (rule.dirOnly && !directory) continue;
-      const matched = rule.anchored ? rule.regex.test(rel) : rule.regex.test(basename);
-      if (matched) return !rule.negate;
-    }
+    const rule = file.rules.findLast((rule) => (directory || !rule.dirOnly) && rule.regex.test(rule.anchored ? rel : basename));
+    if (rule !== undefined) return !rule.negate;
   }
   return false;
 }

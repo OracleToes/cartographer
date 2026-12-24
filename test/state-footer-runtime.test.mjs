@@ -61,7 +61,7 @@ test("footer: one per round on the last call, byte-stable across requests and re
     assert.equal(r2.length, 2);
     assert.equal(footerOf(r2[0]), undefined, "the first call (still running when the last finished) carries no footer");
     const first = footerOf(r2[1]);
-    assert.ok(first && first.endsWith(STATE_FOOTER_CLOSE), "the last call carries the footer");
+    assert.ok(first?.endsWith(STATE_FOOTER_CLOSE), "the last call carries the footer");
     assert.ok(!first.includes(FOOTER_BASELINE_RESET), "the first footer diffs against the block the run started with");
     for (const m of results(captured[2])) assert.equal((textOf(m).match(new RegExp(STATE_FOOTER_OPEN, "g")) ?? []).length, m.toolCallId === "a2" || m.toolCallId === "b1" ? 1 : 0);
     const r3 = results(captured[2]);
@@ -219,7 +219,7 @@ test("footer: withFooterText appends, adds a part after an image, and cuts a nea
   const fits = (r) => { const b = boundOutput(text(r), { maxBytes: 50 * 1024, maxLines: 2000, retain: "head" }); return b.droppedBytes === 0 && b.droppedLines === 0; };
   const cases = {
     "near the byte limit": "x".repeat(50 * 1024 - 10),
-    "over the byte limit": ("0123456789".repeat(10) + "\n").repeat(1500),
+    "over the byte limit": (`${"0123456789".repeat(10)}\n`).repeat(1500),
     "at the line limit": "l\n".repeat(1999),
     "over the line limit": "l\n".repeat(5000),
     "one huge line": "y".repeat(200_000),
@@ -233,12 +233,12 @@ test("footer: withFooterText appends, adds a part after an image, and cuts a nea
   assert.ok(withFooterText([{ type: "text", text: "x".repeat(50 * 1024 - 10) }], f).diagnostic, "a cut reports the truncated warning");
   assert.equal(withFooterText([{ type: "text", text: "small" }], f).diagnostic, undefined);
   // bash keeps the tail: the front is cut, the end and the footer stay.
-  const lines = Array.from({ length: 60_000 }, (_, i) => String(i + 1)).join("\n") + "\n";
+  const lines = `${Array.from({ length: 60_000 }, (_, i) => String(i + 1)).join("\n")}\n`;
   const tail = withFooterText([{ type: "text", text: lines }], f, "tail");
   assert.ok(text(tail).endsWith(f) && text(tail).includes("\n60000\n"), "tail: end kept, footer last");
   assert.ok(boundOutput(text(tail), { maxBytes: 50 * 1024, maxLines: 2000, retain: "tail" }).droppedBytes === 0, "tail: nothing left for pi-durable to cut");
   assert.match(tail.diagnostic.message, /to its end/);
-  const longLine = withFooterText([{ type: "text", text: "a".repeat(51190) + "END\n" }], f, "tail");
+  const longLine = withFooterText([{ type: "text", text: `${"a".repeat(51190)}END\n` }], f, "tail");
   assert.ok(text(longLine).includes("aaaaEND\n"), "tail: a long last line keeps its end, not nothing");
 });
 
@@ -289,7 +289,7 @@ test("footer: the cached pin reader matches the plain one", async () => {
 
 test("footer: a large file read keeps its head and still ends in the footer, through the real tool pipeline", async () => {
   const { root, brain, cleanup } = await fixture();
-  writeFileSync(join(root, "big.txt"), ("0123456789".repeat(10) + "\n").repeat(600));
+  writeFileSync(join(root, "big.txt"), (`${"0123456789".repeat(10)}\n`).repeat(600));
   const { models, captured, ref } = setup([round(call("read", { path: "big.txt" }, "r1")), round(call("sleep", {}, "r2"))]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
   try {
@@ -431,7 +431,7 @@ test("person message: the first carries a full block (no baseline), the second a
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = setup([round(call("sleep", {}, "s1")), round(call("sleep", {}, "s2"))]);
   const options = { root, brain, models, model: ref, person: "OracleToes" };
-  let session = await openLiveSession(options);
+  const session = await openLiveSession(options);
   try {
     await run(session, "first words");
     // Something changes after the last footer of the run.

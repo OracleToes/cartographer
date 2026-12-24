@@ -5,7 +5,7 @@
 // False positives inside template literals are accepted; the ratchet only
 // ever catches additions.
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -38,7 +38,7 @@ function countComments(file) {
 const counts = Object.fromEntries(BANNED.map((file) => [file, countComments(file)]));
 
 if (process.argv.includes("--bless")) {
-  writeFileSync(baselinePath, JSON.stringify(counts, null, 2) + "\n");
+  writeFileSync(baselinePath, `${JSON.stringify(counts, null, 2)}\n`);
   console.log("baseline written:", JSON.stringify(counts));
   process.exit(0);
 }
@@ -61,7 +61,7 @@ for (const file of BANNED) {
 
 if (violations.length > 0) {
   console.error("lint:comments: new comments in the scratch section (banned, see docs/adr/0001-scratch.md):");
-  for (const violation of violations) console.error("  " + violation);
+  for (const violation of violations) console.error(`  ${violation}`);
   process.exit(1);
 }
 

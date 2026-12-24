@@ -1407,7 +1407,8 @@ export function createCartoExtension(given: CartoExtensionOptions) {
         onRunEnd: (end) => {
           const session = options.session;
           if (end.kind !== "unanswered" || end.reason === "aborted" || end.reason === "nothing_to_answer" || session.collapseRequested !== null) return;
-          (session.runFailures ??= []).push({ after: Number(end.last ?? 0), text: runEndText({ status: end.kind, reason: end.reason, detail: end.detail }) });
+          session.runFailures ??= [];
+          session.runFailures.push({ after: Number(end.last ?? 0), text: runEndText({ status: end.kind, reason: end.reason, detail: end.detail }) });
           session.onRunFailed?.();
         },
         afterRun: () => {

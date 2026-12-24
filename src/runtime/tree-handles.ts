@@ -25,7 +25,7 @@
  * `canonicalUnderRoot` gives (the one `pin` uses), with `/` separators and `.`
  * for the root itself.
  */
-import { lstatSync, statSync } from "node:fs";
+import { lstatSync, type Stats, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
@@ -119,7 +119,7 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
     const full = resolve(root, key);
     try {
       // A link counts as what it points at; a dangling link is still an entry (a file).
-      let stat;
+      let stat: Stats;
       try { stat = statSync(full); } catch { stat = lstatSync(full); }
       return kind === "dir" ? stat.isDirectory() : !stat.isDirectory();
     } catch {
@@ -168,32 +168,33 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
     }
     return found;
   };
-  const kindAt = (kinds: TreeKind | readonly TreeKind[], index: number): TreeKind => (typeof kinds === "string" ? kinds : kinds[index]!);
+  const kindAt = (kinds: TreeKind | readonly TreeKind[], index: number): TreeKind | undefined => (typeof kinds === "string" ? kinds : kinds[index]);
+  /** The handle of each key that is active as the kind asked for. */
+  const heldHandles = async (keys: readonly string[], kinds: TreeKind | readonly TreeKind[]): Promise<Array<string | undefined>> => {
+    const rows = await activeRows(keys);
+    return keys.map((key, index) => {
+      const row = rows.get(key);
+      return row !== undefined && row.kind === kindAt(kinds, index) ? row.handle : undefined;
+    });
+  };
 
   return {
-    knownHandles: async (paths, kinds) => {
-      const keys = paths.map((path) => treeKey(root, path));
-      const rows = await activeRows(keys);
-      return keys.map((key, index) => {
-        const row = rows.get(key);
-        return row !== undefined && row.kind === kindAt(kinds, index) ? row.handle : undefined;
-      });
-    },
+    knownHandles: async (paths, kinds) => heldHandles(paths.map((path) => treeKey(root, path)), kinds),
     assign: async (paths, kinds) => {
       if (Array.isArray(kinds) && kinds.length !== paths.length) throw new Error("assign needs one kind per path, or a single kind.");
       if (paths.some((path) => path.trim() === "")) throw new Error("assign needs a path; an empty one would name the project root.");
       const keys = paths.map((path) => treeKey(root, path));
       keys.forEach((key, index) => {
-        const kind = typeof kinds === "string" ? kinds : (kinds as readonly TreeKind[])[index];
-        if (key === "." && kind === "file") throw new Error("The project root is a directory; it cannot be assigned a file handle.");
+        if (key === "." && kindAt(kinds, index) === "file") throw new Error("The project root is a directory; it cannot be assigned a file handle.");
       });
       // Everything already known: answer from a read, and leave the write lock alone.
-      const rows = await activeRows(keys);
-      if (keys.every((key, index) => rows.get(key)?.kind === kindAt(kinds, index))) return keys.map((key) => rows.get(key)!.handle);
+      const held = await heldHandles(keys, kinds);
+      if (held.every((handle) => handle !== undefined)) return held;
       return database.transaction(async (tx) => {
         const handles: string[] = [];
         for (const [index, key] of keys.entries()) {
-          const kind: TreeKind = typeof kinds === "string" ? kinds : (kinds as readonly TreeKind[])[index]!;
+          const kind = kindAt(kinds, index);
+          if (kind === undefined) throw new Error("assign needs one kind per path, or a single kind.");
           const known = await tx.get<Row>("SELECT handle, kind, path, retired FROM tree_handle WHERE path = ? AND retired = 0", key);
           if (known !== undefined && known.kind === kind) { handles.push(known.handle); continue; }
           if (known !== undefined) {

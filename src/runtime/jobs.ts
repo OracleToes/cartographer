@@ -669,8 +669,9 @@ export function mayBeCutByHead(command: string, lines: number): number | undefin
   const text = withoutQuoted(command.replace(/\\\n/g, " ")).replace(/(\|&?)[ \t]*\n/g, "$1 ");
   const limits = [...text.matchAll(INTO_HEAD)].flatMap((pipe): number[] => {
     // A result that goes to a file is not in the output.
-    if (!runsSomething(text.slice(0, pipe.index)) || /(?<!2)>(?!&)/.test(pipe[1]!)) return [];
-    const args = pipe[1]!.replace(/\s#.*$/, "").replace(/2>\s*(?:&1|\/dev\/null)|\s-q(?=\s|$)/g, "").trim();
+    const given = pipe[1] ?? "";
+    if (!runsSomething(text.slice(0, pipe.index)) || /(?<!2)>(?!&)/.test(given)) return [];
+    const args = given.replace(/\s#.*$/, "").replace(/2>\s*(?:&1|\/dev\/null)|\s-q(?=\s|$)/g, "").trim();
     // Only a plain number of lines can be compared: not bytes, all but the last lines, or a variable.
     const count = /^(?:-n\s*|--lines[=\s]\s*|-)(\d+)$/.exec(args);
     return args === "" ? [10] : count === null ? [] : [Number(count[1])];
@@ -681,7 +682,7 @@ export function mayBeCutByHead(command: string, lines: number): number | undefin
 /** Whether this command's output, or a part of it, goes through a program that holds it back. Read from the text. */
 export function holdsOutputBack(command: string): HeldOutput | undefined {
   const text = withoutQuoted(command);
-  const pipes = [...text.matchAll(HOLDS_BACK)].map((pipe) => ({ by: pipe[1]!, args: pipe[2]!, rest: text.slice(pipe.index + pipe[0].length) }))
+  const pipes = [...text.matchAll(HOLDS_BACK)].map((pipe) => ({ by: pipe[1] ?? "", args: pipe[2] ?? "", rest: text.slice(pipe.index + pipe[0].length) }))
     // Its result goes to a file and the command goes on: what follows is not held back.
     .filter((pipe) => pipe.rest.trim() === "" || !/(?<!2)>(?!&)/.test(pipe.args));
   const first = pipes[0];

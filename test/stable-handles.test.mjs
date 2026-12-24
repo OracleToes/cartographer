@@ -80,7 +80,7 @@ test("parallel calls finishing out of order get handles in call order, every req
 
 test("what the person omits is gone with its handle: no other handle shifts, no number is given again, and the state names it once as gone", async () => {
   const { root, brain, cleanup } = await fixture();
-  const { models, captured, ref } = setup([
+  const { models, ref } = setup([
     round(fauxText("note one"), call("bash", { command: "echo one" }, "b1")),
     round(fauxText("note two"), call("bash", { command: "echo two" }, "b2")),
     round(call("bash", { command: "echo three" }, "b3")),
@@ -204,7 +204,7 @@ test("an old session with unstamped results opens, shows derived handles, and ne
 
 test("readers strip the stamp: pins, the transcript, the context view, the dump, the editor and a restore payload", async () => {
   const { root, brain, cleanup } = await fixture();
-  const { models, captured, ref } = setup([round(call("bash", { command: "echo BODY" }, "b1")), round(call("sleep", {}, "end"))]);
+  const { models, ref } = setup([round(call("bash", { command: "echo BODY" }, "b1")), round(call("sleep", {}, "end"))]);
   const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
   try {
     await run(session, "go");
@@ -238,12 +238,12 @@ test("the stamp survives a head cut and a tail cut, and the cut result still fit
   const footer = `${STATE_FOOTER_OPEN}\ncontext fill: 1%\n${STATE_FOOTER_CLOSE}`;
   const stamp = resultStamp("R3", "read", "X9");
   const joined = (r) => r.content.filter((p) => p.type === "text").map((p) => p.text).join("");
-  const head = withFooterText([{ type: "text", text: ("0123456789".repeat(10) + "\n").repeat(1500) }], footer, "head", stamp);
+  const head = withFooterText([{ type: "text", text: (`${"0123456789".repeat(10)}\n`).repeat(1500) }], footer, "head", stamp);
   assert.equal(head.content[0].text, stamp, "head cut: the stamp is its own first part");
   assert.ok(joined(head).endsWith(footer));
   assert.ok(Buffer.byteLength(joined(head)) <= 50 * 1024 && joined(head).split("\n").length <= 2000, "head cut: pi-durable would cut nothing more");
   assert.ok(head.diagnostic, "and the cut is reported");
-  const lines = Array.from({ length: 60_000 }, (_, i) => String(i + 1)).join("\n") + "\n";
+  const lines = `${Array.from({ length: 60_000 }, (_, i) => String(i + 1)).join("\n")}\n`;
   const tail = withFooterText([{ type: "text", text: lines }], footer, "tail", stamp);
   assert.equal(tail.content[0].text, stamp, "tail cut: the stamp is not what is cut");
   assert.ok(joined(tail).includes("\n60000\n") && joined(tail).endsWith(footer));

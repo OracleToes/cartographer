@@ -125,9 +125,8 @@ export function resolveIndexedModel(
   // Exact bare `modelId` match (handles ids that themselves contain `/` like `org/model`).
   const all = models.getModels();
   const matches = all.filter((candidate) => candidate.id === trimmed);
-  if (matches.length === 1) {
-    return { provider: matches[0]!.provider, modelId: matches[0]!.id };
-  }
+  const [match] = matches;
+  if (match !== undefined && matches.length === 1) return { provider: match.provider, modelId: match.id };
   if (matches.length > 1 && defaultProvider !== undefined) {
     const preferred = matches.find((candidate) => candidate.provider === defaultProvider);
     if (preferred !== undefined) return { provider: preferred.provider, modelId: preferred.id };
@@ -136,9 +135,11 @@ export function resolveIndexedModel(
   // Case-insensitive exact fallback on `provider/modelId` or bare `modelId`.
   const lower = trimmed.toLowerCase();
   const ciFull = all.filter((candidate) => `${candidate.provider}/${candidate.id}`.toLowerCase() === lower);
-  if (ciFull.length === 1) return { provider: ciFull[0]!.provider, modelId: ciFull[0]!.id };
+  const [full] = ciFull;
+  if (full !== undefined && ciFull.length === 1) return { provider: full.provider, modelId: full.id };
   const ciId = all.filter((candidate) => candidate.id.toLowerCase() === lower);
-  if (ciId.length === 1) return { provider: ciId[0]!.provider, modelId: ciId[0]!.id };
+  const [bare] = ciId;
+  if (bare !== undefined && ciId.length === 1) return { provider: bare.provider, modelId: bare.id };
   if (ciId.length > 1 && defaultProvider !== undefined) {
     const preferred = ciId.find((candidate) => candidate.provider === defaultProvider);
     if (preferred !== undefined) return { provider: preferred.provider, modelId: preferred.id };
@@ -149,9 +150,9 @@ export function resolveIndexedModel(
 
 /** One line for the servers whose models could not be listed; undefined when all could. */
 export function refreshErrorLine(errors: readonly ProviderIndexError[]): string | undefined {
-  if (errors.length === 0) return undefined;
   const [first] = errors;
-  if (errors.length === 1) return first!.message.startsWith(`${first!.provider} `) ? first!.message : `${first!.provider}: ${first!.message}`;
+  if (first === undefined) return undefined;
+  if (errors.length === 1) return first.message.startsWith(`${first.provider} `) ? first.message : `${first.provider}: ${first.message}`;
   return `no model list from ${errors.map((error) => error.provider).join(", ")}`;
 }
 
@@ -170,7 +171,7 @@ export async function findModel(
 ): Promise<{ model: ModelRef; problem?: undefined } | { model?: undefined; problem: string }> {
   const known = resolveIndexedModel(models, spec, active.provider);
   if (known !== undefined && options.refreshKnown !== true) return { model: known };
-  const prefix = spec.trim().split("/", 1)[0]!.toLowerCase();
+  const prefix = spec.trim().split("/", 1)[0]?.toLowerCase();
   const target = known?.provider ?? models.getProviders().find((provider) => provider.id === prefix)?.id;
   const { errors } = await indexModels(models, { refresh: true, active, ...(target === undefined ? {} : { providers: [target] }) });
   const model = resolveIndexedModel(models, spec, active.provider);

@@ -10,7 +10,7 @@ export function archivedEphemeralText(item: ArchivedItem): string {
   if (value.kind === "toolCall" && Array.isArray(model)) {
     const call = (model as Message[])[0];
     if (call?.role !== "assistant" || call.content.length !== 1 || call.content[0]?.type !== "toolCall") throw new Error("The archived tool call has an invalid restore payload.");
-    return JSON.stringify(call.content[0].arguments, null, 2) + "\n";
+    return `${JSON.stringify(call.content[0].arguments, null, 2)}\n`;
   }
   if (value.kind === "readResult" || value.kind === "toolResult") {
     if (Array.isArray(model)) {

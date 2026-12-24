@@ -15,7 +15,7 @@
  */
 import { defineTask } from "@earendil-works/pi-durable";
 
-export const RoundTerminateTask = defineTask<{}, { phase: "run" }, { terminate: true }, object>({
+export const RoundTerminateTask = defineTask<Record<string, never>, { phase: "run" }, { terminate: true }, object>({
   name: "carto.terminate-round",
   version: 1,
   initial: () => ({ phase: "run" }),

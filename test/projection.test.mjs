@@ -207,5 +207,5 @@ test("an index head parses back into its Atlas entries, and a node's later lines
   const index = projectContext(brain, new Map(), "momo", { atlasMode: "index" });
   const entries = parseProjection(index.text);
   assert.deepEqual(entries.map((entry) => [entry.kind, entry.key]), [["atlas", "A1"], ["atlas", "A2"], ["ledger", "L1"]]);
-  assert.deepEqual(entries[1].body, ["  First line.", "  … 4 lines, ~" + estimateTokens(longText).toLocaleString("en-US") + " tokens in all: read A2", "  link: A1", "  attach: src/parser.ts"]);
+  assert.deepEqual(entries[1].body, ["  First line.", `  … 4 lines, ~${estimateTokens(longText).toLocaleString("en-US")} tokens in all: read A2`, "  link: A1", "  attach: src/parser.ts"]);
 });

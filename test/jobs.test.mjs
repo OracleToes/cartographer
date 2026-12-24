@@ -280,8 +280,8 @@ const waitRefusedBefore = (jobs, ...handles) => { for (const handle of handles) 
  * The still-running status line. `hint` true requires the "no output yet" clause, "since" the "no output since
  * your input" one, false neither; undefined allows any.
  */
-const RUNNING = (handle, hint) => new RegExp(`still running as ${handle} \\(not an error: it keeps running${hint === undefined ? `(${escape(HINT)}|${escape(HINT_SINCE)})?` : hint === "since" ? escape(HINT_SINCE) : hint ? escape(HINT) : ""}\\)\\. Send more with job ${handle}; an empty command reads new output; \\^C interrupts\\.(${escape(GO_ON(handle))})?$`);
-function escape(text) { return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+const RUNNING = (handle, hint) => new RegExp(`still running as ${handle} \\(not an error: it keeps running${hint === undefined ? `(${escapeRegex(HINT)}|${escapeRegex(HINT_SINCE)})?` : hint === "since" ? escapeRegex(HINT_SINCE) : hint ? escapeRegex(HINT) : ""}\\)\\. Send more with job ${handle}; an empty command reads new output; \\^C interrupts\\.(${escapeRegex(GO_ON(handle))})?$`);
+function escapeRegex(text) { return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
 
 test("bash: a quick command returns its output and exit code and leaves no job", async () => {
   const root = tempDir();
@@ -795,7 +795,7 @@ test("bash: a result that `head` can have cut says so", async () => {
     ["echo q | timeout 5 cargo run 2>&1 | /usr/bin/head -20", 20, 20],
     ["\"$X/fly.sh\" --fly | head -5", 5, 5],
     ["timeout 20 \"$BIN\" --list | head -q -n 20 # first part", 20, 20],
-    ["cat ${LOG} | head; ls {src,tests}/* | head; find . -exec wc -l {} + | sort | head; rg x | tee f | head", 50, undefined],
+    [`cat \${LOG} | head; ls {src,tests}/* | head; find . -exec wc -l {} + | sort | head; rg x | tee f | head`, 50, undefined],
     ["{ cargo test; } | head; { cargo test 2>&1 | head -7; }", 8, 7],
     ["ls tests/*.js | xargs node --test | head -20", 20, 20],
     ["du -sh * | sort -h | head; sudo ls | cut -c1-9 | head; FOO=\"a b\" rg foo | head", 50, undefined],
@@ -829,7 +829,7 @@ test("bash: a job whose output goes through `tail` says that nothing shows befor
     ["a | tail -3 && rm -f b", { by: "tail", ends: false }],
     ["a | tail -5; echo EXIT $?", { by: "tail", ends: false, exit: "$?" }],
     ["a | tail -5\necho \"exit: $?\"", { by: "tail", ends: false, exit: "$?" }],
-    ["a | tail -5; echo ${PIPESTATUS[0]}", { by: "tail", ends: false }],
+    [`a | tail -5; echo \${PIPESTATUS[0]}`, { by: "tail", ends: false }],
     ["a | tail -5 > out.txt", { by: "tail", ends: true, exit: "command" }],
     ["set -o pipefail; a | sort -f", { by: "sort", ends: true }],
     ["python3 - <<'EOF' 2>&1 | tail -15\nprint('x')\nEOF", { by: "tail", ends: true, exit: "command" }],
@@ -1338,15 +1338,15 @@ test("the footer reminds once at each mark of a running job's time, by the confi
       return renderFooter({ ...base, jobs: summarizeJobs(jobs), ...extra }, prev);
     };
     const reminders = (text) => text.split("\n").filter((line) => / running \d+ min$/.test(line));
-    let last = buildSnapshot({ ...base, jobs: summarizeJobs(jobs) });
-    let out = footer(minutes(4.9), last);
+    let out = footer(minutes(4.9), buildSnapshot({ ...base, jobs: summarizeJobs(jobs) }));
     assert.deepEqual(reminders(out.text), []);
-    out = footer(minutes(5), (last = out.snapshot));
+    out = footer(minutes(5), out.snapshot);
     assert.deepEqual(reminders(out.text), ['J1 "sleep 30" running 5 min']);
-    out = footer(minutes(9), (last = out.snapshot));
+    out = footer(minutes(9), out.snapshot);
     assert.deepEqual(reminders(out.text), [], "a mark is said once");
     // A footer that skipped a mark says only the latest.
-    out = footer(minutes(21), (last = out.snapshot));
+    const atNine = out.snapshot;
+    out = footer(minutes(21), atNine);
     assert.deepEqual(reminders(out.text), ['J1 "sleep 30" running 21 min'], "the time it has run, not the mark it passed");
     assert.deepEqual(diffSnapshots(out.snapshot, out.snapshot), [], "kept state is never said again");
 
@@ -1359,7 +1359,7 @@ test("the footer reminds once at each mark of a running job's time, by the confi
 
     // An exited job gets no reminder.
     await typeIntoJob(jobs, { handle: "J1", command: "^C", waitMs: SOON });
-    assert.deepEqual(reminders(footer(minutes(30), last).text), []);
+    assert.deepEqual(reminders(footer(minutes(30), atNine).text), []);
   } finally {
     await stopAllJobs(jobs);
     rmSync(root, { recursive: true, force: true });

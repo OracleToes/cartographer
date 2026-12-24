@@ -103,8 +103,8 @@ function contextCells(entries: readonly MapEntry[], height: number): MapCell[] {
   for (let row = 0; row < height; row += 1) {
     const from = total * row / height;
     const to = total * (row + 1) / height;
-    while (index < entries.length && start + entries[index]!.tokens <= from) {
-      start += entries[index]!.tokens;
+    for (let passed = entries[index]; passed !== undefined && start + passed.tokens <= from; passed = entries[index]) {
+      start += passed.tokens;
       index += 1;
     }
     let cursor = start;
@@ -112,7 +112,8 @@ function contextCells(entries: readonly MapEntry[], height: number): MapCell[] {
     let kind: NodeKind | undefined;
     const contributors: MapEntry[] = [];
     for (let at = index; at < entries.length && cursor < to; at += 1) {
-      const entry = entries[at]!;
+      const entry = entries[at];
+      if (entry === undefined) break;
       const overlap = Math.min(to, cursor + entry.tokens) - Math.max(from, cursor);
       if (overlap > 0) {
         contributors.push(entry);
@@ -354,13 +355,14 @@ export class Sidebar implements Component {
   /** What the row under the pointer holds, beside it. */
   private mapHint(at: number, width: number): string[] {
     const entries = this.mapCells[at]?.entries ?? [];
-    if (entries.length === 0) return [];
+    const [first] = entries;
+    if (first === undefined) return [];
     const regions = [...new Set(entries.map((entry) => entry.region))].join(" + ");
     const estimated = Math.round(entries.reduce((sum, entry) => sum + entry.tokens, 0)).toLocaleString("en-US");
     const describe = (entry: MapEntry) => entry.label.toLowerCase().startsWith(entry.kind)
       ? entry.label : `${entry.kind} ${entry.label}`;
     const detail = entries.length === 1
-      ? `${regions} · ${entries[0]!.handle} · ~${estimated} tok · ${describe(entries[0]!)}`
+      ? `${regions} · ${first.handle} · ~${estimated} tok · ${describe(first)}`
       : `${regions} · ${entries.length} entries · ~${estimated} tok · ${[...new Set(entries.map(describe))].join(", ")}`;
     const room = Math.max(1, width);
     const wrapped = wrapTextWithAnsi(detail, room);

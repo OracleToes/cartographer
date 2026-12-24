@@ -149,7 +149,7 @@ test("a long entry costs its own row only: no other row loses text to it", () =>
   const context = new ContextView();
   const message = (id, handle) => ({ id, entry: id, role: "user", text: "word ".repeat(40), handle });
   context.setData({ brain: emptyBrain(), systemPrompt: "", tools: [], toolWorkItems: [], stateBlockText: "", projectionText: "", transcriptMessages: [message(1, "C7"), message(2, "SPEC.md")] });
-  assert.match(context.listPane.render(60).map(plain).join("\n"), /C7  you/, "a path is not a handle, and widens nothing");
+  assert.match(context.listPane.render(60).map(plain).join("\n"), /C7 {2}you/, "a path is not a handle, and widens nothing");
 });
 
 test("the sidebar's figures end in one column whatever marks stand beside them", () => {

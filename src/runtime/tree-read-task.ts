@@ -7,7 +7,7 @@ import { defineTask } from "@earendil-works/pi-durable";
 
 import { STATE_BLOCK_MARKER } from "../domain/state-block.js";
 
-export const TreeReadTask = defineTask<{}, { phase: "queue" }, {}, object>({
+export const TreeReadTask = defineTask<Record<string, never>, { phase: "queue" }, Record<string, never>, object>({
   name: "carto.tree-read",
   version: 1,
   initial: () => ({ phase: "queue" }),

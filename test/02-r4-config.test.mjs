@@ -180,7 +180,7 @@ test("the Brain ignores its own files in Git without changing project rules", ()
     assert.doesNotMatch(status, /\.brain/);
     // Ignore rules protect untracked files, but never untrack a forced add.
     execFileSync("git", ["-C", root, "add", "-f", ".brain/brain.sqlite"]);
-    assert.match(execFileSync("git", ["-C", root, "status", "--short"], { encoding: "utf8" }), /A  \.brain\/brain\.sqlite/);
+    assert.match(execFileSync("git", ["-C", root, "status", "--short"], { encoding: "utf8" }), /A {2}\.brain\/brain\.sqlite/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -548,7 +548,7 @@ const fauxFor = (contextWindow = 100_000) => {
   models.setProvider(faux.provider);
   return { faux, models, ref: { provider: "faux-test", modelId: "faux-model" } };
 };
-const inputFrom = (lines) => Readable.from([lines.join("\n") + "\n"]);
+const inputFrom = (lines) => Readable.from([`${lines.join("\n")}\n`]);
 
 test("stdin that is not a terminal and carries no lines announces itself instead of dying silently", async () => {
   const { root, brain, cleanup } = await headlessFixture();
@@ -645,7 +645,7 @@ test("a turn with no chat tool call ends quietly: silence, never model prose", a
   const { root, brain, cleanup } = await headlessFixture();
   const { faux, models, ref } = fauxFor();
   faux.setResponses([
-    (context) => fauxAssistantMessage([{ type: "text", text: "some plain prose the person must not see" }]),
+    () => fauxAssistantMessage([{ type: "text", text: "some plain prose the person must not see" }]),
   ]);
   const out = captureStream();
   try {
@@ -840,7 +840,7 @@ test("a head rebuilt mid-context keeps the index form", async () => {
 
 test("applyCapacityRefresh follows the provider catalog: lowers the window, prints one line, idempotent", async () => {
   const { root, brain, cleanup } = await headlessFixture();
-  const { faux, models, ref } = fauxFor(100_000);
+  const { models, ref } = fauxFor(100_000);
   const session = await openLiveSession({ root, brain, models, model: ref, now: FIXED_NOW });
   assert.equal(session.state.contextWindow, 100_000);
   const out = captureStream();

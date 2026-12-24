@@ -122,7 +122,7 @@ test("walk removes a tree without following symlinks and without touching skippe
     mkdirSync(join(root, "keep-dir", "inner"), { recursive: true });
     writeFileSync(join(root, "keep-dir", "f.txt"), "f");
     writeFileSync(join(root, "drop.txt"), "d");
-    const skipped = await walk(root, { skip: ["keep-dir"] });
+    await walk(root, { skip: ["keep-dir"] });
     assert.equal(existsSync(join(root, "keep-dir", "inner")), true);
     assert.equal(readFileSync(join(root, "keep-dir", "f.txt"), "utf8"), "f");
     assert.equal(existsSync(join(root, "drop.txt")), false);

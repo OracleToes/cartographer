@@ -438,7 +438,7 @@ test("completed turns fold to one row each, with no row between them; enter, a c
   const folded = rows();
   const first = folded.findIndex((row) => row.includes("▸ bash"));
   assert.match(folded[first], /1 result · 2 lines $/, "the row names the calls and counts the results, one cell short of the panel's border");
-  assert.match(folded[first + 1], /▸ read .*1 result · 1 line  $/, "the next turn is the next row");
+  assert.match(folded[first + 1], /▸ read .*1 result · 1 line {2}$/, "the next turn is the next row");
   assert.doesNotMatch(folded.join("\n"), /echo hi|a file|stopped/, "a folded turn shows no call, no result and no stop reason");
 
   transcript.handleMouse({ type: "click", x: 0, y: first });
@@ -3154,7 +3154,7 @@ test("copy selection follows the cursor and copies full unfolded content across 
   assert.deepEqual(copied, [""]);
 
   const transcript = new TranscriptView();
-  const long = "first line\n" + "unabridged ".repeat(100);
+  const long = `first line\n${"unabridged ".repeat(100)}`;
   transcript.setEntries([
     { kind: "person", text: "hello", recordId: "c1" },
     { kind: "agent", text: "not yet recorded" },
@@ -3237,7 +3237,7 @@ test("all copy paths preserve text and report tmux buffer and clipboard outcomes
   const { copySlashCommand } = await import("../dist/ui/commands.js");
   const { readFile, rm } = await import("node:fs/promises");
   const { stat } = await import("node:fs/promises");
-  const text = "unicode π \u001b[31m\n" + "large item ".repeat(10000) + "\n";
+  const text = `unicode π \u001b[31m\n${"large item ".repeat(10000)}\n`;
   const calls = [];
   const tmuxOnly = { env: { TMUX: "/tmp/socket,1,0" }, run(command, args, input) {
     calls.push({ command, args, input });
