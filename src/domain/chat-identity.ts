@@ -1,9 +1,7 @@
 import type { ChatRecord } from "./records.js";
 
-/**
- * Whether text is Carto's own state message: a full block, a compact delta, or
- * the legacy byte-sized marker an older store holds. Never the person's words.
- */
+// -> ADR-0004 -- §1: the short marker is what an older store holds
+/** Whether text is Carto's own state (a full block, a delta or the marker), so not the person's words. */
 export function isStateBlockText(text: string): boolean {
   const trimmed = text.trim();
   return trimmed === "<carto-state/>" || trimmed.startsWith("<carto-state>") || trimmed.startsWith("<carto-state-delta>");
@@ -14,12 +12,8 @@ const partText = (part: unknown): string | undefined =>
     ? (part as { text: string }).text
     : undefined;
 
-/**
- * A person's message may carry the block that started its run as a separate
- * leading text part, so the two can never be placed apart. That part is
- * Carto's, not the person's: every reading of the person's words skips it.
- * A message that is only a block (one part, or a string) is a block message.
- */
+// -> ADR-0003 -- §10: block and message are one entry, so they can never be placed apart
+/** The block or delta ahead of the person's words; undefined when there is none, or nothing after it. */
 export function leadingBlockPart(content: unknown): string | undefined {
   if (!Array.isArray(content) || content.length < 2) return undefined;
   const text = partText(content[0]);
@@ -28,21 +22,13 @@ export function leadingBlockPart(content: unknown): string | undefined {
 
 const STAMP = /^(C\d+) \[[^\n]*\] — \d{4}-\d\d-\d\dT[\d:.]+Z\n$/;
 
-/**
- * The stamp a person's message carries (§5.4): its Chat record's handle and the
- * header the head uses for that record (`C3 [Momo] — <ISO>`), as a separate text
- * part ahead of the person's words. Written once, at admission, and never
- * re-rendered, so every later request repeats the same bytes.
- */
+// -> SPEC.md -- §2.3: written once, at admission, with the header the head uses
+/** `C3 [Momo] — <ISO>` and a newline; `at` is when the record was made, in milliseconds. */
 export function personStamp(handle: string, person: string, at: number): string {
   return `${handle} [${person}] — ${new Date(at).toISOString()}\n`;
 }
 
-/**
- * The Chat handle a person's message was stamped with, or undefined for a
- * message with no stamp (an older session, or a restored or skill entry). The
- * stamp is the leading text part after an optional block part.
- */
+/** The `C` handle a message was stamped with; undefined without a stamp, as in an older session. */
 export function stampHandleOf(content: unknown): string | undefined {
   if (!Array.isArray(content)) return undefined;
   const at = leadingBlockPart(content) === undefined ? 0 : 1;
@@ -51,16 +37,13 @@ export function stampHandleOf(content: unknown): string | undefined {
   return text === undefined ? undefined : STAMP.exec(text)?.[1];
 }
 
-/** The stamp line a person's message carries, as sent, or undefined when it has none. */
+/** The stamp as it was sent, with its newline; undefined when the message has none. */
 export function stampTextOf(content: unknown): string | undefined {
   if (stampHandleOf(content) === undefined) return undefined;
   return partText((content as unknown[])[leadingBlockPart(content) === undefined ? 0 : 1]);
 }
 
-/**
- * The content without Carto's own leading parts: the block or delta, then the
- * handle stamp, whichever the message carries. What is left is the person's.
- */
+/** The content without a leading block or delta, and without the stamp: what is left is the person's. */
 export function withoutBlockPart<T>(content: T): T {
   let out: unknown = content;
   if (leadingBlockPart(out) !== undefined) out = (out as unknown[]).slice(1);
@@ -68,7 +51,7 @@ export function withoutBlockPart<T>(content: T): T {
   return out as T;
 }
 
-/** Text from either form of a Pi user message, without a leading block part or handle stamp. Non-text attachments remain in Pi. */
+/** The person's words: a string as it is, or the text parts joined, without block and stamp. No images. */
 export function userText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -86,9 +69,8 @@ export interface ChatBodyEntry {
   model?: unknown;
 }
 
-/** Bind live person entries to records. New inputs carry identity on the entry;
- * legacy entries can only be paired when the text has a single live candidate
- * and a single available record. Repeated text cannot prove an ordering. */
+// -> ADR-0003 -- §10: repeated text cannot prove an order, so it is not guessed at
+/** Entry id to Chat record id, for the live person's messages that name their record or fit only one. */
 export function personChatBindings(entries: readonly ChatBodyEntry[], records: readonly ChatRecord[], headIds: ReadonlySet<string>): Map<number, string> {
   const result = new Map<number, string>();
   const used = new Set<string>(headIds);

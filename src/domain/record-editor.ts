@@ -1,4 +1,3 @@
-/** Validation for user-edited structured Brain records. */
 import { compile } from "@earendil-works/pi-schema";
 import type { AtlasNode, ChatRecord, LedgerEntry } from "./records.js";
 
@@ -44,7 +43,8 @@ const chatValidator = compile({
   properties: { ...common, author: { enum: ["user", "agent", "system"] }, pinned: { const: "user" } },
 } as const);
 
-/** Parse before touching storage; identity and bookkeeping stay with the entry. */
+// -> ADR-0003 -- §16: checked before storage is touched; what is not the person's to type stays
+/** The edited record, updated at `now`. Throws when the text is invalid or changes a field that must stay. */
 export function parseEditedRecord(original: EditableRecord, text: string, now: number): EditableRecord {
   const value: unknown = JSON.parse(text);
   const validator = original.kind === "atlas" ? atlasValidator : original.kind === "ledger" ? ledgerValidator : chatValidator;

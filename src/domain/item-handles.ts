@@ -1,28 +1,7 @@
-/**
- * Stable handles for the ephemeral items of one generation (§5.4).
- *
- * An item gets its number once, when it lands, and keeps it: `X` for the
- * agent's own output parts (reasoning, plain text, tool calls) and for a
- * restored or skill message, `R` for a tool result, `S` for a `bash` result.
- * Numbers only grow, so a removal never shifts the ones after it, and a
- * collapse hands the next generation a base (`HandleBase`) above every number
- * this one used.
- *
- * The numbers are not stored anywhere of their own: they are a pure function
- * of the generation's raw, append-only log and its base. An entry's parts are
- * numbered the moment it lands, and so are the results of its calls, in call
- * order and not in finish order, so a result's handle is known before the
- * result exists (it is "reserved"). A live session, a reopened one and the
- * collapse's count therefore agree by construction. Omitting an item (the
- * person's edit) never touches the raw log, so it never moves a number.
- *
- * A result also carries its handle on itself, as a stamp written once when the
- * result is stored (the way a person's message carries its `C`): the agent sees
- * it with the result, in the round it arrived in.
- */
+// -> ADR-0003 -- §8: a number is given once, from the log and its base, with no table of its own
 import { isStateBlockText, userText } from "./chat-identity.js";
 
-/** The last number each letter had used before this generation began. */
+/** The last number used for each letter. As a base: what the generations before this one reached. */
 export interface HandleBase {
   X: number;
   R: number;
@@ -37,18 +16,19 @@ export const baseOf = (counters: Readonly<Record<string, number>> | undefined): 
   S: counters?.S ?? 0,
 });
 
-/** What the numbering reads of one log entry: the raw model contribution, never the edited one. */
+/** What the numbering reads of one log entry. */
 export interface NumberedEntry {
   id?: unknown;
   kind?: string | undefined;
   model?: unknown;
-  /** The entry's original model, when `model` is a context contribution that edits may have changed. */
+  // -> ADR-0003 -- §8: an edit never moves a number
+  /** The entry's original model; given when `model` may hold an edit. */
   rawModel?: unknown;
 }
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object";
 
-/** Part keys the way the sweep spells them (`t0`, `x0`, `c3`): one identity on every side. */
+/** A key for each part, spelled the way the sweep spells it: `t0`, `x0`, `c3`, or `other2`. */
 export function partKeysOf(content: unknown): string[] {
   if (!Array.isArray(content)) return [];
   let thinking = 0;
@@ -59,7 +39,7 @@ export function partKeysOf(content: unknown): string[] {
   });
 }
 
-/** Whether a part of an assistant message is an item with a handle: reasoning, text or a well-formed call. */
+/** Whether a part of an assistant message gets a handle: reasoning, text or a well-formed call. */
 export function isItemPart(part: unknown): boolean {
   return object(part) && (
     (part.type === "thinking" && typeof part.thinking === "string") ||
@@ -67,11 +47,11 @@ export function isItemPart(part: unknown): boolean {
     (part.type === "toolCall" && typeof part.id === "string" && typeof part.name === "string"));
 }
 
-/** What the numbering gave one call: the handle of the call part and of its (future) result. */
+// -> ADR-0003 -- §8: a result's handle is known before the result exists
 export interface CallHandles {
   /** The call's own `X`. */
   x: string;
-  /** The result's `R`, or `S` for bash. */
+  /** The result's `R`, or `S` for `bash`. */
   result: string;
   tool: string;
 }
@@ -80,7 +60,7 @@ interface EntryHandles {
   /** Handle by part key, for the parts that are items. */
   parts: Map<string, string>;
   calls: Map<string, CallHandles>;
-  /** A restored or skill message's own `X`. */
+  /** The `X` of a restored or skill message. */
   own?: string;
 }
 
@@ -90,14 +70,11 @@ const messageOf = (entry: NumberedEntry): Record<string, unknown> | undefined =>
   return object(message) ? message : undefined;
 };
 
-/** A message a numbering gives an `X` of its own: restored or a skill's page, not a Chat record. */
+/** Whether a user message takes an `X`: a restored one or a skill's page, which is no Chat record. */
 export const isNumberedUserEntry = (kind: string | undefined): boolean => kind === "carto.restored" || kind === "carto.skill";
 
-/**
- * The numbering of one generation's log, fed entry by entry in log order.
- * Feeding an entry twice, or out of order past the newest, is ignored: the
- * log is append-only, so a number given is never taken back.
- */
+// -> ADR-0003 -- §8: the log is append-only, so a number is never taken back
+/** The numbers of one generation. Feed its entries in log order; one that is fed twice is ignored. */
 export class HandleNumbering {
   readonly #byEntry = new Map<string, EntryHandles>();
   readonly #last: HandleBase;
@@ -107,12 +84,12 @@ export class HandleNumbering {
     this.#last = { ...base };
   }
 
-  /** The id of the newest entry fed, for resuming a scan from there. */
+  /** The id of the newest entry fed. */
   get lastId(): string | undefined {
     return this.#lastId;
   }
 
-  /** The last number each letter has used so far: the base the next item continues from. */
+  /** The last number each letter has used so far: the next item continues from it. */
   totals(): HandleBase {
     return { ...this.#last };
   }
@@ -139,7 +116,7 @@ export class HandleNumbering {
         handles.parts.set(key, x);
         if (part.type === "toolCall") calls.push({ id: part.id as string, name: part.name as string, x });
       }
-      // The results are reserved in call order, whenever they finish.
+      // -> ADR-0003 -- §8: in call order, whichever call finishes first
       for (const call of calls) {
         const shell = call.name === "bash";
         this.#last[shell ? "S" : "R"] += 1;
@@ -154,26 +131,25 @@ export class HandleNumbering {
     }
   }
 
-  /** The handle of one part of an assistant entry, by its part key. */
+  /** The `X` of one part; undefined for a part that is no item, or an entry that was not fed. */
   partHandle(entryId: unknown, key: string): string | undefined {
     return this.#byEntry.get(String(entryId))?.parts.get(key);
   }
 
-  /** The handles of one call (and its result) in an assistant entry. */
   callHandles(entryId: unknown, callId: string): CallHandles | undefined {
     return this.#byEntry.get(String(entryId))?.calls.get(callId);
   }
 
-  /** A restored or skill message's `X`. */
+  /** The `X` of a restored or skill message. */
   ownHandle(entryId: unknown): string | undefined {
     return this.#byEntry.get(String(entryId))?.own;
   }
 }
 
-/** The number in a handle (`R12` is 12), or 0. */
+/** `R12` gives 12; 0 when no number follows the letter. */
 export const handleNumber = (handle: string): number => Number(handle.slice(1)) || 0;
 
-/** The base after these handles: each letter's highest number, and never below `base`. */
+/** Each letter's highest number among `base` and these handles; other letters are ignored. */
 export function advanceBase(base: HandleBase, handles: Iterable<string>): HandleBase {
   const next = { ...base };
   for (const handle of handles) {
@@ -183,28 +159,22 @@ export function advanceBase(base: HandleBase, handles: Iterable<string>): Handle
   return next;
 }
 
-// ── the result's stamp ──────────────────────────────────────────────────────
-
 const RESULT_STAMP = /^([RS]\d+) \[([^\]\n]*)\] — answers call (X\d+)\n$/;
 
-/**
- * The stamp a tool result carries as its first text part: its own handle, the
- * tool, and the `X` of the call it answers (`R3 [read] — answers call X9`).
- * Written once when the result is stored and never re-rendered, so every later
- * request repeats the same bytes. It ends in a newline so a provider that joins
- * a result's text parts still reads the body on its own line.
- */
+// -> ADR-0003 -- §9: stored once and never rendered again; the newline keeps the body on its own line
+/** `R3 [read] — answers call X9` and a newline. */
 export function resultStamp(handle: string, tool: string, callHandle: string): string {
   return `${handle} [${tool}] — answers call ${callHandle}\n`;
 }
 
-/** The parts of a stamp, or undefined when the text is not one. */
+/** Undefined when the text is not a stamp. */
 export function parseResultStamp(text: string): { handle: string; tool: string; call: string } | undefined {
   const [, handle, tool, call] = RESULT_STAMP.exec(text) ?? [];
   return handle === undefined || tool === undefined || call === undefined ? undefined : { handle, tool, call };
 }
 
-/** The key a stamped result's details carry the exact stamp text under, which is what gates stripping it. */
+// -> ADR-0003 -- §9: text that only looks like a stamp is not taken off
+/** The key in a result's details that holds the exact text of its stamp. */
 export const STAMP_DETAILS_KEY = "cartoStamp";
 
 export function carriesStamp(details: unknown): boolean {
@@ -214,11 +184,7 @@ export function carriesStamp(details: unknown): boolean {
 const isTextPart = (part: unknown): part is { type: "text"; text: string } =>
   object(part) && part.type === "text" && typeof part.text === "string";
 
-/**
- * The handle a result was stamped with: the first text part, when the result's
- * details say it holds a stamp and that part is exactly it. A result without
- * one (an older session) answers undefined.
- */
+/** The stamp a result carries; undefined without one, as in an older session. */
 export function stampOfResult(content: unknown, details: unknown): { handle: string; tool: string; call: string } | undefined {
   if (!carriesStamp(details) || !Array.isArray(content)) return undefined;
   const first = content.find(isTextPart);
@@ -226,7 +192,7 @@ export function stampOfResult(content: unknown, details: unknown): { handle: str
   return parseResultStamp(first.text);
 }
 
-/** The content without its leading stamp part, gated on the details exactly as the footer is. Same reference when there is none. */
+/** The content without its stamp part; the same reference when it carries no stamp. */
 export function stripStampParts<T>(content: T, details: unknown): T {
   if (stampOfResult(content, details) === undefined) return content;
   const list = content as unknown as unknown[];

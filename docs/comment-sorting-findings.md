@@ -38,12 +38,12 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 28 | `src/runtime/live-session.ts` `pauseOrGoOn` | Nothing checks `paused` when a rest wakes, so the agent works while the person sees "paused". SPEC §9 does not say what should happen | read |
 | 29 | `src/runtime/live-session.ts` `queuedInputs` | A queued wake counts as a message of the person, so the number of dropped waiting lines can be too high | read |
 | 30 | `src/runtime/live-session.ts` `applyEphemeralActionNow` | A live delete that failed is reported as "gone", so the person reads that the item is no longer there | read |
-| 31 | `src/ui/archive-view.ts` `handleOfRow` | It looks for `record.handle`, which no type has and nothing writes. So a pin shows the last part of the id, such as `P x0` or `P r`, which is not unique. SPEC §5.4 names a pin by its entry's handle | read |
-| 32 | `src/runtime/collapse.ts` `rewriteHeadSnapshot` | The Atlas mode comes from the session's config and not from the snapshot. After a restart with another `atlasMode`, an apply-now changes the whole Atlas part of a frozen head | read |
-| 33 | the same function | It finds `F` handles by a scan of the raw head text, so a line inside a pinned file or a Chat record can match | read |
-| 34 | the same function | With a sidecar that cannot be read, the head takes in all Chat, so the model reads messages that are in the body twice | read |
-| 35 | SPEC §4, `src/runtime/collapse.ts` `agentPinRemovals` | SPEC says that a collapse takes off every pin the agent placed. Its pins on Atlas nodes stay | read |
-| 36 | SPEC §7 | It says that a skill's page is below the list. It is below or beside, by width, as §8 says | read |
+| 31 | `src/ui/archive-view.ts` `handleOfRow` | It looks for `record.handle`, which no type has and nothing writes. So a pin shows the last part of the id, such as `P x0` or `P r`, which is not unique. SPEC §5.4 names a pin by its entry's handle | reproduced |
+| 32 | `src/runtime/collapse.ts` `rewriteHeadSnapshot` | The Atlas mode comes from the session's config and not from the snapshot. After a restart with another `atlasMode`, an apply-now changes the whole Atlas part of a frozen head | reproduced in the function |
+| 33 | the same function | It finds `F` handles by a scan of the raw head text, so a line inside a pinned file or a Chat record can match | reproduced |
+| 34 | the same function | With a sidecar that cannot be read, the head takes in all Chat, so the model reads messages that are in the body twice | reproduced |
+| 35 | SPEC §4, `src/runtime/collapse.ts` `agentPinRemovals` | SPEC says that a collapse takes off every pin the agent placed. Its pins on Atlas nodes stay | reproduced |
+| 36 | SPEC §7 | It says that a skill's page is below the list. It is below or beside, by width, as §8 says | read by two agents |
 | 37 | `src/runtime/skills.ts` `scanSkills` | A `SKILL.md` directly in a root gets the group `..`. A repository that is itself one skill is grouped under its owner only. A linked skill folder is not found | reproduced |
 | 38 | ADR 0001 §8, `spillSink` | The ADR says that a command fails when its spill file cannot be made. The code only cuts the output, and the command goes on | reproduced |
 | 39 | SPEC §7, the `sleep` row | It says that `sleep` is refused after once in a run. SPEC §10 and the code say once for each message of the person | reproduced |
@@ -53,11 +53,11 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 43 | `src/ui/app.ts`, the `pause` command | Its label is made once, at the start, so it always says "pause the run", also when the run is paused | read |
 | 44 | `src/ui/app.ts` `performTranscriptRebuild` | A plain-text reply that the person made Chat stays below all later work until a collapse, because its place comes from its time and that of other rows from their entry | read |
 | 45 | `src/ui/compose.ts` `composeInEditor` | An editor that a signal stopped counts as having ended well. `editSourceFile` counts it as failed | read |
-| 46 | `src/domain/record-editor.ts` `atlasValidator` | It has no `pinned` field, so an edit of a pinned Atlas node in the editor is always refused ("unknown field") | reproduced on the function, not in the app |
-| 47 | `src/domain/projection.ts` | The head says "the file is gone or has changed since this pin", but the mark is set only when a collapse could not read the file | read |
-| 48 | `src/runtime/brain-store.ts` `decode` | An old Brain without `ephemera` is given an empty one, but one without `files` is not, and a collapse of it would fail | read |
+| 46 | `src/domain/record-editor.ts` `atlasValidator` | It has no `pinned` field, so an edit of a pinned Atlas node in the editor is refused ("unknown field"), unless the person deletes the `pinned` line; then it is accepted and the pin stays | reproduced on the store, not in the app |
+| 47 | `src/domain/projection.ts` | The head says "the file is gone or has changed since this pin", but the mark is set only when a collapse could not read the file | reproduced |
+| 48 | `src/runtime/brain-store.ts` `decode` | An old Brain without `ephemera` is given an empty one, but one without `files` is not, so a file pin, the head and a collapse all fail | reproduced |
 | 49 | `src/runtime/tools.ts` | Some text for the agent says "the person", against the rule in `src/domain/person.ts` that it uses the person's name | read |
-| 50 | SPEC §4.1, `src/domain/brain.ts` `mark.clear` | SPEC says that only the person takes off the agent's mark. The code lets the agent take off its own, though nothing does so today | read |
+| 50 | SPEC §4.1, `src/domain/brain.ts` `mark.clear` | SPEC says that only the person takes off the agent's mark. The code lets the agent take off its own, though nothing does so today | reproduced in the store |
 | 51 | `src/ui/frame.ts` `edgeLine` | At a width of 6 a panel's top edge has no right corner | read |
 | 52 | `src/ui/tokens.ts` `drawable` | The marks U+200E, U+200F and U+061C pass through. They can change the order in which a line is shown | half run |
 | 53 | `src/ui/tokens.ts` `searchMatch` | It has a colour of its own (`#4b540a`), against the rule that raw colours are only in the palette | read |

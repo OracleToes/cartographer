@@ -1,11 +1,8 @@
-/**
- * Plain-text flattening of persisted context entries (diagnostic dumps &
- * cross-collapse logs). Pure transformation: no I/O, no UI dependencies.
- */
+// -> ADR-0003 -- §17: plain text for the session dump and the collapse log
 
 import { footerOfParts, stripFooterParts } from "./state-footer.js";
 
-/** Plain-text dump of one context entry as far as the session shows it. */
+/** One context entry as plain text; `id` is -1, and `kind` or `role` is `?`, when the entry has none. */
 export interface ContextDumpEntry {
   id: number;
   kind: string;
@@ -27,7 +24,7 @@ function partText(part: unknown): string {
   return JSON.stringify(value);
 }
 
-/** Flatten one persisted entry to plain text; `undefined` when there is nothing person/agent-visible. */
+/** Reads the first message of the entry; undefined when it has none. */
 export function flattenEntry(entry: { kind?: string; id?: number; model?: unknown }): ContextDumpEntry | undefined {
   if (!Array.isArray(entry.model) || entry.model.length === 0) return undefined;
   const message = entry.model[0] as Record<string, unknown>;
@@ -35,12 +32,12 @@ export function flattenEntry(entry: { kind?: string; id?: number; model?: unknow
   const timestamp = typeof message.timestamp === "number" ? message.timestamp : undefined;
   const kind = typeof entry.kind === "string" ? entry.kind : "?";
   const id = typeof entry.id === "number" ? entry.id : -1;
-  // A tool result is dumped as the tool returned it; the footer the model also saw is named, not repeated.
+  // -> ADR-0003 -- §17: the result as the tool returned it; the footer is named, not repeated
   const footed = role === "toolResult" && footerOfParts(message.content, { details: message.details }) !== undefined;
   const content = role === "toolResult" ? stripFooterParts(message.content, { details: message.details }) : message.content;
   let body: string;
   if (role === "system") {
-    // The frozen projection: dump it verbatim — it is the bytes the model sees.
+    // -> ADR-0003 -- §17: the sections of the system message, the frozen head among them, word for word
     const sections = message.sections;
     body = sections !== null && typeof sections === "object"
       ? Object.entries(sections as Record<string, unknown>).map(([name, text]) => `[${name}]\n${String(text)}`).join("\n\n")
@@ -58,11 +55,8 @@ export function flattenEntry(entry: { kind?: string; id?: number; model?: unknow
   return { id, kind, role, ...(timestamp === undefined ? {} : { timestamp }), body };
 }
 
-/**
- * Cap a single oversized diagnostic entry (such as a huge raw file read in a
- * collapsed generation's history) by keeping its head and tail so the collapse
- * log stays compact and clipboard-friendly without losing structure or errors.
- */
+// -> ADR-0003 -- §17: head and tail stay, so the structure and an error at the end are kept
+/** Cuts the middle out of a text over `maxChars`, and says how much. 0 or less is no limit. */
 export function truncateDumpText(text: string, maxChars: number): string {
   if (maxChars <= 0 || text.length <= maxChars) return text;
   const head = Math.floor(maxChars * 0.65);

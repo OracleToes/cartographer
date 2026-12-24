@@ -1,20 +1,11 @@
-/**
- * Record handles (§5.4).
- *
- * A handle is short, type-prefixed, and assigned once: its number survives a
- * collapse and is never reused (the counters only grow). The agent and the person refer to records by handle; a tool
- * parameter that names a record takes a handle, and an unknown handle is an
- * explicit error at the call site — this module never guesses.
- */
+// -> ADR-0003 -- §7: given once, and never reused
 import type { CartoBrain, HandleKind, HandleTable, RecordHandle, RecordId } from "./records.js";
 
 const PREFIX: Record<HandleKind, string> = {
   ledger: "L",
   chat: "C",
   atlas: "A",
-  // A pinned ephemeral item is ephemeral material in the head, so it keeps the
-  // `X` letter ephemera have everywhere else (§5.4); what makes it addressable
-  // is that it is carried, not that it has a letter of its own.
+  // -> ADR-0003 -- §7: a pinned item keeps the letter ephemera have everywhere
   ephemera: "X",
 };
 
@@ -22,7 +13,7 @@ interface Located {
   kind: HandleKind;
   id: RecordId;
   createdAt: number;
-  /** A pinned ephemeral item's own handle (`R3`): the one it had where it landed. */
+  /** The handle a pinned item landed with, such as `R3`; absent on one from before handles were stable. */
   own?: string;
 }
 
@@ -33,17 +24,11 @@ function locate(brain: CartoBrain): Located[] {
   for (const node of brain.atlas) located.push({ kind: "atlas", id: node.id, createdAt: node.createdAt });
   for (const item of brain.ephemera) located.push({ kind: "ephemera", id: item.id, createdAt: item.createdAt, ...(item.handle === undefined ? {} : { own: item.handle }) });
 
-  // Collapse-time convention: creation order, ties broken by id (§5.4) —
-  // order is a convention at rebuild, not a product requirement.
+  // -> ADR-0003 -- §7: a convention for the order, not a requirement
   return located.sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id));
 }
 
-/**
- * Bring the stored table in step with the records without renumbering what
- * already has a handle: vanished records drop out, newcomers take the next
- * free number in their prefix. Deterministic — newcomers are assigned in
- * creation order.
- */
+/** Handles of gone records drop out and new records take the next free numbers; all others stay. */
 export function reconcileHandles(brain: CartoBrain): CartoBrain {
   const located = locate(brain);
   const locatedIds = new Set(located.map((record) => `${record.kind}:${record.id}`));
@@ -54,9 +39,7 @@ export function reconcileHandles(brain: CartoBrain): CartoBrain {
 
   const newcomers = located.filter((record) => !handled.has(`${record.kind}:${record.id}`));
   for (const record of newcomers) {
-    // A pinned item keeps the handle it landed with: assigned once by the
-    // generation's numbering, not by this table's counter, which is why this
-    // table does not move the counters for it (the collapse advances them).
+    // -> ADR-0003 -- §7: the generation numbered it, so the counters here do not move
     if (record.own !== undefined) {
       entries.push({ kind: record.kind, id: record.id, handle: record.own, timestamp: record.createdAt });
       continue;

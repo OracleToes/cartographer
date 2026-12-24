@@ -1,14 +1,4 @@
-/**
- * Brain writes as pure transformations over an explicit value (§2).
- *
- * `applyWrite(brain, write, now)` returns the next Brain, or throws a
- * `BrainError` with a person-readable message. Unknown handles and unknown
- * IDs are explicit errors; a partially applied write never escapes — the
- * store applies it inside one transaction or not at all.
- *
- * Deletion is a single step with no pending state and no undo
- * (§3.3, §4.1).
- */
+// -> ADR-0003 -- §1: pure writes; the store commits one whole or not at all
 import { reconcileHandles } from "./handles.js";
 import type {
   Author,
@@ -34,34 +24,28 @@ export type BrainWrite =
   | { kind: "mark.set"; target: "chat" | "ledger" | "atlas"; id: RecordId; action: MarkAction; author: Author }
   | { kind: "mark.clear"; target: "chat" | "ledger" | "atlas"; id: RecordId; author?: Author }
   | { kind: "delete"; target: "chat" | "ledger" | "atlas"; id: RecordId }
-  /** The person pins or unpins one live Chat record (§3.2). Pinning withdraws a pending mark the agent placed on it. */
+  /** The person's pin on a Chat record. Setting it withdraws the agent's pending mark, not the person's own. */
   | { kind: "chat.pin"; id: RecordId; pinned: boolean }
-  /** Pin or unpin one Atlas node: an index head holds a pinned node whole. `author` is who asks; the agent cannot remove or replace the person's pin. */
+  /** `author` is who asks: the agent cannot remove or replace the person's pin. */
   | { kind: "atlas.pin"; id: RecordId; pinned: Author | null; author: Author }
-  /** Pin or unpin a file: the head holds the file, not a quotation of a read of it (§5.1, §5.5). */
+  // -> SPEC.md -- §5.1: the head holds the file, not a quotation of a read of it
+  /** Pins, or with `null` unpins, whoever had pinned the file: keeping the person's pin is the caller's task. */
   | { kind: "file.pin"; path: string; pinned: Author | null }
-  /** The collapse-time staleness of a pinned file, like an Atlas node's (§5.5). */
+  /** Written at a collapse, when it can no longer read the file, or can again. */
   | { kind: "file.stale"; path: string; stale: boolean }
-  /** Pin, unpin, or re-pin one ephemeral item held in the live context (§3.2). Not `pin.set`: ephemera are not Brain records. */
+  /** Pins an item or replaces its pin. The agent may not when the person pinned it or marked it for deletion. */
   | { kind: "ephemeral.pin"; item: PinnedEphemeral }
-  /**
-   * Remove an ephemeral item's pin. By default the item is released: it leaves
-   * the pinned list and waits in `releasedEphemera` for the next collapse,
-   * which archives it (§3.1). `drop` removes it from the Brain and archives
-   * nothing: for an item the person deleted, or one already archived.
-   */
+  // -> ADR-0003 -- §5: a released item waits for the next collapse, which archives it
+  /** Releases the item; with `drop` it leaves the Brain, and no collapse archives it from here. */
   | { kind: "ephemeral.unpin"; id: RecordId; author?: Author; drop?: boolean }
-  /** Empty `releasedEphemera`: written by a collapse, after it has swept them (§3.1). */
+  /** Empties `releasedEphemera`; the collapse that archives those items writes it. */
   | { kind: "ephemeral.released-swept" }
   | { kind: "ephemeral.delete-mark"; id: RecordId; marked: boolean }
-  /** Raise the `X`/`R`/`S` counters to what a finished generation used, so the next one starts above it and no number is reused (§5.4). Never lowers one. */
+  // -> SPEC.md -- §5.4: the next generation numbers above every number this one used
+  /** Raises the counters to these numbers; never lowers one. */
   | { kind: "handles.advance"; counters: { X: number; R: number; S: number } };
 
-/**
- * An update of a record keeps the mark the person placed on it: only they
- * withdraw it (§4.1). The agent's own mark goes, as it always did: an update
- * says the record is still worth having.
- */
+// -> ADR-0003 -- §2: only the person withdraws their mark; an update drops the agent's own
 function keepPersonsMark<R extends LedgerEntry | AtlasNode>(before: R | undefined, written: R): R {
   return before?.mark?.author === "user" && written.mark === undefined ? { ...written, mark: before.mark } : written;
 }
@@ -71,7 +55,7 @@ export function applyWrite(brain: CartoBrain, write: BrainWrite, now: number): C
   return reconcileHandles(next);
 }
 
-/** The Brain with this released list; an empty list is no field, the shape a Brain had before the list existed. */
+// -> ADR-0003 -- §5: no released items is no field, the shape a Brain had before the list existed
 function withReleased(brain: CartoBrain, released: PinnedEphemeral[]): CartoBrain {
   if (released.length > 0) return { ...brain, releasedEphemera: released };
   if (brain.releasedEphemera === undefined) return brain;
@@ -94,8 +78,7 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
       return { ...brain, ephemeralDeletes: [...ids] };
     }
     case "ephemeral.pin": {
-      // One entry per item. Pinning again replaces the pin and its author,
-      // which is what a pin being "a boolean on an entry" means (§3.2).
+      // -> ADR-0003 -- §3: one entry for each item, so pinning again replaces the pin and its author
       const existing = brain.ephemera.find((item) => item.id === write.item.id);
       if (write.item.pinned === "agent" && brain.ephemeralDeletes?.includes(write.item.id)) throw new BrainError("The person marked this item for deletion");
       if (existing?.pinned === "user" && write.item.pinned === "agent") throw new BrainError("Only the person can remove or replace their pin");
@@ -103,7 +86,7 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
       const ephemera = exists
         ? brain.ephemera.map((item) => (item.id === write.item.id ? write.item : item))
         : [...brain.ephemera, write.item];
-      // Pinned again before the collapse: it is carried, not swept.
+      // -> ADR-0003 -- §5: pinned again before the collapse, so it is carried and not swept
       return withReleased({ ...brain, ephemera }, (brain.releasedEphemera ?? []).filter((item) => item.id !== write.item.id));
     }
 
@@ -111,8 +94,6 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
       return withReleased(brain, []);
 
     case "file.pin": {
-      // A pin is a boolean on the thing it marks (§3.2), so pinning again
-      // replaces the pin and its author, and unpinning takes the entry away.
       const exists = brain.files.find((file) => file.path === write.path);
       if (write.pinned === null) return { ...brain, files: brain.files.filter((file) => file.path !== write.path) };
       const pinned: Author = write.pinned;
@@ -151,9 +132,7 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
     }
 
     case "atlas.stale": {
-      // Written only at a rebuild (§5.5). The
-      // mark is a marker on the entry, like a pin — and clearing is a delete,
-      // never a phantom undefined. Blocks nothing, deletes nothing.
+      // -> ADR-0003 -- §4: written only at a collapse; a cleared mark leaves no key
       const node = brain.atlas.find((candidate) => candidate.id === write.id);
       if (node === undefined) throw new BrainError("An Atlas stale mark names a node that does not exist.");
       const atlas = brain.atlas.map((candidate) => {
@@ -170,9 +149,7 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
       return { ...brain, chat: [...brain.chat, write.record] };
 
     case "chat.pin": {
-      // Only the person writes this (§3.2): the agent has no pin on Chat. A pin
-      // wins over the agent's pending mark, so pinning withdraws that mark; the
-      // person's own mark stays, because the person may still retire the record.
+      // -> ADR-0003 -- §3: the person's own mark stays: they may still retire a record they pinned
       if (!brain.chat.some((record) => record.id === write.id)) throw new BrainError("No Chat record is named by that handle.");
       const chat = brain.chat.map((record) => {
         if (record.id !== write.id) return record;
@@ -199,7 +176,7 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
           delete copy.pinned;
         } else {
           copy.pinned = write.pinned;
-          // The person's pin wins over the agent's pending mark, as on a Chat record.
+          // -> ADR-0003 -- §3: the person's pin wins over the agent's mark, as on a Chat record
           if (write.pinned === "user" && candidate.mark?.author === "agent") delete copy.mark;
         }
         return copy as unknown as AtlasNode;
@@ -226,15 +203,8 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
     }
 
     case "atlas.upsert": {
-      // Links and attachments are stored as written (§2.1):
-      // the Atlas is the agent's garden and permissive by intent — a node
-      // floating unconnected, or one linking a vanished target, is the
-      // agent's to tend, not the runtime's to validate away.
-      // An update re-asserts the entry and clears the stale marker, like an
-      // update would re-assert any other promise: the marker is collapse-time
-      // truth, and the live check re-detects drift from updatedAt.
-      // A pin is not part of what an update writes, so an update keeps it:
-      // only `atlas.pin` places or removes one.
+      // -> ADR-0003 -- §4: links and attachments are stored as written, a dead one too
+      // -> ADR-0003 -- §4: an update clears the stale mark and keeps the pin
       const before = brain.atlas.find((node) => node.id === write.node.id);
       const exists = before !== undefined;
       const written = keepPersonsMark(before, write.node);
@@ -247,16 +217,11 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
     }
 
     case "mark.set": {
-      // A mark is a marker on the entry, like a pin (§4.1): it says what the
-      // next collapse does, and the collapse is what does it. Absent = not
-      // marked for this; archive and delete are the two marks a Brain record
-      // carries, and `restore` belongs to an entry in the archive, so it is
-      // refused here rather than stored against a record that is in the Brain.
+      // -> ADR-0003 -- §2: `restore` is for an entry in the archive
       if (write.action === "restore") {
         throw new BrainError("Restore is for an entry in the archive; a Brain record is not in the archive.");
       }
-      // The person's pin on a Chat record holds it against the agent (§3.2).
-      // The tools refuse first with the handle; this is the rule underneath.
+      // -> ADR-0003 -- §3: the tools refuse first, with the handle; this is the rule underneath
       if (write.author === "agent" && write.target === "chat" && brain.chat.find((record) => record.id === write.id)?.pinned !== undefined) {
         throw new BrainError("The person pinned this Chat record, so only they can archive or delete it.");
       }
@@ -268,9 +233,7 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
     }
 
     case "mark.clear": {
-      // Only the person withdraws a mark the person placed; the agent withdraws
-      // its own. An author left off is the collapse clearing a mark it is
-      // applying, which is not a withdrawal by either party (§4.1).
+      // -> ADR-0003 -- §2: no author means that the mark is being applied, not withdrawn
       const marked = findMarked(brain, write.target, write.id);
       if (write.author === "agent" && marked?.mark?.author === "user") {
         throw new BrainError("That mark was placed by the person at the keyboard, and only they withdraw it.");
@@ -293,9 +256,7 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
         case "atlas": {
           const atlas = brain.atlas.filter((node) => node.id !== write.id);
           if (atlas.length === brain.atlas.length) throw new BrainError("No Atlas node is named by that handle.");
-          // No cascade: links and attachments naming the deleted node stay as they are. The
-          // agent tends its own graph (§2.1, §2.3); a dead reference is
-          // something it can see and repair, not something to hide.
+          // -> ADR-0003 -- §4: no cascade: the agent sees a dead link and repairs it
           return { ...brain, atlas };
         }
       }
@@ -303,7 +264,7 @@ function doApplyWrite(brain: CartoBrain, write: BrainWrite, now: number): CartoB
   }
 }
 
-/** The record a mark write names, or undefined. */
+/** The record with this id, marked or not; undefined when it is not in the Brain. */
 function findMarked(
   brain: CartoBrain,
   target: "chat" | "ledger" | "atlas",
@@ -319,7 +280,6 @@ function findMarked(
   }
 }
 
-/** Sets the mark on one record; the author rides with it (§4.1). */
 function setMark(brain: CartoBrain, target: MarkTarget, id: RecordId, mark: Mark): CartoBrain {
   const withMark = <T extends { mark?: Mark }>(record: T): T => ({ ...record, mark });
   switch (target) {
@@ -338,7 +298,8 @@ function setMark(brain: CartoBrain, target: MarkTarget, id: RecordId, mark: Mark
   }
 }
 
-/** Clears the mark; the key goes, never `mark: undefined` lying around. */
+// -> ADR-0003 -- §1: the key goes, never `mark: undefined`
+/** An id that is not in the Brain changes nothing. */
 function clearMark(brain: CartoBrain, target: MarkTarget, id: RecordId): CartoBrain {
   const without = <T extends { mark?: Mark }>(record: T): T => {
     const copy: Record<string, unknown> = { ...record };
@@ -357,7 +318,7 @@ function clearMark(brain: CartoBrain, target: MarkTarget, id: RecordId): CartoBr
 
 type MarkTarget = "chat" | "ledger" | "atlas";
 
-/** A re-written node re-asserts its text and attachments; the stale marker is collapse-time truth and is cleared. */
+// -> ADR-0003 -- §4: an update asserts the node again, and the live check finds new drift
 function clearStale(node: AtlasNode): AtlasNode {
   if (node.stale === undefined) return node;
   const { stale: _stale, ...cleared } = node;
