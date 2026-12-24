@@ -1,50 +1,4 @@
-/**
- * The state block (§5.3, §5.7, §6.1).
- *
- * Rendered where a run starts (a person's message, a continuation, a resume,
- * a wake) and kept in the body as real text, so every later request sends the
- * same bytes; what changes afterwards rides in the tool results' footers
- * (state-footer.ts). A block is identified by its shape — the same delimiters
- * every time — which the system prompt describes once. The block reports current observations and
- * gives condition-specific guidance; it is not a static workflow checklist.
- *
- * It is also the continuation (§5.7): a run that ends without a tool call ends,
- * and the block arrives as the next turn.
- *
- * The block is plain text, in the order §5.3 lists what it reports:
- *
- *   <carto-state>
- *   [EDIT MODE]
- *   context: ~25,410 / 32,768 tokens · the provider counted 22,841 input, tool work since +2,569
- *   context fill: ~77% · [COLLAPSE NEEDED] Write down what you need to continue, then collapse with obsolete records in `archive`.
- *   after collapse: ~12% · what the context would hold if you collapsed now
- *   space: system and tools ~5,900 · transcript ~3,800 · tool work ~2,700 · atlas ~1,200 · ledger ~640 · chat ~980
- *   session-observed writes (not exhaustive):
- *     A3 · created
- *     C1 · declared to the person
- *   stale:
- *     A5 · the file changed after this note
- *   skills (read a page with `skill`):
- *     last30days · Research what people said about a topic in the last 30 days
- *   scratch: /project/.scratch/carto
- *   pins:
- *     P A1 · placed by you
- *   marks:
- *     C3 · delete · the person
- *   </carto-state>
- *
- * The three fill lines (`context:`, `context fill:`, `after collapse:`) appear
- * only at or above the collapse warning percentage of a known window; below
- * it, and while the window is unknown, the block has none of them. When a
- * collapse now would not help (the forecast head is over the head limit), the
- * fill line says `[COLLAPSE WOULD NOT HELP]` and a fourth line, `largest
- * pins: …`, says what to remove first.
- *
- * Every item that names a record names it by handle, and a line adds only what
- * the handle does not already say: no line repeats the kind its letter gives.
- * Empty sections say `none` rather than lying by omission, and nothing is
- * omitted. Guidance is attached only to observations that call for it.
- */
+// -> ADR-0004 -- §1: what the block reports, in which order, with an example
 import { isStateBlockText, userText } from "./chat-identity.js";
 import { estimateSerialized, estimateTokens } from "./estimate.js";
 
@@ -53,26 +7,26 @@ import { staleGuidance, type StaleKind, type StateCapability } from "./state-eng
 
 export const STATE_BLOCK_OPEN = "<carto-state>";
 export const STATE_BLOCK_CLOSE = "</carto-state>";
-/** What older sessions stored for a turn the block itself started; still stripped from every outgoing payload. Today the full block is kept instead. */
+/** Asks for a block at a start. One that was stored is stripped before the model could read it. */
 export const STATE_BLOCK_MARKER = "<carto-state/>";
 
 export interface PendingWrite {
-  /** The handle kind of the record, used to resolve the handle at render time. */
+  /** The handle kind of `id`. */
   kind: "ledger" | "chat" | "atlas";
-  /** What happened, as a bare verb phrase: upsert, record, update, delete, pin… */
+  /** What was done, such as `create`, `update`, `record` or `mark archive`. */
   action: string;
-  /** The durable ID. Never rendered raw; always resolved to a handle here. */
+  /** The durable id, never shown: the line has the record's handle. */
   id: string;
 }
 
-/** One entry's pending mark (§4.1): what will happen to it at the next collapse, and who said so. */
+/** One record's pending mark: what the next collapse does to it, and who placed it. */
 export interface MarkLine {
   handle: string;
   action: "archive" | "restore" | "delete";
   author: "user" | "agent";
 }
 
-/** One persistent job's compact status line in `<carto-state>` (§5.3); never holds scrollback. */
+// -> SPEC.md -- §5.3: one line for each job, never the lines it printed
 export interface JobSummaryLine {
   readonly handle: string;
   readonly label: string;
@@ -82,27 +36,24 @@ export interface JobSummaryLine {
   readonly unreadLines: number;
   readonly quietMs: number;
   readonly active: boolean;
-  /** How long a running job has run; the footer reminds at each `jobReminderMinutes` mark. */
+  /** 0 for an exited job. The footer reminds at each `jobReminderMinutes` mark of it. */
   readonly runningMs?: number;
   /** Programs an exited job left running, at the last count; shown when above 0. */
   readonly leftovers?: number;
-  /** The file last edited after the job started; absent when no edit followed its start. */
+  /** The file the agent last edited or created after the job started; absent when there is none. */
   readonly editedSince?: string;
 }
 
-/**
- * Whether what a job shows may predate an edit: it started before one and is
- * still running, or it has exited with output not yet read. An exited job
- * already read has nothing left to mistake for a result of the edit.
- */
+// -> ADR-0004 -- §4: an exited job already read has nothing left to mistake
+/** Whether what a job shows may be older than the agent's last edit. */
 export function jobPredatesEdit(job: Pick<JobSummaryLine, "status" | "unreadLines" | "editedSince">): boolean {
   return job.editedSince !== undefined && (job.status === "running" || job.unreadLines > 0);
 }
 
-/** The clause a job's state line carries while `jobPredatesEdit`; the delta line uses it without the path. */
+/** On a job's line while `jobPredatesEdit`, followed by the path; the delta line has no path. */
 export const JOB_PREDATES_EDIT = "started before your last edit";
 
-/** Why a collapse now would not get the next context under the warning (§5.3). */
+/** Why a collapse now would not get the next context under the head limit. */
 export interface CollapseBlocked {
   /** The head limit, in percent of the window. */
   limitPercent: number;
@@ -111,86 +62,64 @@ export interface CollapseBlocked {
 }
 
 export interface StateBlockInput {
-  /**
-   * The name the agent calls the person by: the configured name, or the
-   * account that launched Carto. Every line that would have said "the person"
-   * says this instead, so the block names somebody rather than a role.
-   */
+  /** What the agent calls the person: the configured name, or the account that launched Carto. */
   person: string;
-  /** The server's advertised window; 0 = unknown, never a made-up number. */
+  /** The window the server advertised; 0 while it is unknown, never a made-up number. */
   contextWindow: number;
-  /** Fill percentage (1–100) that triggers `[COLLAPSE NEEDED]`; defaults to COLLAPSE_WARNING_PERCENT (75). */
+  /** The fill (1 to 100) that starts the warning; absent means `COLLAPSE_WARNING_PERCENT`. */
   collapseWarningPercent?: number;
-  /**
-   * Estimated tokens the context would hold immediately after a collapse run
-   * now: system and tools, the Brain projection with pinned files re-read, and
-   * a fresh block. Undefined when the host has not estimated it; the line is
-   * shown only at the collapse warning, where collapse is available.
-   */
+  // -> SPEC.md -- §5.3: system and tools, the head with pinned files read again, and a fresh block
+  /** Estimated tokens right after a collapse now; undefined when the host has not estimated it. */
   afterCollapseTokens?: number | undefined;
-  /**
-   * Set when a collapse now would not help: the forecast head would start
-   * above the head limit (a fixed gap under the collapse warning, §4), and the
-   * agent could change that. It replaces the order to collapse with what to
-   * remove first. Never part of the frozen head.
-   */
+  /** Set when a collapse now would start above the head limit and the agent could change that. */
   collapseBlocked?: CollapseBlocked | undefined;
-  /** Provider's own count for the last response, if one has arrived. */
+  /** The provider's input count for the last response, cached tokens included; undefined before one. */
   lastReportedInput?: number | undefined;
-  /** Output of that response also occupies the context. */
+  /** The output of that response, which occupies the context too. */
   lastReportedOutput?: number | undefined;
-  /** Estimated tokens the system message and tool declarations occupy. */
+  /** Estimated tokens of the system message and the tool declarations, the frozen head included. */
   systemTokens: number;
-  /**
-   * The part of systemTokens the frozen head occupies: the `carto-context`
-   * system section carrying the Brain projection and the pinned files' text
-   * (§5.1). A subset of systemTokens, split out so the space line and the
-   * after-collapse prediction count the head once instead of twice.
-   */
+  // -> ADR-0004 -- §3: split out, so that the head is counted once
+  /** The part of `systemTokens` that is the frozen head: the `carto-context` section. */
   frozenHeadTokens?: number | undefined;
-  /** Estimated transcript tokens in the payload. */
+  /** Estimated tokens of the messages that are neither system nor tool work. */
   transcriptTokens: number;
-  /** Estimated tool-work tokens in the payload in total. */
+  /** Estimated tokens of all tool work in the payload. */
   toolWorkTokens: number;
-  /** Estimated tool-work tokens added since the last provider report. */
+  /** Estimated tool work added since the last provider count. */
   toolWorkSince: number;
-  /** Estimated sizes of the Brain, by part — now, not at the freeze. */
+  /** Estimated sizes of the Brain's parts now, not at the freeze. */
   sizes: { atlas: number; ledger: number; chat: number; ephemera: number };
-  /** The mode the project is in (§6.1). The person sets it; it is reported, never enforced, here. */
+  /** The person sets it; here it is reported, never enforced. */
   mode: "edit" | "read only";
-  /** Whether the active model is configured for image input, or unknown if unavailable. */
+  /** Whether the active model is configured for images; undefined when it is unavailable. */
   vision?: boolean | undefined;
-  /** Scope of read/edit; independent of edit vs read-only. */
+  /** Where `read` and `edit` may reach; independent of `mode`. */
   pathScope?: "strict" | "relaxed";
-  /** Selected writes observed in memory, reset at collapse or reopening; not an exhaustive history. */
+  // -> SPEC.md -- §5.3: selected writes, reset at a collapse or a reopen; not a full history
   pending: PendingWrite[];
-  /**
-   * Whatever has drifted, each with its own reason: an Atlas note whose file
-   * moved on, a pinned file that is gone, a pinned `read` result gone stale
-   * (§5.5). The reason belongs to the entry, so the block does not put one
-   * sentence on three different facts.
-   */
-  /** `key`: what the footer names it by when `handle` is a tree handle (a file's path), so a handle assigned meanwhile is no change. */
+  // -> ADR-0004 -- §4: each entry has a reason of its own
+  /** `key`: a file's path, by which the footer names it, so a handle given meanwhile is no change. */
   stale: Array<{ handle: string; why: string; kind?: StaleKind; key?: string }>;
-  /** Tools available to this context; absent means the existing direct tool set. */
+  /** Absent means `read`, `collapse` and `bash`. */
   capabilities?: readonly StateCapability[];
-  /** Handles for the write-resolution of pending entries (the Brain's table). */
+  /** The handle of a pending write's record; undefined when it has none. */
   resolveHandle: (kind: PendingWrite["kind"], id: string) => string | undefined;
-  /** Whether live Brain contains any file pins. */
+  /** Whether the live Brain, not the frozen head, has a file pin. */
   hasFilePins?: boolean;
-  /** Every record carrying a pin marker, as handle + who placed it, in template order. `held` marks the person's pin on a Brain record (a Chat record, §3.2, or an Atlas node): the agent cannot archive or delete it. */
+  /** `held`: the person's pin on a Chat record or an Atlas node. `key`: a file's path, for the footer. */
   pinned: Array<{ handle: string; author: "user" | "agent"; key?: string; held?: true }>;
-  /** Live body items addressable by the pin tool, in prompt order. */
+  /** Live body items in prompt order, by the handle that `collapse`'s `keep` takes. */
   working?: Array<{ handle: string; kind: string; tool?: string | undefined; result?: string | undefined }>;
-  /** Every entry carrying a mark, with its action and its author (§4.1). */
+  /** Every Brain record that carries a mark. */
   marks: MarkLine[];
-  /** Persistent piped jobs currently held in host RAM; omitted from the block when empty. */
+  /** Jobs held in the host's memory; left out of the block when there is none. */
   jobs?: readonly JobSummaryLine[];
-  /** Minutes between the footer's reminders that a job is still running; default `JOB_REMINDER_MINUTES`. */
+  /** Minutes between the footer's job reminders; absent means `JOB_REMINDER_MINUTES`. */
   jobReminderMinutes?: number;
-  /** Skills the person turned on for this project; omitted from the block when none is on. */
+  /** Skills the person turned on for this project; left out of the block when there is none. */
   skills?: ReadonlyArray<{ name: string; description: string }>;
-  /** State-reactive cues triggered by live observations right now; omitted when empty. */
+  /** Cues from what holds right now, such as a failed tool call; left out when there is none. */
   attention?: readonly string[];
   scratch?: { on: false; reason: string } | { on: true; dir: string; holds: boolean };
 }
@@ -216,19 +145,13 @@ export function formatJobSummary(job: JobSummaryLine, canRead: boolean): string 
 
 export const thousands = (value: number): string => Math.round(value).toLocaleString("en-US");
 
-/** Who placed a pin or a mark, in the block's own voice: the person by name, or the agent reading it. */
-/**
- * What a Chat pin means, said on its state line (§3.2). An ephemeral pin keeps
- * an item in front of the agent; a Chat pin holds the record against the agent.
- */
+// -> ADR-0004 -- §4: such a pin holds the record against the agent
 export const CHAT_PIN_CLAUSE = " · you cannot archive or delete it";
 
+/** Who placed a pin or a mark, as the block says it: the person's name, or `you` for the agent. */
 export const authorName = (author: "user" | "agent", person: string): string => (author === "user" ? person : "you");
 
-/**
- * What a pending line adds beyond the handle: the write, in words a reader
- * understands without decoding a kind it can already read off the letter.
- */
+/** What a write did, in words; the handle's letter already gives the kind of record. */
 export const pendingWord = (write: PendingWrite, person: string): string => {
   switch (`${write.kind} ${write.action}`) {
     case "atlas create":
@@ -250,35 +173,26 @@ export const pendingWord = (write: PendingWrite, person: string): string => {
   }
 };
 
-/** The estimate that the block, the percentage and the collapse warning share. */
+/** The one estimate that the block, the percentage and the collapse warning share. */
 export function estimatedContextTokens(input: StateBlockInput): number {
   return input.lastReportedInput === undefined
     ? input.systemTokens + input.transcriptTokens + input.toolWorkTokens
     : input.lastReportedInput + (input.lastReportedOutput ?? 0) + input.toolWorkSince;
 }
 
-/** Estimated percentage of a known window; undefined while the window is unknown. */
+/** Estimated percentage of the window; undefined while the window is unknown. */
 export function contextFillPercent(input: StateBlockInput): number | undefined {
   return input.contextWindow > 0 ? estimatedContextTokens(input) / input.contextWindow * 100 : undefined;
 }
 
-/** The default fill at which the block asks the agent to collapse. */
+/** The default fill at which the state asks the agent to collapse. */
 export const COLLAPSE_WARNING_PERCENT = 75;
 
-/** Minutes between the footer's reminders that a job is still running (config `jobReminderMinutes`). */
+/** The default of the config's `jobReminderMinutes`. */
 export const JOB_REMINDER_MINUTES = 5;
 
-/**
- * The three fill lines the block and the footer share: the context line, the
- * percentage (with its warning while it holds) and the after-collapse
- * prediction. One computation, so the two surfaces cannot drift.
- *
- * `shown` says whether the model sees them at all: only at or above the
- * collapse warning percentage of a known window. The agent collapses at step
- * boundaries, not by fullness, so below the warning it gets no numbers to
- * judge fullness by; the numbers return with the warning. The person's views
- * compute fullness on their own and do not read these lines.
- */
+// -> ADR-0004 -- §2: one computation for the block and the footer; no numbers below the warning
+/** `shown`: whether the agent sees these lines, only at or above the warning of a known window. */
 export function contextFillLines(input: StateBlockInput): { shown: boolean; fullness: string; percentageLine: string[]; blockedLine: string[]; afterCollapseLine: string[] } {
   const reported = input.lastReportedInput;
   const output = input.lastReportedOutput ?? 0;
@@ -286,8 +200,6 @@ export function contextFillLines(input: StateBlockInput): { shown: boolean; full
   const percentage = contextFillPercent(input);
   const warningPercent = input.collapseWarningPercent ?? COLLAPSE_WARNING_PERCENT;
   const capabilities = new Set<StateCapability>(input.capabilities ?? ["read", "collapse", "bash"]);
-  // The provider's own count is the only number here that is not an estimate,
-  // and a window nobody advertised is unknown rather than a made-up figure.
   const fullness =
     input.contextWindow <= 0
       ? reported === undefined
@@ -296,9 +208,6 @@ export function contextFillLines(input: StateBlockInput): { shown: boolean; full
       : reported === undefined
         ? `context: ~${thousands(estimated)} / ${thousands(input.contextWindow)} tokens · no provider count yet`
         : `context: ~${thousands(estimated)} / ${thousands(input.contextWindow)} tokens · the provider counted ${thousands(reported)} input${output > 0 ? `, ${thousands(output)} output` : ""}, tool work since +${thousands(input.toolWorkSince)}`;
-  // The prediction: what the context would carry if a collapse ran now (§5.3).
-  // Shown beside the fill it predicts, and only where a collapse is possible;
-  // an unknown window gets no invented percentage, like every other figure.
   const afterCollapsePercent =
     input.afterCollapseTokens === undefined || input.contextWindow <= 0 || !capabilities.has("collapse")
       ? undefined
@@ -307,9 +216,7 @@ export function contextFillLines(input: StateBlockInput): { shown: boolean; full
     afterCollapsePercent === undefined
       ? []
       : [`after collapse: ~${Math.floor(afterCollapsePercent)}% · what the context would hold if you collapsed now${afterCollapsePercent >= 100 ? " · the head alone would exceed the window" : ""}`];
-  // When the head a collapse would build is itself over the head limit, an
-  // order to collapse would loop: the warning fires again at once. The order
-  // is replaced by what to remove first (§5.3).
+  // -> ADR-0004 -- §2: an order to collapse would loop here
   const blocked = afterCollapsePercent === undefined ? undefined : input.collapseBlocked;
   const order = blocked !== undefined
     ? ` · [COLLAPSE WOULD NOT HELP] The new head would start at ~${Math.ceil(afterCollapsePercent ?? 0)}%, above the ${blocked.limitPercent}% limit (${blocked.limitPercent < warningPercent ? `${warningPercent - blocked.limitPercent} points under the ${warningPercent}% warning` : `the lowest limit; the warning is ${warningPercent}%`}). \`collapse\` will refuse it.`
@@ -322,11 +229,8 @@ export function contextFillLines(input: StateBlockInput): { shown: boolean; full
   return { shown, fullness, percentageLine, blockedLine, afterCollapseLine };
 }
 
-/**
- * What to remove before a collapse can help: the largest pins, then the way
- * out. `collapse` pins exactly what `keep` lists, so the way to drop a pin is
- * to leave it out of `keep`, as the refusal says.
- */
+// -> ADR-0004 -- §2: `collapse` pins exactly what `keep` lists
+/** What to remove before a collapse can help. */
 export function collapseBlockedAdvice(blocked: CollapseBlocked): string {
   return blocked.largest.length === 0
     ? "List finished or stale records (A, L, C) in `archive`, then collapse."
@@ -336,8 +240,7 @@ export function collapseBlockedAdvice(blocked: CollapseBlocked): string {
 export function renderStateBlock(input: StateBlockInput): string {
   const capabilities = new Set<StateCapability>(input.capabilities ?? ["read", "collapse", "bash"]);
   const { shown, fullness, percentageLine, blockedLine, afterCollapseLine } = contextFillLines(input);
-  // The frozen head rides in the system message, so it is split out and named
-  // rather than hiding inside "system and tools" (§5.1).
+  // -> ADR-0004 -- §3: the head is named, not hidden in "system and tools"
   const frozenHeadTokens = input.frozenHeadTokens ?? 0;
   const space =
     `space: system and tools ~${thousands(input.systemTokens - frozenHeadTokens)}` +
@@ -345,17 +248,12 @@ export function renderStateBlock(input: StateBlockInput): string {
     ` · transcript ~${thousands(input.transcriptTokens)} · ` +
     `tool work ~${thousands(input.toolWorkTokens)} · atlas ~${thousands(input.sizes.atlas)} · ledger ~${thousands(input.sizes.ledger)} · ` +
     `chat ~${thousands(input.sizes.chat)}` +
-    // Only when something is pinned: a cost of zero is not worth a clause, and
-    // the line is already the longest in the block.
+    // -> ADR-0004 -- §3: a cost of zero is not worth a clause
     (input.sizes.ephemera === 0 ? "" : ` · pinned ~${thousands(input.sizes.ephemera)}`);
-  // One line per write observed in this session, named by handle. The line says what
-  // the write was; the letter already says which book holds it.
   const pending: string =
     input.pending.length === 0
       ? "session-observed writes (not exhaustive): none"
       : ["session-observed writes (not exhaustive):", ...input.pending.map((write) => `  ${input.resolveHandle(write.kind, write.id) ?? `${write.kind} (handle unavailable)`} · ${pendingWord(write, input.person)}`)].join("\n");
-  // Staleness is a fact about the note, not about the file: the file moved on
-  // after the note was written.
   const stale: string =
     input.stale.length === 0
       ? "stale: nothing"
@@ -410,10 +308,7 @@ export function renderStateBlock(input: StateBlockInput): string {
     ...(input.hasFilePins ? [`file pins: the frozen head may differ from live pins${capabilities.has("collapse") ? "; collapse refreshes it" : ""}`] : []),
     marks,
     ...attentionLines,
-    // The one static steering line, and a deliberate rarity (§5.3): it is in
-    // full blocks only (a generation start or resume), never in a footer or a
-    // delta, because the block is kept and not re-rendered per request. A rare
-    // exception to the no-static-prompt rule.
+    // -> SPEC.md -- §5.3: the one static line, in a full block only
     `channel: all text response you want ${input.person} to see must go through chat; plain text is for problem solving, metacognition, and self-steering`,
     STATE_BLOCK_CLOSE,
   ].join("\n");
@@ -431,16 +326,8 @@ export interface MessageLike {
   readonly timestamp?: number;
 }
 
-/**
- * Split the payload into the estimates the block reports. The system
- * message is read as the flattened prompt the model sees: content, named
- * sections, and tool declarations — and the frozen head's `carto-context`
- * section is split out of it as `frozenHeadTokens`, a subset of systemTokens,
- * so callers that add a fresh projection (the after-collapse prediction) do
- * not count the head twice. An assistant message carrying a tool
- * call counts as tool work, as does every tool-result message; everything
- * else is transcript. Whole-message attribution keeps the parts additive.
- */
+// -> ADR-0004 -- §3: a message is counted whole on one side, so that the parts add up
+/** `frozenHeadTokens` is a part of `systemTokens`, not a figure beside it. */
 export function splitContextMessages(messages: readonly MessageLike[]): {
   systemTokens: number;
   transcriptTokens: number;
@@ -476,18 +363,18 @@ function messageText(message: MessageLike): string | undefined {
   return message.role === "user" && (typeof message.content === "string" || Array.isArray(message.content)) ? userText(message.content) : undefined;
 }
 
-/** The legacy byte-sized marker older sessions stored for a turn the block itself started. */
+/** Whether a user message is `STATE_BLOCK_MARKER` and nothing else. */
 export function isMarkerMessage(message: MessageLike): boolean {
   return messageText(message)?.trim() === STATE_BLOCK_MARKER;
 }
 
-/** A user message that is the state block (kept in the body) or the legacy marker: not the person's words. */
+/** Whether a user message is a block, a delta or the marker, and not the person's words. */
 export function isStateBlockMessage(message: MessageLike): boolean {
   const text = messageText(message);
   return text !== undefined && isStateBlockText(text);
 }
 
-/** Drop legacy marker user messages from a payload: a stored marker must never reach the model as a literal. */
+/** The messages without `STATE_BLOCK_MARKER`, which must never reach the model as a literal. */
 export function stripLegacyMarkers<T extends MessageLike>(messages: readonly T[]): T[] {
   return messages.filter((message) => !isMarkerMessage(message));
 }

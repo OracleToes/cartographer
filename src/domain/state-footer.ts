@@ -1,23 +1,4 @@
-/**
- * The state footer: a compact delta appended once to a round's last tool
- * result and never re-rendered, so every later request shares its prefix
- * byte-for-byte. It carries the fill lines while the collapse warning holds
- * (none below it) plus only what changed since the previous footer's snapshot.
- * Pure functions; no runtime wiring.
- *
- *   <carto-state-delta>
- *   context fill: ~81% · [COLLAPSE NEEDED] ...   (or [COLLAPSE WOULD NOT HELP] ...,
- *                                                 then its advice line when it changed)
- *   after collapse: ~12% · what the context would hold if you collapsed now
- *   attention:
- *     - ...
- *   stale cleared: A5
- *   J2 "build" · exited(1) · 14 unread lines
- *   J3 "npm run dev" running 15 min
- *   </carto-state-delta>
- *
- * There is deliberately no channel line here.
- */
+// -> ADR-0004 -- §6: only what changed since the last footer, written once, with an example
 import { staleGuidance, type StateCapability } from "./state-engine.js";
 import { STAMP_DETAILS_KEY, carriesStamp, handleNumber, stripStampParts } from "./item-handles.js";
 import {
@@ -37,10 +18,11 @@ export const STATE_FOOTER_CLOSE = "</carto-state-delta>";
 
 export const SNAPSHOT_VERSION = 6;
 
-/** What the footer diffs. Plain JSON: no functions, no Maps; key order is fixed by `buildSnapshot`. */
+// -> ADR-0004 -- §6: stored as JSON and compared as JSON text
+/** What the footer compares; `buildSnapshot` fixes the order of the keys. */
 export interface StateSnapshot {
   version: typeof SNAPSHOT_VERSION;
-  /** handle (a file's path for file drift, so a handle assigned meanwhile is no change), then the reason as the block words it (guidance included). */
+  /** `handle` is a file's path for file drift; `why` has the guidance in it, as in the block. */
   stale: Array<{ handle: string; why: string }>;
   jobs: Array<{
     handle: string;
@@ -49,43 +31,31 @@ export interface StateSnapshot {
     exitCode: number | null;
     exitSignal: string | null;
     unreadLines: number;
-    /** Programs an exited job left running; absent when none. */
+    /** Programs an exited job left running; absent when there is none. */
     leftovers?: number;
-    /**
-     * The job's line says it started before an edit. A flag, not the file's
-     * path: a second edit to another file is no new fact about the job, so it
-     * must print no second line.
-     */
+    // -> ADR-0004 -- §6: a flag and not the path, so that a second edit prints no second line
     predatesEdit?: true;
   }>;
-  /**
-   * Each running job's last reminder mark: whole minutes run, rounded down to
-   * the reminder interval, when at least one interval has passed. Apart from
-   * `jobs`, so a new mark is one reminder line and not a changed job.
-   * `ran` is the whole minutes run when it was taken, which the line says; it
-   * is no part of the comparison. Optional: a snapshot from before reminders has none.
-   */
+  // -> ADR-0004 -- §6: apart from `jobs`, so a new mark is no changed job; an older snapshot has none
+  /** `minutes`: the last mark a running job passed. `ran`: its minutes then, said but not compared. */
   jobMarks?: Array<{ handle: string; label: string; minutes: number; ran?: number }>;
-  /** `author` is already the person's name or "you". */
+  /** `author` is already the person's name or `you`. */
   marks: Array<{ handle: string; action: string; author: string }>;
-  /** `held` marks the person's pin on a Chat record or an Atlas node, which the line says the agent cannot retire (§3.2). */
+  /** `held`: the person's pin on a Chat record or an Atlas node. */
   pins: Array<{ handle: string; author: string; held?: true }>;
-  /** Resolved handle + the word the block shows. */
+  /** The resolved handle, and the word the block shows. */
   writes: Array<{ handle: string; word: string }>;
   mode: "edit" | "read only";
   pathScope: "strict" | "relaxed";
   vision: boolean | null;
   skills: Array<{ name: string; description: string }>;
-  /** Live body items the pin tool can address, in prompt order; keyed by handle + kind. */
+  /** The live body items in prompt order; handle and kind together name one. */
   items: Array<{ handle: string; kind: string }>;
-  /** The highest `X` number the agent has been told of (a block lists every item; a footer names the output since): what the next footer starts after. */
+  /** The highest `X` number of a live item, 0 for none: the next footer names what is above it. */
   named: number;
   scratch: { state: "off"; reason: string } | { state: "on"; dir: string } | null;
-  /**
-   * The advice line while a collapse now would not help (§5.3): the footer
-   * shows it when it differs from the previous one, not every round.
-   * Optional: absent while a collapse would help, and in older snapshots.
-   */
+  // -> ADR-0004 -- §6: shown again only when it changed
+  /** What to remove before a collapse can help; absent when it would help, and in an older snapshot. */
   blocked?: string;
 }
 
@@ -94,7 +64,7 @@ const isStr = (v: unknown): v is string => typeof v === "string";
 const listOf = (v: unknown, ok: (item: Record<string, unknown>) => boolean): boolean =>
   Array.isArray(v) && v.every((item) => isObj(item) && ok(item));
 
-/** Validate a snapshot read back from storage; anything of another shape or version is undefined. */
+/** A stored snapshot; undefined for another version or shape. `leftovers` and `held` are not checked. */
 export function parseSnapshot(value: unknown): StateSnapshot | undefined {
   if (!isObj(value) || value.version !== SNAPSHOT_VERSION) return undefined;
   const v = value;
@@ -159,7 +129,7 @@ export function buildSnapshot(input: StateBlockInput): StateSnapshot {
   };
 }
 
-/** The advice line while a collapse would not help, as the fill lines show it. */
+/** The advice line as the fill lines have it; no key while there is none. */
 function blockedOf(input: StateBlockInput): { blocked?: string } {
   const [line] = contextFillLines(input).blockedLine;
   return line === undefined ? {} : { blocked: line };
@@ -167,7 +137,7 @@ function blockedOf(input: StateBlockInput): { blocked?: string } {
 
 export const FOOTER_BASELINE_RESET = "state baseline reset: no earlier footer to compare against";
 
-/** Each running job's reminder mark, by the interval in `input` (§5.3). */
+/** The reminder mark of each running job that has run for one interval or longer. */
 function jobMarksOf(input: StateBlockInput): NonNullable<StateSnapshot["jobMarks"]> {
   const interval = input.jobReminderMinutes ?? JOB_REMINDER_MINUTES;
   if (!(interval > 0)) return [];
@@ -180,7 +150,7 @@ function jobMarksOf(input: StateBlockInput): NonNullable<StateSnapshot["jobMarks
   });
 }
 
-/** A running job passed a new reminder mark since `prev`: one line each, never repeated. */
+/** One line for each running job that passed a new mark since `prev`. */
 function diffJobMarks(prev: StateSnapshot["jobMarks"], next: StateSnapshot["jobMarks"]): string[] {
   const before = new Map((prev ?? []).map((mark) => [mark.handle, mark.minutes]));
   return (next ?? []).flatMap((mark) => {
@@ -204,7 +174,7 @@ function jobText(job: StateSnapshot["jobs"][number]): string {
 
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-/** Keyed diff of lists whose entries are named by handle; order of `next` then `prev` is kept. */
+/** What differs between two lists named by handle: `next` in its order, then what left `prev`. */
 function diffByHandle<T extends { handle: string }>(
   prev: readonly T[],
   next: readonly T[],
@@ -223,7 +193,7 @@ function diffByHandle<T extends { handle: string }>(
   return out;
 }
 
-/** Plain line diff as multisets: lines only in `a`, in order. */
+/** The lines of `a` that `b` does not have, in order; a repeated line counts each time. */
 function onlyIn(a: readonly string[], b: readonly string[]): string[] {
   const counts = new Map<string, number>();
   for (const line of b) counts.set(line, (counts.get(line) ?? 0) + 1);
@@ -236,13 +206,8 @@ function onlyIn(a: readonly string[], b: readonly string[]): string[] {
   return out;
 }
 
-/**
- * Items that are gone: a handle in the last footer's snapshot that is not live
- * any more (the person omitted it). Handles are stable and never reused, so a
- * handle on this line is simply no longer there; nothing else is renumbered.
- * What is new is not listed here: a result carries its own handle, and the
- * agent's own output is named by `ownOutputLine`.
- */
+// -> ADR-0004 -- §7: handles are never reused, and what is new names itself
+/** The line for items that were live at the last snapshot and are not any more. */
 function diffItems(prev: StateSnapshot["items"], next: StateSnapshot["items"]): string[] {
   const key = (i: { handle: string; kind: string }): string => `${i.handle}\u0000${i.kind}`;
   const after = new Set(next.map(key));
@@ -250,7 +215,7 @@ function diffItems(prev: StateSnapshot["items"], next: StateSnapshot["items"]): 
   return gone.length === 0 ? [] : [`gone items: ${gone.join(" · ")}`];
 }
 
-/** One live item as the footer may name it: its handle and kind, a call's tool and the handle of its result. */
+/** A live item as the footer may name it; for a call, with its tool and its result's handle. */
 export interface OwnItem {
   handle: string;
   kind: string;
@@ -260,16 +225,8 @@ export interface OwnItem {
 
 const OWN_WORD: Record<string, string> = { reasoning: "reasoning", plainText: "text" };
 
-/**
- * The agent's own output this footer names (`your output: X7 reasoning · X8
- * text · X9 call read → R3`): every `X` item numbered above what an earlier
- * footer or block already named. Model output cannot carry a stamp (changing
- * its bytes would break the server's cache), so it is named here, once, in the
- * round it appeared in; a final plain-text turn has no footer and is named by
- * the next one. Not positional and not capped: each handle is named once.
- * A message Carto added (a skill's page, a restored message) is not the agent's
- * output and is named on a line of its own.
- */
+// -> ADR-0004 -- §7: the model's output cannot carry a stamp
+/** Names each `X` item numbered above `named`; what Carto added is on a line of its own. */
 export function ownOutputLine(items: readonly OwnItem[] | undefined, named: number): string[] {
   const fresh = (items ?? []).filter((item) => item.handle.startsWith("X") && handleNumber(item.handle) > named && item.kind !== "toolResult" && item.kind !== "readResult");
   const word = (item: OwnItem): string =>
@@ -282,8 +239,8 @@ export function ownOutputLine(items: readonly OwnItem[] | undefined, named: numb
   ];
 }
 
+/** What changed, one line each; only `FOOTER_BASELINE_RESET` when `stored` is no usable baseline. */
 export function diffSnapshots(stored: StateSnapshot | undefined, next: StateSnapshot): string[] {
-  // A baseline of an unknown shape or version is no baseline.
   const prev = parseSnapshot(stored);
   if (prev === undefined) return [FOOTER_BASELINE_RESET];
   const out: string[] = [];
@@ -341,17 +298,11 @@ export function diffSnapshots(stored: StateSnapshot | undefined, next: StateSnap
   return out;
 }
 
-/**
- * The footer for one round. The fill lines only while the collapse warning
- * holds (the agent collapses by step, not by fullness), then any attention
- * cues, then what changed since `prev`. A round with nothing to say still gets
- * the footer, empty between its delimiters: it carries the snapshot.
- */
+// -> ADR-0004 -- §6: a round with nothing to say still gets a footer
+/** The footer for one round, and the snapshot that the next one compares with. */
 export function renderFooter(input: StateBlockInput, prev: StateSnapshot | undefined): { text: string; snapshot: StateSnapshot } {
   const snapshot = buildSnapshot(input);
   const { shown, percentageLine, afterCollapseLine } = contextFillLines(input);
-  // The advice under a "collapse would not help" order names the largest
-  // pins; it is shown again only when it changes.
   const blockedLine = snapshot.blocked !== undefined && snapshot.blocked !== parseSnapshot(prev)?.blocked ? [snapshot.blocked] : [];
   const attention = input.attention !== undefined && input.attention.length > 0
     ? ["attention:", ...input.attention.map((line) => `  - ${line}`)]
@@ -367,7 +318,7 @@ export function renderFooter(input: StateBlockInput, prev: StateSnapshot | undef
   return { text, snapshot };
 }
 
-/** Split a trailing footer (and the one newline that joined it) off a tool-result text. */
+/** Splits a trailing footer, and the one newline that joined it, off a result's text. */
 export function splitFooter(text: string): { body: string; footer: string | undefined } {
   if (!text.endsWith(STATE_FOOTER_CLOSE)) return { body: text, footer: undefined };
   const start = text.lastIndexOf(STATE_FOOTER_OPEN);
@@ -379,15 +330,15 @@ export function stripFooter(text: string): string {
   return splitFooter(text).body;
 }
 
-/** The entry kind of a kept full block; its `data` holds the snapshot, so a reopen can rebaseline. */
+/** The entry kind of a kept block or delta; the snapshot in its `data` lets a reopen compare again. */
 export const STATE_BLOCK_ENTRY_KIND = "carto.state";
 
-/** The `data` a kept block's entry carries. */
+/** The `data` that keeps a snapshot in an entry. */
 export function blockEntryData(snapshot: StateSnapshot): { cartoFooter: StateSnapshot } {
   return { cartoFooter: snapshot };
 }
 
-/** The snapshot a kept block's entry carries, if it has one (a continuation's does not). */
+/** The snapshot in an entry's `data`; undefined when it has none, as a continuation. */
 export function blockSnapshotOf(data: unknown): StateSnapshot | undefined {
   if (data === null || typeof data !== "object" || Array.isArray(data)) return undefined;
   return parseSnapshot((data as Record<string, unknown>).cartoFooter);
@@ -396,19 +347,15 @@ export function blockSnapshotOf(data: unknown): StateSnapshot | undefined {
 const isTextPart = (part: unknown): part is { type: "text"; text: string } =>
   part !== null && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string";
 
-/** The result's `details`, when the caller has them: only a result whose details hold a footer snapshot is cut. */
+/** A result's `details`; when given, only a result whose details hold a footer snapshot is cut. */
 export type KnownDetails = { details: unknown };
 const carriesFooter = (details: unknown): boolean =>
   details !== null && typeof details === "object" && !Array.isArray(details) && "cartoFooter" in details;
 
-/**
- * A tool result's content as the tool returned it: the footer is taken off
- * the text part that carries it, part by part (it ends one part, never the
- * joined text). A part that was only the footer is dropped. Content without a
- * footer comes back unchanged (same reference).
- */
+// -> ADR-0004 -- §8: the footer ends one part, never the joined text
+/** The content as the tool returned it; the same reference when there was nothing to take off. */
 export function stripFooterParts<T>(content: T, known?: KnownDetails): T {
-  // A result's stamp is Carto's too: it goes the same way, gated on the same details.
+  // -> ADR-0004 -- §8: the stamp goes the same way, with a gate of the same kind
   if (known !== undefined) {
     const unstamped = stripStampParts(content, known.details);
     if (unstamped !== content) return stripFooterParts(unstamped, known);
@@ -423,7 +370,7 @@ export function stripFooterParts<T>(content: T, known?: KnownDetails): T {
   }) as unknown as T;
 }
 
-/** The footer a tool result's content carries, if any (the newest one when several parts do). */
+/** The footer a result's content carries; the last one when several parts have one. */
 export function footerOfParts(content: unknown, known?: KnownDetails): string | undefined {
   if (known !== undefined && !carriesFooter(known.details)) return undefined;
   if (typeof content === "string") return splitFooter(content).footer;
@@ -434,17 +381,13 @@ export function footerOfParts(content: unknown, known?: KnownDetails): string | 
   return undefined;
 }
 
-/** `text` with a footer put back on its end, the way the hook joins them. */
+/** Puts a footer back on the end of a text, joined as the round's hook joins them. */
 export function appendFooter(text: string, footer: string | undefined): string {
   return footer === undefined ? text : text === "" ? footer : `${text}\n${footer}`;
 }
 
-/**
- * A tool-result message as content, for anything that keeps or shows it apart
- * from the live context: no footer on its text, and no footer snapshot in its
- * details (a copy carrying one would pass as the newest footer-carrying result
- * and become the baseline of the next footer). Other messages are unchanged.
- */
+// -> ADR-0004 -- §8: a copy with a snapshot would become the baseline of the next footer
+/** A tool result without footer, stamp and their details; any other message is unchanged. */
 export function withoutResultFooter<T>(message: T): T {
   if (message === null || typeof message !== "object" || (message as { role?: unknown }).role !== "toolResult") return message;
   const value = message as { content?: unknown; details?: unknown };
@@ -459,24 +402,20 @@ export function withoutResultFooter<T>(message: T): T {
   return copy as unknown as T;
 }
 
-/**
- * The one-shot plain-text nudge (§2.3, §5.7): a final answer that went to plain
- * text instead of `chat` is continued once with this reminder. It rides in the
- * continuation's own kept message, after the state text and a blank line, so it
- * is stored with that message and every later request sends it unchanged.
- */
+// -> SPEC.md -- §5.7: said once, in the continuation's own kept message
+/** `sleep`: whether the generation has the `sleep` tool. */
 export function plainTextNudge(person: string, sleep = true): string {
-  // A generation without `sleep` is never told of it, here included (§10).
+  // -> SPEC.md -- §10: a generation without `sleep` is never told of it
   const base = `your last answer was plain text; ${person} cannot see it — if you meant to tell them something, call chat now`;
   return sleep ? `${base}, else sleep` : base;
 }
 
-/** A continuation's state text with the nudge kept after it, in the same message. `sleep`: the generation's snapshot. */
+/** The state text, a blank line and the reminder, as one message. */
 export function withPlainTextNudge(state: string, person: string, sleep = true): string {
   return `${state}\n\n${plainTextNudge(person, sleep)}`;
 }
 
-/** Whether a kept state message carries the nudge after its closing tag. */
+/** Whether a kept state message has the reminder after its closing tag. */
 export function carriesPlainTextNudge(text: string): boolean {
   return /<\/carto-state(?:-delta)?>\n\nyour last answer was plain text; /.test(text);
 }
