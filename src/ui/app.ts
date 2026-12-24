@@ -100,7 +100,7 @@ import { connectTree, keepFromDeleting, treeCommands, type TreeHost } from "./tr
 import { TreeView } from "./tree-view.js";
 import { drawable, toast, tokens } from "./tokens.js";
 import { Column, edgeLine, panel, PaneScrollView, Row, scrolling, SIDE_BY_SIDE_FROM, sided, splitView, topEdge, type SplitOptions, type Viewport } from "./frame.js";
-import { contextResultRows, transcriptResultText, ephemeralHandleOf, lastNumbers, promptHandles, promptItemsOf, wireOrdered, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
+import { contextPrompt, contextResultRows, transcriptResultText, lastNumbers, promptHandles, promptItemsOf, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
 import type { HandleBase } from "../domain/item-handles.js";
 import { enablePromptPathCompletion } from "./prompt-completion.js";
 
@@ -672,7 +672,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const read = await landedEntries(session);
     // -> ADR-0010 -- §16: the view keeps what it last showed
     if (read === undefined) return;
-    const entries = wireOrdered(read);
+    const { entries, handles } = contextPrompt(read, generation, state.session.state.handleBase);
     const headIdsForContext = await readFile(snapshotPaths(options.root, generation).sidecar, "utf8")
       .then((text) => (JSON.parse(text) as { chat?: string[] }).chat ?? brainState.chat.map((record) => record.id))
       .catch(() => brainState.chat.map((record) => record.id));
@@ -749,18 +749,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       }
     }
 
-    const promptItems = promptItemsOf(entries, generation, state.session.state.handleBase);
-    const promptItemHandles = promptHandles(promptItems);
-    const previewItems = new Map<string, import("../domain/records.js").PinnedEphemeral>();
-    for (const item of promptItems) {
-      if (item.item === undefined) continue;
-      const handle = ephemeralHandleOf(promptItemHandles, item);
-      if (handle !== undefined) previewItems.set(handle, item.item);
-    }
     // -> ADR-0010 -- §12: an older refresh must not hide a mark written meanwhile
     brainState = await brain.read();
-    // -> SPEC.md -- §5.4: a handle means one thing in both views
-    const handles = promptItemHandles;
     // -> ADR-0010 -- §12: a pin placed before the collapse is a promise that the item stays
     for (const item of toolWorkItems) {
       const held = brainState.ephemera.find((carried) => carried.id === String(item.id));

@@ -22,8 +22,8 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 12 | `src/runtime/projection-files.ts` `writeSnapshot` | A crash between the two renames of a rebuild in place leaves the new head beside the old sidecar. The transcript pairs Chat by position, so the records after a missing one would get the wrong id (this last part was only read) | reproduced with a forced failure of the second rename |
 | 13 | `src/runtime/live-session.ts` `openLiveSession` | The first head gets no `fileHandles`, so its pinned files show a bare path, also when they have an `F` handle | reproduced |
 | 14 | SPEC §5.3, `src/domain/state-block.ts` `gatherStateInput` | The spec says that the state lists every entry with a mark. Marks on archived and on ephemeral items are not listed | reproduced for a pinned item; read for archived ones |
-| 15 | `src/ui/app.ts` `syncContextView` | **The Context view can show wrong `X` handles, and the agent can then keep the wrong item.** The app numbers the entries after `wireOrdered` has dropped those that send nothing; the transcript and the agent number the whole log. Causes: a reply that is interrupted or fails after it began, also by "send now"; and an omit that removes the last remaining part of an agent message (a lone `chat` call included), a skill page or a restored message. When the dropped entry had `X` numbers, the `X` handles after it are too low until the next collapse. In a test the view said `X4` for item `X5`; the agent called `collapse` with `keep: ["X4"]`, got no error, and the item was not in the next head. `archive` and `delete` refuse an `X`. The person's own keys act on the right row, but a handle that the agent names can lead them to the wrong one | reproduced with real sessions, without the terminal |
-| 16 | `src/ui/context-view.ts` `ContextView.build` | The stand-in for a missing result gets an invented handle, a count of the result rows. It can repeat a real handle: two rows said `R2`. It also happens while a tool runs, with nothing omitted. SPEC §5.4 says that it has none | reproduced |
+| 15 | `src/ui/app.ts` `syncContextView` | **The Context view can show wrong `X` handles, and the agent can then keep the wrong item.** The app numbers the entries after `wireOrdered` has dropped those that send nothing; the transcript and the agent number the whole log. Causes: a reply that is interrupted or fails after it began, also by "send now"; and an omit that removes the last remaining part of an agent message (a lone `chat` call included), a skill page or a restored message. When the dropped entry had `X` numbers, the `X` handles after it are too low until the next collapse. In a test the view said `X4` for item `X5`; the agent called `collapse` with `keep: ["X4"]`, got no error, and the item was not in the next head. `archive` and `delete` refuse an `X`. The person's own keys act on the right row, but a handle that the agent names can lead them to the wrong one | reproduced with real sessions, without the terminal ; **fixed on 2026-12-24** (merge 594ca4c) |
+| 16 | `src/ui/context-view.ts` `ContextView.build` | The stand-in for a missing result gets an invented handle, a count of the result rows. It can repeat a real handle: two rows said `R2`. It also happens while a tool runs, with nothing omitted. SPEC §5.4 says that it has none | reproduced ; **fixed on 2026-12-24** (merge 594ca4c) |
 | 17 | `src/ui/context-view.ts` | SPEC §8 says that the state row is highlighted for a waiting pin that has no row of its own, such as a file. In the app no row is | reproduced |
 | 18 | `src/ui/app.ts` | The hint of the Context view's pin command says "Atlas and Ledger are pinned only in the archive". That is false for the Atlas | read by two agents |
 | 19 | SPEC §6.3 | It says that the tree is shown without handles when their table cannot be read. The handles read before stay on their rows | reproduced |
@@ -67,6 +67,7 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 57 | `src/ui/frame.ts` `edgeLine` | A right text that fits exactly, with no left text, is not drawn at all. So at exactly one width the figures of the context bar, or the keys of a panel, are gone | reproduced |
 | 58 | `src/ui/preview.ts` `previewTree` | Which notes are drawn as stale changes from run to run | reproduced |
 | 59 | `src/ui/app.ts`, `p` on a result while its tool runs | The pin takes the placeholder "Tool result unavailable…" under a passing id (`…:-1:r`), so the real result is not pinned. A later stand-in can then wear that pin. By reading, a `d` mark has the same fault | reproduced |
+| 60 | `src/ui/app.ts` `syncContextView` | No test runs it, or any part of `runTui`. A wrong call there passes the whole suite | seen: the bug of row 15 was put back there, and 665 of 665 tests passed |
 
 ## Hacks and leftovers
 
@@ -103,7 +104,7 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
   that the head limit depends on. `staleFileHandles` allows 50 ms with no reason given.
 - `src/runtime/tools.ts`: nothing reads `ToolSession.generation`. No caller passes "dir" to `handleOfTouched`. The lookup of an
   Atlas node by its handle is written twice. `sleep` is filtered out of the tool list in two places.
-- `src/ui/app.ts`: `syncContextView` fills `previewItems` and never reads it. The Context view's `onTogglePin` and
+- `src/ui/app.ts`: the Context view's `onTogglePin` and
   `onWithdrawMark` have branches that do nothing. "Stop the TUI, run the editor, resume" is written about seven times.
 - `src/ui/palette.ts`: the three confirmation classes are near copies. Nothing calls `commandLabel` in `src/ui/commands.ts`.
 - `src/domain/brain.ts` `mark.set` and `src/domain/archive.ts` `setArchiveMark` let the agent replace the person's mark. Only
@@ -128,7 +129,6 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
   `Rules` (`FolderRules`), `ready` (`takesKeys`), `connectTree` (`setTreeActs`).
 - A test that the live block has no `pinned` clause when nothing is pinned.
 - A type for `PendingWrite.action`: it would have caught `unmark`.
-- A test that both views give the same handles after a whole entry is omitted, and that the stand-in has none.
 - A type for a list in log order, so that `promptItemsOf` refuses one that `wireOrdered` made.
 - A test that any line after `/wipe` cancels it.
 - A test that `renderReadSlice` gives what pi-durable's `read` gives.

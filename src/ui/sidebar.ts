@@ -346,7 +346,7 @@ export class Sidebar implements Component {
     const describe = (entry: MapEntry) => entry.label.toLowerCase().startsWith(entry.kind)
       ? entry.label : `${entry.kind} ${entry.label}`;
     const detail = entries.length === 1
-      ? `${regions} · ${first.handle} · ~${estimated} tok · ${describe(first)}`
+      ? [regions, first.handle, `~${estimated} tok`, describe(first)].filter((word) => word !== "").join(" · ")
       : `${regions} · ${entries.length} entries · ~${estimated} tok · ${[...new Set(entries.map(describe))].join(", ")}`;
     const room = Math.max(1, width);
     const wrapped = wrapTextWithAnsi(detail, room);

@@ -97,7 +97,7 @@ export interface ContextViewData {
   tools: ContextToolItem[];
   transcriptMessages: ContextDialogueMessage[];
   toolWorkItems: ContextWorkItem[];
-  // -> ADR-0012 -- §2: the app's numbers can still differ from the transcript's
+  // -> ADR-0012 -- §2: `X3` is the same item in both views
   /** The numbering from `promptHandles`; when undefined, the view numbers its rows itself. */
   handles?: PromptHandles | undefined;
   // -> ADR-0012 -- §7: with these there is no tail
@@ -590,6 +590,8 @@ export class ContextView implements Component, Focusable {
     const candidates: Array<{ key: number; order: number; node: PromptNode }> = [];
     let workCount = 0;
     let resultCount = 0;
+    // -> ADR-0012 -- §2: with a numbering given, a row that has no handle shows none
+    const counted = (letter: string, count: number): string => (data.handles === undefined ? `${letter}${count}` : "");
     for (const item of data.toolWorkItems) {
       if (item.kind === "toolResult") resultCount += 1;
       else workCount += 1;
@@ -601,7 +603,7 @@ export class ContextView implements Component, Focusable {
           order: suffix,
           node: {
             id: String(item.id),
-            handle: `X${workCount}`,
+            handle: counted("X", workCount),
             kind: "reasoning",
             label: "thinking",
             summary: oneLine(item.text ?? ""),
@@ -617,7 +619,7 @@ export class ContextView implements Component, Focusable {
           order: suffix,
           node: {
             id: String(item.id),
-            handle: `X${workCount}`,
+            handle: counted("X", workCount),
             kind: "output",
             label: "text",
             summary: oneLine(item.text ?? ""),
@@ -638,7 +640,7 @@ export class ContextView implements Component, Focusable {
           order: suffix,
           node: {
             id: String(item.id),
-            handle: `X${workCount}`,
+            handle: counted("X", workCount),
             kind: "call",
             label: item.name ?? "call",
             summary: oneLine(item.args ?? ""),
@@ -659,7 +661,7 @@ export class ContextView implements Component, Focusable {
           order: suffix,
           node: {
             id: String(item.id),
-            handle: data.handles?.result(String(item.id)) ?? `R${resultCount}`,
+            handle: data.handles?.result(String(item.id)) ?? counted("R", resultCount),
             kind: "result",
             label: "result",
             summary: oneLine(item.output ?? ""),

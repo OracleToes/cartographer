@@ -183,11 +183,6 @@ export function toolRowHandle(handles: PromptHandles, callKey: string, resultKey
   return (resultKey === undefined ? undefined : handles.result(resultKey)) ?? handles.ephemeral(callKey);
 }
 
-/** The `X`, `R` or `S` a prompt item is addressed by; undefined for a person's message that is a Chat record. */
-export function ephemeralHandleOf(handles: PromptHandles, item: PromptItem): string | undefined {
-  return item.kind === "result" ? handles.result(item.key) : handles.ephemeral(item.key);
-}
-
 // -> ADR-0012 -- §2: it only reads the numbers and counts nothing
 /** The handles of these items, by row key and by sweep id. */
 export function promptHandles(items: readonly PromptItem[]): PromptHandles {
@@ -206,6 +201,12 @@ export function promptHandles(items: readonly PromptItem[]): PromptHandles {
     result: (key) => results.get(key),
     pin: pinHandle,
   };
+}
+
+// -> ADR-0012 -- §2: rows and handles from one log, so the two cannot come apart
+/** The entries as the request sends them, and the handles of the whole log. */
+export function contextPrompt<T extends PromptContextEntry>(log: readonly T[], generation: string, base?: HandleBase): { entries: T[]; handles: PromptHandles } {
+  return { entries: wireOrdered(log), handles: promptHandles(promptItemsOf(log, generation, base)) };
 }
 
 /** The last number each letter has used, over these items and `base`: an item not landed yet continues from it. */

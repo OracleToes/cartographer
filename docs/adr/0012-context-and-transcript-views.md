@@ -39,16 +39,16 @@ is one ephemeral item and `R` is a call's result. A `bash` result is `S`, becaus
 it is quoted far more than it is cited.
 
 A number is never moved or reused. Removing an item leaves every other handle
-where it was. So a handle is meant to be the same in the transcript, in the
-Context view and in the agent's own prompt. `promptHandles` only reads the
-numbers: it counts nothing, and nothing moves when an item goes.
+where it was. So a handle is the same in the transcript, in the Context view and
+in the agent's own prompt. `promptHandles` only reads the numbers: it counts
+nothing, and nothing moves when an item goes.
 
-The Context view does not show the same handles yet. The app gives it a list from
-which `wireOrdered` has dropped the entries that send nothing: an entry the person
-omitted whole, or a reply that was interrupted or failed. When a dropped entry had
-`X` numbers, the `X` handles after it in the Context view are too low until the
-next collapse. An omitted result or Chat message of the person has none, so it
-shifts nothing. A stamped result keeps its right handle.
+`wireOrdered` drops the entries that send nothing: an entry the person omitted
+whole, or a reply that was interrupted or failed. Their numbers stay taken, so the
+handles are read from the whole log and never from the entries that are left.
+`contextPrompt` gives the Context view both from one log. Until 2026-12-24 the app
+numbered the entries that were left. Every later `X` was then too low, and the
+agent could keep the wrong item.
 
 `promptItemsOf` feeds the numbering every entry it is given, in log order, an
 omitted one included: the numbers of an omitted entry stay taken. This holds only
@@ -76,7 +76,8 @@ handle, because the numbering and the card use different keys. The card of a
 running tool shows the next free `X`, not the handle its call landed with.
 
 A Context view that is given no numbering counts its rows itself. That is right
-for a frame that stands alone.
+for a frame that stands alone. With a numbering, a row that has no handle in it
+shows none.
 
 ## 3. The order of the request
 
@@ -95,9 +96,8 @@ Handles, the Context view and its payload all read this order.
 
 A result that is in the log but was omitted is gone, not pending. The stand-in
 that the prompt writes for it is no item, and `promptItemsOf` gives it no handle.
-The Context view does not follow this yet: it shows the stand-in as `R` and a
-count of the results so far, also for a call that still runs. That number can
-belong to another item.
+Its row in the Context view shows no handle either. The stand-in for a call that
+still runs shows the handle its result will have.
 
 ## 4. Results
 
