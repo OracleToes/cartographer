@@ -1294,7 +1294,7 @@ async function pauseOrGoOn(session: LiveSession, to?: boolean): Promise<PauseOut
 }
 
 // -> ADR-0006 -- §5: the message first, so that it joins the run of the held reply
-/** Sends a message of the person and ends a pause with it. "now" stops the run first. `page`: `send` waits for a step of the run. */
+/** Sends a message and ends a pause with it. "now" stops the run. `page`: `send` waits for a step of the run. */
 export async function sendAndGoOn<T>(session: LiveSession, how: "now" | "steer" | "followUp", send: () => Promise<T>, page = false): Promise<T> {
   if (how === "now") await interruptRun(session);
   if (!session.state.paused) return send();
