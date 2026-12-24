@@ -510,8 +510,8 @@ nothing to clean up, and a pid that is used again means nothing. The note beside
 - When whoever read the output has gone (EPIPE), the agent goes on. Its work does not
   depend on the output.
 
-**The end.** Headless and an error end the process with `endWith`, and not only with
-an exit code. An input pipe that somebody holds open, or work that a failure left
-behind, would keep the process alive with nobody reading it. What was written must
-reach its reader first. A reader that takes nothing for `DRAIN_MS` is not waited for
-any more.
+**The end.** Headless, at `/quit` or at the end of its input, and an error end the
+process with `endWith`, and not only with an exit code. An input pipe that
+somebody holds open, or work that a failure left behind, would keep the process
+alive with nobody reading it. What was written must reach its reader first. A
+reader that takes nothing for `DRAIN_MS` is not waited for any more.
