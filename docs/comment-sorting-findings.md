@@ -48,6 +48,11 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 38 | ADR 0001 §8, `spillSink` | The ADR says that a command fails when its spill file cannot be made. The code only cuts the output, and the command goes on | read |
 | 39 | SPEC §7, the `sleep` row | It says that `sleep` is refused after once in a run. SPEC §10 and the code say once for each message of the person | read |
 | 40 | SPEC §5.1, `src/runtime/carto-extension.ts` `separateFrozenHead` | SPEC moves the head into the first user turn for local providers only. The code does it for every provider | read |
+| 41 | `src/ui/app.ts` `submitMessage` | In every send mode it lets go of a reply that a pause holds. SPEC §9 says that a steer does not break the stream. It also leaves `state.paused` true, so the header probably still says PAUSED | read |
+| 42 | `src/ui/help-panel.ts` `helpExtras` | `f1` lists `/help` and `/pause`, but in the terminal app the prompt handles neither, so they go to the agent as messages. `/use` works and is not listed | read |
+| 43 | `src/ui/app.ts`, the `pause` command | Its label is made once, at the start, so it always says "pause the run", also when the run is paused | read |
+| 44 | `src/ui/app.ts` `performTranscriptRebuild` | A plain-text reply that the person made Chat stays below all later work until a collapse, because its place comes from its time and that of other rows from their entry | read |
+| 45 | `src/ui/compose.ts` `composeInEditor` | An editor that a signal stopped counts as having ended well. `editSourceFile` counts it as failed | read |
 
 ## Hacks and leftovers
 
@@ -84,6 +89,9 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
   that the head limit depends on. `staleFileHandles` allows 50 ms with no reason given.
 - `src/runtime/tools.ts`: nothing reads `ToolSession.generation`. No caller passes "dir" to `handleOfTouched`. The lookup of an
   Atlas node by its handle is written twice. `sleep` is filtered out of the tool list in two places.
+- `src/ui/app.ts`: `syncContextView` fills `previewItems` and never reads it. The Context view's `onTogglePin` and
+  `onWithdrawMark` have branches that do nothing. "Stop the TUI, run the editor, resume" is written about seven times.
+- `src/ui/palette.ts`: the three confirmation classes are near copies. Nothing calls `commandLabel` in `src/ui/commands.ts`.
 
 ## What a type, a test or a lint rule could hold
 
@@ -101,3 +109,5 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 - A test that `renderReadSlice` gives what pi-durable's `read` gives.
 - `atlasMode` in the generation's facts, beside `sleep`. A result of its own for a live delete that failed.
 - A test that Carto's limits for a result equal pi-durable's defaults, and one for the groups of skills.
+- A test that the prompt handles every `/command` that `f1` lists, and that `f1` lists every one it handles.
+- One helper that runs an editor, so that a stopped TUI always comes back.
