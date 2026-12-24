@@ -129,9 +129,9 @@ the catalog change.
 
 One run registers both kinds of provider, so the person can switch between them.
 Anthropic is registered when the run starts on an Anthropic model, or when the
-environment holds a credential (`anthropicCredentialInEnvironment`). It looks
-for names that pi-ai's resolver reads, in `providers/anthropic`, and for one more:
-`ANTHROPIC_IDENTITY_TOKEN`, which pi-ai 1.11.0 does not read.
+environment holds a credential (`anthropicCredentialInEnvironment`). That function
+looks for the names that pi-ai's resolver reads, in `providers/anthropic`, and for
+one more: `ANTHROPIC_IDENTITY_TOKEN`, which pi-ai 1.11.0 does not read.
 
 ## 6. The command line, and saving a model
 
