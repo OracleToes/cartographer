@@ -18,4 +18,4 @@ Items are listed for the breaking phase, which runs only when Momo asks. Likelih
 | 10 | Debug dumps of `lastStateBlock` (`app.ts:2156`, `collapse-log.ts:158`) no longer show fill below the warning; the log's `fillPercent` field still records it | low | verifier |
 | 11 | `collapseWarningPercent: 100` means the lines show only at 100%, so in practice never | low | builder |
 | 12 | The after-collapse estimate includes the block's own size, which is now a few tokens smaller below the warning | low | builder |
-| 13 | `npm run lint:comments` (not part of `npm test`) already flagged `state-block.ts` over its comment baseline; this change adds ten more lines | low | builder |
+| 13 | `npm run lint:comments` (not part of `npm test`) already flagged `state-block.ts` over its comment baseline; this change adds ten more lines. Settled on 2026-12-24: the comments of `src/` are sorted, and there is no baseline any more | low | builder |

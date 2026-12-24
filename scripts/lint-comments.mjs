@@ -90,8 +90,8 @@ for (const [file, { comments }] of files) {
 }
 
 if (problems.length > 0) {
-  console.error("lint:comments: failed. Delete the comment, move a decision to docs/adr and leave a pointer, or make it a one-line Contract (skills/delete-comments/SKILL.md).");
+  console.error("lint:comments: failed. Delete the comment, move a decision to docs/adr and leave a pointer, or make it a Contract: one `/** line */` of at most 120 characters, directly above a declaration, after any pointer (skills/delete-comments/SKILL.md).");
   for (const problem of problems) console.error(`  ${problem}`);
   process.exit(1);
 }
-console.log(`lint:comments: ok (${[...files.keys()].filter((file) => file.startsWith("src/")).length} files in src/ hold only pointers and Contracts).`);
+console.log(`lint:comments: ok (${[...files.keys()].filter((file) => file.startsWith("src/")).length} files in src/ checked).`);
