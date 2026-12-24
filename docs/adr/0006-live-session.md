@@ -440,6 +440,12 @@ not for the agent is carried out as it is read. Steers wait. At the end:
   breaks off.
 - At the end of the input a pause ends too. Nobody is left to end it.
 
+**A question** (`/wipe`, `/scratch clear`) is confirmed only by the next nonempty line
+that is read (SPEC.md §6). So the lines are compared as they are read (`questionOf`),
+and not as they act. `/pause` and `/steer` act at once, while a `/wipe` written before
+them can still wait for a run. The queue keeps the question with its line. A question
+that a later line has already called off is still shown, with "cancelled" under it.
+
 **A terminal as input.** `readline` then handles the terminal: the echo and the line
 editing. Without that, a person could sit at a screen with no prompt and no way to
 type. Piped input stays plain.

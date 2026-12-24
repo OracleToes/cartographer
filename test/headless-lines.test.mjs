@@ -285,18 +285,56 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
   });
 
   // Break caught: a line between the question and the confirmation did not call the wipe off.
-  for (const between of ["/pause", "/steer STEER_LINE"]) {
+  for (const between of ["/pause", "/pause x", "/steer STEER_LINE", "/steer", "/scratch clear", "/scratch confirm", "/jobs"]) {
     test(`${between} between \`/wipe\` and \`/wipe confirm\` cancels the wipe`, async () => {
       await carto(async ({ send, request, sees, text, ended }) => {
         send("/wipe", between, "/wipe confirm", "/quit");
-        if (between !== "/pause") call((await request()).res, "sleep", {});
+        if (between === "/steer STEER_LINE") call((await request()).res, "sleep", {});
         await sees("(wipe cancelled)");
         assert.equal(await ended(), 0);
-        assert.match(text(), /confirmation was not armed/);
+        assert.match(text(), /run \/wipe first; confirmation was not armed/);
         assert.doesNotMatch(text(), /fresh session ready/);
       });
     });
   }
+
+  test("`/wipe` between `/scratch clear` and `/scratch confirm` cancels the clear", async () => {
+    await carto(async ({ send, sees, text, ended }) => {
+      send("/scratch clear", "/wipe", "/scratch confirm", "/quit");
+      await sees("(scratch clear cancelled)");
+      assert.equal(await ended(), 0);
+      assert.match(text(), /run \/scratch clear first; confirmation was not armed/);
+      assert.doesNotMatch(text(), /the folder is empty again/);
+    });
+  });
+
+  // Break caught: a line that acts at once during a run came before the question it had to call off.
+  for (const between of ["/steer STEER_LINE", "/steer", "/pause x", "/resume"]) {
+    test(`${between} during a run cancels a wipe that still waits for the run to end`, async () => {
+      await carto(async ({ send, request, sees, text, ended }) => {
+        send("start the work");
+        const first = await request();
+        send("/wipe", between, "/wipe confirm", "/quit");
+        await new Promise((resolve) => { setTimeout(resolve, 100); });
+        call(first.res, "sleep", {});
+        // These two start a run of their own when their turn comes.
+        if (between === "/steer STEER_LINE" || between === "/resume") call((await request()).res, "sleep", {});
+        await sees("(wipe cancelled)");
+        assert.equal(await ended(), 0);
+        assert.doesNotMatch(text(), /fresh session ready/);
+      });
+    });
+  }
+
+  test("`/wipe confirm` right after `/wipe` wipes, once", async () => {
+    await carto(async ({ send, sees, text, ended }) => {
+      send("/wipe", "", "/wipe confirm", "/wipe confirm", "/quit");
+      await sees("fresh session ready");
+      assert.equal(await ended(), 0);
+      assert.equal(text().split("fresh session ready").length, 2);
+      assert.match(text(), /confirmation was not armed/, "the second confirmation has no question");
+    });
+  });
 
   // Break caught: the wipe waited for a message that waited for the held run, and Carto hung for good.
   test("a wipe during a pause of a run the agent started itself drops the message behind it", async () => {
