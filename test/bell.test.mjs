@@ -54,21 +54,33 @@ def linger(seconds):
 key = lambda data: os.write(fd, data)
 try:
     until('message')
-    key(b'hello\r')
+    # In one write: the collapse by hand is asked before the watch has told of the run that the message starts.
+    key(b'hello\r\x0fxc' if scenario == 'cut at once' else b'hello\r')
     if scenario == 'rests':
         until(lambda: len(rang) > 0)
         key(b'tidy\r'); until('collapse stopped'); until(lambda: len(rang) > 1)
         key(b'by hand\r'); until(lambda: requests() == 5); until('· running')
     elif scenario == 'own acts':
         until('· running')
-        key(b'\x18'); until('interrupt sent'); linger(0.3)
-        key(b'again\r'); until(lambda: requests() == 2)
+        key(b'\x18'); until('interrupt sent'); linger(0.3); mark()
         key(b'\x1b[Z'); until('send mode: after the run')
+        key(b'again\r'); until(lambda: requests() == 2); until('· running')
         key(b'more\r'); until('you · sends after the run'); mark()
-        open(go, 'w').close()
-        until(lambda: requests() == 3); until('· running')
+        key(b'\x18'); until('interrupt sent'); until(lambda: requests() == 3 and len(rang) > 0); mark()
+        key(b'work\r'); until(lambda: requests() == 4); until('· running')
         key(b'\x16'); until('● paused'); linger(0.3)
-        key(b'last\r'); until(lambda: requests() == 4 and len(rang) > 0)
+        key(b'last\r'); until(lambda: requests() == 5 and len(rang) > 1)
+    elif scenario == 'cut at once':
+        until('collapsed and rebuilt'); linger(0.3); mark()
+        rung, asked = len(rang), requests()
+        key(b'\x0f'); until('one letter lands'); key(b'c')
+        key(b'\x1b[Z'); until('send mode: after the run')
+        key(b'again\r'); until(lambda: requests() == asked + 1)
+        key(b'then\r'); until('you · sends after the run')
+        open(go, 'w').close()
+        until(lambda: requests() == asked + 2 and len(rang) > rung)
+        # The request of hello may or may not have left before the collapse cut it: these bells count from the collapse.
+        rang[rung:] = [bell - asked for bell in rang[rung:]]
     elif scenario == 'failures':
         until('the model did not answer'); until(lambda: len(rang) > 0)
         db = sqlite3.connect(glob.glob(root + '/.brain/context/*.sqlite')[0])
@@ -76,6 +88,7 @@ try:
         db.commit(); db.close()
         key(b'again\r'); until('● session failed'); until(lambda: len(rang) > 1)
     # The screen is drawn again, and Carto keeps waiting: no bell may follow.
+    mark()
     key(b'\x0f'); until('one letter lands'); key(b'x')
     # In the Context view the key c collapses by hand: it stops the run, and the agent does not start again.
     if scenario == 'rests': key(b'c'); until('collapsed and rebuilt')
@@ -104,10 +117,11 @@ const project = async (answer, scenario) => {
       res.end(JSON.stringify({ data: [{ id: "Swift", context_length: 32000 }] }));
       return;
     }
-    req.resume();
+    let body = "";
+    req.on("data", (part) => { body += part; });
     req.on("end", () => {
       appendFileSync(paths.counter, ".");
-      answer(res, statSync(paths.counter).size, paths);
+      answer(res, statSync(paths.counter).size, paths, body);
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -150,38 +164,57 @@ const SCENARIOS = {
     else if (n < 5) calls(res, "collapse", { message: "tidy", next: "go on", keep: [], archive: [] });
     else longCommand(res);
   },
-  "own acts": (res, n, paths) => {
+  // `hello` and a stop; `again` with `more` behind it and a stop; `work` and a pause; `last`.
+  "own acts": (res, n) => {
     ok(res);
-    if (n === 1 || n === 3) return longCommand(res);
-    if (n > 3) return rest(res);
-    // The answer to `again` waits until `more` is queued behind it.
-    const held = setInterval(() => { if (existsSync(paths.go)) { clearInterval(held); rest(res); } }, 20);
-    res.on("close", () => clearInterval(held));
+    if (n === 3 || n === 5) rest(res);
+    else longCommand(res);
   },
   failures: (res) => {
     res.writeHead(401, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: { message: "no such key" } }));
   },
+  // `hello` starts a command that the collapse by hand cuts. `again`, sent after it, is answered with a rest once
+  // `then` is queued behind it, and `then` with a rest.
+  "cut at once": (res, _n, paths, body) => {
+    ok(res);
+    if (!body.includes("again")) return longCommand(res);
+    const held = setInterval(() => { if (existsSync(paths.go)) { clearInterval(held); rest(res); } }, 20);
+    res.on("close", () => clearInterval(held));
+  },
+};
+
+/** The bells each terminal must get: the number of requests the model had received at each bell. */
+const BELLS = {
+  rests: /^BELLS \[2, 4\]\n$/,
+  "own acts": /^BELLS \[3, 5\]\n$/,
+  failures: /^BELLS \[1, 1\]\n$/,
+  // One bell, after `again` and `then`: the two requests since the collapse.
+  "cut at once": /^BELLS \[2\]\n$/,
 };
 
 describe("the terminal bell", { concurrency: true }, () => {
   // Breaks caught, by the bells each terminal must get:
-  // - rests: a bell when Carto starts, at a rest that ends by itself, at the agent's collapse, or at a collapse by hand
-  //   that stops a run; no bell when a run that nobody's message started ends in a rest for good, or when Carto stops
-  //   a collapse and waits.
-  // - own acts: a bell for a stop or a pause of the person; a bell between a run and the message queued behind it; no
-  //   bell for the answer to a message sent after a stop or during a pause.
+  // - rests: a bell when Carto starts, at a rest with seconds, at the agent's collapse, or at a collapse by hand
+  //   that stops a run; no bell at the rest for good that follows the wake (the bell is still armed from `hello`, so
+  //   this does not show that the watch arms it); no bell when Carto stops a collapse and waits.
+  // - own acts: a bell for a stop, or for a pause that cuts the run; no bell for the answer to a message that a stop
+  //   released (only the watch arms the bell for it, and a stop must not leave it mute); no bell for the answer to a
+  //   message sent during a pause.
   // - failures: no bell for a run that fails, or for a session that fails at the person's next message (the store is
-  //   broken before it is sent, so there is no second request).
-  // In all three: a second bell while Carto keeps waiting and the screen is drawn again.
+  //   broken before it is sent, so only the message itself arms the bell, and there is no second request).
+  // - cut at once: a bell for a collapse by hand that is asked before the watch has told of the run it cuts; a bell
+  //   between a run and the message queued behind it.
+  // In all four: a second bell while Carto keeps waiting and the screen is drawn again.
   test("the workspace rings once when Carto comes to wait for the person, and not for a rest that ends, a collapse or the person's own acts", { timeout: 20_000 }, async (t) => {
     if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
-    const bells = { rests: "[2, 4]", "own acts": "[4]", failures: "[1, 1]" };
+    const wrong = [];
     await Promise.all(Object.entries(SCENARIOS).map(([name, answer]) => project(answer, async ({ terminal }) => {
       const { missing, output } = await terminal(name);
       if (missing) return t.skip("python3 is needed for the POSIX PTY test");
-      assert.equal(output, `BELLS ${bells[name]}\n`, name);
+      if (!BELLS[name].test(output)) wrong.push(`${name}: ${output}`);
     })));
+    assert.deepEqual(wrong, []);
   });
 
   // Break caught: the bell reaches headless Carto, whose output a program reads.

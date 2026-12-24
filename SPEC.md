@@ -1743,8 +1743,8 @@ start the agent again until the person acts:
 
 - the agent called `sleep` with no argument (§10);
 - a run failed (§9);
-- Carto stopped a collapse that would only repeat itself (§4), or a collapse
-  failed, and the agent was not started again;
+- Carto stopped a collapse that would only repeat itself (§4), or an automatic
+  collapse failed, and the agent was not started again;
 - a run ended in any other way that leaves the agent stopped;
 - the session failed (§9).
 
@@ -1755,9 +1755,10 @@ It does not ring:
   again on its own (§4);
 - when a message of the person is queued behind the run and starts the next run;
 - for what the person does at the keyboard: a pause that ends the run, letting it
-  go on, a stop, an interrupt, a collapse by hand, a wipe, opening another view,
-  leaving. The work that follows such an act rings when it ends, as any work
-  does: the agent's answer to a message sent during a pause, or after a stop;
+  go on, a stop, an interrupt, a collapse by hand (also one that fails, and one
+  asked right behind a message), a wipe, opening another view, leaving. The work
+  that follows such an act rings when it ends, as any work does: the agent's
+  answer to a message sent during a pause, or to one that a stop sent on;
 - for the state Carto opens in: an agent that already rests, or a session that
   has already failed, rings nothing when Carto starts.
 

@@ -1760,8 +1760,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const runCollapse = (reason: string, automatic = false, trigger?: "agent" | "automatic"): Promise<void> => {
     if (state.collapsing) return Promise.resolve();
     state.collapsing = true;
-    // -> ADR-0010 -- §18: a collapse by hand is the person's own act
-    if (!automatic) bellArmed = false;
     return admitting(() => collapseNow(reason, automatic, trigger));
   };
 
@@ -1860,6 +1858,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       }
     } finally {
       state.collapsing = false;
+      // -> ADR-0010 -- §18: a collapse by hand is the person's own act, and so is the end of the run it cut
+      if (!automatic) bellArmed = false;
       ringIfWaiting();
       headerState.running = state.running;
       transcript.setRunning(state.running);
