@@ -35,6 +35,7 @@ import {
   leanRebuildStatus,
   interruptRun,
   stopRun,
+  restsWithTime,
   openLiveSession,
   setProjectModes,
   resumeSession,
@@ -47,6 +48,7 @@ import {
   sendAndGoOn,
   togglePause,
   waitForRunEnd,
+  type CollapseVerdict,
   type LiveSession,
   type LiveSessionOptions,
 } from "../runtime/live-session.js";
@@ -1357,10 +1359,38 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       transcript.setLive([]);
       showEntries(shown.entries, shown.pending);
       tui.requestRender();
+      ringBell();
     });
   };
 
   let shutdownRequested = false;
+  // -> ADR-0010 -- §18: armed by work seen here, so the state Carto opens in never rings
+  /** The agent has worked since the bell last rang, or since the person last stopped it. */
+  let bellArmed = false;
+  /** How many requested collapses are being judged: what follows the run that ended is not known yet. */
+  let judgingCollapse = 0;
+  const ringBell = (): void => {
+    if (!bellArmed || shutdownRequested) return;
+    bellArmed = false;
+    // -> ADR-0010 -- §18: a write of its own, so it lands between two frames and never inside one
+    terminal.write("\x07");
+  };
+  // -> SPEC.md -- §8: one bell when Carto goes from working to waiting for the person
+  /** Rings once the session is at rest, when only the person can start the agent again. */
+  const ringIfWaiting = (): void => {
+    const session = state.session;
+    if (!bellArmed) return;
+    void (async () => {
+      await waitForRunEnd(session);
+      const resting = await restsWithTime(session);
+      if (session !== state.session || state.running || state.collapsing || judgingCollapse > 0 || session.state.collapseRequested !== null) return;
+      // -> ADR-0010 -- §18: a pause that cut the run is the person's own act, and the work after it arms the bell again
+      if (session.state.cutByPause === true) bellArmed = false;
+      else if (!resting) ringBell();
+    })().catch(() => undefined);
+  };
+  state.activity.onWork = () => { bellArmed = true; };
+  state.activity.onRest = ringIfWaiting;
   let resolveRun: ((code: number) => void) | undefined;
   const runDone = new Promise<number>((resolve) => {
     resolveRun = resolve;
@@ -1737,7 +1767,15 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   // -> ADR-0010 -- §9: asked wherever a run can end, and the session decides
   const serviceCollapseRequest = async (): Promise<void> => {
     if (state.collapsing || shutdownRequested) return;
-    const verdict = await state.session.reviewCollapseRequest();
+    let verdict: CollapseVerdict;
+    judgingCollapse += 1;
+    try {
+      verdict = await state.session.reviewCollapseRequest();
+    } finally {
+      judgingCollapse -= 1;
+    }
+    // -> ADR-0010 -- §18: no collapse follows, so the run that ended was the last thing
+    if (verdict.kind !== "collapse") ringIfWaiting();
     // -> ADR-0010 -- §9: a shutdown may begin while the review reads the Brain
     if (verdict.kind === "none" || shutdownRequested) return;
     if (verdict.kind === "stop") {
@@ -1821,6 +1859,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       }
     } finally {
       state.collapsing = false;
+      // -> ADR-0010 -- §18: a collapse by hand is the person's own act, and so is the end of the run it cut
+      if (!automatic) bellArmed = false;
+      ringIfWaiting();
       headerState.running = state.running;
       transcript.setRunning(state.running);
       await rebuildTranscript();
@@ -2714,7 +2755,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
     stopCommand(() => {
       // -> ADR-0010 -- §5: a stop waits its turn, and sends what was queued behind the run
-      void admitting(() => stopRun(state.session))
+      void admitting(() => {
+        // -> ADR-0010 -- §18: when the stop has its turn, because a collapse before it may have started a run
+        bellArmed = false;
+        return stopRun(state.session);
+      })
         .then(
           ({ interrupted, released }) => {
             const sent = released === 0 ? "" : ` · ${released} queued message(s) sent`;

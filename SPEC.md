@@ -1735,6 +1735,40 @@ first and each key once, for the command it runs. The shortcuts, the palette and
 the jump keep their place at its right end; on a phone's width only the shortcuts
 do.
 
+**The terminal bell rings once when Carto goes from working to waiting for the
+person.** The workspace writes the bell character (BEL) to the terminal, so that a
+terminal, or tmux in its list of windows, can mark the window that needs the
+person. It rings when the agent has worked, the work has ended, and nothing will
+start the agent again until the person acts:
+
+- the agent called `sleep` with no argument (§10);
+- a run failed (§9);
+- Carto stopped a collapse that would only repeat itself (§4), or an automatic
+  collapse failed, and the agent was not started again;
+- a run ended in any other way that leaves the agent stopped;
+- the session failed (§9).
+
+It does not ring:
+
+- for a rest that ends by itself, with seconds or on a job (§10);
+- for a collapse of the agent or an automatic one, after which the agent starts
+  again on its own (§4);
+- when a message of the person is queued behind the run and starts the next run;
+- for what the person does at the keyboard: a pause that ends the run, letting it
+  go on, a stop, an interrupt, a collapse by hand (also one that fails, and one
+  asked right behind a message), a wipe, opening another view, leaving. The work
+  that follows such an act rings when it ends, as any work does: the agent's
+  answer to a message sent during a pause, or to one that a stop sent on;
+- for the state Carto opens in: an agent that already rests, or a session that
+  has already failed, rings nothing when Carto starts.
+
+One change rings one bell. Drawing the screen again rings nothing, and nothing
+rings while Carto keeps waiting: the next bell comes after the agent has worked
+again. The bell also rings while an external editor has the terminal. There is no
+setting for it: whether a bell is heard, shown or ignored is the terminal's to
+decide. Headless Carto (§9) rings no bell, because a program reads its output.
+(Owner request, 2026-12-24.)
+
 **A list's columns line up.** What rows have in common (a handle, a Ledger kind, a
 token cost, a skill's `on` or `off`, a job's state) stands in one column as wide as
 its widest entry on show, so the text after it starts in the same place on every row.
@@ -2095,7 +2129,7 @@ ended the run it starts the agent again; what waited follows. A message,
 ends the pause: a held reply is dropped, and what waited is sent. `/resume` ends
 it too, and starts the agent also when nothing was cut off. A line that is not for the agent, such as `/jobs`
 or `/mode`, is carried out at once and leaves the pause as it is. A wipe during
-a pause drops what waited, and says so.
+a pause drops what waited, and says so. Headless rings no terminal bell (§8).
 
 **A run that fails** (the server is off, the key is refused, the model is gone)
 says why in the transcript, in the place where it failed, and the line stays
