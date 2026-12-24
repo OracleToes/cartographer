@@ -1,0 +1,15 @@
+# Ways the comment check could fail
+
+`npm run lint:comments`, which `npm run lint` runs after Biome. The rules it follows
+are in `skills/delete-comments/SKILL.md`. Nothing here is fixed.
+
+| # | How it could be broken | Likely | Expected by |
+| --- | --- | --- | --- |
+| 1 | `--bless` raises every number at once, so an agent whose comment is refused can run it instead of taking the comment out. The change to the baseline shows in the diff | medium | builder |
+| 2 | A comment after code on the same line, `foo(); // why`, is not counted. The skill counts full-line comments only | medium | builder |
+| 3 | A comment that starts like one a tool reads, such as `// SAFETY: anything`, is not counted | low | builder |
+| 4 | Files that the baseline does not list have no number, so a new comment in them passes. Only their pointers are checked | high | builder |
+| 5 | A deleted comment lowers the number at the next run. Putting the same comment back then fails, until the baseline is put back too | medium | builder |
+| 6 | A pointer to a common name, such as `// -> run`, passes for as long as any code has that word, a string included | medium | builder |
+| 7 | A line inside a template string that starts with `//` or `/*` is counted as a comment | low | builder |
+| 8 | `npm run lint` stops at Biome's first error, so the comment check does not run until Biome passes | medium | builder |
