@@ -1343,6 +1343,12 @@ export async function queuedInputs(session: LiveSession): Promise<number> {
   return (inbox?.items ?? []).filter((item) => item.mode !== "write").length;
 }
 
+// -> SPEC.md -- §10: a rest with a time, on a job or not, ends by itself
+/** Whether a rest is pending that ends without the person. A rest with no time is not stored, and is none. */
+export async function restsWithTime(session: LiveSession): Promise<boolean> {
+  return typeof (await session.harness.snapshot(RestDoc, session.conversation.id, BACKGROUND_CONTEXT))?.active === "number";
+}
+
 // -> ADR-0006 -- §5: pi leaves the queue lying when a run is stopped or fails
 /** Starts a run for what is queued and returns how many; 0 when nothing is, or a run is active and takes it. */
 export async function releaseQueuedInputs(session: LiveSession): Promise<number> {

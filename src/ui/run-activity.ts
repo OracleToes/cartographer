@@ -3,6 +3,10 @@
 export class RunActivity {
   private submissions = 0;
   private live = false;
+  /** Called when work begins: at each submission, and when pi reports a run where it reported none. */
+  onWork: (() => void) | undefined;
+  /** Called when `running` turns false. */
+  onRest: (() => void) | undefined;
 
   get running(): boolean {
     return this.submissions > 0 || this.live;
@@ -10,13 +14,24 @@ export class RunActivity {
 
   beginSubmission(): void {
     this.submissions += 1;
+    this.onWork?.();
   }
 
   endSubmission(): void {
-    this.submissions = Math.max(0, this.submissions - 1);
+    this.end(() => { this.submissions = Math.max(0, this.submissions - 1); });
   }
 
   observeRun(running: boolean): void {
-    this.live = running;
+    if (!running) this.end(() => { this.live = false; });
+    else if (!this.live) {
+      this.live = true;
+      this.onWork?.();
+    }
+  }
+
+  private end(act: () => void): void {
+    const before = this.running;
+    act();
+    if (before && !this.running) this.onRest?.();
   }
 }
