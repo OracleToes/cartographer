@@ -5,7 +5,7 @@ import type { CartoBrain, Mark, PinnedEphemeral } from "../domain/records.js";
 import { parseProjection } from "./context-view.js";
 import type { PanelText } from "./frame.js";
 import { TEXT_END, TEXT_START, wrapText } from "./selection.js";
-import { canvasLine, drawable, drawableName, padLine, raisedLine, renderMarkdown, statusLine, statusWarnLine, tokens } from "./tokens.js";
+import { canvasLine, drawableName, padLine, plainText, raisedLine, renderMarkdown, statusLine, statusWarnLine, tokens } from "./tokens.js";
 import { RecordControls, type RecordAction } from "./record-controls.js";
 
 // -> ADR-0012 -- §12: a key here is the same act as on the Context view's row
@@ -173,9 +173,9 @@ const kindLabel = (card: CardEntry): string => (card.kind === "reasoning" ? "thi
 const kindTint = (card: CardEntry): ((text: string) => string) =>
   card.kind === "reasoning" ? tokens.reasoning : card.kind === "output" ? tokens.output : tokens.tool;
 
-const oneLine = (text: string): string => drawable(text).replace(/\s+/g, " ").trim();
+const oneLine = (text: string): string => plainText(text).replace(/\s+/g, " ").trim();
 const firstLine = (text: string): string => {
-  for (const line of drawable(text).split("\n")) {
+  for (const line of plainText(text).split("\n")) {
     if (line.trim().length > 0) return line.trim();
   }
   return "";
@@ -683,7 +683,7 @@ export class TranscriptView implements Component, Focusable {
       return lines;
     }
     const bodyInk = who === "system" ? tokens.muted : tokens.text;
-    for (const logical of drawable(text).split("\n")) {
+    for (const logical of plainText(text).split("\n")) {
       if (logical.length === 0) {
         lines.push(spine);
         continue;
@@ -702,7 +702,7 @@ export class TranscriptView implements Component, Focusable {
     const cached = this.wrapMemo.get(card.id);
     if (cached !== undefined && cached.width === widthLimit && cached.key === key) return cached.lines;
     const lines: string[] = [];
-    for (const logical of drawable(body).split("\n")) {
+    for (const logical of plainText(body).split("\n")) {
       if (logical.length === 0) {
         lines.push("");
         continue;

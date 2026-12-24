@@ -138,12 +138,14 @@ A column of handles is at least three cells (`F40`) and grows with the project
 runs over.
 
 Text from outside may hold anything: a file or its name, the output of a command,
-what the model writes, what the person pastes. What goes through `drawable` or
-`drawableName` has no escape sequence, no control character but the line break,
-and none of the characters that override, embed or isolate a writing direction,
-because they can reorder a line. A tab becomes four spaces.
+what the model writes, what the person pastes. What goes through `plainText` has
+no escape sequence, no control character but the tab and the line break, and none
+of the characters that override, embed or isolate a writing direction, because
+they can reorder a line. The tab stays, so that a selection copies it (§12).
+`drawable`, for the Tree and the notices, makes four spaces of it, and
+`drawableName` puts a name on one row.
 
-`drawable` reads the sequences by their own grammar and does not use pi-tui's
+`plainText` reads the sequences by their own grammar and does not use pi-tui's
 `stripTerminalSequences`. That one knows only some endings of a sequence, so it
 also takes the text behind `ESC[?25l`, up to the next `m`.
 

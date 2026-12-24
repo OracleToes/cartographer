@@ -14,7 +14,7 @@ import {
 import type { Archive, ArchivedItem } from "../domain/archive.js";
 import { filterText, type PanelText } from "./frame.js";
 import { wrapText } from "./selection.js";
-import { canvasLine, drawable, selectedLine, tokens } from "./tokens.js";
+import { canvasLine, plainText, selectedLine, tokens } from "./tokens.js";
 import { pinHandle } from "./prompt-handles.js";
 
 // -> ADR-0013 -- §5: an archived record has no Brain handle
@@ -299,7 +299,7 @@ export class ArchiveView implements Component, Focusable {
         const value = selected.record?.value as { text?: string } | undefined;
         const text = value?.text ?? selected.ephemeral?.text ?? "";
         const content = `${text}\n\nStored item (all fields):\n${JSON.stringify(selected, null, 2)}`;
-        const wrapped = drawable(content).split("\n").flatMap((line) => wrapText(line, Math.max(1, width - 4)));
+        const wrapped = plainText(content).split("\n").flatMap((line) => wrapText(line, Math.max(1, width - 4)));
         this.detailCache = { item: selected, width, lines: wrapped.map((line) => canvasLine(`  ${line}`, width)) };
       }
       for (const line of this.detailCache.lines) lines.push(line);
@@ -317,9 +317,9 @@ export class ArchiveView implements Component, Focusable {
 function summaryOf(item: ArchivedItem): string {
   if (item.record !== undefined) {
     const value = item.record.value as { title?: string; text?: string };
-    return truncateToWidth(drawable(value.title ?? value.text ?? item.record.kind), 100);
+    return truncateToWidth(plainText(value.title ?? value.text ?? item.record.kind), 100);
   }
-  return truncateToWidth(drawable((item.ephemeral?.text ?? "").slice(0, 400)).replace(/\s+/g, " "), 100);
+  return truncateToWidth(plainText((item.ephemeral?.text ?? "").slice(0, 400)).replace(/\s+/g, " "), 100);
 }
 
 /** The path that a swept `read` was given; undefined when the store recorded none. */

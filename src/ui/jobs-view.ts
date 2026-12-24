@@ -15,7 +15,7 @@ import {
 import { formatExit, type JobLine, type JobSnapshot } from "../runtime/jobs.js";
 import { boxed, type PanelText } from "./frame.js";
 import { wrapText } from "./selection.js";
-import { canvasLine, columnWidth, drawable, drawableName, padColumn, selectedLine, tokens } from "./tokens.js";
+import { canvasLine, columnWidth, drawableName, padColumn, plainText, selectedLine, tokens } from "./tokens.js";
 
 export type JobsInputMode = "browse" | "send" | "start";
 
@@ -42,7 +42,7 @@ function shortStatus(job: JobSnapshot): string {
 }
 
 function renderJobLine(line: JobLine): string {
-  const text = drawable(line.text);
+  const text = plainText(line.text);
   if (line.kind === "stdin") return `${tokens.accent(">")} ${tokens.text(text)}`;
   if (line.kind === "stderr") return `${tokens.danger("[stderr]")} ${tokens.text(text)}`;
   if (line.kind === "system") return tokens.muted(`· ${text}`);
@@ -406,7 +406,7 @@ export class JobsView implements Component, Focusable {
       }
     }
     if (job.pendingPartial.length > 0) {
-      for (const wrapped of wrapText(tokens.text(drawable(job.pendingPartial)), inner)) {
+      for (const wrapped of wrapText(tokens.text(plainText(job.pendingPartial)), inner)) {
         out.push(canvasLine(`${GUTTER}${wrapped}`, width));
       }
     }
