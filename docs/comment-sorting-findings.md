@@ -45,9 +45,9 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 35 | SPEC §4, `src/runtime/collapse.ts` `agentPinRemovals` | SPEC says that a collapse takes off every pin the agent placed. Its pins on Atlas nodes stay | read |
 | 36 | SPEC §7 | It says that a skill's page is below the list. It is below or beside, by width, as §8 says | read |
 | 37 | `src/runtime/skills.ts` `scanSkills` | A `SKILL.md` directly in a root gets the group `..`. A repository that is itself one skill is grouped under its owner only. A linked skill folder is not found | reproduced |
-| 38 | ADR 0001 §8, `spillSink` | The ADR says that a command fails when its spill file cannot be made. The code only cuts the output, and the command goes on | read |
-| 39 | SPEC §7, the `sleep` row | It says that `sleep` is refused after once in a run. SPEC §10 and the code say once for each message of the person | read |
-| 40 | SPEC §5.1, `src/runtime/carto-extension.ts` `separateFrozenHead` | SPEC moves the head into the first user turn for local providers only. The code does it for every provider | read |
+| 38 | ADR 0001 §8, `spillSink` | The ADR says that a command fails when its spill file cannot be made. The code only cuts the output, and the command goes on | reproduced |
+| 39 | SPEC §7, the `sleep` row | It says that `sleep` is refused after once in a run. SPEC §10 and the code say once for each message of the person | reproduced |
+| 40 | SPEC §5.1, `src/runtime/carto-extension.ts` `separateFrozenHead` | SPEC moves the head into the first user turn for local providers only. The code does it for every provider | reproduced |
 | 41 | `src/ui/app.ts` `submitMessage` | In every send mode it lets go of a reply that a pause holds. SPEC §9 says that a steer does not break the stream. It also leaves `state.paused` true, so the header probably still says PAUSED | read |
 | 42 | `src/ui/help-panel.ts` `helpExtras` | `f1` lists `/help` and `/pause`, but in the terminal app the prompt handles neither, so they go to the agent as messages. `/use` works and is not listed | read |
 | 43 | `src/ui/app.ts`, the `pause` command | Its label is made once, at the start, so it always says "pause the run", also when the run is paused | read |
@@ -133,3 +133,5 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 - A test that no text for the agent says "the person" or "the user".
 - `ArchivedItem` as a union by `layer`, and `ContextEditJournal` by `kind`.
 - A lint rule against hex colours outside `palette` and `greyFills`, and one against pi-tui's `wrapTextWithAnsi` in a view.
+- The test at `test/state-block.test.mjs:399` says that `gatherStateInput` writes no session state. It writes
+  `collapseBesideHeadTokens`, and the test does not look at it.

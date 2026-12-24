@@ -1,21 +1,11 @@
-/**
- * The product tools (§7).
- *
- * Plain model text is not Chat. Every tool is scoped and unique; a tool's own
- * description is the authority on what it does and on any bound it carries
- * (§1, §7). A Brain write appears here as the tool's result and as a line in
- * the state's list of session-observed writes — never as a patch to
- * the frozen projection (§5.6).
- */
+// -> SPEC.md -- §7: what each tool does; its description is the authority on that and on its bounds
 import { lstatSync, realpathSync, type Stats, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
 import { arr, int, lit, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 import type { ToolExecutionApi, ToolExecutionResult, ToolRegistration } from "@earendil-works/pi-durable";
 import { defineTool, InboxDoc } from "@earendil-works/pi-durable";
-// The file tools are the package's, not a layer beside them (§7): scoping is
-// the env's cwd, and the two things Carto adds are the `.brain` wall and the
-// existence check on `create` that the package's `write` does not offer.
+// -> ADR-0007 -- §12: the file tools are pi's, with a wall and one check added
 import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { getOrThrow } from "@earendil-works/pi-durable/env";
 
@@ -37,91 +27,65 @@ import { createJobTable, hasJob, jobWaitRefusal, missingJobMessage, noteFileEdit
 
 
 export interface ToolSession {
-  /**
-   * What the agent calls the person: the configured name, or the account that
-   * launched Carto. Every string a tool shows the agent names this person.
-   */
+  /** What the agent calls the person, in every text a tool shows it: the configured name, or the account. */
   person: string;
-  /**
-   * How the head shows the Atlas (config `atlasMode`). Absent: "full". Every
-   * head built or forecast for this session is built in this mode.
-   */
+  /** How every head of this session is built or forecast. Absent: "full". */
   atlasMode?: AtlasMode;
-  /** Active Pi model image-input capability, looked up at use time. */
+  /** Whether the active model takes images, asked when it is used; undefined when the model is not known. */
   modelSupportsImages?: () => boolean | undefined;
-  /** Pending Brain writes since the last rebuild; ephemeral, cleared at collapse. */
+  /** The agent's Brain writes since this session was opened; in memory only. */
   pending: PendingWrite[];
-  /** Set by the collapse tool; the host ends the generation and rebuilds when the run settles. */
+  /** Why a collapse was asked for, by the tool or by a limit; the host acts on it when the run settles. Null: none. */
   collapseRequested: string | null;
-  /** Who triggered the pending collapse request (`agent` tool call vs forced `automatic` limit). */
   collapseTrigger?: "agent" | "automatic" | null;
-  /** The context window in tokens. 0 or absent: unknown, and the head limit is not checked. */
+  /** In tokens. 0 or absent: unknown, and the head limit is not checked. */
   contextWindow?: number;
-  /**
-   * The collapse warning (config `collapseWarningPercent`), in percent of the
-   * window. The head limit of the agent's `collapse` sits a fixed gap under it
-   * (§4). Absent: the default, COLLAPSE_WARNING_PERCENT.
-   */
+  // -> SPEC.md -- §4: the head limit sits a fixed gap under it
+  /** In percent of the window. Absent: `COLLAPSE_WARNING_PERCENT`. */
   collapseWarningPercent?: number;
-  /**
-   * What the context holds beside the head, from the last state render: system,
-   * tools and a state block, in estimated tokens. The after-collapse line adds
-   * the forecast head to it, and so does the head limit. Absent: no render yet,
-   * and the head limit is not checked.
-   */
+  // -> ADR-0007 -- §4: the head limit and the `after collapse:` line are one sum
+  /** Estimated tokens of prompt, tools and a state block. Absent: no state yet, and the head limit is not checked. */
   collapseBesideHeadTokens?: number;
-  /** J handles in the agent's `collapse` `keep`: those exited jobs are exempt from the next collapse's job sweep (§5.3). */
+  /** The J handles in `keep`: the next collapse does not remove these exited jobs. */
   collapseKeepJobs?: string[];
 
-  /** Edit mode or read only mode (§6.1). The person sets it; `create` and `edit` refuse in read only mode. */
+  /** The person sets it; `create` and `edit` then refuse, except in the scratch folder. */
   readOnly: boolean;
-  /** Strict keeps file tools in the project; relaxed lets read/edit use outside paths. */
+  /** With "relaxed", `read` and `edit` take paths outside the project too; `create` never does. Absent: "strict". */
   pathScope?: PathScope;
-  /** Names of the skills the person has turned on for this project. */
+  /** Names of the skills that are on for this project. */
   skills?: string[];
-  /** The generation this context belongs to; recorded on context-sourced pins. */
   generation: string;
-  /** Where this generation's `X`/`R`/`S` numbering starts: every number an earlier generation used is at or below it. */
+  /** The last `X`, `R` and `S` numbers of earlier generations; this one goes on from there. */
   handleBase?: import("../domain/item-handles.js").HandleBase;
-  /** The frozen head's pinned items by the handle they landed with, and the items exposed in the last request. */
+  /** The pinned items in the frozen head, by handle; `liveEphemera` has the items of the last request. */
   headEphemera?: Map<string, PinnedEphemeral>;
   liveEphemera?: Map<string, PinnedEphemeral>;
   loadPromptItems?: () => Promise<PromptItem[]>;
   refreshHeadEphemera?: () => Promise<void>;
-  /**
-   * The length of the longest plain-text part the agent wrote since the
-   * person's last message, trimmed, over every run since then (a timed rest
-   * and its wake do not clear it). The person never sees plain text, so a rest
-   * until they write checks it (§10). 0 or absent: none.
-   */
+  // -> SPEC.md -- §10: a timed rest and its wake do not clear it
+  /** Characters in the agent's longest plain-text part since the person's last message, trimmed. */
   unsentText?: number;
-  /** A rest was already refused for unsent text since the person's last message; the next `sleep` rests, so it cannot loop. */
+  // -> SPEC.md -- §10: once for each message of the person, so it cannot loop
   restRefused?: boolean;
-  /** Every run of this generation that failed, for the transcript: why, and the entry it stands after. In memory only. */
+  // -> ADR-0007 -- §9: which ends of a run are not noted here
+  /** Runs that failed since the session was opened: why, and the entry each stands after. In memory only. */
   runFailures?: Array<{ readonly after: number; readonly text: string }>;
-  /** A run failed and no collapse follows it: what waits behind it is sent (`releaseQueuedInputs`). */
+  /** Called when a run failed and no collapse was asked for; sends what waits behind it. */
   onRunFailed?: () => void;
-  /** The agent said something with `chat`: a host that prints lines prints it now, not when the run ends. */
+  /** Called after each `chat`, so a host that prints lines prints it before the run ends. */
   onChat?: () => Promise<void>;
 }
 
-/**
- * The shortest plain text that counts as something the person may be waiting
- * for. It only skips an empty closing word ("Done."); a one-sentence answer is
- * longer. Length does not tell an answer from a closing remark: what does is
- * that the person's last message has no chat reply (docs/rest-unsent-answer-breaks.md).
- */
+// -> ADR-0007 -- §14: it only skips an empty closing word; length does not tell an answer
+/** In characters. */
 export const REST_UNSENT_TEXT_MIN = 50;
 
-/** What `sleep` answers when it does not rest because the person's last message got plain text and no `chat`. */
 export const restUnsentRefusal = (them: string): string =>
   `Not resting: ${them}'s last message has no reply in chat, and ${them} cannot see the plain text you wrote. Send what is for them with \`chat\`, then sleep. If none of it is for them, call sleep again.`;
 
-/**
- * Whether the person's last message is still without a chat reply: the newest
- * Chat record written by the person or the agent is the person's. A system
- * notice is neither a message nor a reply.
- */
+// -> SPEC.md -- §10: a system notice is neither a message nor a reply
+/** Whether the newest Chat record of the person or the agent is the person's. */
 export const personAwaitsReply = (chat: readonly ChatRecord[]): boolean => {
   return chat.findLast((record) => record.author !== "system")?.author === "user";
 };
@@ -131,25 +95,19 @@ export interface ToolDeps {
   brain: BrainStore;
   session: ToolSession;
   jobs?: JobTable;
-  /** Where skills are looked for; absent means the person's and Carto's own. */
+  /** Where skills are looked for. Absent: the person's folder and Carto's own. */
   skillRoots?: readonly string[];
-  /**
-   * The generation's snapshot of the sleep setting (§10). False leaves the
-   * `sleep` tool out of the list, so a call to it fails as an unknown tool.
-   * Absent: on.
-   */
+  /** False leaves `sleep` out of the list, so a call to it fails as an unknown tool. Absent: on. */
   sleep?: boolean;
 }
 
-// §1 and §2.5: no length limit the person did not set. An empty entry is the
-// agent's own business — the prompt asks it to size what it writes — so these
-// are plain strings and nothing here refuses on a count of characters.
+// -> ADR-0007 -- §13: no limit on length, because the person set none
 const Text = str();
 const HandleRef = str();
 
 const normalizeHandle = (handle: string): string => handle.trim().toUpperCase();
 
-/** `U` handles are gone: a person's message is its Chat record, named by its `C`. */
+// -> ADR-0007 -- §13: an older Brain may still name a `U` handle
 const retiredPersonHandle = (handle: string): string =>
   `${normalizeHandle(handle)} is not a handle any more: the person's messages are Chat records and carry their C handle (for example C3). Use that handle in \`collapse\`'s \`archive\` or \`delete\`, or as an atlas attachment (kind "record"); only the person can pin a Chat record.`;
 
@@ -164,7 +122,7 @@ function resolveKnown(brain: CartoBrain, handle: string, kinds: readonly string[
   return { kind: found.kind, id: found.id };
 }
 
-/** One Brain record by handle, and the kind it lives under. */
+/** The record and its kind. Throws for an unknown handle, and for one that names no record any more. */
 function resolveRecord(
   brain: CartoBrain,
   handle: string,
@@ -188,26 +146,23 @@ function resolveRecord(
   };
 }
 
-/** The refusal to archive or delete a record the person pinned (§3.2). */
+// -> SPEC.md -- §3.2: the person's pin holds a record against the agent
 const personPinned = (handle: string, them: string): string =>
   `${normalizeHandle(handle)} is pinned by ${them}, so it stays: you cannot archive or delete it. Only ${them} can unpin it or retire it.`;
 
-/** What a pin names: an ephemeral item by its id, a file by its canonical path, or an Atlas node by its id. */
+/** An item or an Atlas node by its id, a file by its canonical path. */
 type PinTarget = { kind: "ephemeral"; id: string } | { kind: "file"; path: string } | { kind: "atlas"; id: string };
-/** One planned pin of a `keep` handle: the write to apply (none when nothing changes), and what it names. */
+/** What one `keep` handle asks for; no `write` when nothing changes. */
 interface PinPlan { write?: BrainWrite; target: PinTarget }
-/** One Brain record that `collapse` archives or deletes, and the handle the call named it by. */
+/** A record that `collapse` archives or deletes, with the handle the call named it by. */
 type RetireTarget = ReturnType<typeof resolveRecord> & { handle: string };
 
 const pendingWrite = (session: ToolSession, write: PendingWrite): void => {
   session.pending.push(write);
 };
 
-/**
- * Resolve one attachment: a file path that stays inside the project root
- * (scoped, never required to exist — the stale mark is what notices it), or
- * a handle naming any other record. The caller carries the resolved value.
- */
+// -> ADR-0007 -- §13: the file need not exist, and the stale mark notices it
+/** Throws for a path outside the project or in `.brain`, and for an unknown handle. */
 function resolveAttachment(
   current: CartoBrain,
   root: string,
@@ -231,20 +186,14 @@ function resolveAttachment(
 const textOutput = (text: string): ToolExecutionResult => ({ output: [{ type: "text", text }] });
 const errorOutput = (text: string): ToolExecutionResult => ({ output: [{ type: "text", text }], isError: true });
 
-/**
- * The seam a model leaves when it writes one parameter twice in a call: the
- * first value's closing tag, then the opening tag of the next. The server's
- * parser keeps both, markup included, as one string (§7).
- */
+// -> SPEC.md -- §7: a parameter written twice arrives as one string, with the markup between the two values
 const REPEATED_PARAMETER = /<\/parameter>\s*<parameter(?:=|\s+name=)["']?([\w.-]*)/;
 
-/**
- * Arguments that carry file text or a shell line, where this markup can be
- * what the agent means to write. `true` exempts the whole tool.
- */
+// -> SPEC.md -- §7: file text and a shell line may hold this markup on purpose
+/** The arguments that are not checked; `true` is the whole tool. */
 const MARKUP_ALLOWED: Record<string, true | readonly string[]> = { read: true, edit: true, create: true, bash: ["command"] };
 
-/** The top-level argument whose value holds the seam, and the parameter it repeats. */
+/** The top-level argument that holds the markup, and the parameter written twice; undefined when there is none. */
 export function repeatedParameterIn(toolName: string, args: unknown): { argument: string; repeated: string } | undefined {
   const allowed = MARKUP_ALLOWED[toolName];
   if (allowed === true || args === null || typeof args !== "object") return undefined;
@@ -265,11 +214,7 @@ export function repeatedParameterIn(toolName: string, args: unknown): { argument
   return undefined;
 }
 
-/**
- * The tool, refusing a call whose argument holds a repeated parameter before
- * anything runs: such a call would store or act on the markup and every copy
- * of the value (§7).
- */
+// -> SPEC.md -- §7: such a call would store or act on the markup and every copy of the value
 export function refusingRepeatedParameters(tool: ToolRegistration): ToolRegistration {
   return {
     ...tool,
@@ -285,7 +230,7 @@ export function refusingRepeatedParameters(tool: ToolRegistration): ToolRegistra
   };
 }
 
-/** `f3`, `F03` and ` F3 ` all name F3; anything that is not a D/F handle comes back trimmed and upper-cased. */
+/** `f3`, `F03` and ` F3 ` all give F3; anything that is no D or F handle comes back trimmed, in upper case. */
 function canonicalTreeHandle(handle: string): string {
   const [, kind, number] = /^([DF])0*(\d+)$/i.exec(handle.trim()) ?? [];
   return kind === undefined ? handle.trim().toUpperCase() : `${kind.toUpperCase()}${number}`;
@@ -295,23 +240,13 @@ const looksLikeTreeHandle = (text: string): boolean => /^\s*[DF]\d+\s*$/i.test(t
 
 const looksLikeAtlasHandle = (text: string): boolean => /^\s*A\d+\s*$/i.test(text);
 
-/** Whether the project root holds a regular file with literally this name. */
+/** Whether the project root holds a regular file with exactly this name, or a link to one. */
 function isRealFile(root: string, name: string): boolean {
   try { return statSync(resolve(root, name.trim())).isFile(); } catch { return false; }
 }
 
-/**
- * The Atlas node a `read` path names, when it is an Atlas handle. A real file
- * of that name is still the file, so this returns undefined for it, as for any
- * other path. A name shaped like an Atlas handle that names no node is an
- * error which says so: the package's "no such file" would send the agent
- * looking for a file.
- */
-/**
- * The live Atlas node a `read` result quotes, by the path the read was given,
- * or undefined when the read was of a file. Never throws: a pin asks this of a
- * result that already exists.
- */
+// -> ADR-0007 -- §13: a pin on a read of a node goes on the node
+/** The live node that a `read` of this path quotes; undefined when the read was of a file. Never throws. */
 export function atlasNodeQuoted(root: string, current: Pick<CartoBrain, "handles" | "atlas">, path: string | undefined): { id: string; handle: string } | undefined {
   if (path === undefined || !looksLikeAtlasHandle(path) || isRealFile(root, path)) return undefined;
   const handle = normalizeHandle(path);
@@ -325,22 +260,21 @@ function atlasNodeRead(root: string, current: CartoBrain, path: string): AtlasNo
   const named = normalizeHandle(path);
   const found = findByHandle(current.handles, named);
   const node = found?.kind === "atlas" ? current.atlas.find((candidate) => candidate.id === found.id) : undefined;
-  // An archived or deleted node has no handle any more, so it is unknown too.
+  // -> ADR-0007 -- §12: pi's "no such file" would send the agent looking for a file
   if (node === undefined) {
     throw new Error(`No Atlas node here has the handle ${named}, and no file is named ${named}. Take a handle from the Atlas in your context.`);
   }
   return node;
 }
 
-/** A node's whole unit, as a `full` head holds it: header, text, links, attachments. */
+/** The node as a full head holds it: header, text, links and attachments. */
 const atlasNodeText = (current: CartoBrain, node: AtlasNode): string => atlasNodeLines(current, node).join("\n");
 
-/** What the project's table says a handle names. A vanished path comes back retired. */
 async function lookupTreeHandle(root: string, brain: BrainStore, handle: string): Promise<TreeHandleLookup> {
   return (await brain.treeHandles(root)).resolve(canonicalTreeHandle(handle));
 }
 
-/** The error for a handle that is not active: retired names the path it last had, unknown says what to use instead. */
+/** A retired handle names the path it last had; an unknown one says what to use instead. */
 function refusedTreeHandle(found: Exclude<TreeHandleLookup, { state: "active" }>, raw: string): Error {
   if (found.state === "retired") {
     return new Error(`${found.handle} named ${found.rel}, which was deleted or moved, so the handle is retired and is never reused. Give a path: find the file with \`rg --files\` in \`bash\` (a moved file gets a new handle).`);
@@ -351,14 +285,10 @@ function refusedTreeHandle(found: Exclude<TreeHandleLookup, { state: "active" }>
   );
 }
 
-/**
- * The handle of a file or directory, assigned when this is its first touch;
- * undefined for a path outside the project, inside `.brain` or `.git`, or one
- * that cannot be keyed.
- */
+// -> SPEC.md -- §5.4: which paths never get a handle
+/** The handle, given now if there is none yet; undefined when the path cannot have one. */
 async function handleOfTouched(root: string, brain: BrainStore, absolute: string, kind: "file" | "dir" = "file"): Promise<string | undefined> {
   try {
-    // A path that is not on the disk gets no handle: nothing is there to name.
     try { lstatSync(absolute); } catch { return undefined; }
     const key = treeKey(root, absolute);
     if (key.split("/").some((part) => part === ".brain" || part === ".git")) return undefined;
@@ -369,7 +299,7 @@ async function handleOfTouched(root: string, brain: BrainStore, absolute: string
   }
 }
 
-/** The handle of the file a tool just served, found by the package's own path rule. */
+// -> resolveToolFile -- finds the file by the rule of pi's own tools
 async function handleOfPathArg(root: string, brain: BrainStore, scope: PathScope, path: string): Promise<string | undefined> {
   try {
     return await handleOfTouched(root, brain, resolveToolFile(root, path, scope));
@@ -378,19 +308,13 @@ async function handleOfPathArg(root: string, brain: BrainStore, scope: PathScope
   }
 }
 
-/** A result with a short mention of the handle its file now has. */
 function withHandleNote<T extends { output?: ToolExecutionResult["output"] }>(result: T, handle: string | undefined): T {
   if (handle === undefined || result.output === undefined) return result;
   return { ...result, output: [...result.output, { type: "text" as const, text: `(${handle})` }] };
 }
 
-/**
- * A handle names its path through the project's table: active gives the path,
- * retired says it was deleted or moved, unknown says what to use. A name
- * shaped like a handle that is a real file is still a path, so a real file is
- * never shadowed. The walls and scope are enforced on the path afterwards,
- * exactly as for a typed one.
- */
+// -> ADR-0007 -- §12: a real file with the name of a handle is still the file, unless that handle is active
+/** The path a D or F handle names, or `path` itself when it is none. Throws for a retired or unknown handle. */
 async function fileToolPath(root: string, path: string, brain: BrainStore): Promise<string> {
   if (!looksLikeTreeHandle(path)) return path;
   const found = await lookupTreeHandle(root, brain, path);
@@ -401,8 +325,7 @@ async function fileToolPath(root: string, path: string, brain: BrainStore): Prom
   throw refusedTreeHandle(found, path);
 }
 
-/** Wrap the package environment at the actual filesystem operations, after Pi
- * has normalized paths and selected read-path variants. Shell is unaffected. */
+// -> ADR-0007 -- §12: checked at the file operations, on the path pi really uses
 function fileToolApi<T extends ToolExecutionApi>(api: T, root: string, scope: PathScope, readOnly = false): T {
   const env = api.env;
   if (env === undefined) return api;
@@ -421,7 +344,7 @@ function fileToolApi<T extends ToolExecutionApi>(api: T, root: string, scope: Pa
       if (typeof key === "string" && operations.has(key)) {
         return (path: string, ...args: unknown[]) => {
           assertFileScope(root, path, scope);
-          // The package may have found the file under another spelling, so the write itself is judged.
+          // -> ADR-0007 -- §12: pi may have found the file under another spelling, so the write itself is judged
           if (readOnly && key === "writeFile" && !scratchWriteAllowed(root, path)) refuseWhenReadOnly(true);
           return Reflect.apply(value, target, [path, ...args]);
         };
@@ -438,24 +361,14 @@ function fileToolApi<T extends ToolExecutionApi>(api: T, root: string, scope: Pa
   });
 }
 
-/**
- * `read`, from the package, with Carto's `.brain` wall in front of it. The
- * arguments are the package's — a path, an offset, and a limit — and the
- * package's own bounds are the tool's bounds (§1). `wrapTool` keeps the
- * package tool's types, so nothing here restates its schema.
- */
 function scopedRead(root: string, session: ToolSession, brain: BrainStore): ToolRegistration {
   const base = createReadTool();
   return defineTool({
     ...base,
-    // The package's sentence states the tool's own bounds (§1) and stays; what
-    // Carto adds is how the file is named and how to keep reads slim.
-    // The Atlas sentence is said only where the head holds an index: in a
-    // `full` head every node is whole already, and the words stay as they were.
+    // -> ADR-0007 -- §12: pi's sentence states the bounds; the one on Atlas handles is for an index head only
     description: `${base.description ?? ""} Name the file by its handle (F, stable for the project) or a path; strict scope stays in the project, relaxed scope permits outside paths. The reply notes the file's handle. Use \`offset\` and \`limit\` to read only the slice you need.${session.atlasMode === "index" ? " An Atlas handle (such as A3) returns that node's full text." : ""}`,
     async execute(args, api, context) {
-      // An Atlas handle reads the node from the Brain, in either mode: the
-      // whole unit, with no slice and no file handle.
+      // -> SPEC.md -- §7: in both modes, the whole node, with no slice and no file handle
       const current = await brain.read();
       const node = atlasNodeRead(root, current, pathOf(args));
       if (node !== undefined) return { output: [{ type: "text", text: atlasNodeText(current, node) }] };
@@ -474,23 +387,17 @@ function scopedRead(root: string, session: ToolSession, brain: BrainStore): Tool
   });
 }
 
-/**
- * `edit`, from the package: ordered replacements matched against the original
- * file, all or nothing, and a path that must be an existing file. Creating is
- * `create`'s job, so the package tool's behaviour is the spec's (§7).
- */
+// -> SPEC.md -- §7: all replacements or none, and never a new file
 function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readOnly: () => boolean, jobs: JobTable): ToolRegistration {
   const base = createEditTool();
-  // A job started before this edit runs the file as it was: the job table is
-  // told, after the write only, so a refused edit marks nothing (§5.3).
+  // -> ADR-0002 -- §9: a job that started before this edit runs the file as it was
   const written = <T extends { isError?: boolean }>(result: T, named: string): T => {
     if (result.isError !== true) noteFileEdit(jobs, named);
     return result;
   };
   return defineTool({
     ...base,
-    // The package's sentence states the tool's own bounds (§1) and stays; what
-    // Carto adds is how the file is named, and read-only mode.
+    // -> ADR-0007 -- §12: pi's own sentence states the bounds, and stays
     description: `${base.description ?? ""} Name the file by its handle (F, stable for the project) or a path; strict scope stays in the project, relaxed scope permits outside paths (must already exist; use \`create\` for a new file). All replacements match the current file and apply all-or-nothing. Errors in read only mode, except in the scratch folder.`,
     async execute(args, api, context) {
       const scope = session.pathScope ?? "strict";
@@ -504,10 +411,7 @@ function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readO
   });
 }
 
-/**
- * `create`: a file that must not exist. The package's `write` creates or
- * overwrites; refusing the overwrite is the one check Carto adds (§7).
- */
+// -> ADR-0007 -- §12: pi's `write` overwrites, and refusing that is the one check Carto adds
 function createFile(envRoot: string, brain: BrainStore, readOnly: () => boolean, jobs: JobTable): ToolRegistration {
   const write = createWriteTool();
   return defineTool({
@@ -526,14 +430,13 @@ function createFile(envRoot: string, brain: BrainStore, readOnly: () => boolean,
         throw new Error(`${path} already exists, and creating a file never overwrites one. Change it with \`edit\`, or choose a path that is free.`);
       }
       const result = await write.execute({ ...args, path: absolute }, scoped, context);
-      // A new file changes what a running job would load, as an edit does (§5.3).
+      // -> ADR-0002 -- §9: a new file changes what a running job would load
       if ((result as { isError?: boolean }).isError !== true) noteFileEdit(jobs, path);
       return withHandleNote(result, await handleOfTouched(envRoot, brain, absolute));
     },
   });
 }
 
-/** The `path` argument of a file tool, as a string. */
 const pathOf = (args: object): string => String((args as { path?: unknown }).path ?? "");
 
 function resolveRealPath(absolute: string): string | undefined {
@@ -576,11 +479,7 @@ function scratchWriteAllowed(root: string, absolute: string): boolean {
   }
 }
 
-/**
- * Read only mode is enforced at `create` and `edit` and nowhere else (§6.1).
- * The tools stay offered — withholding them would re-define the schema, and
- * the head is frozen — so the refusal is what the agent meets.
- */
+// -> SPEC.md -- §6.1: the tools stay offered, so this refusal is what the agent meets
 function refuseWhenReadOnly(readOnly: boolean): void {
   if (readOnly) {
     throw new Error(
@@ -589,24 +488,11 @@ function refuseWhenReadOnly(readOnly: boolean): void {
   }
 }
 
-/** How many units of the forecast head a head-limit refusal names. */
+/** How many units of the head a refusal names. */
 const HEAD_LIMIT_LISTED = 8;
 
-/**
- * The head limit of the agent's `collapse` (§4). The head this collapse would
- * build is forecast the way the state's after-collapse line is: the Brain as
- * this call would leave it, the collapse's own writes applied, pinned files
- * read fresh, plus what the last state render counted beside the head. When
- * that would start the next context above the limit (a fixed gap under the
- * collapse warning, see head-limit.ts), the refusal says so and names what
- * takes the space; undefined means the collapse goes on.
- *
- * The collapse goes on in three cases: the window is unknown, no state has
- * been rendered yet, or what the agent cannot remove (system, tools, the
- * state, what the person pinned, the `next` record and this call's message)
- * is itself above the limit. In the last case no change by the agent can get
- * under the limit, so a refusal would only repeat.
- */
+// -> ADR-0007 -- §13: goes on when what the agent cannot remove is alone above the limit
+/** Why this collapse is refused; undefined when it goes on, also with an unknown window or no state yet. */
 async function headLimitRefusal(root: string, brain: BrainStore, session: ToolSession, planned: CartoBrain, messageId: string, them: string): Promise<string | undefined> {
   const window = session.contextWindow ?? 0;
   const beside = session.collapseBesideHeadTokens;
@@ -649,20 +535,16 @@ async function headLimitRefusal(root: string, brain: BrainStore, session: ToolSe
 export function createTools(deps: ToolDeps): ToolRegistration[] {
   const { root, brain, session } = deps;
   const jobs = deps.jobs ?? createJobTable({ root });
-  // Said once, then read from here: a tool description is something the agent
-  // reads, so it names the person it works for rather than a role.
+  // -> ADR-0007 -- §13: a description names the person, and not a role
   const them = session.person;
 
   const atlasKeepWords = session.atlasMode === "index" ? ", or A for an Atlas node the head must hold whole" : "";
 
-  /**
-   * A `keep` of an Atlas node: an index head holds a pinned node whole. It is
-   * one of the agent's pins, so the next `collapse` removes it unless listed again.
-   */
+  // -> SPEC.md -- §3.2: the agent's pin goes at the next `collapse` that does not list it
   const planAtlasPin = (current: CartoBrain, id: string, named: string): PinPlan => {
     const node = current.atlas.find((candidate) => candidate.id === id);
     if (node === undefined) throw new Error(`${named} is not in the Brain any more, so it cannot be kept.`);
-    // A pin in place stays as it is, and a full head holds every node whole, so a pin would change nothing there.
+    // -> ADR-0007 -- §13: a full head holds every node whole, so a pin would change nothing
     const nothing = node.pinned !== undefined || session.atlasMode !== "index";
     return {
       ...(nothing ? {} : { write: { kind: "atlas.pin", id, pinned: "agent", author: "agent" } as BrainWrite }),
@@ -670,28 +552,20 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     };
   };
 
-  /**
-   * The pin one `keep` handle asks for, checked against the Brain as it stands.
-   * Nothing is written here: `collapse` plans the whole list before it writes
-   * anything, so a bad handle stops the whole call. A pin the person placed
-   * counts as held.
-   */
+  // -> ADR-0007 -- §13: nothing is written here, so one wrong handle stops the whole call
+  /** What a `keep` handle asks for. Throws when it names nothing that the agent can pin. */
   const planPin = async (current: CartoBrain, handle: string): Promise<PinPlan> => {
-    // A file is pinned by its project handle or its path (§5.1, §5.4): pinning
-    // a file means "read it again every collapse", which is how the head
-    // holds the file rather than a quotation of a read of it.
     const named = normalizeHandle(handle);
     if (/^U\d+$/.test(named)) throw new Error(retiredPersonHandle(named));
     if (findByHandle(current.handles, named)?.kind === "chat") {
       throw new Error(`${named} is a Chat record: it stays in the Brain until it is archived, so \`keep\` does not take it. Only ${them} can pin a Chat record.`);
     }
-    // An Atlas node by its handle. A real file of that name is still the file, as it is for `read`.
+    // -> ADR-0007 -- §12: a real file with that name is still the file
     const atlasNamed = looksLikeAtlasHandle(named) && !isRealFile(root, handle) ? findByHandle(current.handles, named) : undefined;
     if (atlasNamed?.kind === "atlas") return planAtlasPin(current, atlasNamed.id, named);
     const item = session.headEphemera?.get(named) ?? session.liveEphemera?.get(named);
     if (item !== undefined) {
-      // A request's handle names the exact item shown in that request, not
-      // whatever happens to take its number after a later edit.
+      // -> ADR-0007 -- §13: the item that was shown, not what took its number after an edit
       if (!session.headEphemera?.has(named) && session.loadPromptItems !== undefined) {
         const stillVisible = (await session.loadPromptItems()).some((candidate) => candidate.item?.id === item.id);
         if (!stillVisible) throw new Error(`${named} is no longer in the live context.`);
@@ -699,12 +573,9 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       const target: PinTarget = { kind: "ephemeral", id: item.id };
       if (current.ephemeralDeletes?.includes(item.id)) throw new Error(`${named} is marked for deletion; the person must withdraw that mark before it can be kept.`);
       if (current.ephemera.find((candidate) => candidate.id === item.id)?.pinned === "user") return { target };
-      // A read named by an F handle is pinned by its path: collapse must
-      // reread the file, and the pin identity is the path.
+      // -> ADR-0007 -- §13: the path is the identity of the pin, because the collapse reads the file again
       const path = item.kind === "readResult" ? item.entity?.path : undefined;
-      // A read of an Atlas node quotes a Brain record: a pin on the quotation
-      // would be re-read as a file named "A3", found missing, and called
-      // stale. The pin goes on the node, which the head then holds whole.
+      // -> ADR-0007 -- §13: a pin on the quotation would be read again as a file named "A3"
       const quotedNode = atlasNodeQuoted(root, current, path);
       if (quotedNode !== undefined) return planAtlasPin(current, quotedNode.id, quotedNode.handle);
       let resolved = path;
@@ -712,7 +583,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         const found = await lookupTreeHandle(root, brain, path);
         if (found.state === "active") resolved = found.path;
         else {
-          // The literal name would be pinned as the path: a real file of that name, or nothing.
+          // -> ADR-0007 -- §12: this handle is not active, so a real file with its name is still the file
           let real = false;
           try { real = statSync(resolve(root, path.trim())).isFile(); } catch { /* absent */ }
           if (!real) throw refusedTreeHandle(found, path);
@@ -722,14 +593,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       const pinned: PinnedEphemeral = { ...item, pinned: "agent", ...(item.entity === undefined ? {} : { entity: { ...item.entity, ...(resolved === undefined ? {} : { path: resolved }) } }) };
       return { write: { kind: "ephemeral.pin", item: pinned }, target };
     }
-    // A path is the fallback for a handle (§5.4): footers name pinned files
-    // by path. A pin held at that path, or a file that exists there, is what
-    // it names; anything else is unknown.
-    // A path the walls refuse (`.brain`, outside the project) says why.
-    // Pins are compared by real path, since a symlinked root is the same
-    // project as its real directory; a new pin is stored under the root as
-    // given, the form the tree and the person's pins use.
-    // Only the root is canonicalised: two links to one file stay two pins.
+    // -> ADR-0007 -- §13: compared by real path, stored under the root as it was given
     const canon = (path: string): string => canonicalUnderRoot(root, path);
     let filePath: string | undefined;
     if (looksLikeTreeHandle(named)) {
@@ -762,11 +626,8 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     );
   };
 
-  /**
-   * The text an `atlas` or `ledger` call writes. An update keeps the text it
-   * has when the call gives none, and `append` adds a line to it, so a
-   * small change does not mean typing the whole record again.
-   */
+  // -> ADR-0007 -- §13: a small change does not mean typing the whole record again
+  /** The text to store. Throws for both `text` and `append`, for `append` on a new record, and for no text at all. */
   const writtenText = (what: string, text: string | undefined, append: string | undefined, previous: string | undefined): string => {
     if (text !== undefined && append !== undefined) {
       throw new Error("Give `text` (the complete text) or `append` (a line added to the end), not both. Nothing was written.");
@@ -780,11 +641,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
     return previous;
   };
 
-  /**
-   * The Brain record one handle of `collapse`'s `archive` or `delete` names,
-   * checked without writing. The caller leaves out the record that holds
-   * `next`: the collapse writes it again.
-   */
+  /** The record to archive or delete, checked. The caller must leave out the one that holds `next`. */
   const planRetire = (current: CartoBrain, handle: string): RetireTarget => {
     const named = normalizeHandle(handle);
     if (/^[XRS]\d+$/.test(named)) {
@@ -841,14 +698,11 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         const updateTarget = handleArg === undefined ? undefined : resolveKnown(current, handleArg, ["atlas"], "Atlas record");
         const previous = updateTarget === undefined ? undefined : current.atlas.find((node) => node.id === updateTarget.id);
         const id = previous?.id ?? `atlas:${api.callId}`;
-        // A handle and nothing else changes nothing. It is how a model asks
-        // for a node's text, so it gets the text and not "is written".
+        // -> ADR-0007 -- §13: a model asks for a node's text this way
         if (previous !== undefined && args.title === undefined && args.text === undefined && args.append === undefined && args.links === undefined && args.attachments === undefined) {
           const handle = handleOf(current.handles, "atlas", previous.id) ?? normalizeHandle(handleArg ?? "");
           return textOutput(`Nothing was changed: the call gave only the handle. To read a node, use \`read\` with its handle. ${handle} in full:\n${atlasNodeText(current, previous)}`);
         }
-        // An update keeps what the call leaves out; a new node has nothing to
-        // keep, so it names what is missing.
         const title = args.title ?? previous?.title;
         if (title === undefined) throw new Error("A new Atlas node needs `title`. To update a node, pass its `handle`.");
         const text = writtenText("Atlas node", args.text, args.append, previous?.text);
@@ -900,8 +754,6 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         }
         const previous = updateTarget === undefined ? undefined : current.ledger.find((entry) => entry.id === updateTarget.id);
         const id = previous?.id ?? `ledger:${api.callId}`;
-        // An update keeps what the call leaves out; a new record has nothing
-        // to keep, so it names what is missing.
         const kind = args.kind ?? previous?.kind;
         if (kind === undefined) {
           throw new Error("A new Ledger record needs `kind`: goal, note, question, instruction, or progress. To update a record, pass its `handle`.");
@@ -988,15 +840,13 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         if (nextStep.length === 0) {
           throw new Error("`collapse` requires a non-empty `next`: the next step of the plan, or that the work is done.");
         }
-        // Every handle is checked before anything is written, so a wrong one
-        // costs one retry and leaves the Brain, the pins and the run as they were.
+        // -> ADR-0007 -- §13: a wrong handle costs one more try and changes nothing
         const existing = await brain.read();
         const problems: string[] = [];
         const shownHandle = (handle: string): string => (handle.trim().length === 0 ? '""' : handle.trim());
         const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
         const kept: PinPlan[] = [];
-        // A J handle is not pinned: it only exempts an exited job from this
-        // collapse's job sweep (§5.3). A running job is unaffected by the sweep.
+        // -> ADR-0002 -- §9: a J is not pinned, only spared by one sweep
         const keptJobs: string[] = [];
         for (const handle of args.keep) {
           if (/^J\d+$/i.test(handle.trim())) {
@@ -1010,9 +860,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         }
         const archived: RetireTarget[] = [];
         const deleted: RetireTarget[] = [];
-        // The record that holds `next` is left out of the archive, not
-        // refused: this call writes it again, and a refusal would cost the
-        // whole call a second time for a handle that changes nothing.
+        // -> ADR-0007 -- §13: left out and not refused, because this call writes the record again
         const leftOut = new Set<string>();
         const retire = (field: "archive" | "delete", handles: readonly string[], into: RetireTarget[]): void => {
           for (const handle of handles) {
@@ -1020,7 +868,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
               const target = planRetire(existing, handle);
               const { mark } = target;
               if (target.kind === "ledger" && target.id === NEXT_LEDGER_ID) leftOut.add(`${target.handle} was left in place: it holds \`next\`, which this collapse wrote again.`);
-              // The person's mark is theirs to withdraw (§4.1), and this collapse applies it.
+              // -> SPEC.md -- §4: a record the person marked keeps their mark, and the reply says so
               else if (mark?.author === "user") {
                 if (mark.action !== field) leftOut.add(`${target.handle} keeps ${them}'s mark: ${mark.action}, not ${field}.`);
               }
@@ -1031,7 +879,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         };
         retire("archive", args.archive, archived);
         retire("delete", args.delete ?? [], deleted);
-        // Deletion cannot be undone, so a record that another list names too is not guessed at.
+        // -> ADR-0007 -- §13: a deletion cannot be undone, so nothing is guessed
         for (const target of deleted) {
           if (kept.some((pin) => pin.target.kind === "atlas" && target.kind === "atlas" && pin.target.id === target.id)) {
             problems.push(`delete ${target.handle}: it is in \`keep\` too. Name it in one list.`);
@@ -1046,9 +894,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           );
         }
 
-        // Every write this call makes is worked out first, on a copy of the
-        // Brain, so the head the collapse would build can be checked before
-        // anything is written: a refused collapse leaves the Brain as it was.
+        // -> ADR-0007 -- §13: worked out on a copy, so a refused collapse leaves the Brain as it was
         const steps: Array<{ write: BrainWrite; pending?: PendingWrite }> = [];
         let planned = existing;
         const plan = (write: BrainWrite, pending?: PendingWrite): void => {
@@ -1056,7 +902,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           steps.push({ write, ...(pending === undefined ? {} : { pending }) });
         };
 
-        // The Chat message. A replay finds its record by the call id and does not write it twice.
+        // -> ADR-0007 -- §13: a replay finds its record by the id of the call
         const id = `chat:${api.callId}`;
         if (!existing.chat.some((record) => record.id === id)) {
           plan(
@@ -1065,8 +911,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           );
         }
 
-        // The archive and delete marks (§4.1). The collapse this call requests
-        // reads the Brain when it runs, so it applies them.
+        // -> SPEC.md -- §4.1: the collapse this call asks for applies the marks
         for (const [action, targets] of [["archive", archived], ["delete", deleted]] as const) {
           for (const target of targets) {
             if (target.mark?.action === action && target.mark.author === "agent") continue;
@@ -1074,8 +919,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           }
         }
 
-        // The pins: exactly `keep` is pinned by the agent. A pin the person
-        // placed is never removed (§2.4, §3.2).
+        // -> SPEC.md -- §3.2: exactly `keep` is pinned by the agent, and the person's pins stay
         for (const pin of kept) {
           if (pin.write !== undefined) plan(pin.write);
         }
@@ -1088,14 +932,13 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         for (const file of pinned.files) {
           if (file.pinned === "agent" && !keptFiles.has(canonicalUnderRoot(root, file.path))) plan({ kind: "file.pin", path: file.path, pinned: null });
         }
-        // An Atlas pin of the agent's is a pin like the others: kept when
-        // listed, removed when not, so the index head does not grow back.
+        // -> ADR-0007 -- §13: so the index head does not grow back
         const keptNodes = new Set(kept.flatMap((pin) => (pin.target.kind === "atlas" ? [pin.target.id] : [])));
         for (const node of pinned.atlas) {
           if (node.pinned === "agent" && !keptNodes.has(node.id)) plan({ kind: "atlas.pin", id: node.id, pinned: null, author: "agent" });
         }
 
-        // The next step: one Ledger record, updated in place, so it keeps its L handle.
+        // -> SPEC.md -- §4: one record, updated in place, so it keeps its handle
         const text = `Next: ${nextStep}`;
         const previous = pinned.ledger.find((entry) => entry.id === NEXT_LEDGER_ID);
         if (previous === undefined || previous.text !== text || previous.status !== "open" || previous.kind !== "progress") {
@@ -1110,7 +953,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
                 answer: null,
                 createdAt: previous?.createdAt ?? api.now(),
                 updatedAt: api.now(),
-                // A mark the person placed stays; only they withdraw it (§4.1).
+                // -> SPEC.md -- §4.1: an update keeps the person's mark
                 ...(previous?.mark?.author === "user" ? { mark: previous.mark } : {}),
               },
             },
@@ -1118,8 +961,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           );
         }
 
-        // The head limit (§4): a collapse whose head would start the next
-        // context above it is refused, and nothing above is written.
+        // -> SPEC.md -- §4: a head above the limit is refused, before anything is written
         const refusal = await headLimitRefusal(root, brain, session, planned, id, them);
         if (refusal !== undefined) return errorOutput(refusal);
 
@@ -1149,25 +991,18 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       }),
       replay: "safe",
       execute: async (args, api, context) => {
-        // A rest on a job (§10): `job` alone waits for the exit, `until` for a
-        // line with that text. Blank is absent; `exit` is the bash word for the exit.
+        // -> SPEC.md -- §10: `until: "exit"` is the same as no `until`
         const job = args.job === undefined || args.job.trim() === "" ? undefined : normalizeHandle(args.job);
         const until = args.until === undefined || args.until.trim() === "" || args.until.trim().toLowerCase() === "exit" ? undefined : args.until.trim();
         if (job === undefined && until !== undefined) {
           throw new Error("`until` needs `job`: it is a text to wait for in a job's output. Give `job` (such as \"J1\") and `seconds` too, or leave `until` out.");
         }
         if (job !== undefined && args.seconds === undefined) {
-          // The cap is not optional: a small model sleeps on a text that never comes.
+          // -> ADR-0007 -- §14: a small model sleeps on a text that never comes
           throw new Error(`Give \`seconds\` too: the longest to rest if ${job} never ${until === undefined ? "exits" : `prints ${JSON.stringify(until)}`}. You wake earlier when it does.`);
         }
         if (args.seconds === undefined) {
-          // No time: stop, and stay stopped until the person says something. A
-          // turn from the person is the only thing that starts the next run, so
-          // nothing is stored and nothing is pending (§10).
-          //
-          // One thing stops it, once per message of the person: their last message has no
-          // chat reply and the agent wrote plain text, which they cannot see.
-          // The words are a stored tool result, so no later request changes.
+          // -> SPEC.md -- §10: refused once when the person's last message has no reply but got plain text
           if (!session.restRefused && (session.unsentText ?? 0) >= REST_UNSENT_TEXT_MIN && personAwaitsReply((await brain.read()).chat)) {
             session.restRefused = true;
             session.unsentText = 0;
@@ -1175,31 +1010,25 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
           }
           return { output: [{ type: "text" as const, text: `Resting until ${them} messages you.` }], control: { terminate: true } };
         }
-        // The receipt and the conversation-owned task are committed together.
-        // A replay after a crash cannot create a second timed rest. If a person
-        // already queued a line for this boundary, it ends this rest instead.
+        // -> ADR-0007 -- §14: the receipt and the rest are committed together, so a replay makes no second rest
         const seconds = args.seconds;
-        // What a rest on a job found when it looked: set only when the rest was not made.
+        // -> ADR-0007 -- §14: set only when the rest was not made
         let already: JobWatchEnd | undefined;
-        // A rest on a running job that is refused, once for each job: the agent is sent to other work first.
+        // -> ADR-0002 -- §8: the first wait on a running job is refused
         let workFirst = false;
         await api.commit(async (tx) => {
           const receipt = await tx.doc(RestCallDoc, api.taskId);
           if (receipt.handled) return;
           if (job !== undefined) {
-            // After the receipt, so a replay of a rest already made does not
-            // look at a job table a restart has emptied. The watch tells at
-            // once when the end is already true, and is removed either way.
+            // -> ADR-0007 -- §14: after the receipt, because a restart empties the job table
             watchJob(jobs, job, until, (end) => { already = end; })();
             if (already !== undefined) return;
-            // A running job, and the first wait asked for it: not made (§10).
-            // The flag holds the answer if this body runs a second time.
+            // -> ADR-0007 -- §14: this body can run a second time, so the flag holds the answer
             if (workFirst || refuseJobWaitOnce(jobs, job)) { workFirst = true; return; }
           }
           const rest = await tx.doc(RestDoc, api.conversationId);
           const inbox = await tx.doc(InboxDoc, api.conversationId);
-          // Any queued input already starts or continues a turn. Do not
-          // distinguish by content: a person's text may equal the marker.
+          // -> ADR-0007 -- §14: any queued input ends the rest; its text may equal the marker
           const hasInput = inbox.items.some((item) => item.mode !== "write");
           rest.legacyAllowed = false;
           if (!hasInput) {
@@ -1214,7 +1043,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
         if (job !== undefined) {
           const found = already as JobWatchEnd | undefined;
           if (found?.kind === "gone") throw new Error(missingJobMessage(jobs, job));
-          // Nothing to wait for: a result, not an error, and the turn goes on.
+          // -> ADR-0007 -- §14: nothing to wait for is a result, not an error
           if (found?.kind === "exited") {
             return { output: [{ type: "text" as const, text: `Not resting: ${job} already exited (${found.exit}). Read its output with \`bash\` and job ${job}.` }] };
           }
@@ -1236,6 +1065,6 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       },
     }),
   ];
-  // Off: the tool is not offered at all, so nothing the model is sent names it.
+  // -> SPEC.md -- §10: nothing the model is sent may name `sleep` when it is off
   return (deps.sleep === false ? tools.filter((tool) => tool.name !== "sleep") : tools).map(refusingRepeatedParameters);
 }
