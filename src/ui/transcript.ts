@@ -984,7 +984,7 @@ export class TranscriptView implements Component, Focusable {
           if (isCard(entry)) pushCard(entry, 1);
           else if (entry.kind === "agent") pushChatBurger(entry, width);
           else if (entry.kind === "status") {
-            const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
+            const text = entry.tone === "warn" ? statusWarnLine(plainText(entry.text)) : statusLine(plainText(entry.text));
             for (const line of wrapText(text, width - 5)) lines.push(`    ${TEXT_START}${line}`);
           }
         }
@@ -1034,7 +1034,7 @@ export class TranscriptView implements Component, Focusable {
         // -> ADR-0012 -- §12: a person's line with no record can be pinned; an agent's cannot
         this.selectables.push({ key, ...(target === undefined ? {} : { target }), ...(entry.kind === "agent" && target?.part === "tool-work" ? { unboundChat: true as const } : {}), text: entry.text, start, end: lines.length });
       } else {
-        const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
+        const text = entry.tone === "warn" ? statusWarnLine(plainText(entry.text)) : statusLine(plainText(entry.text));
         for (const line of wrapText(text, Math.max(1, width - INSET - 2))) lines.push(`  ${TEXT_START}${line}`);
       }
     }

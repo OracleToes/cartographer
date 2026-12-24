@@ -279,12 +279,13 @@ export function shortTime(at: number): string {
 }
 
 // -> ADR-0011 -- §8: a file may hold anything
+// -> ADR-0011 -- §8: a manual prints a bold `N` as `N`, a backspace and `N`
 /** Text without escape sequences, controls or direction overrides. Tabs stay, and line breaks, as `\n`. */
-export const plainText = (text: string): string => text.replace(/\r\n?/g, "\n").replace(SEQUENCES, "").replace(UNDRAWABLE, "");
+export const plainText = (text: string): string => text.replace(/\r\n?/g, "\n").replace(SEQUENCES, "").replace(/[^\n]\u0008/gu, "").replace(UNDRAWABLE, "");
 /** `plainText` with four spaces for a tab. */
 export const drawable = (text: string): string => plainText(text).replaceAll("\t", "    ");
 // -> ADR-0011 -- §8: pi-tui's own strip takes the text behind `ESC[?25l` along, up to the next `m`
-const SEQUENCES = /\u001b(?:\[[0-?]*[ -/]*[@-~]|[\]P_^X][^\u0007\u001b]*(?:\u0007|\u001b\\)|[ -/]*[0-~])/g;
+const SEQUENCES = /\u001b(?:\[[0-?]*[ -/]*[@-~]|[\]P_^X][^\u0007\u001b\n]*(?:\u0007|\u001b\\)|[ -/]*[0-~])/g;
 const UNDRAWABLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
 
 // -> ADR-0011 -- §8: the last step before the terminal, for text that no view has cleaned

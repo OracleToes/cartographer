@@ -147,17 +147,21 @@ they can reorder a line. The tab stays, so that a selection copies it (§12).
 
 `plainText` reads the sequences by their own grammar and does not use pi-tui's
 `stripTerminalSequences`. That one knows only some endings of a sequence, so it
-also takes the text behind `ESC[?25l`, up to the next `m`.
+also takes the text behind `ESC[?25l`, up to the next `m`. A sequence that never
+ends loses its start and keeps its text. A character with a backspace behind it is
+dropped, because a manual prints a bold `N` as `N`, a backspace and `N`.
 
-The views clean such text where they draw it: the Tree, the transcript, the
-Context view, the Jobs view, the archive, and all Markdown. A colour that a
-command prints is not shown either. What the person copies with `y`, what the
-model reads and what a token count counts is the text as it was.
+The views clean such text where they draw it, and all Markdown does. So a row
+keeps its width, and no colour runs on. A colour that a command prints is not
+shown either: Carto runs commands through pipes, and there a program prints colour
+only when it is told to. What the person copies with `y`, what the model reads and
+what a token count counts is the text as it was.
 
-`safeLine` is the net under that, for a title or a line that no view has cleaned.
-`Screen` passes every line through it as the last step before the terminal. Only
-colours, links and pi-tui's cursor mark stay. A command's output can otherwise
-blank the screen, change the window's title or fill tmux's paste buffer.
+`safeLine` is the net under that, for a line that no view has cleaned. `Screen`
+passes every line through it as the last step before the terminal. Only colours,
+links and pi-tui's cursor mark stay. A command's output can otherwise blank the
+screen, change the window's title or fill tmux's paste buffer. The net cannot mend
+a row's width, so it does not replace the cleaning in a view.
 
 ## 9. Markdown
 
