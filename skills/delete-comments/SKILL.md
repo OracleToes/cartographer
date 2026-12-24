@@ -16,9 +16,15 @@ which part they mean.
 | Stale | speaks of code or facts that are no longer there | delete it |
 | Excuse | explains away a hacky implementation, which then gets copied | delete it, and list the hack |
 | Decision Record | an important decision the code does not show | move it to an ADR, leave a pointer |
+| Contract | what a field, type or function promises, when its name and type do not say it | keep it, as one line in the form below |
 
 - Read the code under a comment before you sort it. Not sure whether it is a
   Decision Record? Treat it as one.
+- A Contract says what holds: a unit, what `-1` or `undefined` means, who calls it,
+  what comes back when it fails. Why it is so is a Decision Record. A comment that
+  says both becomes both.
+- Try the name first: a comment that only repeats the name is a Tautology. A better
+  name can replace a Contract, but do not rename now. Add the idea to the Ledger note.
 - A comment that says why odd code must stay as it is, such as a bug in a library
   or a limit of the platform, is a Decision Record, not an Excuse. Without it the
   next agent "cleans up" the code and breaks it. Give its pointer a reason:
@@ -45,7 +51,7 @@ which part they mean.
 3. Change comments only. `git diff` must show no change to the code itself.
 4. After each part, build and run the tests, then record and commit.
 
-## Pointers: the one comment that may stay
+## Pointers: a comment that may stay
 
 A single full-line comment that POINTS at the code a function depends on is
 allowed. It has a fixed form, so that the lint rule can tell it from noise:
@@ -67,6 +73,21 @@ Examples:
 - `ADR-0007` is the file `0007-*.md` in the ADR folder. A Decision Record that
   moved there leaves this pointer at the code it governs.
 
+## Contracts: the other comment that may stay
+
+One doc-comment line directly above the declaration it speaks of:
+
+    /** Step of the last `^C`; -1 once a line is typed. */
+    interruptStep: number;
+
+- One line of at most 120 characters, the comment signs included and the indentation
+  not, in the language's own doc-comment form and place. If it
+  does not fit, the rest is a Decision Record, or the declaration does too much.
+- Only above a declaration: a field, a type, a function, a constant. Never above a
+  step inside a function.
+- With a pointer too, the pointer comes first and the Contract stays next to the
+  declaration.
+
 ## The lint rule
 
 Not every comment goes at once, so the rule is a ratchet. Look for one in the
@@ -74,7 +95,8 @@ project first and extend it. Otherwise write a small script:
 
 - It counts the full-line comments of each file and compares them with a stored
   number. More than that number fails; fewer lowers it.
-- It does not count pointers, or comments that a tool reads. It checks each
+- It does not count pointers, Contracts in their form, or comments that a tool
+  reads. A Contract that is too long or not above a declaration counts. It checks each
   pointer: the path or the ADR exists, and the identifier's last name
   (`trace_steps`) still appears in code. A stale pointer fails at once.
 - It runs with the project's normal test or lint command. A rule that nobody

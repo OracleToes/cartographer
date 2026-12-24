@@ -4,6 +4,7 @@
 // full-line comments it may hold. More fails; fewer lowers the number.
 // Pointers (`// -> target -- reason`) are not counted. They are checked instead,
 // in every code file: a pointer to something that is gone fails.
+// Contracts (one `/** line */` above a declaration) are not counted either.
 // `--bless` stores the numbers as they are now, the higher ones too.
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -19,6 +20,15 @@ const FOR_A_TOOL = /^(?:#!|\/\/\/\s*<reference|\/\/# source|(?:\/\/|\/\*+!?)[\s*
 /** A target with no folder in it that is a file all the same: it must exist, and is not looked up as a name. */
 const FILE_NAME = /\.(?:[cm]?[jt]s|jsonc?|md|sh)$/;
 
+const CONTRACT = /^\/\*\* \S.* \*\/$/;
+const CONTRACT_WIDTH = 120;
+/** A line that starts a step of a function, imports, or closes something: no declaration. */
+const NO_DECLARATION = new RegExp(`^(?:${[
+  "$", "[)}\\]?&+.]", "\\|\\|",
+  "(?:return|if|else|for|while|do|switch|case|try|catch|throw|await|void|break|continue|import)\\b", "export\\s*(?:type\\s*)?[{*]",
+  "[\\w$]+\\([^:]*\\);$", "[\\w$]+[?!]?\\.", "[\\w$]+\\((?:async )?\\(", "new [\\w$]+(?:<.*>)?\\(.*;$", "new Promise\\(",
+].join("|")})`);
+
 /** The full-line comments of a file, one item for each `//` line and each block, and the lines that are code. */
 function split(text) {
   const comments = [];
@@ -31,7 +41,7 @@ function split(text) {
     const start = index;
     if (line.startsWith("/*")) while (!lines[index].includes("*/") && index < lines.length - 1) index += 1;
     if (line.startsWith("/*")) code.push(lines[index].replace(/^.*?\*\//, ""));
-    comments.push({ line: start + 1, length: index - start + 1, text: lines.slice(start, index + 1).join("\n").trim() });
+    comments.push({ line: start + 1, length: index - start + 1, text: lines.slice(start, index + 1).join("\n").trim(), next: (lines[index + 1] ?? "").trim() });
   }
   return { comments, code: code.join("\n") };
 }
@@ -42,8 +52,9 @@ const files = new Map(listed.split("\0")
   .map((file) => [file, split(readFileSync(join(root, file), "utf8"))]));
 
 const isPointer = (comment) => comment.text.startsWith("// ->");
+const isContract = ({ length, text, next }) => length === 1 && text.length <= CONTRACT_WIDTH && CONTRACT.test(text) && !NO_DECLARATION.test(next) && !/^\/[/*]/.test(next);
 const countOf = ({ comments }) => comments
-  .filter((comment) => !isPointer(comment) && !FOR_A_TOOL.test(comment.text))
+  .filter((comment) => !isPointer(comment) && !isContract(comment) && !FOR_A_TOOL.test(comment.text))
   .reduce((sum, comment) => sum + comment.length, 0);
 
 /** Whether code names this. A name that only tests still use does not count, unless a test points at it. */
@@ -103,7 +114,7 @@ if (JSON.stringify(kept) !== JSON.stringify(baseline)) writeFileSync(baselinePat
 for (const file of lowered) console.log(`lint:comments: ${file} may now hold ${kept[file]} comment lines, not ${baseline[file]}. Commit the baseline.`);
 
 if (problems.length > 0) {
-  console.error("lint:comments: failed. Delete the comment, or move a decision to docs/adr and leave a pointer (skills/delete-comments/SKILL.md).");
+  console.error("lint:comments: failed. Delete the comment, move a decision to docs/adr and leave a pointer, or make it a one-line Contract (skills/delete-comments/SKILL.md).");
   for (const problem of problems) console.error(`  ${problem}`);
   process.exit(1);
 }

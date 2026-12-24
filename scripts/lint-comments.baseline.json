@@ -1,14 +1,14 @@
 {
   "src/runtime/scratch.ts": 0,
   "src/runtime/spill.ts": 0,
-  "src/runtime/paths.ts": 15,
-  "src/runtime/tools.ts": 280,
-  "src/runtime/carto-extension.ts": 443,
-  "src/runtime/live-session.ts": 499,
-  "src/runtime/jobs.ts": 270,
-  "src/runtime/headless.ts": 117,
-  "src/domain/state-block.ts": 180,
-  "src/cli.ts": 22,
-  "src/ui/palette.ts": 20,
-  "src/ui/app.ts": 444
+  "src/runtime/paths.ts": 12,
+  "src/runtime/tools.ts": 248,
+  "src/runtime/carto-extension.ts": 401,
+  "src/runtime/live-session.ts": 439,
+  "src/runtime/jobs.ts": 0,
+  "src/runtime/headless.ts": 95,
+  "src/domain/state-block.ts": 139,
+  "src/cli.ts": 20,
+  "src/ui/palette.ts": 13,
+  "src/ui/app.ts": 411
 }
