@@ -88,11 +88,11 @@ possible.
 When the head that a collapse would build is itself over the head limit, an order
 to collapse would loop: the warning would fire again at once. The order is then
 replaced by `[COLLAPSE WOULD NOT HELP]`, and one more line says what to remove
-first: the largest pins that the agent can remove. It also says to list finished or
-stale records in `archive`. When there is no such pin, it says only that.
-`collapse` pins exactly what `keep` lists, so the way to drop a pin is to leave it out of `keep`, as the
-refusal of `collapse` says. Where the agent could not change that, the order to
-collapse stays.
+first: the largest pins that the agent can remove. It also says to list finished
+or stale records in `archive`. When there is no such pin, it says only that.
+`collapse` pins exactly what `keep` lists, so the way to drop a pin is to leave it
+out of `keep`, as the refusal of `collapse` says. Where nothing the agent can
+remove would bring the head under the limit, the order to collapse stays.
 
 ## 3. What is counted, and where
 
@@ -115,9 +115,9 @@ of zero is not worth a clause on a line that is already long.
 
 What has drifted may be an Atlas note with an attached file that is newer or
 missing, a pinned file that is gone or changed, or a pinned `read` result whose
-file is newer or missing. The reason belongs to the entry, so the block does not put one sentence on three different
-facts. Staleness is a fact about the note, not about the file: the file moved on
-after the note was written.
+file is newer or missing. The reason belongs to the entry, so the block does not
+put one sentence on three different facts. Staleness is a fact about the note, not
+about the file: the file moved on after the note was written.
 
 A pin on an ephemeral item keeps the item in front of the agent. The person's pin
 on a Chat record holds the record against the agent, and so does the person's pin
@@ -230,9 +230,9 @@ the Brain, and every Chat record the Brain holds: the person's, the agent's and
 the system's, in the order they were said. While a generation lives, a Chat record
 is in the body where it was said. A collapse ends that body, so the record reaches
 the head there, once, and the conversation goes on across the collapse. A message
-that is handed on to the new body is left out of the head. At a collapse,
-a record that was deleted, or marked for archive, has left the Brain before the head
-is built.
+that is handed on to the new body is left out of the head. At a collapse, a record
+that was deleted, or marked for archive, has left the Brain before the head is
+built.
 
 There is no context budget and no list of what was left out: the person never
 confirmed one, and a limit the agent cannot measure is worse than no limit. The
@@ -243,9 +243,10 @@ entry, which says how much the note holds.
 
 The line that holds the handle of an Atlas, Ledger or Chat record also has an ISO
 8601 UTC timestamp. In a Ledger record it comes after the text, so with a text of
-several lines it is on the last of them. A link or an attachment that names a record which no longer exists is
-shown as `(gone)`. The agent tends its graph, and the head does not hide a dead
-reference. An index entry is the exception (SPEC.md §5.1).
+several lines it is on the last of them. A link or an attachment that names a
+record which no longer exists is shown as `(gone)`. The agent tends its graph, and
+the head does not hide a dead reference. An index entry is the exception (SPEC.md
+§5.1).
 
 ## 10. Units and parts
 
@@ -255,12 +256,12 @@ previous head and moves it. A part is a run of units of one kind under one title
 line. Units join with one newline, parts with a blank line.
 
 A unit holds nothing that changes from one collapse to the next unless the record
-itself changed, or what it shows is read again at the collapse: no position, no fill,
-no count of other records. A link, or an attachment that names a record, is the one
-tie to another record: it becomes `(gone)` when its target is gone. A new name for
-the person or a change of `atlasMode` also changes units. A title depends only on whether an
-earlier part of the same kind exists. So the same units in the same order give the
-same bytes at every collapse.
+itself changed, or what it shows is read again at the collapse: no position, no
+fill, no count of other records. A link, or an attachment that names a record, is
+the one tie to another record: it becomes `(gone)` when its target is gone. A new
+name for the person or a change of `atlasMode` also changes units and titles.
+Otherwise a title depends only on whether an earlier part of the same kind exists.
+So the same units in the same order give the same bytes at every collapse.
 
 `chatIds` is in the order in which the head holds the records, because a reader pairs
 the head's Chat entries with these ids by position.
@@ -273,12 +274,12 @@ caller looks up the file handles. When a file could not be read, the head says s
 its place and does not quietly drop the pin: a pin that vanishes looks like the
 file did.
 
-A pinned file has the handle the tree gave it, `F12 src/a.ts`, with the path beside
-it: a pin does not rename a file. A stale pin has no live handle, so it keeps the
-bare path, as does a file outside the project, a file that could not be read, and
-the project root. The text is what the file held when
-the head was built. It changes at a collapse, and also when an action applied now
-writes the head again (§13), because `rewriteHeadSnapshot` reads the files again.
+A pinned file has the handle the tree gave it, `F12 src/a.ts`, with the path
+beside it: a pin does not rename a file. A stale pin has no live handle, so it
+keeps the bare path, as does a file outside the project, a file that could not be
+read, and the project root. The text is what the file held when the head was
+built. It changes at a collapse, and also when an action applied now writes the
+head again (§13), because `rewriteHeadSnapshot` reads the files again.
 
 Pinned items are what was kept in front of the agent, each under its own handle.
 They are no Brain records, so they are in no Atlas or Ledger part. They are the
@@ -319,13 +320,18 @@ place it leaves the new head beside the old sidecar.
 
 A rebuild in the middle of a generation renders the Brain as it is now. So a note,
 a Ledger record or a file pin that is newer than the freeze enters the head too,
-and every pinned file is read again. Two things are held to the frozen head:
+and every pinned file is read again.
 
-- It keeps to the Chat records the sidecar lists. A message said since is in the
-  body, and the model would read it twice.
-- An item unpinned since the freeze stays in the head, with its handle and its
-  bytes. It leaves at the collapse, which archives it (SPEC.md §3.1). `released` has
-  these items.
+These stay as the frozen head has them:
+
+- The list of Chat records: only those that the sidecar lists are in the head. A
+  message said since is in the body, and the model would read it twice.
+- An item unpinned since the freeze, with its handle and its bytes, unless the
+  action is on that item. It leaves at the collapse, which archives it (SPEC.md
+  §3.1). `released` has these items.
+- The `F` handle of a pinned file. A file pinned since the freeze has its bare
+  path until the collapse.
+- The generation's facts, which are described below.
 
 The sidecar also has the pinned items with the handles the head shows
 (`ephemeralItems`). With them, an item of the head can be pinned again after it was

@@ -55,7 +55,7 @@ export interface StateSnapshot {
   named: number;
   scratch: { state: "off"; reason: string } | { state: "on"; dir: string } | null;
   // -> ADR-0004 -- §6: shown again only when it changed
-  /** What to remove before a collapse can help; absent when it would help, and in an older snapshot. */
+  /** What to remove before a collapse can help; absent unless the state shows it, and in an older snapshot. */
   blocked?: string;
 }
 
