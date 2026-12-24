@@ -119,7 +119,7 @@ test("what the person omits is gone with its handle: no other handle shifts, no 
 
 // Breaks caught: the Context view numbers the entries that are left, so an omit or a failed reply gives every later item
 // the handle of another one, and `keep` then pins the wrong item; a stand-in shows a made-up `R`.
-test("the Context view names every item as the agent's own prompt does, after a whole message was omitted, a reply failed and a result was omitted", async () => {
+test("the Context view names every item as the agent's own prompt does, after a whole message was omitted, a reply failed, a result was omitted, and in the next generation", async () => {
   const { root, brain, cleanup } = await fixture();
   const { models, ref } = setup([
     round(call("bash", { command: "echo one" }, "b1")),
@@ -128,8 +128,11 @@ test("the Context view names every item as the agent's own prompt does, after a 
     () => fauxAssistantMessage([fauxText("half a rep")], { stopReason: "error", errorMessage: "invalid request" }),
     round(fauxText("idea B"), call("bash", { command: "echo three" }, "b3")),
     round(call("sleep", {}, "end2")),
+    round(fauxText("idea C"), call("bash", { command: "echo four" }, "b4")),
+    round(call("sleep", {}, "end3")),
   ]);
-  const session = await openLiveSession({ root, brain, models, model: ref, person: "OracleToes" });
+  const options = { root, brain, models, model: ref, person: "OracleToes" };
+  let session = await openLiveSession(options);
   const shown = async () => {
     const { entries, handles } = contextPrompt(await sessionTranscript(session), session.generation, session.state.handleBase);
     const toolWorkItems = entries.flatMap((entry, i) => {
@@ -161,6 +164,12 @@ test("the Context view names every item as the agent's own prompt does, after a 
     for (const [id, handle] of agent) assert.equal(after.get(id), handle, `${id} is ${handle} for the agent`);
     const others = [...after].filter(([id]) => !agent.has(id));
     assert.deepEqual(others.map(([, handle]) => handle), [""], "the stand-in for the omitted result has no handle");
+
+    session = (await collapseLiveSession(session, options, "test collapse")).session;
+    await run(session, "and on");
+    const later = await handlesOf(session);
+    assert.ok(later.size > 0 && ![...later.values()].includes("X1"), "the numbers go on after a collapse");
+    assert.deepEqual([...await shown()].sort(), [...later].sort(), "in the next generation");
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 
