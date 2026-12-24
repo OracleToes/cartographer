@@ -23,3 +23,7 @@ so in VESSEL three messages and a `/pause` had no effect for about 40 minutes. N
 | 15 | A pause that comes in the very moment a run ends by itself: the end of the pause starts nothing, because that work is over (`cutByPause` takes the answer of `interruptRun`). No test covers that moment | very low | verifier |
 | 16 | A run that the end of a pause started in the terminal and that fails says why in the transcript only; ctrl+r also shows a short note | low, low harm | verifier |
 | 17 | In the terminal, ctrl+v and ctrl+r in one burst while a command runs: the ctrl+r is dropped and the agent stays paused | very low | verifier |
+| 18 | `/wipe` sent during a run shows its question only when the run ends. A person who types `/wipe confirm` at once has confirmed before the warning is shown | medium | verifier |
+| 19 | A wipe that is confirmed during a run waits for the run to end, and no later line calls it off | low | verifier |
+| 20 | No test covers `/resume` between `/wipe` and `/wipe confirm` in a run that the agent started itself. The verifier saw it cancel the wipe | low | verifier |
+| 21 | The test "`/pause` acts at once behind a `/use` line sent during a run the agent started itself" failed once, after 14 s, on code that was broken on purpose elsewhere. The cause is not known | low | verifier |
