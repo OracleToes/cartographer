@@ -32,6 +32,18 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 22 | the same functions | While a tool runs, its card shows the next free `X`, for example `X3`, when its call landed as `X2`. The next item will be `X3` | reproduced |
 | 23 | `src/ui/context-view.ts` `handleInput` | In the single pane, `h` on an open entry goes to the heading and leaves the entry open. In the Tree `h` closes an open folder | reproduced |
 | 24 | `src/ui/transcript.ts` `panelText` | The transcript's border does not show that `!` is armed; the Context view's does | read |
+| 25 | `src/runtime/headless.ts` `command` | `/wipe`, then `/scratch clear`, then `/wipe confirm` still wipes. SPEC §6 says that the confirmation must be the next nonempty line. An empty `/steer`, a wrong `/pause x`, and `/resume` during a run do not cancel it either | read |
+| 26 | `src/runtime/headless.ts`, main loop | Command lines do not go through `exclusive`. A `/model` typed during an automatic collapse may fail, or leave headless and the new session on different models | read |
+| 27 | `src/runtime/headless.ts` `wipeSession` | `resetProjectBrain` does not return the new decision about the scratch folder, so headless keeps the old one | read |
+| 28 | `src/runtime/live-session.ts` `pauseOrGoOn` | Nothing checks `paused` when a rest wakes, so the agent works while the person sees "paused". SPEC §9 does not say what should happen | read |
+| 29 | `src/runtime/live-session.ts` `queuedInputs` | A queued wake counts as a message of the person, so the number of dropped waiting lines can be too high | read |
+| 30 | `src/runtime/live-session.ts` `applyEphemeralActionNow` | A live delete that failed is reported as "gone", so the person reads that the item is no longer there | read |
+| 31 | `src/ui/archive-view.ts` `handleOfRow` | It looks for `record.handle`, which no type has and nothing writes. So a pin shows the last part of the id, such as `P x0` or `P r`, which is not unique. SPEC §5.4 names a pin by its entry's handle | read |
+| 32 | `src/runtime/collapse.ts` `rewriteHeadSnapshot` | The Atlas mode comes from the session's config and not from the snapshot. After a restart with another `atlasMode`, an apply-now changes the whole Atlas part of a frozen head | read |
+| 33 | the same function | It finds `F` handles by a scan of the raw head text, so a line inside a pinned file or a Chat record can match | read |
+| 34 | the same function | With a sidecar that cannot be read, the head takes in all Chat, so the model reads messages that are in the body twice | read |
+| 35 | SPEC §4, `src/runtime/collapse.ts` `agentPinRemovals` | SPEC says that a collapse takes off every pin the agent placed. Its pins on Atlas nodes stay | read |
+| 36 | SPEC §7 | It says that a skill's page is below the list. It is below or beside, by width, as §8 says | read |
 
 ## Hacks and leftovers
 
@@ -54,6 +66,14 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 - `src/ui/transcript.ts`: nothing calls `snapshot()`. Several functions build and parse string keys (`turn:`, `card:`, `chatblock:`).
 - `src/ui/prompt-handles.ts`: `PromptHandles.pin` is not used, and `object` and `isObject` are nearly the same. `contextResultText`
   returns "" for string content, and `transcriptResultText` handles it. `shapeOf` takes a label apart again that the code put together.
+- `src/runtime/collapse.ts`: `newGenerationId` has a `.replace("T", "T")`. `readGenerationEphemera` has its loop over calls
+  twice and shares queries with `readGenerationHandleTotals`. `stablePartKeys`, `safeResolve` and `mtimeOf` are copies of
+  helpers elsewhere. Only a test passes `carriedTexts`. `unlinkIfExists` hides every error.
+- `src/runtime/collapse.ts` `renderReadSlice`, `formatReadSize`, `READ_MAX_*`: copied by hand from pi-durable, which does not
+  export them.
+- `src/ui/atlas-view.ts` and `src/ui/ledger-view.ts` are near copies.
+- `src/runtime/brain-store.ts` `compact()`: nothing in `src/` calls it, so the Brain's file is never made smaller.
+- `src/runtime/live-session.ts`: only tests call `takeCollapseRequest`. The code around `omitQueues` is written three times.
 
 ## What a type, a test or a lint rule could hold
 
@@ -67,3 +87,6 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 - A type for `PendingWrite.action`: it would have caught `unmark`.
 - A test that both views give the same handles after a whole entry is omitted, and that the stand-in has none.
 - A type for a list in log order, so that `promptItemsOf` refuses one that `wireOrdered` made.
+- A test that any line after `/wipe` cancels it.
+- A test that `renderReadSlice` gives what pi-durable's `read` gives.
+- `atlasMode` in the generation's facts, beside `sleep`. A result of its own for a live delete that failed.
