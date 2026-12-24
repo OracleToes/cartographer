@@ -90,7 +90,7 @@ export interface LiveSessionState extends ToolSession, ModelTelemetry {
   contextWindow: number;
   /** The estimated fill, in percent of the window, from which the state asks for a collapse. */
   collapseWarningPercent: number;
-  // -> SPEC.md -- §9: a pause stops the run without an interrupt, and the agent is not told
+  // -> SPEC.md -- §9: a pause is not a cancel, and the agent is not told of it
   paused: boolean;
   /** The pause ended a run, or kept a rebuilt session from starting: the end of the pause starts the agent again. */
   cutByPause?: boolean;
