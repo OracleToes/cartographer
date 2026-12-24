@@ -6,7 +6,7 @@
  * reopens the identical bytes.
  */
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 
 import { assembleProjection, type Projection, type ProjectionPartId, type ProjectionUnit } from "../domain/projection.js";

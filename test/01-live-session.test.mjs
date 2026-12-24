@@ -386,7 +386,7 @@ test("an atlas update keeps the title, text, links and attachments it leaves out
     await brain.apply({ kind: "atlas.upsert", node: { id: "linked", title: "linked", text: "", links: [], attachments: [], createdAt: 1, updatedAt: 1 } }, 1);
     const linkedHandle = handleOf((await brain.read()).handles, "atlas", "linked");
     await atlas.execute({ title: "original", text: "body", links: [linkedHandle], attachments: [{ kind: "file", path: "src/verify-me.ts" }] }, api, BACKGROUND_CONTEXT);
-    let current = await brain.read();
+    const current = await brain.read();
     const id = "atlas:atlas-contract";
     const handle = handleOf(current.handles, "atlas", id);
     assert.deepEqual(current.atlas.find((node) => node.id === id).links, ["linked"]);

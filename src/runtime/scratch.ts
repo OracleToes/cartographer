@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, unlinkSync, rmdirSync } from "node:fs";
+import { type Dirent, lstatSync, readdirSync, type Stats, unlinkSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 
 export interface WalkResult {
@@ -18,7 +18,7 @@ export async function walk(path: string, options: WalkOptions = {}): Promise<Wal
   const removed: string[] = [];
   const left: { path: string; reason: string }[] = [];
   const skip = new Set(options.skip ?? []);
-  let stat;
+  let stat: Stats;
   try { stat = lstatSync(path); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { removed, left };
@@ -41,7 +41,7 @@ export async function walk(path: string, options: WalkOptions = {}): Promise<Wal
       }
       continue;
     }
-    let entries;
+    let entries: Dirent[];
     try { entries = readdirSync(item, { withFileTypes: true }); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {

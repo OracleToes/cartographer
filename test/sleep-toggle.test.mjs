@@ -108,7 +108,7 @@ describe("the sleep setting", () => {
     let text = "";
     const output = new Writable({ write(chunk, _encoding, callback) { text += chunk.toString(); callback(); } });
     const input = new PassThrough();
-    input.end(["/mode sleep-off", "/mode", "/mode sleep-on", "/mode", "/quit"].join("\n") + "\n");
+    input.end(`${["/mode sleep-off", "/mode", "/mode sleep-on", "/mode", "/quit"].join("\n")}\n`);
     try {
       const code = await runHeadless({ root: env.root, brain: env.brain, models, model: ref, person: PERSON, input, output, now: NOW });
       assert.equal(code, 0);

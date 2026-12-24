@@ -82,8 +82,7 @@ export function wireOrdered<T extends PromptContextEntry>(entries: readonly T[])
   };
   const out: T[] = [];
   let stand = 0;
-  for (let index = 0; index < entries.length; index += 1) {
-    const entry = entries[index]!;
+  for (const [index, entry] of entries.entries()) {
     const message = messageOf(entry);
     if (message === undefined) { if (!Array.isArray(entry.model)) out.push(entry); continue; }
     if (message.role === "toolResult") continue;
@@ -93,7 +92,8 @@ export function wireOrdered<T extends PromptContextEntry>(entries: readonly T[])
     if (calls.length === 0) continue;
     const found = new Map<string, T>();
     for (let next = index + 1; next < entries.length; next += 1) {
-      const candidate = entries[next]!;
+      const candidate = entries[next];
+      if (candidate === undefined) break;
       const m = messageOf(candidate);
       if (m?.role === "assistant") break;
       if (m?.role === "toolResult" && typeof m.toolCallId === "string" && !found.has(m.toolCallId)) found.set(m.toolCallId, candidate);

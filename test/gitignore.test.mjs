@@ -31,8 +31,8 @@ test("anchored and basename patterns respect depth and later negations", (t) => 
     write(root, "src/keep.ts", 512);
     writeFileSync(join(root, ".gitignore"), "/dist/\n*.log\n!keep.log\n");
   });
-  assert.ok(!rendered.some((line) => /^  dist\//.test(line)), "the anchored root directory is pruned");
-  assert.ok(rendered.some((line) => /^    dist\//.test(line)), "src/dist survives an anchor at the root");
+  assert.ok(!rendered.some((line) => /^ {2}dist\//.test(line)), "the anchored root directory is pruned");
+  assert.ok(rendered.some((line) => /^ {4}dist\//.test(line)), "src/dist survives an anchor at the root");
   assert.ok(!rendered.some((line) => /drop\.log|b\.log/.test(line)), "basename patterns apply at every depth");
   assert.ok(rendered.some((line) => line.includes("keep.log")), "the later negation re-includes the file");
   assert.ok(rendered.some((line) => line.includes("keep.ts")));

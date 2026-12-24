@@ -7,7 +7,7 @@
  * the state's list of session-observed writes — never as a patch to
  * the frozen projection (§5.6).
  */
-import { lstatSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, type Stats, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
 import { arr, int, lit, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
@@ -123,11 +123,7 @@ export const restUnsentRefusal = (them: string): string =>
  * notice is neither a message nor a reply.
  */
 export const personAwaitsReply = (chat: readonly ChatRecord[]): boolean => {
-  for (let index = chat.length - 1; index >= 0; index -= 1) {
-    const author = chat[index]!.author;
-    if (author !== "system") return author === "user";
-  }
-  return false;
+  return chat.findLast((record) => record.author !== "system")?.author === "user";
 };
 
 export interface ToolDeps {
@@ -291,8 +287,8 @@ export function refusingRepeatedParameters(tool: ToolRegistration): ToolRegistra
 
 /** `f3`, `F03` and ` F3 ` all name F3; anything that is not a D/F handle comes back trimmed and upper-cased. */
 function canonicalTreeHandle(handle: string): string {
-  const match = /^([DF])0*(\d+)$/i.exec(handle.trim());
-  return match === null ? handle.trim().toUpperCase() : `${match[1]!.toUpperCase()}${match[2]}`;
+  const [, kind, number] = /^([DF])0*(\d+)$/i.exec(handle.trim()) ?? [];
+  return kind === undefined ? handle.trim().toUpperCase() : `${kind.toUpperCase()}${number}`;
 }
 
 const looksLikeTreeHandle = (text: string): boolean => /^\s*[DF]\d+\s*$/i.test(text);
@@ -512,7 +508,7 @@ function scopedEdit(root: string, session: ToolSession, brain: BrainStore, readO
  * `create`: a file that must not exist. The package's `write` creates or
  * overwrites; refusing the overwrite is the one check Carto adds (§7).
  */
-function createFile(envRoot: string, session: ToolSession, brain: BrainStore, readOnly: () => boolean, jobs: JobTable): ToolRegistration {
+function createFile(envRoot: string, brain: BrainStore, readOnly: () => boolean, jobs: JobTable): ToolRegistration {
   const write = createWriteTool();
   return defineTool({
     ...write,
@@ -547,7 +543,7 @@ function resolveRealPath(absolute: string): string | undefined {
     const part = parts[i];
     if (part === undefined || part === "" || part === ".") continue;
     const candidate = join(current, part);
-    let stats;
+    let stats: Stats;
     try {
       stats = lstatSync(candidate);
     } catch {
@@ -749,7 +745,8 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
       if (isFile || current.files.some((file) => canon(file.path) === canon(lexical))) filePath = lexical;
     }
     if (filePath !== undefined) {
-      const held = current.files.find((file) => canon(file.path) === canon(filePath!));
+      const wanted = canon(filePath);
+      const held = current.files.find((file) => canon(file.path) === wanted);
       const pinPath = held?.path ?? filePath;
       const target: PinTarget = { kind: "file", path: canon(pinPath) };
       if (held?.pinned === "user") return { target };
@@ -936,7 +933,7 @@ export function createTools(deps: ToolDeps): ToolRegistration[] {
 
     scopedEdit(root, session, brain, () => session.readOnly, jobs),
 
-    createFile(root, session, brain, () => session.readOnly, jobs),
+    createFile(root, brain, () => session.readOnly, jobs),
 
     defineTool({
       name: "skill",

@@ -52,12 +52,12 @@ test("the block carries the confirmed contents and the delimiters", () => {
   assert.doesNotMatch(block, /context: |context fill|after collapse|\[COLLAPSE NEEDED\]/);
   assert.match(block, /space: system and tools ~5,900 · transcript ~3,800 · tool work ~2,700 · atlas ~1,200 · ledger ~640 · chat ~980/);
   // A pending line adds the write; the handle's letter already says the book.
-  assert.match(block, /session-observed writes \(not exhaustive\):\n  A3 · written\n  C7 · said to OracleToes/);
+  assert.match(block, /session-observed writes \(not exhaustive\):\n {2}A3 · written\n {2}C7 · said to OracleToes/);
   // A mark carries its action, when it lands, and its author (§4.1).
-  assert.match(block, /marks:\n  A8 · archive at the next collapse · marked by OracleToes\n  C3 · delete at the next collapse · marked by you/);
+  assert.match(block, /marks:\n {2}A8 · archive at the next collapse · marked by OracleToes\n {2}C3 · delete at the next collapse · marked by you/);
   // §5.4: a pin is named by its own letter and the handle of what it marks.
-  assert.match(block, /pins:\n  P L2 · placed by OracleToes\n  P A6 · placed by you/);
-  assert.match(block, /stale:\n  A5 · the file changed after this note/);
+  assert.match(block, /pins:\n {2}P L2 · placed by OracleToes\n {2}P A6 · placed by you/);
+  assert.match(block, /stale:\n {2}A5 · the file changed after this note/);
   // Each stale entry carries its own reason: a pinned file that is gone is not
   // the same fact as an Atlas note whose file moved on (§5.5).
   const mixed = renderStateBlock(
@@ -68,7 +68,7 @@ test("the block carries the confirmed contents and the delimiters", () => {
       ],
     }),
   );
-  assert.match(mixed, /  F3 · pinned, and the file is gone/);
+  assert.match(mixed, / {2}F3 · pinned, and the file is gone/);
   // The mode is stated in the block's own words (§6.1).
   assert.match(block, /^<carto-state>\n\[EDIT MODE\]\n/);
   assert.match(renderStateBlock(input({ mode: "read only" })), /^<carto-state>\n\[READ ONLY MODE\]\n/);
@@ -90,7 +90,7 @@ test("live items in the state block contain only their handles and types", () =>
     { handle: "R6", kind: "readResult", text: "the file contents" },
   ];
   const block = renderStateBlock(input({ working }));
-  assert.match(block, /live items:\n  X15 · plainText\n  X16 · toolCall\n  R6 · readResult\npins:/);
+  assert.match(block, /live items:\n {2}X15 · plainText\n {2}X16 · toolCall\n {2}R6 · readResult\npins:/);
   assert.doesNotMatch(block, /a private preview|physics\.js|the file contents/);
   assert.doesNotMatch(renderStateBlock(input({ working: [] })), /live items:/);
 });
@@ -320,7 +320,7 @@ test("live drift guidance stays visible and does not guess from shell commands o
       messages,
     );
     assert.equal(session.toolWorkAtLastRequest, 77, "a UI preview must not alter the in-flight request accounting baseline");
-    assert.match(block, /live items:\n  X1 · reasoning\n  R1 · readResult\npins:/);
+    assert.match(block, /live items:\n {2}X1 · reasoning\n {2}R1 · readResult\npins:/);
     assert.doesNotMatch(block, /unrepeated reasoning|unrepeated result/);
     assert.match(block, /linked\.md · pinned copy in head may be older than disk; read current content if in scope, or collapse/);
     assert.doesNotMatch(block, /linked\.md · pinned file is missing/);
@@ -448,7 +448,7 @@ test("Chat pins reach the agent through the state: the full block lists each one
 
     // The full block at a generation's start lists every current Chat pin.
     const block = await renderLiveStateBlock(options(), []);
-    assert.match(block, /pins:\n  P C2 · placed by OracleToes · you cannot archive or delete it$/m, "a Chat pin says what it means");
+    assert.match(block, /pins:\n {2}P C2 · placed by OracleToes · you cannot archive or delete it$/m, "a Chat pin says what it means");
     assert.doesNotMatch(block, /P C[13] /);
 
     // Mid-generation: the person pins C3 and unpins C2; the footer says both.

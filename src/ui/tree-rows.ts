@@ -50,10 +50,13 @@ export function firstScreen(folderOf: FolderOf, start: string, room: number): { 
   let level = top.entries.filter((entry) => entry.directory && !entry.ignored);
   while (left > 0 && level.length > 0) {
     // More folders than rows cannot all have a turn, so the rest need not be read.
-    const candidates = level.slice(0, left);
-    const missing = candidates.filter((entry) => folderOf(entry.path) === undefined).map((entry) => entry.path);
+    const missing: string[] = [];
+    const folders = level.slice(0, left).flatMap((entry) => {
+      const folder = folderOf(entry.path);
+      if (folder === undefined) missing.push(entry.path);
+      return folder === undefined || folder.entries.length === 0 ? [] : [folder];
+    });
     if (missing.length > 0) return { shares, missing };
-    const folders = candidates.map((entry) => folderOf(entry.path)!).filter((folder) => folder.entries.length > 0);
     for (let turned = true; turned;) {
       turned = false;
       for (const folder of folders) {

@@ -16,7 +16,7 @@
  * in the context as an entry of its own, and the message follows it. The skill
  * is not turned on by that.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -91,7 +91,7 @@ export function parseSkill(text: string, path: string, group = ""): Skill {
 export function scanSkills(roots: readonly string[] = skillRoots()): Skill[] {
   const found = new Map<string, Skill>();
   const visit = (root: string, directory: string, depth: number): void => {
-    let entries;
+    let entries: Dirent[];
     try { entries = readdirSync(directory, { withFileTypes: true }); }
     catch { return; }
     if (entries.some((entry) => entry.name === "SKILL.md" && entry.isFile())) {

@@ -44,7 +44,7 @@ async function screen(component, run) {
   };
   const copied = [];
   // Through the copier the app uses, with a clipboard tool that only listens.
-  const listen = (command, args, text) => { if (command !== "xclip") throw new Error("unavailable"); copied.push(text); };
+  const listen = (command, _args, text) => { if (command !== "xclip") throw new Error("unavailable"); copied.push(text); };
   const tui = new Screen(terminal, { copySelection: createSelectionCopier({ env: {}, run: listen }) });
   tui.setLayoutRoot(panel({ text: () => ({ title: "" }), focused: () => true, body: [scrolling(new PaneScrollView(component))], rows: () => 24 }));
   tui.start();

@@ -80,7 +80,7 @@ test("the state block lists the skills that are on, and nothing when none is", (
   };
   assert.doesNotMatch(renderStateBlock(input), /skills/);
   const block = renderStateBlock({ ...input, skills: [{ name: "alpha", description: "Does alpha things." }, { name: "gamma", description: "" }] });
-  assert.match(block, /\nskills \(read a page with `skill`\):\n  alpha · Does alpha things\.\n  gamma\npins:/);
+  assert.match(block, /\nskills \(read a page with `skill`\):\n {2}alpha · Does alpha things\.\n {2}gamma\npins:/);
 });
 
 test("every shipped skill folder is a page named after its folder, with a description", () => {
@@ -143,7 +143,7 @@ test("an install never deletes the checkout it copies from", () => {
     };
     const stubs = join(base, "stubs");
     mkdirSync(stubs);
-    writeFileSync(join(stubs, "npm"), "#!/bin/sh\ntouch npm-ran\nexit ${NPM_EXIT:-0}\n", { mode: 0o755 });
+    writeFileSync(join(stubs, "npm"), `#!/bin/sh\ntouch npm-ran\nexit \${NPM_EXIT:-0}\n`, { mode: 0o755 });
     const install = (checkout, home, env = {}) => spawnSync(process.execPath, [join(checkout, "scripts", "install-home.mjs")], {
       cwd: checkout,
       encoding: "utf8",

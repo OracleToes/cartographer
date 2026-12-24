@@ -6,7 +6,6 @@ import { emptyBrain } from "../dist/domain/records.js";
 
 const at = (n) => 1_700_000_000_000 + n * 1_000;
 const chat = (id, author, text, createdAt) => ({ id, author, text, createdAt, updatedAt: createdAt });
-const ledger = (id, kind, text, createdAt) => ({ id, kind, text, status: "open", answer: null, createdAt, updatedAt: createdAt });
 const node = (id, title, text, createdAt, links = [], attachments = []) => ({ id, title, text, links, attachments, createdAt, updatedAt: createdAt });
 
 test("chat.update replaces text and stamps updatedAt; unknown id throws", () => {

@@ -115,7 +115,7 @@ test("the walk gives the thread back, is of use before it ends, and stops when i
   } finally { performance.now = real; }
 });
 
-test("a search takes the word as written before it takes loose letters, and the best match is the file of that name", (t) => {
+test("a search takes the word as written before it takes loose letters, and the best match is the file of that name", () => {
   const root = "/p";
   const entry = (path) => ({ name: path.split("/").at(-1), path: `/p/${path}`, directory: false, link: false, size: 0, mtimeMs: 0, ignored: false });
   const entries = ["src/ui/tree-view.ts", "docs/tree.md", "test/three/entry.ts", "src/runtime/tree/deep/er/tree.ts", "vendor/i/e/w.ts"].map(entry);

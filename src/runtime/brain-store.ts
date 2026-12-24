@@ -29,7 +29,7 @@
  * overwritten in place.
  */
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
-import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlite";
+import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
 import type { Message } from "@earendil-works/pi-ai";
 import type { EntryId } from "@earendil-works/pi-durable";
 
@@ -43,7 +43,6 @@ import {
   applyArchiveMarks,
   dropExpired,
   emptyArchive,
-  restore,
   setArchiveMark,
   setArchivePin,
   sweep,

@@ -51,7 +51,7 @@ import type { ProjectHandles } from "../runtime/tree-handles.js";
 import { filterText, type PanelText } from "./frame.js";
 import { wrapText } from "./selection.js";
 import { canvasLine, drawable, drawableName, handleColumn, selectedLine, shortTime, tokens } from "./tokens.js";
-import { browseRows, firstScreen, matchRows, MORE, type Openings, type TreeRow } from "./tree-rows.js";
+import { browseRows, firstScreen, matchRows, type Openings, type TreeRow } from "./tree-rows.js";
 
 export interface TreeViewData {
   root: string;
@@ -512,9 +512,10 @@ export class TreeView implements Component, Focusable {
     if (pending === undefined || pending.path !== row.key) {
       this.detailNote = undefined;
       this.ask({ path: row.key, permanent: !this.hasTrash(), stage: "new", counted: false });
-      return this.countAgain();
+      this.countAgain();
+      return;
     }
-    if (performance.now() - this.lastDelete < this.waitFor(pending)) return this.ask({ ...pending, stage: "new" });
+    if (performance.now() - this.lastDelete < this.waitFor(pending)) { this.ask({ ...pending, stage: "new" }); return; }
     this.lastDelete = performance.now();
     pending.stage = "answered";
     this.onChange?.();
@@ -579,15 +580,15 @@ export class TreeView implements Component, Focusable {
   }
 
   private handleKey(data: string): void {
-    const escape = matchesKey(data, "escape") || matchesKey(data, "ctrl+c");
+    const isEscape = matchesKey(data, "escape") || matchesKey(data, "ctrl+c");
     if (this.pending !== undefined && !matchesKey(data, "d")) {
       this.pending = undefined;
-      if (escape) return;
+      if (isEscape) return;
     }
-    if (this.filtering) return this.searchKey(data, escape);
+    if (this.filtering) { this.searchKey(data, isEscape); return; }
     this.onBest = false;
-    if (this.readingText) return this.readingKey(data, escape);
-    if (escape) {
+    if (this.readingText) { this.readingKey(data, isEscape); return; }
+    if (isEscape) {
       if (this.query() !== "") this.leaveSearch();
       else this.onBack?.();
       return;
@@ -600,21 +601,21 @@ export class TreeView implements Component, Focusable {
       if (this.files !== undefined && !this.files.walking && this.files.walkAge > 5_000) this.onWalk?.();
       return;
     }
-    if (matchesKey(data, "j") || matchesKey(data, "down")) return this.select(this.selectedIndex + 1);
-    if (matchesKey(data, "k") || matchesKey(data, "up")) return this.select(this.selectedIndex - 1);
-    if (matchesKey(data, "pageDown")) return this.select(this.selectedIndex + this.pageStep(this.listScroll));
-    if (matchesKey(data, "pageUp")) return this.select(this.selectedIndex - this.pageStep(this.listScroll));
-    if (matchesKey(data, "g")) return this.select(0);
-    if (data === "G") return this.select(this.rows.length - 1);
-    if (data === ">") return this.startHere();
-    if (data === "<") return this.startAbove();
-    if (matchesKey(data, "h") || matchesKey(data, "left")) return this.close();
-    if (matchesKey(data, "l") || matchesKey(data, "right") || matchesKey(data, "enter") || matchesKey(data, "space")) return this.open();
-    if (matchesKey(data, "p")) return this.pinSelected();
-    if (matchesKey(data, "d")) return this.deleteSelected();
-    if (matchesKey(data, "i")) return this.toggleIgnored();
-    if (matchesKey(data, "t")) return this.toggleNote();
-    if (matchesKey(data, "f")) this.togglePinnedOnly();
+    if (matchesKey(data, "j") || matchesKey(data, "down")) this.select(this.selectedIndex + 1);
+    else if (matchesKey(data, "k") || matchesKey(data, "up")) this.select(this.selectedIndex - 1);
+    else if (matchesKey(data, "pageDown")) this.select(this.selectedIndex + this.pageStep(this.listScroll));
+    else if (matchesKey(data, "pageUp")) this.select(this.selectedIndex - this.pageStep(this.listScroll));
+    else if (matchesKey(data, "g")) this.select(0);
+    else if (data === "G") this.select(this.rows.length - 1);
+    else if (data === ">") this.startHere();
+    else if (data === "<") this.startAbove();
+    else if (matchesKey(data, "h") || matchesKey(data, "left")) this.close();
+    else if (matchesKey(data, "l") || matchesKey(data, "right") || matchesKey(data, "enter") || matchesKey(data, "space")) this.open();
+    else if (matchesKey(data, "p")) this.pinSelected();
+    else if (matchesKey(data, "d")) this.deleteSelected();
+    else if (matchesKey(data, "i")) this.toggleIgnored();
+    else if (matchesKey(data, "t")) this.toggleNote();
+    else if (matchesKey(data, "f")) this.togglePinnedOnly();
   }
 
   /** `f`: the pinned files of the whole project, or everything again. */
@@ -630,7 +631,7 @@ export class TreeView implements Component, Focusable {
     }
     // Closed folders stay closed: the cursor goes to the nearest one above the file that has a row.
     for (let path = from; path !== undefined && isUnder(path, this.start); path = dirname(path)) {
-      if (this.rows.some((row) => row.key === path)) return this.goTo(path);
+      if (this.rows.some((row) => row.key === path)) { this.goTo(path); return; }
     }
   }
 
@@ -639,8 +640,8 @@ export class TreeView implements Component, Focusable {
     return viewport > 2 ? Math.max(1, Math.floor(viewport / 2)) : 10;
   }
 
-  private searchKey(data: string, escape: boolean): void {
-    if (escape) {
+  private searchKey(data: string, isEscape: boolean): void {
+    if (isEscape) {
       this.filtering = false;
       this.setQuery("");
       this.goTo(this.beforeSearch);
@@ -650,7 +651,8 @@ export class TreeView implements Component, Focusable {
     if (matchesKey(data, "tab")) return;
     if (matchesKey(data, "down") || matchesKey(data, "up")) {
       this.onBest = false;
-      return this.select(this.selectedIndex + (matchesKey(data, "down") ? 1 : -1));
+      this.select(this.selectedIndex + (matchesKey(data, "down") ? 1 : -1));
+      return;
     }
     this.filterInput.focused = this.focused;
     const before = this.query();
@@ -699,9 +701,9 @@ export class TreeView implements Component, Focusable {
     });
   }
 
-  private readingKey(data: string, escape: boolean): void {
+  private readingKey(data: string, isEscape: boolean): void {
     const scroll = this.detailScroll;
-    if (escape || matchesKey(data, "h") || matchesKey(data, "left")) { this.readingText = false; return; }
+    if (isEscape || matchesKey(data, "h") || matchesKey(data, "left")) { this.readingText = false; return; }
     if (matchesKey(data, "j") || matchesKey(data, "down")) scroll?.scrollBy(1);
     else if (matchesKey(data, "k") || matchesKey(data, "up")) scroll?.scrollBy(-1);
     else if (matchesKey(data, "ctrl+d") || matchesKey(data, "pageDown") || matchesKey(data, "space")) scroll?.scrollBy(this.pageStep(scroll));
@@ -941,15 +943,17 @@ export class TreeView implements Component, Focusable {
   }
 
   private noteNode(handle: string) {
-    return this.brain?.atlas.find((node) => handleOf(this.brain!.handles, "atlas", node.id) === handle);
+    const brain = this.brain;
+    return brain?.atlas.find((node) => handleOf(brain.handles, "atlas", node.id) === handle);
   }
 
   /** What the detail's panel says: the entry, or the note `t` opened over it. */
   detailText(): PanelText {
-    const node = this.detailNote === undefined ? undefined : this.noteNode(this.detailNote);
+    const note = this.detailNote;
+    const node = note === undefined ? undefined : this.noteNode(note);
     const keys = this.readingText ? ["j/k scroll", "h back", "e edit"] : this.attached.has(this.selectedKey ?? "") ? ["t note"] : [];
-    if (node !== undefined) {
-      return { title: `${tokens.bold(tokens.atlas(this.detailNote!))} ${tokens.bold(tokens.text(node.title))}`, ...(this.staleNotes.has(this.detailNote!) ? { note: tokens.warn("stale") } : {}), keys };
+    if (note !== undefined && node !== undefined) {
+      return { title: `${tokens.bold(tokens.atlas(note))} ${tokens.bold(tokens.text(node.title))}`, ...(this.staleNotes.has(note) ? { note: tokens.warn("stale") } : {}), keys };
     }
     const row = this.selectedRow();
     if (row === undefined) return { title: tokens.muted("nothing selected"), keys };

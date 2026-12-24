@@ -7,7 +7,7 @@
  * `~/.carto/config.json`. `CARTO_HOME` overrides the directory (tests,
  * scripts, side-by-side installs); nothing else is configurable globally.
  */
-import { appendFileSync, lstatSync, mkdirSync, opendirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, type Dir, lstatSync, mkdirSync, opendirSync, readFileSync, type Stats, writeFileSync } from "node:fs";
 import { lstat, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -62,7 +62,7 @@ export function prepareScratch(root: string): ScratchDecision {
   const scratchDir = join(scratchRoot, "carto");
   const off = (reason: string): ScratchDecision => ({ on: false, reason });
   try {
-    let stat;
+    let stat: Stats;
     try { stat = lstatSync(scratchRoot); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -95,7 +95,7 @@ export function ensureScratchForCommand(scratchDir: string): string | null {
   const scratchRoot = dirname(scratchDir);
   try {
     for (const directory of [scratchRoot, scratchDir]) {
-      let stat;
+      let stat: Stats;
       try { stat = lstatSync(directory); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT" || directory !== scratchDir) throw error;
@@ -135,7 +135,7 @@ export async function clearScratch(root: string, scratch: ScratchDecision | unde
 }
 
 export function scratchHolds(scratchDir: string): boolean {
-  let dir;
+  let dir: Dir;
   try { dir = opendirSync(scratchDir); }
   catch { return false; }
   try {
@@ -163,7 +163,7 @@ export const WIPE_REQUESTED = 42;
 /** Remove this project's storage, never the project or a symlink target. */
 export async function wipeProjectBrain(root: string): Promise<void> {
   const path = resolve(root, ".brain");
-  let stat;
+  let stat: Stats;
   try { stat = await lstat(path); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;

@@ -30,7 +30,7 @@ export async function requireMinimumVersions(): Promise<void> {
   const { DatabaseSync } = await import("node:sqlite");
   const database = new DatabaseSync(":memory:");
   try {
-    const sqlite = String(database.prepare("SELECT sqlite_version() AS version").get()?.["version"]);
+    const sqlite = String(database.prepare("SELECT sqlite_version() AS version").get()?.version);
     if (isOlder(sqlite, MINIMUM_SQLITE)) {
       throw new Error(`Carto needs SQLite ${MINIMUM_SQLITE} or later, and Node ${node} loaded SQLite ${sqlite}. Update Node and SQLite (on Termux: pkg upgrade), then start Carto again.`);
     }

@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { type Dirent, lstatSync, mkdirSync, readdirSync, type Stats, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -55,7 +55,7 @@ export class SpillExecutionEnv extends NodeExecutionEnv {
     const generationDir = join(spillsDir, this.spillGeneration);
     const levels = [scratchDir, spillsDir, generationDir];
     for (const level of levels) {
-      let stat;
+      let stat: Stats;
       try { stat = lstatSync(level); }
       catch (error) {
         if (errnoCode(error) !== "ENOENT") return err(toFileError(error, level));
@@ -82,7 +82,7 @@ export class SpillExecutionEnv extends NodeExecutionEnv {
 }
 
 export async function removeStaleSpillFolders(spillsDir: string, keepGeneration: string): Promise<void> {
-  let entries;
+  let entries: Dirent[];
   try { entries = readdirSync(spillsDir, { withFileTypes: true }); }
   catch { return; }
   for (const entry of entries) {

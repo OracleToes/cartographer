@@ -331,7 +331,7 @@ test("stable-first head: the real collapse puts unchanged records first", async 
       assert.deepEqual(sidecar.parts.map((part) => part.id), ["ledger", "chat", "files", "atlas", "chat"]);
       const [, ledger, chat, files] = before.split("\n\n");
       const c1 = chat.slice(0, chat.indexOf("\nC2 "));
-      assert.ok(after.startsWith([ledger, c1].join("\n\n") + "\n\n" + files + "\n\nAtlas — "), "the old Ledger, C1 and the file, byte for byte, then the changed Atlas");
+      assert.ok(after.startsWith(`${[ledger, c1].join("\n\n")}\n\n${files}\n\nAtlas — `), "the old Ledger, C1 and the file, byte for byte, then the changed Atlas");
       assert.match(after, /\n\nChat — continued\nC2 [^\n]*\n⟂ 1 line\nwords of c2, edited\nC3 [^\n]*\n⟂ 1 line\nwords of c3$/);
       assert.deepEqual(sidecar.chat, ["c1", "c2", "c3"]);
     } finally {
@@ -1198,7 +1198,7 @@ test("a pinned file that is gone is carried as stale under its bare path, not dr
 
 // A pinned slice stays a slice (§5.5): the collapse reads the same offset and
 // limit again, not the whole file.
-const numbered = (count, edit = {}) => Array.from({ length: count }, (_, index) => edit[index + 1] ?? `line ${index + 1}`).join("\n") + "\n";
+const numbered = (count, edit = {}) => `${Array.from({ length: count }, (_, index) => edit[index + 1] ?? `line ${index + 1}`).join("\n")}\n`;
 const readEntries = (args) => [
   { id: 1, kind: "a", model: [{ role: "assistant", content: [{ type: "toolCall", id: "c1", name: "read", arguments: args }], stopReason: "toolUse", timestamp: 1 }], partKeys: ["c0"] },
   { id: 2, kind: "r", model: [{ role: "toolResult", toolCallId: "c1", toolName: "read", isError: false, timestamp: 2, content: [{ type: "text", text: "as read" }] }] },
@@ -1245,7 +1245,7 @@ test("`collapse` `keep` of a sliced R keeps the slice", async () => {
     store = await openBrain(join(root, ".brain", "brain.sqlite"));
     const first = { ...pinnedReadOf({ path: "big.txt", offset: 10, limit: 2 }), id: "gen-20261116T020000Z-slice:2:r", handle: "R1" };
     const second = { ...pinnedReadOf({ path: "big.txt", offset: 50, limit: 2 }), id: "gen-20261116T020000Z-slice:4:r", handle: "R2" };
-    const session = { ...collapseFieldsSession(root, "gen-20261116T020000Z-slice"), liveEphemera: new Map([["R1", first], ["R2", second]]) };
+    const session = { ...collapseFieldsSession("gen-20261116T020000Z-slice"), liveEphemera: new Map([["R1", first], ["R2", second]]) };
     const { collapseTool } = toolsFor(root, store, session);
     const kept = await collapseTool.execute(fields({ keep: ["R1", "R2"] }), { now: () => at(2), callId: "collapse-keep-r" }, {});
     assert.equal(kept.control?.terminate, true);
@@ -1314,7 +1314,7 @@ test("the head-limit forecast counts only a pinned slice, not its whole file", (
 });
 
 // The `collapse` tool's own fields: `next`, `keep` and `archive` (§4, §7).
-const collapseFieldsSession = (root, generation) => ({ person: "OracleToes", pending: [], collapseRequested: null, generation, readOnly: false });
+const collapseFieldsSession = (generation) => ({ person: "OracleToes", pending: [], collapseRequested: null, generation, readOnly: false });
 const toolsFor = (root, store, session) => {
   const tools = createTools({ root, brain: store, session });
   return { collapseTool: tools.find((tool) => tool.name === "collapse"), ledgerTool: tools.find((tool) => tool.name === "ledger") };
@@ -1328,7 +1328,7 @@ test("collapse `keep` pins what it lists, drops the agent's other pins, and neve
     fakeGeneration(root, "gen-20261116T020000Z-keep", 1_700_000_100);
     for (const name of ["old.txt", "new.txt", "theirs.txt"]) writeFileSync(join(root, name), `${name} body\n`);
     store = await openBrain(join(root, ".brain", "brain.sqlite"));
-    const session = collapseFieldsSession(root, "gen-20261116T020000Z-keep");
+    const session = collapseFieldsSession("gen-20261116T020000Z-keep");
     const { collapseTool } = toolsFor(root, store, session);
     await store.apply({ kind: "file.pin", path: join(root, "old.txt"), pinned: "agent" }, at(1));
     await store.apply({ kind: "file.pin", path: "theirs.txt", pinned: "user" }, at(1));
@@ -1369,7 +1369,7 @@ test("an index head holds a pinned Atlas node whole; `keep` keeps the agent's pi
     fakeGeneration(root, generation, 1_700_000_100);
     store = await openBrain(join(root, ".brain", "brain.sqlite"));
     await seedAtlasPinNodes(store, ["rules", "plan", "map", "theirs"]);
-    const session = { ...collapseFieldsSession(root, generation), atlasMode: "index" };
+    const session = { ...collapseFieldsSession(generation), atlasMode: "index" };
     const { collapseTool } = toolsFor(root, store, session);
     await collapseTool.execute(fields({ keep: [await atlasHandle(store, "rules"), await atlasHandle(store, "plan")] }), { now: () => at(1), callId: "keep-both" }, {});
     await store.apply({ kind: "atlas.pin", id: "theirs", pinned: "user", author: "user" }, at(1));
@@ -1386,7 +1386,7 @@ test("an index head holds a pinned Atlas node whole; `keep` keeps the agent's pi
     assert.ok(head.includes(`read ${await atlasHandle(store, "map")}`), "and the entry says how to read it");
 
     // The next collapse does not list it: the agent's pin goes, the person's does not.
-    const later = { ...collapseFieldsSession(root, report.generation), atlasMode: "index" };
+    const later = { ...collapseFieldsSession(report.generation), atlasMode: "index" };
     await toolsFor(root, store, later).collapseTool.execute(fields(), { now: () => at(3), callId: "collapse-keep-none" }, {});
     assert.deepEqual(await atlasPins(store), { theirs: "user" });
   } finally {
@@ -1409,7 +1409,7 @@ test("an Atlas pin survives an update, yields to the person's pin, comes off whe
     fakeGeneration(root, generation, 1_700_000_100);
     store = await openBrain(":memory:");
     await seedAtlasPinNodes(store, ["rules", "theirs"]);
-    const session = { ...collapseFieldsSession(root, generation), atlasMode: "index" };
+    const session = { ...collapseFieldsSession(generation), atlasMode: "index" };
     const { collapseTool } = toolsFor(root, store, session);
     const call = (callId) => ({ now: () => at(2), callId });
     const rules = await atlasHandle(store, "rules");
@@ -1439,7 +1439,7 @@ test("an Atlas pin survives an update, yields to the person's pin, comes off whe
     await assert.rejects(collapseTool.execute(fields({ keep: ["A77"] }), call("keep-unknown"), {}), /No Atlas node here has the handle A77/);
 
     // A full head holds every node whole already.
-    const full = toolsFor(root, store, collapseFieldsSession(root, generation)).collapseTool;
+    const full = toolsFor(root, store, collapseFieldsSession(generation)).collapseTool;
     await full.execute(fields({ keep: [rules] }), call("keep-full"), {});
     assert.deepEqual(await atlasPins(store), { theirs: "user" });
 
@@ -1459,7 +1459,7 @@ test("collapse `next` owns one Ledger record, updated in place across collapses"
   try {
     fakeGeneration(root, "gen-20261116T020000Z-next", 1_700_000_100);
     store = await openBrain(":memory:");
-    const first = toolsFor(root, store, collapseFieldsSession(root, "gen-20261116T020000Z-next")).collapseTool;
+    const first = toolsFor(root, store, collapseFieldsSession("gen-20261116T020000Z-next")).collapseTool;
     await first.execute(fields({ next: "Write the lexer." }), { now: () => at(2), callId: "collapse-1" }, {});
     const once = await store.read();
     assert.equal(once.ledger.length, 1);
@@ -1468,7 +1468,7 @@ test("collapse `next` owns one Ledger record, updated in place across collapses"
     assert.ok(handle?.startsWith("L"));
 
     const report = await collapse(root, store);
-    const second = toolsFor(root, store, collapseFieldsSession(root, report.generation)).collapseTool;
+    const second = toolsFor(root, store, collapseFieldsSession(report.generation)).collapseTool;
     await second.execute(fields({ next: "The work is done." }), { now: () => at(3), callId: "collapse-2" }, {});
     const twice = await store.read();
     assert.equal(twice.ledger.length, 1, "the second collapse updates the record, not a new one");
@@ -1486,7 +1486,7 @@ test("the next-step record cannot be edited by the agent, and the head labels it
   try {
     fakeGeneration(root, "gen-20261116T020000Z-ownednext", 1_700_000_100);
     store = await openBrain(":memory:");
-    const session = collapseFieldsSession(root, "gen-20261116T020000Z-ownednext");
+    const session = collapseFieldsSession("gen-20261116T020000Z-ownednext");
     const { collapseTool, ledgerTool } = toolsFor(root, store, session);
     await collapseTool.execute(fields({ next: "Write the lexer." }), { now: () => at(2), callId: "collapse-1" }, {});
     const before = await store.read();
@@ -1519,7 +1519,7 @@ test("collapse `archive` naming the next-step record leaves it out and still col
   try {
     fakeGeneration(root, "gen-20261116T020000Z-nextinarchive", 1_700_000_100);
     store = await openBrain(":memory:");
-    const session = collapseFieldsSession(root, "gen-20261116T020000Z-nextinarchive");
+    const session = collapseFieldsSession("gen-20261116T020000Z-nextinarchive");
     const { collapseTool, ledgerTool } = toolsFor(root, store, session);
     await collapseTool.execute(fields({ next: "Write the lexer." }), { now: () => at(2), callId: "collapse-1" }, {});
     await ledgerTool.execute({ kind: "progress", text: "Lexer done." }, { now: () => at(3), callId: "done" }, {});
@@ -1554,7 +1554,7 @@ test("collapse `delete` removes a record for good, refuses one that is also in `
     fakeGeneration(root, "gen-20261116T020000Z-deletefield", 1_700_000_100);
     store = await openBrain(":memory:");
     for (const id of ["wrong", "done"]) await store.apply({ kind: "ledger.upsert", entry: { id, kind: "note", text: `${id} text`, status: "open", answer: null, createdAt: at(1), updatedAt: at(1) } }, at(1));
-    const session = collapseFieldsSession(root, "gen-20261116T020000Z-deletefield");
+    const session = collapseFieldsSession("gen-20261116T020000Z-deletefield");
     const { collapseTool } = toolsFor(root, store, session);
     const before = await store.read();
     await assert.rejects(collapseTool.execute(fields({ archive: ["L1"], delete: ["l1"] }), { now: () => at(2), callId: "both" }, {}), /delete L1: it is in `archive` too/);
@@ -1588,7 +1588,7 @@ test("collapse `archive` and `delete` leave the person's marks, and `delete` ref
     for (const id of ["a1", "a2", "a3"]) await store.apply({ kind: "atlas.upsert", node: { id, title: id, text: id, links: [], attachments: [], createdAt: at(1), updatedAt: at(1) } }, at(1));
     await store.apply({ kind: "mark.set", target: "atlas", id: "a1", action: "archive", author: "user" }, at(1));
     await store.apply({ kind: "mark.set", target: "atlas", id: "a2", action: "delete", author: "user" }, at(1));
-    const { collapseTool } = toolsFor(root, store, { ...collapseFieldsSession(root, "gen-20261116T020000Z-personmarks"), atlasMode: "index" });
+    const { collapseTool } = toolsFor(root, store, { ...collapseFieldsSession("gen-20261116T020000Z-personmarks"), atlasMode: "index" });
     const before = await store.read();
     await assert.rejects(collapseTool.execute(fields({ keep: ["A3"], delete: ["A3"] }), { now: () => at(2), callId: "keep-delete" }, {}), /delete A3: it is in `keep` too/);
     assert.deepEqual(await store.read(), before);
@@ -1612,7 +1612,7 @@ test("a bad handle in `keep` or `archive` lists every one and changes nothing", 
     await store.apply({ kind: "atlas.upsert", node: { id: "a1", title: "Keep", text: "atlas", links: [], attachments: [], createdAt: at(1), updatedAt: at(1) } }, at(1));
     await store.apply({ kind: "chat.record", record: { id: "c1", author: "user", text: "hello", createdAt: at(1), updatedAt: at(1) } }, at(1));
     await store.apply({ kind: "file.pin", path: "held.txt", pinned: "agent" }, at(1));
-    const session = collapseFieldsSession(root, "gen-20261116T020000Z-badfields");
+    const session = collapseFieldsSession("gen-20261116T020000Z-badfields");
     const { collapseTool } = toolsFor(root, store, session);
     const before = await store.read();
 
@@ -1669,7 +1669,7 @@ test("unpinned items go to the archive at the collapse, once each, restorable; a
     const headBefore = readFileSync(paths.markdown, "utf8");
     assert.match(headBefore, /EARLIER_RESULT/);
 
-    const session = { ...collapseFieldsSession(root, generation), headEphemera: new Map([earlier, slice, doomed, theirs, unpinnedByPerson].map((item) => [item.handle, item])) };
+    const session = { ...collapseFieldsSession(generation), headEphemera: new Map([earlier, slice, doomed, theirs, unpinnedByPerson].map((item) => [item.handle, item])) };
     const { collapseTool } = toolsFor(root, store, session);
     const requested = await collapseTool.execute(fields({ keep: [] }), { now: () => at(3), callId: "collapse-release" }, {});
     assert.equal(requested.control?.terminate, true);
@@ -1739,7 +1739,7 @@ test("a Chat record the person pinned: the agent cannot mark, archive or pin it;
     await store.apply({ kind: "chat.record", record: { id: "c2", author: "agent", text: "an answer", createdAt: at(1), updatedAt: at(1) } }, at(1));
     const c1 = handleOf((await store.read()).handles, "chat", "c1");
     const c2 = handleOf((await store.read()).handles, "chat", "c2");
-    const session = collapseFieldsSession(root, "gen-20261116T020000Z-chatpin");
+    const session = collapseFieldsSession("gen-20261116T020000Z-chatpin");
     const { collapseTool } = toolsFor(root, store, session);
 
     // The agent marked it first; the person's pin wins and withdraws that mark.
@@ -1803,7 +1803,7 @@ test("a Chat record the person pinned: the agent cannot mark, archive or pin it;
 test("the collapse schema requires `next`, `keep` and `archive`", () => {
   const root = tempRoot();
   try {
-    const { collapseTool } = toolsFor(root, {}, collapseFieldsSession(root, "gen-schema"));
+    const { collapseTool } = toolsFor(root, {}, collapseFieldsSession("gen-schema"));
     const validate = compile(collapseTool.parameters);
     assert.equal(validate.check(fields()), true);
     for (const missing of ["next", "keep", "archive"]) {

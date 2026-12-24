@@ -31,7 +31,7 @@ import { WIPE_REQUESTED, clearScratch } from "../runtime/paths.js";
 import { assertPinnableFile } from "../runtime/workspace.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Writable } from "node:stream";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { EditableRecord } from "../domain/record-editor.js";
 import type { ArchivedItem } from "../domain/archive.js";
@@ -40,7 +40,6 @@ import { archivedEphemeralText, editArchivedEphemeral as validateArchivedEphemer
 import {
   Editor,
   ProcessTerminal,
-  type Component,
   type OverlayHandle,
   type ScrollView, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -89,14 +88,14 @@ import {
   stopJob,
   summarizeJobs,
 } from "../runtime/jobs.js";
-import { ephemeralItemId, refreshFreshness } from "../runtime/collapse.js";
+import { ephemeralItemId } from "../runtime/collapse.js";
 import { countCollapseLog, formatArchiveSummary, formatCollapseHistory, readCollapseLog } from "../runtime/collapse-log.js";
 import { applyEphemeralActionNow, restoreEphemeral, togglePersonEphemeralPin, type EphemeralActionResult } from "../runtime/live-session.js";
 import { scanSkills, skillRoots, toggledSkills } from "../runtime/skills.js";
 import { SkillsView } from "./skills-view.js";
 import { bashTool as cartoBashTool, cartoInstructions, liveStaleMarks, pinnedFileHandles } from "../runtime/carto-extension.js";
 import { gitStatuses, ProjectFiles, type FolderTotal } from "../runtime/project-files.js";
-import { isMarkerMessage, isStateBlockMessage, isStateBlockText, splitContextMessages, stripLegacyMarkers, STATE_BLOCK_MARKER, type MessageLike as BlockMessageLike } from "../domain/state-block.js";
+import { isMarkerMessage, isStateBlockMessage, isStateBlockText, splitContextMessages, STATE_BLOCK_MARKER, type MessageLike as BlockMessageLike } from "../domain/state-block.js";
 import type { BrainStore } from "../runtime/brain-store.js";
 import { handleOf } from "../domain/handles.js";
 
@@ -228,12 +227,6 @@ interface MessageLike {
   timestamp?: number;
   /** pi-ai's stop reason for the landed assistant turn: stop, length, toolUse, error, aborted… */
   stopReason?: string;
-}
-
-/** The call a result answers, if the message says. */
-function toolCallIdOf(message: MessageLike): string | undefined {
-  const id = (message as { toolCallId?: unknown }).toolCallId;
-  return typeof id === "string" ? id : undefined;
 }
 
 function messageOf(entry: ContextEntryLike): MessageLike | undefined {
@@ -739,13 +732,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     // A failed session cannot be read any more: the view keeps what it last showed.
     if (read === undefined) return;
     const entries = wireOrdered(read);
-    // The payload the request would carry: the transcript, legacy markers
-    // stripped, exactly as beforeRequest builds it (kept blocks stay in it). The view shows this, never a guess.
-    const messages = stripLegacyMarkers(
-      entries
-        .map(messageOf)
-        .filter((message): message is MessageLike => message !== undefined) as unknown as BlockMessageLike[],
-    );
     const headIdsForContext = await readFile(snapshotPaths(options.root, generation).sidecar, "utf8")
       .then((text) => (JSON.parse(text) as { chat?: string[] }).chat ?? brainState.chat.map((record) => record.id))
       .catch(() => brainState.chat.map((record) => record.id));
@@ -2567,7 +2553,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const selected = selectedRecord === undefined ? await selectedBookRecord() : { record: selectedRecord, archived: undefined };
     const session = state.session;
     if (selected.archived?.restorePending === true) {
-      await editScratch(JSON.stringify(selected.record.value, null, 2) + "\n");
+      await editScratch(`${JSON.stringify(selected.record.value, null, 2)}\n`);
       return;
     }
     const inFrozenChat = async () => {
@@ -2577,9 +2563,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     let liveChat: Awaited<ReturnType<typeof readLiveChatEdit>> | undefined;
     if (selected.archived === undefined && selected.record.kind === "chat" && !(await inFrozenChat().catch(() => false))) {
       try { liveChat = await readLiveChatEdit(session, selected.record.value); }
-      catch { await editScratch(JSON.stringify(selected.record.value, null, 2) + "\n"); return; }
+      catch { await editScratch(`${JSON.stringify(selected.record.value, null, 2)}\n`); return; }
     }
-    const before = JSON.stringify(selected.record.value, null, 2) + "\n";
+    const before = `${JSON.stringify(selected.record.value, null, 2)}\n`;
     let outcome: EditorOutcome;
     let stopped = false;
     try {
@@ -2692,7 +2678,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       if (pin.kind === "toolCall") {
         const separator = pin.text.indexOf(" ");
         if (separator < 1) { await editScratch(pin.text); return; }
-        try { before = JSON.stringify(JSON.parse(pin.text.slice(separator + 1)), null, 2) + "\n"; }
+        try { before = `${JSON.stringify(JSON.parse(pin.text.slice(separator + 1)), null, 2)}\n`; }
         catch { await editScratch(pin.text); return; }
       }
       let outcome: EditorOutcome;
