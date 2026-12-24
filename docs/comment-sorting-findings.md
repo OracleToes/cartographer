@@ -53,6 +53,11 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 43 | `src/ui/app.ts`, the `pause` command | Its label is made once, at the start, so it always says "pause the run", also when the run is paused | read |
 | 44 | `src/ui/app.ts` `performTranscriptRebuild` | A plain-text reply that the person made Chat stays below all later work until a collapse, because its place comes from its time and that of other rows from their entry | read |
 | 45 | `src/ui/compose.ts` `composeInEditor` | An editor that a signal stopped counts as having ended well. `editSourceFile` counts it as failed | read |
+| 46 | `src/domain/record-editor.ts` `atlasValidator` | It has no `pinned` field, so an edit of a pinned Atlas node in the editor is always refused ("unknown field") | reproduced on the function, not in the app |
+| 47 | `src/domain/projection.ts` | The head says "the file is gone or has changed since this pin", but the mark is set only when a collapse could not read the file | read |
+| 48 | `src/runtime/brain-store.ts` `decode` | An old Brain without `ephemera` is given an empty one, but one without `files` is not, and a collapse of it would fail | read |
+| 49 | `src/runtime/tools.ts` | Some text for the agent says "the person", against the rule in `src/domain/person.ts` that it uses the person's name | read |
+| 50 | SPEC §4.1, `src/domain/brain.ts` `mark.clear` | SPEC says that only the person takes off the agent's mark. The code lets the agent take off its own, though nothing does so today | read |
 
 ## Hacks and leftovers
 
@@ -92,6 +97,11 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 - `src/ui/app.ts`: `syncContextView` fills `previewItems` and never reads it. The Context view's `onTogglePin` and
   `onWithdrawMark` have branches that do nothing. "Stop the TUI, run the editor, resume" is written about seven times.
 - `src/ui/palette.ts`: the three confirmation classes are near copies. Nothing calls `commandLabel` in `src/ui/commands.ts`.
+- `src/domain/brain.ts` `mark.set` and `src/domain/archive.ts` `setArchiveMark` let the agent replace the person's mark. Only
+  `collapse` in `src/runtime/tools.ts` prevents it for Brain records, and nothing of the agent calls the archive one.
+- `src/domain/`, `src/runtime/brain-store.ts`: only tests or nothing use `ArchiveApplied`, `restore` in `archive.ts`,
+  `handleTableFor`, `readChat` and `HandleNumbering.lastId`. `writeArchiveRows` writes every row again each time.
+- `src/domain/chat-identity.ts` `personChatBindings`: a restored message can be bound to a free Chat record with the same text.
 
 ## What a type, a test or a lint rule could hold
 
@@ -111,3 +121,6 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 - A test that Carto's limits for a result equal pi-durable's defaults, and one for the groups of skills.
 - A test that the prompt handles every `/command` that `f1` lists, and that `f1` lists every one it handles.
 - One helper that runs an editor, so that a stopped TUI always comes back.
+- A test that the editor accepts every field of `AtlasNode`, `LedgerEntry` and `ChatRecord`.
+- A test that no text for the agent says "the person" or "the user".
+- `ArchivedItem` as a union by `layer`, and `ContextEditJournal` by `kind`.
