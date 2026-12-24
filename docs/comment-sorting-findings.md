@@ -28,8 +28,8 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 18 | `src/ui/app.ts` | The hint of the Context view's pin command says "Atlas and Ledger are pinned only in the archive". That is false for the Atlas | read by two agents |
 | 19 | SPEC §6.3 | It says that the tree is shown without handles when their table cannot be read. The handles read before stay on their rows | reproduced |
 | 20 | `src/runtime/gitignore.ts` `globToRegex` | `[]a]` is a class of `]` and `a` in git, and matches nothing here. `x/p**q` matches `x/p/q` here, and not in git | reproduced |
-| 21 | `src/ui/app.ts` `generationHandles`, `liveCardsOf` | A streaming card shows no handle, because the numbering and the card use different keys | reproduced in the app |
-| 22 | the same functions | While a tool runs, its card shows the next free `X`, for example `X3`, when its call landed as `X2`. The next item will be `X3` | reproduced in the app |
+| 21 | `src/ui/app.ts` `generationHandles`, `liveCardsOf` | A streaming card shows no handle, because the numbering and the card use different keys | reproduced in the app; **fixed on 2026-12-24** |
+| 22 | the same functions | While a tool runs, its card shows the next free `X`, for example `X3`, when its call landed as `X2`. The next item will be `X3` | reproduced in the app; **fixed on 2026-12-24** |
 | 23 | `src/ui/context-view.ts` `handleInput` | In the single pane, `h` on an open entry goes to the heading and leaves the entry open. In the Tree `h` closes an open folder | reproduced |
 | 24 | `src/ui/transcript.ts` `panelText` | The transcript's border does not show that `!` is armed; the Context view's does | read |
 | 25 | `src/runtime/headless.ts` `command` | **`/wipe confirm` can delete the Brain after other commands came in between.** `/wipe`, then X, then `/wipe confirm` still wipes, for X = `/scratch clear`, an unarmed `/scratch confirm`, an empty `/steer`, `/pause x`, and `/resume` during a run. SPEC §6 says that the confirmation must be the next nonempty line. The same holds the other way round: `/scratch clear`, then `/wipe`, then `/scratch confirm` still clears the scratch folder | reproduced with the real program; the case of `/resume` through `runHeadless` with a fake model; **fixed on 2026-12-24** |
@@ -68,6 +68,7 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 58 | `src/ui/preview.ts` `previewTree` | Which notes are drawn as stale changes from run to run | reproduced |
 | 59 | `src/ui/app.ts`, `p` on a result while its tool runs | The pin takes the placeholder "Tool result unavailable…" under a passing id (`…:-1:r`), so the real result is not pinned. The next stand-in then wears that pin. A `d` mark has the same fault | reproduced |
 | 60 | `src/ui/app.ts` `syncContextView` | No test runs it, or any part of `runTui`. A wrong call there passes the whole suite | seen: the bug of row 15 was put back there, and 665 of 665 tests passed |
+| 61 | the state footer, `src/ui/transcript.ts` | When a server gives the same call id in two rounds, the footer names the wrong result (`X6 call bash → S1`, while the stamp says `S2`), and the transcript shows the rows "no results" and "no calls" | reproduced in the app with a fake server |
 
 ## Hacks and leftovers
 
