@@ -220,13 +220,13 @@ account, only the body that comes back.
 then lands on the round of tool calls: it ends the run (SPEC.md §9), and the agent
 starts nothing of its own.
 
-**Letting go.** `abandon` is not a pause. It lets go of every body. It does not
-stop the run. The run ends aborted only when it is stopped as well. With `abandon`
-alone pi sees a broken stream: with llama-swap it sends the request again, and
-Carto asks the server to unload the model; with an Anthropic model the reply fails
-(ADR 0010 §8). It is meant for the paths that interrupt anyway: a line or a
-command written while the agent is held, `^x`, and a collapse. The error has the
-name of an abort, but pi calls a reply aborted only when the run was stopped. The
+**Letting go.** `abandon` is not a pause. It lets go of every body, and it does
+not stop the run. It is only for the paths that stop the run as well
+(`interruptRun`): a line sent in the mode `now`, `^x`, and a collapse. pi must
+know of the stop before the stream breaks. Otherwise it takes the break for a
+failure of the server: with llama-swap it sends the request again, and Carto asks
+the server to unload the model; with an Anthropic model the reply fails. So a body
+that is let go of waits for the abort of its request, at most `ABORT_WAIT_MS`. The
 server may be gone already when a body is let go of, and that is no error.
 
 **A chunk that was being read.** A read already in flight when the pause lands

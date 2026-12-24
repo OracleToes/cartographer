@@ -445,7 +445,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         await goOn(false);
       } else {
         const outcome = await togglePause(session, want);
-        writeLine(output, outcome.line.replaceAll("^v", "/pause off").replace("a line or command you send ends it", "a message you send ends it"));
+        writeLine(output, outcome.line.replaceAll("^v", "/pause off").replace("a line you send ends the pause", "a message you send ends it"));
       }
     } catch (err) {
       writeLine(error, `(the pause failed: ${err instanceof Error ? err.message : String(err)})`);

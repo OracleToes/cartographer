@@ -11,7 +11,8 @@ export interface StreamFreeze {
   freeze(): boolean;
   /** Opens the gate, and held bodies go on. False when it was open. */
   resume(): boolean;
-  /** Lets go of every body: the connection is torn down. It does not stop the run: pi sees a broken stream. */
+  // -> ADR-0008 -- §9: a stream that breaks before the run is stopped is a failure of the server for pi
+  /** Lets go of every body, each once its request is aborted. It does not stop the run: do that too. */
   abandon(): void;
   /** Whether the gate is closed. */
   frozen(): boolean;
@@ -25,6 +26,17 @@ export interface StreamFreeze {
 interface BodyState {
   dying: boolean;
 }
+
+/** How long a body that is let go of waits for the abort of its request. */
+const ABORT_WAIT_MS = 2_000;
+
+/** Resolves when the request is aborted, or after `ABORT_WAIT_MS`. */
+const aborted = (signal: AbortSignal | null | undefined): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal === null || signal === undefined || signal.aborted) return resolve();
+    const late = setTimeout(resolve, ABORT_WAIT_MS);
+    signal.addEventListener("abort", () => { clearTimeout(late); resolve(); }, { once: true });
+  });
 
 /** The error a body throws when the freeze lets go of it: an abort, not a crash. */
 const ABORT = (): Error => Object.assign(new Error("The pause let go of the stream."), { name: "AbortError" });
@@ -48,7 +60,7 @@ export function createStreamFreeze(): StreamFreeze {
     });
 
   /** A body that reads upstream only while the gate is open. */
-  const gatedBody = (upstream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> => {
+  const gatedBody = (upstream: ReadableStream<Uint8Array>, signal: AbortSignal | null | undefined): ReadableStream<Uint8Array> => {
     const reader = upstream.getReader();
     const state: BodyState = { dying: false };
     bodies.add(state);
@@ -60,6 +72,7 @@ export function createStreamFreeze(): StreamFreeze {
       async pull(controller) {
         for (;;) {
           if (state.dying) {
+            await aborted(signal);
             try {
               await reader.cancel();
             } catch {
@@ -115,7 +128,7 @@ export function createStreamFreeze(): StreamFreeze {
       const upstream = await inner(url, init);
       const body = upstream.body;
       if (body === null || typeof body.getReader !== "function") return upstream;
-      return new Response(gatedBody(body), {
+      return new Response(gatedBody(body, init?.signal), {
         status: upstream.status,
         statusText: upstream.statusText,
         headers: upstream.headers,
