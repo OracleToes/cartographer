@@ -75,7 +75,7 @@ An item that has not landed yet is numbered ahead (`HandleNumbering.ahead`): the
 parts of a reply that streams get the numbers they will have when it lands,
 counted by the same rules over the same log. The card of a running tool shows the
 `X` of its call, which has landed already. When the result lands, the row shows
-the handle of the result.
+the handle of the result. When the log cannot be read, a card shows no handle.
 
 A Context view that is given no numbering counts its rows itself. That is right
 for a frame that stands alone. When a numbering is given, a row that the numbering

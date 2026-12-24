@@ -11,7 +11,7 @@ import type { ContextStateMessage, ContextWorkItem } from "./context-view.js";
 /** One item the prompt holds; `promptItemsOf` gives them in prompt order. */
 export interface PromptItem {
   kind: "person" | "call" | "result" | "reasoning" | "text";
-  /** `<entry id>`, or `<entry id>-<part index>` for a part; in flight `live-<index>` or the call's id. */
+  /** `<entry id>`, or `<entry id>-<part index>` for a part. */
   key: string;
   /** `C`, `X`, `R` or `S`; undefined for a message with no stamp, or an item the numbering does not know. */
   handle?: string | undefined;

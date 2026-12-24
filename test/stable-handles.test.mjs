@@ -447,6 +447,8 @@ test("a card in flight shows the handle that its item lands with, also after a r
     // What the watch holds while this reply streams, over the log as it was then.
     const cards = liveCardsOf({ generation: { attempt: 0, message } }, numbered(log.slice(0, at)));
     assert.deepEqual(cards.map((card) => card.handle), partKeys.map((key) => all.partHandle(id, key)), "each streaming card has its item's number");
+    const unread = liveCardsOf({ generation: { attempt: 0, message }, tools: live.tools }, undefined);
+    assert.ok(unread.length >= cards.length && unread.every((card) => card.handle === undefined), "no number when the log could not be read");
     return cards.map((card) => card.handle);
   };
   try {

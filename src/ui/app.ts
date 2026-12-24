@@ -230,7 +230,7 @@ function prettyArgs(value: unknown): string {
 
 // -> ADR-0010 -- §11: what a card in flight stands for
 /** The run in flight as cards: the streamed parts in content order, then the tool slots not among them. */
-export function liveCardsOf(live: LiveState | undefined, numbering: HandleNumbering): CardEntry[] {
+export function liveCardsOf(live: LiveState | undefined, numbering: HandleNumbering | undefined): CardEntry[] {
   const cards: CardEntry[] = [];
   if (live === undefined) return cards;
   const attempt = live.generation?.attempt ?? 0;
@@ -239,7 +239,7 @@ export function liveCardsOf(live: LiveState | undefined, numbering: HandleNumber
   const seenCalls = new Set<string>();
   const message = live.generation?.message as { content?: unknown } | undefined;
   if (message !== undefined && Array.isArray(message.content)) {
-    const handles = numbering.ahead({ ...message, role: "assistant" });
+    const handles = numbering?.ahead({ ...message, role: "assistant" }) ?? [];
     (message.content as unknown[]).forEach((part, index) => {
       if (!isRecord(part)) return;
       const id = `live-${attempt}-${index}`;
@@ -272,7 +272,7 @@ export function liveCardsOf(live: LiveState | undefined, numbering: HandleNumber
       name: slot.name,
       args: "",
       // -> ADR-0010 -- §11: the slot's call has landed, and the card is found by the call's id
-      ...named(numbering.newestCall(slot.callId)),
+      ...named(numbering?.newestCall(slot.callId)),
       ...(output === undefined ? {} : { output }),
       status: slot.status,
     });
@@ -1694,9 +1694,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       lastItems = merged.items;
       if (entriesChanged || landed === undefined) {
         // -> ADR-0010 -- §11: SQLite is not read again at every streamed token
-        const landedEntries = (await sessionTranscript(session).catch(() => [])) as unknown as ContextEntryLike[];
-        landed = new HandleNumbering(session.state.handleBase);
-        for (const entry of landedEntries) landed.feed(entry);
+        const log = (await sessionTranscript(session).catch(() => undefined)) as unknown as ContextEntryLike[] | undefined;
+        // -> ADR-0012 -- §2: with a log that cannot be read a card shows no handle, and never a wrong one
+        landed = log === undefined ? undefined : new HandleNumbering(session.state.handleBase);
+        for (const entry of log ?? []) landed?.feed(entry);
       }
       if (shutdownRequested || session !== state.session) return;
       const live = (call.value.docs[LiveDoc.definition.kind] as LiveState | undefined) ?? LiveDoc.definition.initial();
