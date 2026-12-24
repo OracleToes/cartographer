@@ -203,8 +203,9 @@ describe("the terminal bell", { concurrency: true }, () => {
   //   message sent during a pause.
   // - failures: no bell for a run that fails, or for a session that fails at the person's next message (the store is
   //   broken before it is sent, so only the message itself arms the bell, and there is no second request).
-  // - cut at once: a bell for a collapse by hand that is asked before the watch has told of the run it cuts; a bell
-  //   between a run and the message queued behind it.
+  // - cut at once: a bell for a collapse by hand that is asked before the watch has told of the run it cuts. A bell
+  //   between a run and the message queued behind it is caught at any timing only when one more comes at the end; a
+  //   bell in between and none at the end is caught in most runs, not in all (docs/bell-breaks.md, row 29).
   // In all four: a second bell while Carto keeps waiting and the screen is drawn again.
   test("the workspace rings once when Carto comes to wait for the person, and not for a rest that ends, a collapse or the person's own acts", { timeout: 20_000 }, async (t) => {
     if (process.platform === "win32") return t.skip("POSIX PTYs are unavailable on Windows");
