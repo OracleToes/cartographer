@@ -86,9 +86,10 @@ token can ever be refreshed. Look at this again if pi takes the setting in
 `createProvider`.
 
 **When.** The list is refreshed once before the session opens and after every
-settled run. The model picker and a typed model name ask for it too (§7). It is also
-refreshed when a server first answers while the window is unknown. Once llama.cpp has loaded a model, its true capacity goes with the next
-request. Anthropic's catalog is fixed, so a refresh has nothing to learn there.
+settled run. The model picker and a typed model name ask for it too (§7). It is
+also refreshed when a server first answers while the window is unknown. Once
+llama.cpp has loaded a model, its true capacity goes with the next request.
+Anthropic's catalog is fixed, so a refresh has nothing to learn there.
 
 **The time limit.** A computer that is asleep or off the network drops the
 connection attempt in silence. Without `LIST_TIMEOUT_MS`, the start of a run and

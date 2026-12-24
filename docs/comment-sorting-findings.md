@@ -1,0 +1,64 @@
+# Found while the comments were sorted
+
+The agents that sorted the comments of `src/` (from 2026-12-24) read all the code
+under them. This is what they saw and did not fix, because that work changes
+comments only. "Reproduced" means that somebody ran it; the rest was read in the code.
+
+## Bugs
+
+| # | Where | What is wrong | Seen how |
+| --- | --- | --- | --- |
+| 1 | `src/ui/tree-view.ts` `handleMouse` | After a search, a click on another match does not hold: the next walk of the project puts the cursor back on the best match | reproduced |
+| 2 | `src/runtime/gitignore.ts` `loadIgnoreFile` | One bad line, such as `[z-a]`, drops every rule of that ignore file, so ignored folders appear | reproduced |
+| 3 | `src/runtime/gitignore.ts` `parseRuleLine` | Spaces at the end of a line are kept, and a backslash is a plain character. git strips the spaces and takes the backslash as an escape | reproduced |
+| 4 | `src/runtime/workspace.ts` `isImageFile` | Any file that starts with `BM` counts as an image, so a text file that starts "BMW notes" cannot be pinned. pi's `isBmp` is stricter | reproduced |
+| 5 | `src/runtime/process-tree.ts` `listFromPs` | Where the process list comes from `ps` (macOS, BSD), no process is seen to hold a terminal, so a stray tmux server or editor is not protected. SPEC §7 and ADR 0002 §3 and §4 promise that it is | read, confirmed by a second agent |
+| 6 | `src/runtime/anthropic-model.ts` `anthropicCredentialInEnvironment` | With only `ANTHROPIC_IDENTITY_TOKEN` and the two ids set, Anthropic models are listed, but pi-ai finds no credential | read, confirmed by a second agent |
+| 7 | `src/runtime/stream-freeze.ts` | If the reader cancels a held body, the gate stays closed until `resume` or `abandon` | read |
+| 8 | `src/runtime/model-telemetry.ts` `markResponded` | An error answer uses up the one `onResponse` of a request, so a good answer to a retry inside it is not reported | read |
+| 9 | SPEC §5.4, `src/runtime/tree-handles.ts` | "Never on a timer" is not true: while the Tree is open, the app's live timer refreshes it, and that retires missing handles | read |
+| 10 | `src/domain/state-block.ts` `renderStateBlock` | The clause `pinned ~N` should be absent when nothing is pinned, but the caller passes the size of an empty list, which is 1. So the block always says `pinned ~1` | half run |
+| 11 | `src/runtime/collapse.ts` `rewriteHeadSnapshot` | It reads every pinned file again, so an apply-now can change files that the person did not touch. SPEC §4.1 says the bytes before the changed entry stay | read |
+| 12 | `src/runtime/projection-files.ts` `writeSnapshot` | A crash between the two renames of a rebuild in place leaves the new head beside the old sidecar | read |
+| 13 | `src/runtime/live-session.ts` `openLiveSession` | The first head gets no `fileHandles`, so its pinned files show a bare path, also when they have an `F` handle | read |
+| 14 | SPEC §5.3, `src/domain/state-block.ts` `gatherStateInput` | The spec says that the state lists every entry with a mark. Marks on archived and on ephemeral items are not listed | read |
+| 15 | `src/ui/app.ts` `syncContextView` | It numbers the entries after `wireOrdered` has dropped an omitted entry, and the transcript numbers them before. After such an omit, every later handle in the Context view is too low: the same item was X3 in the transcript and X2 in the Context view. SPEC §5.4 says that an omit never shifts a number | reproduced |
+| 16 | `src/ui/context-view.ts` `ContextView.build` | The stand-in for an omitted result gets an invented handle, such as `R1`. SPEC §5.4 says that it has none | reproduced |
+| 17 | `src/ui/context-view.ts` | SPEC §8 says that the state row is highlighted for a waiting pin that has no row of its own, such as a file. In the app no row is | read |
+| 18 | `src/ui/app.ts` | The hint of the Context view's pin command says "Atlas and Ledger are pinned only in the archive". That is false for the Atlas | read |
+
+## Hacks and leftovers
+
+- `src/runtime/jobs.ts`: `readAgentDelta` has a `tailLines` branch that no caller uses. `sendJob` has an empty
+  `if (source === "agent") {}`, and only tests send as "agent". `sendJob` builds by hand what `resultOf` builds.
+- `src/runtime/stream-freeze.ts`: only tests call `live()`.
+- `src/runtime/config.ts`: `loadGlobalConfig` copies every key by hand, so a new key is easily lost.
+  `parseBashTimeoutSeconds` and `parseBashMaxWaitSeconds` are near copies.
+- `src/runtime/llama-swap-model.ts`: `pick` is written twice, and the Model object is built twice.
+- `src/runtime/gitignore.ts` `deeperIgnoreChain`: no caller passes `entryNames`.
+- `src/runtime/workspace.ts`, `tree-handles.ts`: the test for "outside the root" is written out in six places.
+- `src/ui/tree-view.ts` `pinnedEntries`, `src/ui/tree-rows.ts` `folderAt`: they cut a name out by hand where `basename` does it.
+- `src/runtime/projection-files.ts`: nothing calls `sealSnapshot` or `unsealSnapshot`.
+- `src/domain/state-block.ts`: in `pendingWord`, `case "unmark"` can never match, and the `upsert` cases are never sent.
+  `contextFillLines` builds two "window is unknown" texts that are never shown.
+- `src/domain/state-footer.ts` `parseSnapshot` does not check `jobs.leftovers` or `pins.held`.
+- `src/domain/`: the default capabilities are written three times, and the vision and scope lines twice.
+- `src/ui/context-view.ts`: `ContextWorkItem.callId` and `.tool` are never read, `PromptNode.payload` is only written, and only
+  tests use `nodeFor`. `build` strips a `work-` prefix that no id has.
+- `src/ui/transcript.ts`: nothing calls `snapshot()`. Several functions build and parse string keys (`turn:`, `card:`, `chatblock:`).
+- `src/ui/prompt-handles.ts`: `PromptHandles.pin` is not used, and `object` and `isObject` are nearly the same. `contextResultText`
+  returns "" for string content, and `transcriptResultText` handles it. `shapeOf` takes a label apart again that the code put together.
+
+## What a type, a test or a lint rule could hold
+
+- A test that the names in `anthropicCredentialInEnvironment` are those that pi-ai reads.
+- A test that every key of `GlobalConfig` survives `loadGlobalConfig`.
+- A type for a context window that may be unknown, instead of 0.
+- `PendingDelete` as a union by `stage`; one base class for `WallError` and `BrainWallError`.
+- Better names: `llamaSwapEndpointOverride`, `onNamedProvider`, `modelsForConfig`, `frozen` (`gateClosed`),
+  `Rules` (`FolderRules`), `ready` (`takesKeys`), `connectTree` (`setTreeActs`).
+- A test that the live block has no `pinned` clause when nothing is pinned.
+- A type for `PendingWrite.action`: it would have caught `unmark`.
+- A test that both views give the same handles after a whole entry is omitted, and that the stand-in has none.
+- A test that `wireOrdered` gives the order of pi-durable's `orderToolResults`: it is a copy made by hand.
+- A type for a list in log order, so that `promptItemsOf` refuses one that `wireOrdered` made.
