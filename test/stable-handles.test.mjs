@@ -21,7 +21,7 @@ import { applyOmitNow, interruptRun, closeLiveSession, collapseLiveSession, edit
 import { ephemeralItemId, generationPaths } from "../dist/runtime/collapse.js";
 import { withFooterText } from "../dist/runtime/carto-extension.js";
 import { stopAllJobs } from "../dist/runtime/jobs.js";
-import { contextResultText, promptHandles, promptItemsOf, transcriptResultText } from "../dist/ui/prompt-handles.js";
+import { contextPrompt, contextResultText, promptHandles, promptItemsOf, transcriptResultText } from "../dist/ui/prompt-handles.js";
 
 const fixture = async () => {
   const root = mkdtempSync(join(tmpdir(), "carto-stable-"));
@@ -114,6 +114,62 @@ test("what the person omits is gone with its handle: no other handle shifts, no 
     const block = (await session.state.renderTurnStart()).text;
     assert.match(block, /S2\b/);
     assert.doesNotMatch(block, /\bS1\b/, "and the block's live items do not list it");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
+});
+
+// Breaks caught: the Context view numbers the entries that are left, so an omit or a failed reply gives every later item
+// the handle of another one, and `keep` then pins the wrong item; a stand-in shows a made-up `R`.
+test("the Context view names every item as the agent's own prompt does, after a whole message was omitted, a reply failed, a result was omitted, and in the next generation", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const { models, ref } = setup([
+    round(call("bash", { command: "echo one" }, "b1")),
+    round(fauxText("idea A"), call("bash", { command: "echo two" }, "b2")),
+    round(call("sleep", {}, "end")),
+    () => fauxAssistantMessage([fauxText("half a rep")], { stopReason: "error", errorMessage: "invalid request" }),
+    round(fauxText("idea B"), call("bash", { command: "echo three" }, "b3")),
+    round(call("sleep", {}, "end2")),
+    round(fauxText("idea C"), call("bash", { command: "echo four" }, "b4")),
+    round(call("sleep", {}, "end3")),
+  ]);
+  const options = { root, brain, models, model: ref, person: "OracleToes" };
+  let session = await openLiveSession(options);
+  const shown = async () => {
+    const { entries, handles } = contextPrompt(await sessionTranscript(session), session.generation, session.state.handleBase);
+    const toolWorkItems = entries.flatMap((entry, i) => {
+      const message = entry.model[0];
+      if (message?.role === "toolResult") return [contextResultRows(message, { generation: session.generation, id: entry.id, entry: i, callNames: new Map() }).item];
+      if (message?.role !== "assistant") return [];
+      return message.content.map((part, order) => ({ id: ephemeralItemId(session.generation, entry.id, entry.partKeys[order]), entry: i, order, ...(part.type === "text" ? { kind: "output", text: part.text } : { kind: "toolCall", name: part.name, args: "" }) }));
+    });
+    const view = new ContextView();
+    view.setData({ brain: emptyBrain(), systemPrompt: "You are Carto.", tools: [], transcriptMessages: [], stateMessages: [], toolWorkItems, handles });
+    return new Map(view.promptSections()[1].nodes.map((node) => [node.id, node.handle]));
+  };
+  try {
+    await run(session, "go");
+    await run(session, "again").catch(() => undefined);
+    await run(session, "once more");
+    const raw = await sessionTranscript(session);
+    const failed = raw.find((entry) => JSON.stringify(entry.rawModel ?? entry.model).includes("half a rep"));
+    assert.ok(failed !== undefined && !contextPrompt(raw, session.generation).entries.includes(failed), "the failed reply is in the log and not in the request");
+    const before = await handlesOf(session);
+    assert.deepEqual([...await shown()].sort(), [...before].sort(), "after a failed reply");
+
+    const [solo] = raw.filter((entry) => entry.model?.[0]?.role === "assistant");
+    const result = raw.find((entry) => entry.model?.[0]?.role === "toolResult" && entry.model[0].toolCallId === "b2");
+    assert.equal(await applyOmitNow(session, ephemeralItemId(session.generation, solo.id, solo.partKeys[0])), true);
+    assert.equal(await applyOmitNow(session, ephemeralItemId(session.generation, result.id, "r")), true);
+    const after = await shown();
+    const agent = await handlesOf(session);
+    for (const [id, handle] of agent) assert.equal(after.get(id), handle, `${id} is ${handle} for the agent`);
+    const others = [...after].filter(([id]) => !agent.has(id));
+    assert.deepEqual(others.map(([, handle]) => handle), [""], "the stand-in for the omitted result has no handle");
+
+    session = (await collapseLiveSession(session, options, "test collapse")).session;
+    await run(session, "and on");
+    const later = await handlesOf(session);
+    assert.ok(later.size > 0 && ![...later.values()].includes("X1"), "the numbers go on after a collapse");
+    assert.deepEqual([...await shown()].sort(), [...later].sort(), "in the next generation");
   } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });
 

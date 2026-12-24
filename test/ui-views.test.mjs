@@ -175,6 +175,9 @@ test("sidebar's ordered prompt strip supports hover, click, grouping, and short 
   assert.doesNotMatch(tooltip(), /system prompt/);
   assert.ok(sidebar.handleMouse(mouse("click", strip.at(-1)))?.handled, "click fallback does not switch views");
   assert.match(tooltip(), /tail · B · ~100 tok · state block/);
+  sidebar.setContextSections([{ title: "body", nodes: [node("result", "", "result", 100)] }]);
+  assert.match(tooltip(), /body · ~100 tok · result/, "an entry with no handle leaves no gap");
+  sidebar.setContextSections(sections);
   assert.equal(sidebar.pointerMoved(6, height - 1 + 3), true, "the border is outside the hover target");
 
   height = 19;
