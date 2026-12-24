@@ -44,6 +44,10 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 34 | the same function | With a sidecar that cannot be read, the head takes in all Chat, so the model reads messages that are in the body twice | read |
 | 35 | SPEC §4, `src/runtime/collapse.ts` `agentPinRemovals` | SPEC says that a collapse takes off every pin the agent placed. Its pins on Atlas nodes stay | read |
 | 36 | SPEC §7 | It says that a skill's page is below the list. It is below or beside, by width, as §8 says | read |
+| 37 | `src/runtime/skills.ts` `scanSkills` | A `SKILL.md` directly in a root gets the group `..`. A repository that is itself one skill is grouped under its owner only. A linked skill folder is not found | reproduced |
+| 38 | ADR 0001 §8, `spillSink` | The ADR says that a command fails when its spill file cannot be made. The code only cuts the output, and the command goes on | read |
+| 39 | SPEC §7, the `sleep` row | It says that `sleep` is refused after once in a run. SPEC §10 and the code say once for each message of the person | read |
+| 40 | SPEC §5.1, `src/runtime/carto-extension.ts` `separateFrozenHead` | SPEC moves the head into the first user turn for local providers only. The code does it for every provider | read |
 
 ## Hacks and leftovers
 
@@ -74,6 +78,12 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 - `src/ui/atlas-view.ts` and `src/ui/ledger-view.ts` are near copies.
 - `src/runtime/brain-store.ts` `compact()`: nothing in `src/` calls it, so the Brain's file is never made smaller.
 - `src/runtime/live-session.ts`: only tests call `takeCollapseRequest`. The code around `omitQueues` is written three times.
+- `src/runtime/carto-extension.ts`: nothing calls `staleHandles`, and only tests call `renderLiveStateBlock`. The second
+  `createJobTable` fallback can never run. The test for "cut off" and the merging of `details` are written twice.
+  `RESULT_MAX_BYTES` and `RESULT_MAX_LINES` copy pi-durable's defaults by hand. `gatherStateInput` also sets a session field
+  that the head limit depends on. `staleFileHandles` allows 50 ms with no reason given.
+- `src/runtime/tools.ts`: nothing reads `ToolSession.generation`. No caller passes "dir" to `handleOfTouched`. The lookup of an
+  Atlas node by its handle is written twice. `sleep` is filtered out of the tool list in two places.
 
 ## What a type, a test or a lint rule could hold
 
@@ -90,3 +100,4 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 - A test that any line after `/wipe` cancels it.
 - A test that `renderReadSlice` gives what pi-durable's `read` gives.
 - `atlasMode` in the generation's facts, beside `sleep`. A result of its own for a live delete that failed.
+- A test that Carto's limits for a result equal pi-durable's defaults, and one for the groups of skills.
