@@ -13,3 +13,4 @@ are in `skills/delete-comments/SKILL.md`. Nothing here is fixed.
 | 6 | A pointer to a common name, such as `// -> run`, passes for as long as any code has that word, a string included | medium | builder |
 | 7 | A line inside a template string that starts with `//` or `/*` is counted as a comment | low | builder |
 | 8 | `npm run lint` stops at Biome's first error, so the comment check does not run until Biome passes | medium | builder |
+| 9 | A string that holds ` // ` hides the names after it on that line. A pointer to a name found nowhere else then fails, though the name is there | low | builder |

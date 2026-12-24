@@ -7,15 +7,17 @@
 // `--bless` stores the numbers as they are now, the higher ones too.
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const baselinePath = join(root, "scripts", "lint-comments.baseline.json");
 const adrFolder = join(root, "docs", "adr");
 
-const POINTER = /^\/\/ -> (\S+(?: [\w$#]+)?)(?: -- (?!.* -- )\S.*)?$/;
-const FOR_A_TOOL = /^(?:#!|\/\/\/\s*<reference|(?:\/\/|\/\*+)[\s*]*(?:@ts-|biome-ignore|eslint-|SAFETY:|@license|SPDX-|(?:c8|v8) ignore))/;
+const POINTER = /^\/\/ -> (\S+(?: [\w$#.:]+)?)(?: -- (?!.* -- )\S.*)?$/;
+const FOR_A_TOOL = /^(?:#!|\/\/\/\s*<reference|\/\/# source|(?:\/\/|\/\*+!?)[\s*]*(?:@ts-|biome-ignore|prettier-ignore|eslint-|SAFETY:|@license|SPDX-|Copyright |(?:c8|v8|istanbul) ignore))/;
+/** A target with no folder in it that is a file all the same: it must exist, and is not looked up as a name. */
+const FILE_NAME = /\.(?:[cm]?[jt]s|jsonc?|md|sh)$/;
 
 /** The full-line comments of a file, one item for each `//` line and each block, and the lines that are code. */
 function split(text) {
@@ -24,9 +26,11 @@ function split(text) {
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index].trim();
-    if (!/^(?:\/\/|\/\*|#!)/.test(line)) { code.push(line); continue; }
+    // What follows the code on its line is a comment too, and names nothing.
+    if (!/^(?:\/\/|\/\*|#!)/.test(line)) { code.push(line.replace(/\s\/\*.*?\*\/|\s\/\/ .*$/g, "")); continue; }
     const start = index;
     if (line.startsWith("/*")) while (!lines[index].includes("*/") && index < lines.length - 1) index += 1;
+    if (line.startsWith("/*")) code.push(lines[index].replace(/^.*?\*\//, ""));
     comments.push({ line: start + 1, length: index - start + 1, text: lines.slice(start, index + 1).join("\n").trim() });
   }
   return { comments, code: code.join("\n") };
@@ -58,8 +62,9 @@ function pointerProblem(file, text) {
     const found = number !== undefined && existsSync(adrFolder) && readdirSync(adrFolder).some((name) => name.startsWith(`${number}-`) && name.endsWith(".md"));
     return found ? undefined : `there is no ${target} in docs/adr`;
   }
-  const [path, name] = target.split(" ");
-  if (path.includes("/") || existsSync(join(root, path))) {
+  const [given, name] = target.split(" ");
+  const path = normalize(given);
+  if (path.includes("/") || FILE_NAME.test(path) || existsSync(join(root, path))) {
     if (!existsSync(join(root, path))) return `there is no ${path}`;
     if (name === undefined) return undefined;
     if (!files.has(path)) return `a name can be checked in a .ts or .mjs file only; point at ${path} alone`;
@@ -69,17 +74,20 @@ function pointerProblem(file, text) {
   return named(path, (other) => file.startsWith("test/") || !other.startsWith("test/")) ? undefined : `no code has ${path}`;
 }
 
+if (!existsSync(baselinePath)) {
+  console.error("lint:comments: scripts/lint-comments.baseline.json is missing. It lists the files to check: take it back from git.");
+  process.exit(1);
+}
 const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
 const problems = [];
 const kept = {};
 for (const [file, allowed] of Object.entries(baseline)) {
-  const found = files.get(file);
-  if (found === undefined) {
+  if (!existsSync(join(root, file))) {
     problems.push(`${file} is gone: take it out of scripts/lint-comments.baseline.json, or put its new path there`);
     kept[file] = allowed;
     continue;
   }
-  const count = countOf(found);
+  const count = countOf(files.get(file) ?? split(readFileSync(join(root, file), "utf8")));
   kept[file] = process.argv.includes("--bless") ? count : Math.min(count, allowed);
   if (count > kept[file]) problems.push(`${file}: ${count} comment lines, and ${allowed} are allowed`);
 }

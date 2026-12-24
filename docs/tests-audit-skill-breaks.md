@@ -22,7 +22,7 @@ Every example command of `cli-tools` was run, and every option in `last30days` e
 |---|---|---|---|
 | 7 | `delete-comments` leaves tool comments and doc comments in place. The first version said every comment; the person may want doc comments gone too | medium | builder |
 | 8 | The one Ledger note with all hacks grows long and stays in the head | low–medium | builder |
-| 9 | The lint rule that the agent writes is added to a command nobody runs. In this repository `npm run lint:comments` has failed for a long time without anyone seeing it | medium | builder |
+| 9 | The lint rule that the agent writes is added to a command nobody runs. In this repository `npm run lint:comments` failed for a long time without anyone seeing it, until `npm run lint` ran it too (2026-12-24) | medium | builder |
 | 10 | `proof-before-done` is about 760 words | medium, low harm | builder |
 | 11 | The page's handle is left out of one `keep`, and the rules are gone from there on. A kept page costs up to about 1,400 tokens in every head | medium | builder |
 | 12 | `delete-comments` goes back to posts by Lauren Tan (poteto) and Matt Pocock. One second-hand report, not checked, says agents broke a workaround more often once its comment was gone (13 of 25 runs against 2 of 25). The page therefore moves such a comment to an ADR and leaves a pointer; whether a pointer is enough is not known | medium | builder |
