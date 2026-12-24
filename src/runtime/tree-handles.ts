@@ -1,30 +1,4 @@
-/**
- * The project's tree-handle table (§5.4).
- *
- * A file or directory gets its `F`/`D` handle once, when first discovered, and
- * keeps it: the table is per project, lives on disk, and is shared by every
- * chat and session in that project. Numbers are never handed out twice. When a
- * path is found to be gone its handle is retired, not deleted; the row stays
- * so a retired handle reads as retired rather than unknown, and a file made
- * again at the same path gets a fresh number. A move is a delete plus a new
- * file.
- *
- * It lives in the Brain's own database file (`.brain/brain.sqlite`), in two
- * tables of its own, on the store's own connection: the project already has exactly
- * one persistent store, `wipe` removes the whole `.brain` directory so the
- * table goes with the Brain it belongs beside, and the file is already
- * ignored by git. It is not part of the Brain document, because the Brain
- * document is the agent's memory and is rewritten as one value; this table
- * is bookkeeping about the filesystem and is updated row by row.
- *
- * A second process opens its own connection to the same file. Counters are rows, allocated inside a `BEGIN IMMEDIATE` transaction, so a
- * number is unique across processes as well as within one: a second session
- * waits (busy timeout) for the first writer instead of overwriting it.
- *
- * Entries are keyed by the project-relative path of the canonical identity
- * `canonicalUnderRoot` gives (the one `pin` uses), with `/` separators and `.`
- * for the root itself.
- */
+// -> ADR-0009 -- §6: the project's handle table, beside the Brain and not in it
 import { lstatSync, type Stats, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
@@ -40,18 +14,10 @@ export type TreeHandleLookup =
   | { state: "unknown"; handle: string };
 
 export interface ProjectHandles {
-  /**
-   * Give fresh handles to paths not yet known, in the order given, and return
-   * the handle of every path in the same order. `kinds` is one kind for all or
-   * one per path. A known path of the other kind (a file replaced by a
-   * directory) is retired and takes a fresh number.
-   */
+  // -> ADR-0009 -- §6: a path that is now of the other kind gets a fresh number
+  /** The active handle of each path, in the order given; a path without one gets the next number. */
   assign(paths: readonly string[], kinds: TreeKind | readonly TreeKind[]): Promise<string[]>;
-  /**
-   * The active handle of each path, in the order given, when it has one of the
-   * given kind; undefined otherwise. Read-only: a hot refresh that finds every
-   * path known takes no write lock.
-   */
+  /** The active handle of each path, in the order given, when it is of the given kind. Takes no write lock. */
   knownHandles(paths: readonly string[], kinds: TreeKind | readonly TreeKind[]): Promise<Array<string | undefined>>;
   /** Absolute paths of the active entries directly inside a directory, whatever the disk now holds. */
   activeChildren(dir: string): Promise<string[]>;
@@ -61,11 +27,8 @@ export interface ProjectHandles {
   pathOfHandle(handle: string): Promise<TreeHandleLookup>;
   /** Retire a path's handle. True when an active handle was retired. */
   retire(path: string): Promise<boolean>;
-  /**
-   * Check known paths against the filesystem and retire the missing ones (or
-   * those that changed kind); returns the handles retired. Paths without an
-   * active handle are ignored. Used lazily, never on a timer.
-   */
+  // -> ADR-0009 -- §6: when a path is found to be gone
+  /** Retire the handles of known paths that are gone or changed kind, and all below them; returns those handles. */
   retireMissing(paths: readonly string[]): Promise<string[]>;
   /** pathOfHandle after a lazy check of that one handle's path: a vanished path comes back retired. */
   resolve(handle: string): Promise<TreeHandleLookup>;
@@ -80,7 +43,8 @@ const schemaReady = new WeakMap<SqliteDatabase, Promise<void>>();
 
 interface Row { handle: string; kind: TreeKind; path: string; retired: number }
 
-/** The key range `[lo, hi)` holding exactly what is under a directory key: `/` is 0x2F and `0` is 0x30, so this uses the path index and never a pattern match. */
+// -> ADR-0009 -- §6: a range uses the index on the path, a pattern match does not
+/** The keys `[lo, hi)` of all that is under a directory key: `0` is the character after `/`. */
 const underRange = (key: string): [string, string] => [`${key}/`, `${key}0`];
 
 /** The table's key for a path: relative to the root, `/`-separated, `.` for the root. Throws outside the root. */
@@ -93,15 +57,10 @@ export function treeKey(root: string, path: string): string {
   return rel === "" ? "." : rel.split(sep).join("/");
 }
 
-/**
- * Bind the table to a project root on an open database: the Brain store's own
- * connection, never a second one. node:sqlite is synchronous, so a second
- * connection in this process that waits on a lock held across an await would
- * block the very event loop its holder needs, and time out; one connection
- * queues its transactions instead.
- */
+// -> ADR-0009 -- §6: a second connection in this process would block the one it waits for
+/** The table of a project root, on the Brain store's own connection. */
 export async function createTreeHandles(database: SqliteDatabase, root: string): Promise<ProjectHandles> {
-  // The tables are created once per connection, not on every call: each DDL statement takes the write lock.
+  // -> ADR-0009 -- §6: once for each connection, because each of these takes the write lock
   let ready = schemaReady.get(database);
   if (ready === undefined) {
     ready = (async () => {
@@ -118,7 +77,7 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
   const present = (key: string, kind: TreeKind): boolean => {
     const full = resolve(root, key);
     try {
-      // A link counts as what it points at; a dangling link is still an entry (a file).
+      // -> ADR-0009 -- §6: a link counts as what it points at, and a dangling link is a file
       let stat: Stats;
       try { stat = statSync(full); } catch { stat = lstatSync(full); }
       return kind === "dir" ? stat.isDirectory() : !stat.isDirectory();
@@ -149,7 +108,7 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
         if (row === undefined) continue;
         await tx.run("UPDATE tree_handle SET retired = 1 WHERE handle = ?", row.handle);
         retired.push(row.handle);
-        // What was inside a directory is gone with it; a path made again gets a fresh number.
+        // -> ADR-0009 -- §6: what was inside a directory is gone with it
         if (row.kind === "dir") retired.push(...await retireUnder(tx, key));
       }
       return retired;
@@ -187,7 +146,7 @@ export async function createTreeHandles(database: SqliteDatabase, root: string):
       keys.forEach((key, index) => {
         if (key === "." && kindAt(kinds, index) === "file") throw new Error("The project root is a directory; it cannot be assigned a file handle.");
       });
-      // Everything already known: answer from a read, and leave the write lock alone.
+      // -> ADR-0009 -- §6: when every path is known, the write lock is left alone
       const held = await heldHandles(keys, kinds);
       if (held.every((handle) => handle !== undefined)) return held;
       return database.transaction(async (tx) => {

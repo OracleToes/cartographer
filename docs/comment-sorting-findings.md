@@ -8,15 +8,15 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 
 | # | Where | What is wrong | Seen how |
 | --- | --- | --- | --- |
-| 1 | `src/ui/tree-view.ts` `handleMouse` | After a search, a click on another match does not hold: the next walk of the project puts the cursor back on the best match | reproduced |
-| 2 | `src/runtime/gitignore.ts` `loadIgnoreFile` | One bad line, such as `[z-a]`, drops every rule of that ignore file, so ignored folders appear | reproduced |
-| 3 | `src/runtime/gitignore.ts` `parseRuleLine` | Spaces at the end of a line are kept, and a backslash is a plain character. git strips the spaces and takes the backslash as an escape | reproduced |
-| 4 | `src/runtime/workspace.ts` `isImageFile` | Any file that starts with `BM` counts as an image, so a text file that starts "BMW notes" cannot be pinned. pi's `isBmp` is stricter | reproduced |
+| 1 | `src/ui/tree-view.ts` `handleMouse` | After a search, a click on another match does not hold: the next walk of the project puts the cursor back on the best match | reproduced twice |
+| 2 | `src/runtime/gitignore.ts` `loadIgnoreFile` | One bad line, such as `[z-a]`, drops every rule of that ignore file, so ignored folders appear | reproduced twice |
+| 3 | `src/runtime/gitignore.ts` `parseRuleLine` | Spaces at the end of a line are kept, and a backslash is a plain character. git strips the spaces and takes the backslash as an escape | reproduced twice |
+| 4 | `src/runtime/workspace.ts` `isImageFile` | Any file that starts with `BM` counts as an image, so a text file that starts "BMW notes" cannot be pinned. pi's `isBmp` is stricter | reproduced twice |
 | 5 | `src/runtime/process-tree.ts` `listFromPs` | Where the process list comes from `ps` (macOS, BSD), no process is seen to hold a terminal, so a stray tmux server or editor is not protected. SPEC §7 and ADR 0002 §3 and §4 promise that it is | read, confirmed by a second agent |
 | 6 | `src/runtime/anthropic-model.ts` `anthropicCredentialInEnvironment` | With only `ANTHROPIC_IDENTITY_TOKEN` and the two ids set, Anthropic models are listed, but pi-ai finds no credential | read, confirmed by a second agent |
 | 7 | `src/runtime/stream-freeze.ts` | If the reader cancels a held body, the gate stays closed until `resume` or `abandon` | read |
 | 8 | `src/runtime/model-telemetry.ts` `markResponded` | An error answer uses up the one `onResponse` of a request, so a good answer to a retry inside it is not reported | read |
-| 9 | SPEC §5.4, `src/runtime/tree-handles.ts` | "Never on a timer" is not true: while the Tree is open, the app's live timer refreshes it, and that retires missing handles | read |
+| 9 | SPEC §5.4, `src/runtime/tree-handles.ts` | "Never on a timer" is not true: while the Tree is open, the app's live timer refreshes it, and that retires missing handles | reproduced: a refresh retired the handle; the timer was read |
 | 10 | `src/domain/state-block.ts` `renderStateBlock` | The clause `pinned ~N` should be absent when nothing is pinned, but the caller passes the size of an empty list, which is 1. So the block always says `pinned ~1` | half run |
 | 11 | `src/runtime/collapse.ts` `rewriteHeadSnapshot` | It reads every pinned file again, so an apply-now can change files that the person did not touch. SPEC §4.1 says the bytes before the changed entry stay | read |
 | 12 | `src/runtime/projection-files.ts` `writeSnapshot` | A crash between the two renames of a rebuild in place leaves the new head beside the old sidecar | read |
@@ -26,6 +26,8 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 16 | `src/ui/context-view.ts` `ContextView.build` | The stand-in for an omitted result gets an invented handle, such as `R1`. SPEC §5.4 says that it has none | reproduced |
 | 17 | `src/ui/context-view.ts` | SPEC §8 says that the state row is highlighted for a waiting pin that has no row of its own, such as a file. In the app no row is | read |
 | 18 | `src/ui/app.ts` | The hint of the Context view's pin command says "Atlas and Ledger are pinned only in the archive". That is false for the Atlas | read |
+| 19 | SPEC §6.3 | It says that the tree is shown without handles when their table cannot be read. The handles read before stay on their rows | reproduced |
+| 20 | `src/runtime/gitignore.ts` `globToRegex` | `[]a]` is a class of `]` and `a` in git, and matches nothing here. `x/p**q` matches `x/p/q` here, and not in git | reproduced |
 
 ## Hacks and leftovers
 

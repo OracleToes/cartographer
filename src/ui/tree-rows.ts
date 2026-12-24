@@ -1,24 +1,16 @@
-/**
- * Which rows the Tree view shows (§6.3), from the folders read so far.
- *
- * Two pictures. Browsing: every entry of the folder the tree starts at, each
- * folder below it opened whole, opened a little, or closed. Matching (a search,
- * or the pinned files): the matches and the folders above them, in tree order.
- *
- * Opening the first screen a little, in turn, is broot's idea: a project is
- * read at a glance when no one folder can push the others off the screen.
- */
+// -> ADR-0009 -- §11: which rows the Tree shows
 import { dirname } from "node:path";
 
 import { inOrder, type Folder, type ProjectEntry } from "../runtime/project-files.js";
 
 export interface TreeRow {
-  /** Names the row across a refresh: the entry's path, or its folder's with `MORE` for an `N more` row. */
+  /** Names the row across a refresh: the entry's path, or its folder's with `MORE` on an `N more` row. */
   key: string;
   /** The entry; on an `N more` row, the folder that was cut. */
   entry: ProjectEntry;
   /** Whether this is the last row on each level, from the start of the tree down. */
   last: boolean[];
+  // -> ADR-0009 -- §11: what `open` and `cut` mean among matches
   /** A folder with some of its entries on screen is `cut`; one with all of them is `open`. */
   state: "file" | "open" | "cut" | "closed";
   /** On an `N more` row, the entries that are not on screen. */
@@ -37,11 +29,8 @@ export interface Openings {
   closed: ReadonlySet<string>;
 }
 
-/**
- * How many entries of each folder the first screen shows, so that `room` rows
- * are filled: level by level, one entry of each folder in turn. `missing` names
- * folders that must be read before it can be said.
- */
+// -> ADR-0009 -- §11: no one folder can push the others off the screen
+/** How many entries of each folder fill `room` rows. `missing` names folders to read before it can be said. */
 export function firstScreen(folderOf: FolderOf, start: string, room: number): { shares: Map<string, number>; missing: string[] } {
   const shares = new Map<string, number>();
   const top = folderOf(start);
@@ -49,7 +38,7 @@ export function firstScreen(folderOf: FolderOf, start: string, room: number): { 
   let left = room - top.entries.length;
   let level = top.entries.filter((entry) => entry.directory && !entry.ignored);
   while (left > 0 && level.length > 0) {
-    // More folders than rows cannot all have a turn, so the rest need not be read.
+    // -> ADR-0009 -- §11: more folders than rows cannot all have a turn, so the rest need not be read
     const missing: string[] = [];
     const folders = level.slice(0, left).flatMap((entry) => {
       const folder = folderOf(entry.path);
@@ -63,7 +52,7 @@ export function firstScreen(folderOf: FolderOf, start: string, room: number): { 
         const shown = shares.get(folder.path) ?? 0;
         const all = folder.entries.length;
         if (shown === all) continue;
-        // The first entry brings the `N more` row with it; the last one takes that row's place.
+        // -> ADR-0009 -- §11: the first entry brings the `N more` row, the last one takes its place
         const cost = shown === 0 ? Math.min(2, all) : shown === all - 1 ? 0 : 1;
         if (cost > left) continue;
         left -= cost;
@@ -77,11 +66,11 @@ export function firstScreen(folderOf: FolderOf, start: string, room: number): { 
   return { shares, missing: [] };
 }
 
-/** The rows of the tree from `start` down. */
+/** The rows of the tree from `start` down; none when that folder has not been read. */
 export function browseRows(folderOf: FolderOf, start: string, shares: ReadonlyMap<string, number>, { open, closed }: Openings): TreeRow[] {
   const rows: TreeRow[] = [];
   const walk = (folder: Folder, share: number, last: boolean[]): void => {
-    // `1 more` would take the row of the entry it stands for.
+    // -> ADR-0009 -- §11: `1 more` would take the row of the entry it stands for
     const shown = folder.entries.length - share <= 1 ? folder.entries.length : share;
     const cut = shown < folder.entries.length;
     folder.entries.slice(0, shown).forEach((entry, index) => {
@@ -106,10 +95,10 @@ export function browseRows(folderOf: FolderOf, start: string, shares: ReadonlyMa
   return rows;
 }
 
-/** A folder known only by its path: one above a match whose own folder has not been read. */
+/** A folder known only by its path: one above a match, whose own folder has not been read. */
 const folderAt = (path: string): ProjectEntry => ({ name: path.slice(path.lastIndexOf("/") + 1), path, directory: true, link: false, size: 0, mtimeMs: 0, ignored: false });
 
-/** The matches and the folders above them, from the project's root down. A folder the person opens here shows all it holds. */
+/** The matches and the folders above them, from `root` down. A folder opened here shows all it holds. */
 export function matchRows(folderOf: FolderOf, root: string, matches: readonly ProjectEntry[], { open, closed }: Openings): TreeRow[] {
   const kept = new Map<string, Map<string, ProjectEntry>>();
   const matched = new Set(matches.map((entry) => entry.path));

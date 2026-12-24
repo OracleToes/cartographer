@@ -1,12 +1,4 @@
-/**
- * Where things live (§2). The Brain is the only durable storage,
- * and it lives under `.brain/` inside the project. The agent holds no path
- * into it — the runtime computes these, and no tool takes a `.brain` path.
- *
- * Carto keeps exactly one global file outside the project:
- * `~/.carto/config.json`. `CARTO_HOME` overrides the directory (tests,
- * scripts, side-by-side installs); nothing else is configurable globally.
- */
+// -> ADR-0009 -- §1: what Carto keeps, and where
 import { appendFileSync, type Dir, lstatSync, mkdirSync, opendirSync, readFileSync, type Stats, writeFileSync } from "node:fs";
 import { lstat, rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -17,7 +9,8 @@ export function resolveProjectRoot(path?: string): string {
   return resolve(path ?? process.cwd());
 }
 
-/** Prepare Carto's project storage before any session files are created. */
+// -> SPEC.md -- §2: what is made, and what is refused
+/** The project's `.brain`, made when missing, with a `.gitignore` that ignores all of it. */
 export function ensureBrainDirectory(root: string): string {
   const directory = resolve(root, ".brain");
   mkdirSync(directory, { recursive: true });
@@ -28,7 +21,7 @@ export function ensureBrainDirectory(root: string): string {
   const ignore = join(directory, ".gitignore");
   const rule = "# Carto session data\n*\n";
   try {
-    // Exclusive creation does not overwrite an existing file or follow a link.
+    // -> ADR-0009 -- §1: `wx` does not overwrite a file, and does not follow a link
     writeFileSync(ignore, rule, { encoding: "utf8", flag: "wx" });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -36,8 +29,7 @@ export function ensureBrainDirectory(root: string): string {
     if (!existing.isFile() || existing.isSymbolicLink()) {
       throw new Error(`Cannot initialize ${ignore}: it must be a regular file, not a symlink or directory.`);
     }
-    // Preserve existing rules while making the last effective rule ignore all
-    // contents, including this file. Reopening does not append duplicates.
+    // -> ADR-0009 -- §1: the last rule in force must be `*`, and opening again adds nothing
     const text = readFileSync(ignore, "utf8");
     const rules = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("#"));
     if (rules.at(-1) !== "*") appendFileSync(ignore, `${text.endsWith("\n") || text === "" ? "" : "\n"}${rule}`, "utf8");
@@ -57,6 +49,7 @@ export interface ScratchDecision {
 
 const SCRATCH_IGNORE_RULE = "*\n";
 
+// -> ADR-0001 -- §2: never throws, and never follows a link
 export function prepareScratch(root: string): ScratchDecision {
   const scratchRoot = resolve(root, ".scratch");
   const scratchDir = join(scratchRoot, "carto");
@@ -91,6 +84,7 @@ export function prepareScratch(root: string): ScratchDecision {
   }
 }
 
+// -> ADR-0001 -- §4: only a missing `carto/` is made again
 export function ensureScratchForCommand(scratchDir: string): string | null {
   const scratchRoot = dirname(scratchDir);
   try {
@@ -115,6 +109,7 @@ export function ensureScratchForCommand(scratchDir: string): string | null {
   }
 }
 
+// -> ADR-0001 -- §7: emptied through the one deletion mechanism, then made again
 export async function clearScratch(root: string, scratch: ScratchDecision | undefined): Promise<{ error?: string }> {
   if (scratch?.on !== true || scratch.scratchDir === undefined) {
     return { error: `scratch is off${scratch?.reason === undefined ? "" : `: ${scratch.reason}`}` };
@@ -134,6 +129,7 @@ export async function clearScratch(root: string, scratch: ScratchDecision | unde
   return error === undefined ? {} : { error };
 }
 
+// -> ADR-0001 -- §6: one directory read that stops at the first entry that is not Carto's own
 export function scratchHolds(scratchDir: string): boolean {
   let dir: Dir;
   try { dir = opendirSync(scratchDir); }
@@ -157,10 +153,12 @@ export function cartoConfigPath(home: string = cartoHome()): string {
   return join(home, "config.json");
 }
 
-/** Private TUI handoff: the CLI wipes only after all session stores close. */
+// -> ADR-0009 -- §1: the wipe waits until every session store is closed
+/** What `runTui` returns when the person asked for a wipe. It is no exit code of Carto. */
 export const WIPE_REQUESTED = 42;
 
-/** Remove this project's storage, never the project or a symlink target. */
+// -> SPEC.md -- §6: a `.brain` that is a link or a file is refused
+/** Remove the project's `.brain` and nothing else. A missing one is no error. */
 export async function wipeProjectBrain(root: string): Promise<void> {
   const path = resolve(root, ".brain");
   let stat: Stats;

@@ -1,20 +1,4 @@
-/**
- * The Tree view (§6.3): the person's file browser.
- *
- * The list is the project as a tree; the detail is the file under the cursor:
- * what the harness knows of it, then its text. Folders open in place, at any
- * depth. `/` searches the whole project. The person can open a file in their
- * editor, pin it, or delete it from here.
- *
- * The figures are the ones the harness uses. A handle is shown only where the
- * project's table has one: the Tree gives none, so browsing a project does not
- * number it. An attached node is here because the collapse re-reads a pinned
- * file and the block lists the nodes that name it. A folder's size is there
- * once the whole project has been read, and marked when part of it could not be.
- *
- * The cursor is kept by path, never by row number: files come and go while a
- * run works, and the row under the cursor must stay the same file.
- */
+// -> ADR-0009 -- §12: the person's file browser
 import { dirname, relative, resolve } from "node:path";
 import { lstatSync } from "node:fs";
 
@@ -92,29 +76,27 @@ class Opened implements Openings {
 export class TreeView implements Component, Focusable {
   focused = false;
   onBack?: () => void;
-  /** Fired on `p`: pin or unpin this entry. `directory` is true for a folder, which cannot be pinned. */
+  /** On `p`: pin or unpin this entry. `directory` is true for a folder, which cannot be pinned. */
   onTogglePin?: (path: string, directory: boolean) => void;
-  /** Fired on the second `d` over the same entry. The host deletes it, and calls `askForGood` when the trash refuses. */
+  /** The question was answered. The host deletes the entry, and calls `askForGood` when the trash refuses. */
   onDelete?: (path: string, permanent: boolean) => void;
   /** Whether this machine has a trash, asked at the first `d`. */
   hasTrash: () => boolean = () => false;
-  /**
-   * Called with the drawn line of the selected row on the render after the
-   * selection may have moved (a key, a click, a new selection after a refresh).
-   * The view does not scroll itself: the app uses this to keep the cursor in
-   * view (§9). It is not called on other renders, so the wheel can scroll the
-   * cursor off screen.
-   */
+  // -> ADR-0009 -- §12: the view does not scroll itself, and the wheel may leave the cursor
+  /** Called with the drawn line of the cursor, on the render after the cursor may have moved. */
   onCursorLine?: (line: number) => void;
   /** Called when a press lands inside a pane, so the host gives this view the keys. */
   onFocus?: () => void;
-  /** Whether a press on the text gives it the keys. Not where that would give it the whole pane too: the text would move under the pointer. */
+  // -> ADR-0009 -- §14: the text must not move under the pointer
+  /** Whether a press on the text gives it the keys. */
   readsOnPress: () => boolean = () => true;
-  /** Called when the picture changed and no key given to this view says so: a command, or something that arrived (a handle, a folder, a file's text). The host redraws. */
+  // -> ADR-0009 -- §12: a command, or something that arrived
+  /** The picture changed, and no key given to this view says so: the host redraws. */
   onChange?: () => void;
-  /** Called (once per distinct message) when the project's handle table cannot be read. */
+  /** Called once for each new message, when the project's handle table cannot be read. */
   onNotice?: (text: string) => void;
-  /** Called when the project must be walked again: a search over old findings, or another set of files. */
+  // -> ADR-0009 -- §12: when the known project is too old, or another set of files
+  /** Called when the project must be walked again. */
   onWalk?: () => void;
 
   private root = "";
@@ -145,7 +127,8 @@ export class TreeView implements Component, Focusable {
   /** Where the cursor was when the search began: `esc` while typing goes back there. */
   private beforeSearch: string | undefined;
   private matches: ProjectEntry[] = [];
-  /** The cursor has not been moved since the search was typed, so it goes to a better match that the walk finds. */
+  // -> ADR-0009 -- §9: set by typing a search; which keys end it
+  /** The cursor goes to a better match that the walk finds. */
   private onBest = false;
   private showPinnedOnly = false;
 
@@ -155,11 +138,13 @@ export class TreeView implements Component, Focusable {
   private textBusy = false;
   private painted: { content: FileText; width: number; lines: string[] } | undefined;
   private pending: PendingDelete | undefined;
-  /** How long a question must stand, with no `d` pressed, before a `d` answers it: longer than a held key takes to repeat. */
+  // -> SPEC.md -- §6.3: a held key repeats, and few terminals say so
+  /** Milliseconds a question must stand, with no `d` pressed, before a `d` answers it. */
   readMs = 700;
-  /** The same for a question that took the place of another: the trash refused, and the same key now deletes for good. */
+  // -> ADR-0009 -- §13: this question took the place of another
+  /** The same for the question after the trash refused, where the same key now deletes for good. */
   readAgainMs = 2_500;
-  /** How long no other `d` may follow the answer. A held key goes on, and an answer does not. */
+  /** Milliseconds in which no other `d` may follow the answer: a held key goes on, an answer does not. */
   quietMs = 150;
   private lastDelete = Number.NEGATIVE_INFINITY;
   /** The note `t` opened in the detail. */
@@ -189,9 +174,8 @@ export class TreeView implements Component, Focusable {
     this.detailScroll = detailScroll;
   }
 
-  // ── Data ─────────────────────────────────────────────────────────────────
 
-  /** Show the project now, reading what the picture needs without giving the thread back: for a preview and for tests. */
+  /** Show the project now, reading what the picture needs without giving the thread back. */
   setData(data: TreeViewData): void {
     this.refreshSeq += 1;
     const files = this.take(data);
@@ -201,13 +185,8 @@ export class TreeView implements Component, Focusable {
     this.rebuild();
   }
 
-  /**
-   * The refresh the running app makes: read again the folders on screen, in
-   * the background, and the handles their entries have. It gives no handle. A
-   * folder shown whole retires the handles of files that are gone from it
-   * (§5.4). It never throws for the table: a table that cannot be read leaves
-   * the tree shown without handles, and `onNotice` says why.
-   */
+  // -> SPEC.md -- §6.3: no handle is given, and handles of missing files are retired
+  /** Read again the folders on screen, and the handles of their entries. `onNotice` says when the table fails. */
   async refresh(data: TreeViewData, table: ProjectHandles): Promise<void> {
     const seq = ++this.refreshSeq;
     const files = this.take(data);
@@ -225,7 +204,7 @@ export class TreeView implements Component, Focusable {
         if (folder === undefined || folder.problem !== undefined) continue;
         const present = new Set(folder.entries.map((entry) => entry.path));
         const absent = (await table.activeChildren(row)).filter((path) => !present.has(path));
-        // The table looks at the disk before it retires one: an ignored file is not listed, and not gone.
+        // -> SPEC.md -- §5.4: not listed is not gone, and `retireMissing` looks at the disk
         if (absent.length > 0) await table.retireMissing(absent);
       }
       const known = await this.knownHandles(table, this.rows);
@@ -256,7 +235,8 @@ export class TreeView implements Component, Focusable {
     if (this.onBest) this.goTo(this.matches[0]?.path);
   }
 
-  /** The rows the list has. The first screen is made to fill them, and made again until the person opens or closes a folder. */
+  // -> ADR-0009 -- §11: the first screen is made again until a folder is opened or closed
+  /** How many rows the list has. */
   setRoom(rows: number): void {
     if (rows <= 0 || rows === this.room) return;
     this.room = rows;
@@ -264,7 +244,8 @@ export class TreeView implements Component, Focusable {
     else this.onChange?.();
   }
 
-  /** Read the folders the picture still needs, then make the rows and draw. Small folders are read at once, on the key press. */
+  // -> ADR-0009 -- §12: a small folder is read at once, on the key press
+  /** Read `needed` and what the picture still needs, then run `then` and draw. */
   private settle(needed: () => readonly string[] = () => [], then: () => void = () => this.rebuild()): void {
     const files = this.files;
     if (files === undefined) return;
@@ -291,7 +272,7 @@ export class TreeView implements Component, Focusable {
     this.start = standingFolder(root, this.start);
     this.pinnedFiles.clear();
     for (const file of data.brain.files) this.pinnedFiles.set(resolve(root, file.path), { stale: file.stale === true });
-    // The same list the state block calls stale, not a second opinion (§5.5).
+    // -> liveStaleMarks -- the state block's own list, not a second opinion
     this.staleNotes = new Set(liveStaleMarks(data.brain, root).map((mark) => mark.label));
     this.attached = atlasAttachedPaths(data.brain, root);
     if (this.showPinnedOnly) this.match();
@@ -309,7 +290,7 @@ export class TreeView implements Component, Focusable {
     return [...shown].filter((path) => isUnder(path, this.root));
   }
 
-  /** Decide the first screen, when it is not decided; returns the folders that must be read first. */
+  /** Decide the first screen, when it is not decided. Returns the folders that must be read first. */
   private plan(): string[] {
     const files = this.files;
     if (files === undefined) return [];
@@ -342,7 +323,7 @@ export class TreeView implements Component, Focusable {
     return [...this.pinnedFiles.keys()].filter((path) => isUnder(path, this.root)).flatMap((path) => {
       const known = files.entry(path);
       if (known !== undefined) return [known];
-      // Ignored by git, or in a folder not read yet: a pin is shown all the same.
+      // -> ADR-0009 -- §12: a pin is shown when git ignores it, or when its folder is not read yet
       try {
         const facts = lstatSync(path);
         return [{ name: path.slice(path.lastIndexOf("/") + 1), path, directory: facts.isDirectory(), link: facts.isSymbolicLink(), size: facts.size, mtimeMs: facts.mtimeMs, ignored: false }];
@@ -350,7 +331,8 @@ export class TreeView implements Component, Focusable {
     });
   }
 
-  /** Take matches that are gone from the disk out of the list: it comes from the walk, which can be minutes old. */
+  // -> ADR-0009 -- §9: the matches come from the walk, which can be minutes old
+  /** Take matches that are gone from the disk out of the list. */
   private dropGone(): void {
     const gone = this.matches.slice(0, MATCH_LIMIT).filter((entry) => { try { lstatSync(entry.path); return false; } catch { return true; } });
     if (gone.length === 0) return;
@@ -358,7 +340,7 @@ export class TreeView implements Component, Focusable {
     this.match();
   }
 
-  /** Make the rows again and put the cursor back on its entry, or where the entry was when it is gone. */
+  /** Make the rows again. The cursor goes back to its entry, or to the row number of an entry that is gone. */
   private rebuild(): void {
     const files = this.files;
     if (files === undefined) return;
@@ -391,7 +373,7 @@ export class TreeView implements Component, Focusable {
     if (index >= 0) this.select(index);
   }
 
-  /** The folders whose whole contents are on screen: only these can say that a file is gone. */
+  // -> SPEC.md -- §6.3: only a folder shown whole can say that a file is gone
   private wholeFolders(): string[] {
     if (this.isMatching()) return [];
     return [this.start, ...this.rows.filter((row) => row.state === "open").map((row) => row.key)];
@@ -403,7 +385,7 @@ export class TreeView implements Component, Focusable {
     return new Map(entries.map((entry, index) => [entry.path, handles[index]]));
   }
 
-  /** The handles of rows that were not on screen before. Read, never given. */
+  /** Look up the handles of rows that were not on screen before. Read, never given. */
   private fillHandles(): void {
     const table = this.table;
     if (table === undefined) return;
@@ -419,7 +401,7 @@ export class TreeView implements Component, Focusable {
     }).catch(() => { /* the next refresh says that the table cannot be read */ });
   }
 
-  /** Read the text of the file under the cursor, unless it is the text already held. One file at a time, the newest wish first. */
+  /** Read the text of the file under the cursor, unless it is held. One file at a time, the newest wish first. */
   private loadText(): void {
     const entry = this.selectedEntry();
     this.textWanted = entry === undefined || entry.directory ? undefined : entry.path;
@@ -442,7 +424,6 @@ export class TreeView implements Component, Focusable {
     })();
   }
 
-  // ── What the host asks ───────────────────────────────────────────────────
 
   /** The path of the selection, from the project's root: what `y` copies. */
   selectedText(): string | undefined {
@@ -460,15 +441,15 @@ export class TreeView implements Component, Focusable {
   /** The folder the tree starts at. */
   startsAt(): string { return this.start; }
 
-  /** True while `/` is taking text: a command key is a letter of the search then. */
+  /** `/` is taking text: a command key is a letter of the search then. */
   isFiltering(): boolean { return this.filtering; }
 
-  /** True while the keys are in the file's text. */
+  /** The keys are in the file's text. */
   isReading(): boolean { return this.readingText; }
 
   detailHasKeys(): boolean { return this.readingText; }
 
-  /** True while `esc` has something of this view's to undo before it leaves the view. */
+  /** `esc` has something of this view's to undo before it leaves the view. */
   holdsEscape(): boolean {
     return this.pending !== undefined || this.filtering || this.readingText || this.query() !== "";
   }
@@ -477,13 +458,11 @@ export class TreeView implements Component, Focusable {
 
   private shown(path: string): string { return relative(this.root, path) || "."; }
 
-  /** Pin or unpin the file under the cursor (§3.2). */
   pinSelected(): void {
     const entry = this.selectedEntry();
     if (entry !== undefined) this.onTogglePin?.(entry.path, entry.directory);
   }
 
-  /** Show or leave out what git ignores. */
   toggleIgnored(): void {
     const files = this.files;
     if (files === undefined) return;
@@ -496,15 +475,9 @@ export class TreeView implements Component, Focusable {
     this.onWalk?.();
   }
 
-  // ── Delete ───────────────────────────────────────────────────────────────
 
-  /**
-   * `d`: the first press asks, the second one over the same entry deletes.
-   *
-   * Few terminals tell a held key from one pressed again. So a `d` answers only
-   * a question that has stood a moment, and only when no other `d` follows it:
-   * one long press, and presses in a row, then ask and never delete.
-   */
+  // -> ADR-0009 -- §13: one long press, and presses in a row, ask and never delete
+  /** `d`: the first press asks, and a later one over the same entry answers. */
   deleteSelected(): void {
     const row = this.selectedRow();
     if (row === undefined || row.more !== undefined) return;
@@ -520,7 +493,7 @@ export class TreeView implements Component, Focusable {
     pending.stage = "answered";
     this.onChange?.();
     setTimeout(() => {
-      // Another key, a click or a refresh may have taken the question back, or another `d` put it again.
+      // -> ADR-0009 -- §13: the question may be gone by now, or put again
       if (this.pending !== pending) return;
       this.pending = undefined;
       this.onDelete?.(pending.path, pending.permanent);
@@ -539,23 +512,23 @@ export class TreeView implements Component, Focusable {
       question.stage = "ready";
       this.onChange?.();
     }, this.waitFor(question)).unref();
-    // The registry took the key, so nothing else draws: a question nobody sees is no question.
+    // -> ADR-0009 -- §13: a question that nobody sees is no question
     this.onChange?.();
   }
 
-  /** The trash did not take it: ask again, for a delete that cannot be undone. */
+  /** The trash did not take it. Asks for a delete that cannot be undone, when the cursor is still on the entry. */
   askForGood(path: string, why: string): void {
     if (this.selectedKey !== path) return;
     this.ask({ path, permanent: true, why, stage: "new", counted: false });
     this.countAgain();
   }
 
-  /** The figures may be from before the agent's last work: walk again for the question about a folder. */
+  // -> ADR-0009 -- §13: the figures may be from before the agent's last work
   private countAgain(): void {
     if (this.selectedEntry()?.directory === true && this.files?.complete === true) this.onWalk?.();
   }
 
-  /** Any key but `d` takes the question back. */
+  /** Take the delete question back. */
   disarm(): void {
     if (this.pending === undefined) return;
     this.pending = undefined;
@@ -572,7 +545,6 @@ export class TreeView implements Component, Focusable {
     this.onWalk?.();
   }
 
-  // ── Keys ─────────────────────────────────────────────────────────────────
 
   handleInput(data: string): void {
     this.revealCursor = true;
@@ -597,7 +569,7 @@ export class TreeView implements Component, Focusable {
       if (this.query() === "") this.beforeSearch = this.selectedKey;
       this.filtering = true;
       this.setQuery("");
-      // What the last walk found may be old by now, and there may have been none.
+      // -> ADR-0009 -- §9: what the last walk found may be old by now, and there may have been none
       if (this.files !== undefined && !this.files.walking && this.files.walkAge > 5_000) this.onWalk?.();
       return;
     }
@@ -629,7 +601,7 @@ export class TreeView implements Component, Focusable {
       if (this.selectedRow()?.above === true) this.select(this.rows.findIndex((row) => row.above !== true));
       return;
     }
-    // Closed folders stay closed: the cursor goes to the nearest one above the file that has a row.
+    // -> ADR-0009 -- §12: closed folders stay closed, so the cursor goes to the nearest one with a row
     for (let path = from; path !== undefined && isUnder(path, this.start); path = dirname(path)) {
       if (this.rows.some((row) => row.key === path)) { this.goTo(path); return; }
     }
@@ -669,7 +641,7 @@ export class TreeView implements Component, Focusable {
     if (this.onBest) this.goTo(this.matches[0]?.path);
   }
 
-  /** Take a kept search away and leave the cursor on the file it found, with the folders above it open. */
+  /** Take a kept search away. The cursor stays on the file it found, with the folders above it open. */
   private leaveSearch(): void {
     const found = this.selectedRow()?.key;
     this.setQuery("");
@@ -691,7 +663,7 @@ export class TreeView implements Component, Focusable {
         const next = above[index + 1] ?? path;
         const place = files.folder(folder)?.entries.findIndex((entry) => entry.path === next) ?? -1;
         this.browsing.closed.delete(folder);
-        // Its share of the first screen may show the row already; then the folder stays as short as it was.
+        // -> ADR-0009 -- §12: a folder whose share shows the row already stays as short as it was
         if (place >= (this.shares.get(folder) ?? 0)) this.browsing.open.add(folder);
       });
       if (above.length > 0) this.touched = true;
@@ -726,7 +698,7 @@ export class TreeView implements Component, Focusable {
       return;
     }
     const folder = row.entry.path;
-    // The cursor goes on from the `N more` row to the first entry it stood for.
+    // -> ADR-0009 -- §12: the cursor goes on to the first entry the `N more` row stood for
     const next = row.more === undefined ? undefined : this.files?.folder(folder)?.entries.at(-row.more)?.path;
     const { open, closed } = this.openings();
     open.add(folder);
@@ -760,7 +732,7 @@ export class TreeView implements Component, Focusable {
     this.startAt(row.state === "file" ? dirname(row.entry.path) : row.entry.path, row.key);
   }
 
-  /** `<`: start the tree one folder up, never above the project's root. The cursor goes to the folder it came from. */
+  /** `<`: start the tree one folder up, never above the root. The cursor goes to the folder it came from. */
   startAbove(): void {
     if (this.start !== this.root) this.startAt(dirname(this.start), this.start);
   }
@@ -787,7 +759,6 @@ export class TreeView implements Component, Focusable {
     this.detailScroll?.scrollToStart();
   }
 
-  // ── Mouse ────────────────────────────────────────────────────────────────
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type !== "click") return undefined;
@@ -808,7 +779,7 @@ export class TreeView implements Component, Focusable {
       if (event.type === "press") {
         this.onFocus?.();
         this.readingText = false;
-        // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+        // -> ADR-0009 -- §14: not handled, so that pi-tui can start a text selection
         return undefined;
       }
       return this.handleMouse(event);
@@ -820,7 +791,7 @@ export class TreeView implements Component, Focusable {
     invalidate: () => {},
     render: (width) => this.renderDetail(width),
     handleMouse: (event) => {
-      // Nothing is handled: pi-tui selects text here, by drag, double and triple click.
+      // -> ADR-0009 -- §14: nothing is handled, so that pi-tui selects text here
       if (event.type === "press") {
         this.onFocus?.();
         if (this.readsOnPress() && this.selectedRow()?.state === "file") this.readingText = true;
@@ -833,15 +804,13 @@ export class TreeView implements Component, Focusable {
     this.painted = undefined;
   }
 
-  // ── Drawing ──────────────────────────────────────────────────────────────
 
   private renderRow(row: TreeRow, outer: number, selected: boolean): string {
     const width = outer - 1; // The last cell keeps the sizes off the border.
     const cursor = selected ? tokens.accent("▌") : " ";
-    // One column for the handles of every row on screen, so `F9` and `F1234`
-    // line up; a row without a handle keeps the space.
+    // -> ADR-0009 -- §14: one column for the handles of every row
     const handleText = this.handleCells === 0 ? "" : `${(row.more === undefined ? this.handles.get(row.key) ?? "" : "").padEnd(this.handleCells)} `;
-    // The branch that leads to the row, the way broot draws it.
+    // -> ADR-0009 -- §14: the branch as broot draws it
     const branch = row.last.map((ended, index) => (index < row.last.length - 1 ? (ended ? "   " : "│  ") : ended ? "└─ " : "├─ ")).join("");
     const { entry } = row;
     const glyph = row.more !== undefined ? "…" : entry.link ? "→" : !entry.directory ? "·" : row.state === "closed" ? "▸" : "▾";
@@ -849,8 +818,7 @@ export class TreeView implements Component, Focusable {
     const quiet = row.more !== undefined || row.above === true ? tokens.muted : entry.ignored ? tokens.faint : tokens.text;
     const painted = selected ? tokens.bold(tokens.text(name)) : quiet(name);
 
-    // Marks sit beside the name, one each, in the order they matter: what the
-    // head is holding, what has drifted, what the repository says.
+    // -> ADR-0009 -- §14: marks stand beside the name, in the order they matter
     const marks: string[] = [];
     const total = entry.directory && row.more === undefined ? this.files?.total(entry.path) : undefined;
     if (row.more === undefined) {
@@ -863,12 +831,10 @@ export class TreeView implements Component, Focusable {
       if (row.state === "closed" && total !== undefined && total.files + total.folders > 0) marks.push(tokens.faint(`+${total.files + total.folders}`));
     }
 
-    // The figures are right-aligned in their own column, so a column of sizes is
-    // read down rather than scanned along — the sidebar's rule, applied here.
+    // -> ADR-0009 -- §14: a column of sizes is read down
     const sizeText = row.more !== undefined ? "" : entry.directory ? (total === undefined ? "" : totalSize(total)) : formatSize(entry.size);
     const leftWith = (treeBranch: string) => ` ${cursor} ${tokens.faint(treeBranch)}${tokens.faint(glyph)} ${tokens.muted(handleText)}${painted}`;
-    // Reserve annotations before truncating the name. Give up size padding and
-    // distant branch columns first, so short names stay readable in deep trees.
+    // -> ADR-0009 -- §14: what gives way first in a narrow pane
     const markWidth = Math.max(0, width - visibleWidth(sizeText) - 3);
     const shownMarks = truncateToWidth(marks.join(" "), markWidth, "…");
     const markPart = visibleWidth(shownMarks) > 0 ? `${shownMarks} ` : "";
@@ -884,7 +850,7 @@ export class TreeView implements Component, Focusable {
     return selected ? selectedLine(line, outer) : canvasLine(line, outer);
   }
 
-  /** The tree's rows under `above`. */
+  /** The lines in `above`, then one line for each row. */
   private renderList(width: number, above: string[]): string[] {
     const shown = this.rows.flatMap((row) => (row.more === undefined ? this.handles.get(row.key) ?? [] : []));
     this.handleCells = shown.length === 0 ? 0 : handleColumn(shown);
@@ -895,7 +861,7 @@ export class TreeView implements Component, Focusable {
       return [...above, canvasLine(` ${tokens.muted(this.emptyText())}`, width)];
     }
     const cursorLine = above.length + this.selectedIndex;
-    // Every row has its line, but in a long list only those near the viewport or the cursor are painted.
+    // -> ADR-0009 -- §14: every row has its line, but far from the viewport and the cursor it is blank
     const viewport = this.listScroll?.viewportHeight ?? 0;
     const paintAll = viewport <= 0 || this.rows.length <= PAINT_ALL;
     const near = Math.max(100, 2 * viewport);
@@ -964,7 +930,7 @@ export class TreeView implements Component, Focusable {
 
   private renderDetail(width: number): string[] {
     const lines = [""];
-    // Wrapped, not cut: the end of a line here is often the part that warns.
+    // -> ADR-0009 -- §14: the end of a line here is often the part that warns
     const put = (text: string): void => {
       for (const line of wrapText(text, Math.max(8, width - 2))) lines.push(` ${line}`);
     };
@@ -990,7 +956,7 @@ export class TreeView implements Component, Focusable {
   private askLines({ path, permanent, why, counted }: PendingDelete): string[] {
     const entry = this.selectedEntry();
     const total = this.files?.total(path);
-    // The figures leave out what is not listed, but the delete takes it.
+    // -> ADR-0009 -- §13: the figures leave out what is not listed, but the delete takes it
     const unlisted = [total?.hidden ? "what git ignores there" : "", total?.walled === true ? "a `.git` or a `.brain`" : ""].filter((part) => part !== "");
     const holds = entry?.directory !== true ? "" : total === undefined || total.partial || !counted ? " and everything in it" : ` and the ${[`${plural(total.files, "file")} in it`, ...unlisted].join(", and ")}`;
     const what = `${drawableName(this.shown(path))}${holds}`;
@@ -1016,13 +982,11 @@ export class TreeView implements Component, Focusable {
     const lines = [tokens.muted(facts.join(" · "))];
     if (folder?.problem !== undefined) lines.push(tokens.warn(`This folder cannot be read: ${folder.problem}.`));
 
-    // The live pin can be newer than the frozen head; it promises a reread at
-    // collapse, not that the current head already contains the file (§5.1).
+    // -> ADR-0009 -- §14: the pin promises a reread, not that the present head holds the file
     const pin = this.pinnedFiles.get(entry.path);
     if (pin !== undefined) lines.push(`${tokens.pin("P")} ${tokens.text("pinned — read into the head at every collapse")}${pin.stale ? ` ${tokens.warn("· stale: the file is gone or has changed")}` : ""}`);
 
-    // The notes that name this file, and whether each still matches it. This is
-    // what the agent acts on: a note whose file moved on is the stale mark.
+    // -> ADR-0009 -- §14: a note whose file changed after it is what the agent sees as stale
     const notes = this.attached.get(entry.path) ?? [];
     const noteCells = handleColumn(notes);
     for (const note of notes) {
@@ -1035,7 +999,7 @@ export class TreeView implements Component, Focusable {
     return lines;
   }
 
-  /** The file's text, wrapped to the pane once and kept until the text or the width changes. */
+  /** The file's text, wrapped once and kept until the text or the width changes. */
   private textLines(entry: ProjectEntry, width: number): readonly string[] {
     const content = this.text?.path === entry.path ? this.text.content : undefined;
     if (content === undefined) return [canvasLine(` ${tokens.faint("reading…")}`, width)];
@@ -1060,12 +1024,8 @@ export class TreeView implements Component, Focusable {
     return this.renderList(width, [canvasLine(` ${this.detailText().title}`, width), ...this.renderDetail(width).slice(1), canvasLine("", width)]);
   }
 
-  /**
-   * Tell the app where the cursor is, once per selection move: other renders
-   * leave the scroll alone. A list that has just grown is scrolled no further
-   * than its height at the last layout, so the cursor can still be off screen:
-   * then it is told once more, on the next frame.
-   */
+  // -> ADR-0009 -- §12: told once more when the list has just grown
+  /** Tell the app where the cursor is, once for each move of it. */
   private reportCursor(line: number): void {
     if (!this.revealCursor) return;
     this.onCursorLine?.(line);
