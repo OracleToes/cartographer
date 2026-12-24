@@ -8,7 +8,7 @@ so in VESSEL three messages and a `/pause` had no effect for about 40 minutes. N
 |---|---|---|---|
 | 1 | A script that pipes a message and `/pause` together pauses the run at its start. Before, the pause came after the run | low, on purpose | builder |
 | 2 | `/steer` is read at the next step: while the model writes one very long reply, the message waits for its end | medium, by design of a steer | builder |
-| 3 | A message sent without `/steer` still waits for the whole run, and nothing tells the sender so | medium | builder |
+| 3 | A message sent without `/steer` still waits for the whole run. Since 2026-12-24 Carto says so, and `/waiting` lists it and takes it back (`docs/headless-waiting-lines-breaks.md`) | medium | builder |
 | 4 | A pause between two steps ends the run, and the end of the pause starts the agent again from a fresh state block: the reply or command that was cut off is done again, not continued | medium, by design | builder |
 | 5 | `/quit` right after a restart cuts off the run that the agent went on with; it goes on at the next start. The same before this branch | low, on purpose | verifier |
 | 6 | A message and a steer whose two runs both fail: only one reason is printed | very low | builder |
@@ -24,6 +24,6 @@ so in VESSEL three messages and a `/pause` had no effect for about 40 minutes. N
 | 16 | A run that the end of a pause started in the terminal and that fails says why in the transcript only; ctrl+r also shows a short note | low, low harm | verifier |
 | 17 | In the terminal, ctrl+v and ctrl+r in one burst while a command runs: the ctrl+r is dropped and the agent stays paused | very low | verifier |
 | 18 | `/wipe` sent during a run shows its question only when the run ends. A person who types `/wipe confirm` at once has confirmed before the warning is shown | medium | verifier |
-| 19 | A wipe that is confirmed during a run waits for the run to end, and no later line calls it off | low | verifier |
+| 19 | A wipe that is confirmed during a run waits for the run to end, and no later line calls it off, except `/waiting drop` (since 2026-12-24) | low | verifier |
 | 20 | No test covers `/resume` between `/wipe` and `/wipe confirm` in a run that the agent started itself. The verifier saw it cancel the wipe | low | verifier |
 | 21 | The test "`/pause` acts at once behind a `/use` line sent during a run the agent started itself" failed once, after 14 s, on code that was broken on purpose elsewhere. The cause is not known | low | verifier |

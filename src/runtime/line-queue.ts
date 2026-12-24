@@ -24,6 +24,10 @@ export interface LineQueue {
   busy(): boolean;
   /** How many lines wait, the one the worker was shown and has not taken included. */
   waiting(): number;
+  /** Those lines, first the one that is carried out next. */
+  list(): readonly WaitingLine[];
+  /** Take back a line that waits; false when it does not wait here any more. */
+  remove(line: WaitingLine): boolean;
   /** Resolves when `busy` or `waiting` may have changed, or at the next `notify`. */
   changed(): Promise<void>;
   notify(): void;
@@ -39,7 +43,8 @@ export interface LineQueue {
   stop(): void;
 }
 
-export function createLineQueue(): LineQueue {
+/** `onChange` is called when a line was added, when `busy` may have changed, and at each `notify`. */
+export function createLineQueue(onChange: () => void): LineQueue {
   let waiting: WaitingLine[] = [];
   let show: ((line: WaitingLine | undefined) => void) | undefined;
   let busy = true;
@@ -50,6 +55,7 @@ export function createLineQueue(): LineQueue {
     const list = watchers;
     watchers = [];
     for (const resolve of list) resolve();
+    onChange();
   };
   const setBusy = (now: boolean): void => {
     busy = now;
@@ -66,7 +72,7 @@ export function createLineQueue(): LineQueue {
     shown(line);
   };
   return {
-    add(text, question) { waiting.push({ text, question }); pump(); },
+    add(text, question) { waiting.push({ text, question }); pump(); notify(); },
     next() {
       return new Promise((resolve) => {
         show = resolve;
@@ -83,6 +89,12 @@ export function createLineQueue(): LineQueue {
     waitsForRun() { setBusy(false); },
     busy: () => busy,
     waiting: () => waiting.length,
+    list: () => [...waiting],
+    remove(line) {
+      const index = waiting.indexOf(line);
+      if (index >= 0) waiting.splice(index, 1);
+      return index >= 0;
+    },
     notify,
     changed: () => new Promise((resolve) => { watchers.push(resolve); }),
     hold() { holding = true; },

@@ -8,10 +8,13 @@ import { LiveDoc, SessionFailed } from "@earendil-works/pi-durable";
 import {
   closeWithJobs,
   collapseLiveSession,
+  dropQueuedMessage,
   leanRebuildStatus,
   openLiveSession,
   interruptRun,
   queuedInputs,
+  queuedMessages,
+  steerQueuedMessage,
   setProjectModes,
   resumeSession,
   ruleMessageOf,
@@ -25,10 +28,12 @@ import {
   type LiveSessionOptions,
 } from "./live-session.js";
 import { runEndText } from "./run-end.js";
+import { userText } from "../domain/chat-identity.js";
+import { drawable } from "../ui/tokens.js";
 import { clearScratch } from "./paths.js";
 import type { ModelRef } from "./config.js";
 import { advertisesCapacity, findModel, formatModelRef, indexModels } from "./model-catalog.js";
-import { createLineQueue, type Question } from "./line-queue.js";
+import { createLineQueue, type Question, type WaitingLine } from "./line-queue.js";
 import { createJobTable, formatExit, stopAllJobs, summarizeJobs } from "./jobs.js";
 import { scanSkills, skillRoots, toggledSkills } from "./skills.js";
 
@@ -52,6 +57,8 @@ const HELP = [
   "  /resume    start or resume the agent with a fresh state block (no message)",
   "  /collapse  collapse the context now — the Brain rebuilds it",
   "  /steer     /steer <message> reaches the agent while it works; any other line waits until it is done",
+  "  /waiting   list the lines that the agent has not read yet; /waiting drop <number> takes one back, /waiting drop all",
+  "             takes back all of them, and /waiting steer <number> sends one now, as /steer does",
   "  /pause     hold the run where it is, also while the agent works (/pause off lets it go on)",
   "  /mode      show modes; /mode edit, read-only, strict, relaxed, sleep-on or sleep-off changes them",
   "  /skill     list skills; /skill <name> turns one on or off for this project",
@@ -65,6 +72,17 @@ const HELP = [
 
 /** Lines that are not for the agent: typed during a pause, they are carried out at once and do not end it. */
 const COMMAND = /^\/(help|jobs|skills?|wipe|wipe confirm|scratch clear|scratch confirm|(mode|model|skill)( .*)?)$/;
+
+/** Lines that act on the session or bring more than a message, so that they cannot be sent as a steer. */
+const NOT_PLAIN = /^\/(quit|exit|collapse|resume)$|^\/(use|rule)(\s|$)/;
+const isPlainMessage = (line: string): boolean => !COMMAND.test(line) && !NOT_PLAIN.test(line);
+
+/** How much of a line `/waiting` shows, in characters. */
+const WAITING_TEXT_MAX = 80;
+function startOf(text: string): string {
+  const row = drawable(text).replace(/\s+/g, " ").trim();
+  return row.length > WAITING_TEXT_MAX ? `${row.slice(0, WAITING_TEXT_MAX)}…` : row;
+}
 
 /** The message of a `/steer <message>` line: empty when there is none, undefined for any other line. */
 function steerMessageOf(line: string): string | undefined {
@@ -199,7 +217,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   const inputIsTTY = (options.input as Readable & { isTTY?: boolean }).isTTY === true;
   // -> ADR-0006 -- §13: without readline a person at a terminal has no echo and no line editing
   const rl = createInterface({ input: options.input, terminal: inputIsTTY });
-  const lines = createLineQueue();
+  const lines = createLineQueue(() => tellWaiting());
   let linesSeen = 0;
   /** The question that the last nonempty line asked. */
   let openQuestion: Question | undefined;
@@ -215,8 +233,11 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
 
   // -> ADR-0006 -- §13: `/pause` and `/steer` do not take a turn: they must reach a run in progress
   let queue: Promise<unknown> = Promise.resolve();
+  /** How many pieces of work have a turn or wait for one. */
+  let turns = 0;
   const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = queue.then(work, work);
+    turns += 1;
+    const run = queue.then(work, work).finally(() => { turns -= 1; });
     queue = run.catch(() => undefined);
     return run;
   };
@@ -239,7 +260,10 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
 
   // -> ADR-0006 -- §14: a message and a steer can end in the same failed run
   let endsReported = 0;
-  const reportEnd = (settled: Parameters<typeof runEndText>[0], reportedBefore: number): void => {
+  /** Messages that the person took back from the session: nothing went wrong with them. */
+  const takenBack = new Set<unknown>();
+  const reportEnd = (settled: Parameters<typeof runEndText>[0] & { id: unknown }, reportedBefore: number): void => {
+    if (takenBack.has(settled.id)) return;
     // -> ADR-0006 -- §14: when the context ran out, the collapse that follows is the answer
     if (settled.status === "done" || session.state.collapseRequested !== null || endsReported !== reportedBefore) return;
     endsReported += 1;
@@ -317,13 +341,39 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     });
   };
   /** Steers sent during a pause; they go out when it ends. */
-  const pausedSteers: string[] = [];
+  const pausedSteers: WaitingLine[] = [];
   /** A run was started that no line waits for: the next line does. */
   let owed = false;
   /** Messages whose run has not ended; with `live`, whether there is a run to steer. */
   const unanswered = new Set<unknown>();
   /** The session has a run now, also one that the agent started itself. */
   let live = false;
+
+  // -> ADR-0006 -- §13: a number is given once, so a late command never reaches another line
+  /** The numbers of what waits, by line, and by Chat record or submission once the session has the message. */
+  const numbers = new Map<unknown, number>();
+  let lastNumber = 0;
+  const numberOf = (key: unknown): number => {
+    const known = numbers.get(key);
+    if (known !== undefined) return known;
+    lastNumber += 1;
+    numbers.set(key, lastNumber);
+    return lastNumber;
+  };
+  /** The `/collapse` that the worker takes next without waiting for a run. */
+  let coming: WaitingLine | undefined;
+  const tell = (line: WaitingLine): void => {
+    if (numbers.has(line)) return;
+    const number = numberOf(line);
+    const now = isPlainMessage(line.text) ? ` · /waiting steer ${number} sends it now, as /steer <message> does` : "";
+    writeLine(output, `(line ${number} waits until the run has ended: ${startOf(line.text)}${now} · /waiting drop ${number} takes it back)`);
+  };
+  // -> ADR-0006 -- §14: said when it is known that a run is in the way, and once
+  const tellWaiting = (): void => {
+    if (lines.busy() || lines.held() || (!live && unanswered.size === 0)) return;
+    for (const line of lines.list()) if (line !== coming) tell(line);
+  };
+
   /** Lets go of a line that waits for an answer the wiped session will not give. */
   let abandonAnswer = (): void => undefined;
 
@@ -396,9 +446,21 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     return work;
   };
 
-  const sendSteer = async (message: string): Promise<void> => answeredLater(await submitInput(session, message, "steer"));
+  /** The session has the line's message now. When it still waits there, it keeps its number, and the person is told. */
+  const handedOver = async (submission: Submission, line: WaitingLine): Promise<void> => {
+    const message = (await queuedMessages(session)).find((candidate) => candidate.id === submission.id);
+    if (message === undefined) return;
+    if (message.whenBusy === "followUp") tell(line);
+    if (numbers.has(line)) numbers.set(message.recordId ?? message.id, numberOf(line));
+  };
+
+  const sendSteer = async (line: WaitingLine): Promise<void> => {
+    const submission = await submitInput(session, line.text, "steer");
+    answeredLater(submission);
+    if (numbers.has(line)) await handedOver(submission, line);
+  };
   const sendPausedSteers = async (): Promise<void> => {
-    for (const message of pausedSteers.splice(0)) await sendSteer(message);
+    for (const line of pausedSteers.splice(0)) await sendSteer(line);
   };
 
   /** Start the agent without a message, unless it is at work. */
@@ -453,10 +515,84 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     if (!session.state.paused) lines.release();
   };
 
-  const steer = async (message: string): Promise<void> => {
-    if (!session.state.paused) return sendSteer(message);
-    pausedSteers.push(message);
+  const steer = async (line: WaitingLine): Promise<void> => {
+    if (!session.state.paused) return sendSteer(line);
+    pausedSteers.push(line);
     writeLine(output, "(the agent is paused: it gets this at /pause off)");
+  };
+
+  interface WaitingItem {
+    readonly number: number;
+    readonly text: string;
+    /** False when the line was sent or taken back meanwhile. */
+    drop(): Promise<boolean> | boolean;
+    /** Send it now. Undefined when it is a steer already, or cannot be one. */
+    readonly steer?: () => Promise<boolean>;
+  }
+  // -> ADR-0006 -- §13: a line waits in one of three places
+  /** All that the agent has not read yet, in the order in which it gets it. */
+  const waitingItems = async (): Promise<WaitingItem[]> => {
+    const messages = await queuedMessages(session);
+    const inSession = (whenBusy: "steer" | "followUp"): WaitingItem[] => messages.filter((message) => message.whenBusy === whenBusy).map((message) => ({
+      number: numberOf(message.recordId ?? message.id),
+      text: `${whenBusy === "steer" ? "/steer " : ""}${userText(message.content)}`,
+      drop: async () => {
+        takenBack.add(message.id);
+        const dropped = await dropQueuedMessage(session, message);
+        if (!dropped) takenBack.delete(message.id);
+        return dropped;
+      },
+      ...(whenBusy === "steer" ? {} : { steer: () => steerQueuedMessage(session, message) }),
+    }));
+    const inPause = pausedSteers.map((line): WaitingItem => ({
+      number: numberOf(line),
+      text: `/steer ${line.text}`,
+      drop: () => {
+        const index = pausedSteers.indexOf(line);
+        return index >= 0 && pausedSteers.splice(index, 1).length > 0;
+      },
+    }));
+    const inQueue = lines.list().map((line): WaitingItem => ({
+      number: numberOf(line),
+      text: line.text,
+      drop: () => {
+        if (!lines.remove(line)) return false;
+        // -> ADR-0006 -- §13: a confirmation whose question was dropped must not wipe
+        if (line.question !== undefined) line.question.calledOff = true;
+        return true;
+      },
+      ...(isPlainMessage(line.text) ? { steer: async () => {
+        if (!lines.remove(line)) return false;
+        await steer(line);
+        return true;
+      } } : {}),
+    }));
+    return [...inSession("steer"), ...inPause, ...inSession("followUp"), ...inQueue];
+  };
+  const notWaiting = (number: number): void => writeLine(error, `(no line ${number} waits: it was sent or dropped, or there was none; /waiting lists the lines that wait)`);
+  const listWaiting = async (): Promise<void> => {
+    const items = await waitingItems();
+    if (items.length === 0) writeLine(output, "(no line waits)");
+    for (const item of items) writeLine(output, `line ${item.number} waits: ${startOf(item.text)}`);
+  };
+  /** Takes back the line with this number, or all of them. */
+  const dropWaiting = async (number?: number): Promise<void> => {
+    let dropped = 0;
+    for (const item of await waitingItems()) {
+      if ((number !== undefined && item.number !== number) || !(await item.drop())) continue;
+      dropped += 1;
+      writeLine(output, `(line ${item.number} is dropped: ${startOf(item.text)})`);
+    }
+    if (dropped > 0) return;
+    if (number === undefined) writeLine(output, "(no line waits)");
+    else notWaiting(number);
+  };
+  const steerWaiting = async (number: number): Promise<void> => {
+    const item = (await waitingItems()).find((candidate) => candidate.number === number);
+    if (item === undefined) return notWaiting(number);
+    if (item.steer === undefined) return writeLine(error, `(line ${number} stays as it is: it is a steer already, or not a plain message)`);
+    if (await item.steer()) writeLine(output, `(line ${number} is a steer now: ${startOf(item.text)})`);
+    else notWaiting(number);
   };
 
   // -> ADR-0006 -- §13: a steer does not overtake the line that is about to start a run
@@ -492,7 +628,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       return;
     }
     if (line === "/wipe confirm") {
-      if (question === undefined) { writeLine(error, "(run /wipe first; confirmation was not armed)"); return; }
+      if (question === undefined || question.calledOff) { writeLine(error, "(run /wipe first; confirmation was not armed)"); return; }
       await wipeSession();
       return;
     }
@@ -501,7 +637,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       return;
     }
     if (line === "/scratch confirm") {
-      if (question === undefined) { writeLine(error, "(run /scratch clear first; confirmation was not armed)"); return; }
+      if (question === undefined || question.calledOff) { writeLine(error, "(run /scratch clear first; confirmation was not armed)"); return; }
       const result = await clearScratch(options.root, options.scratch);
       if (result.error !== undefined) writeLine(error, `(clear scratch: ${result.error})`);
       else writeLine(output, `carto: cleared ${options.root}/.scratch/carto; the folder is empty again.`);
@@ -595,7 +731,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   };
 
   /** Carry out a line for the agent and wait for the run it starts. */
-  const forAgent = async (line: string): Promise<void> => {
+  const forAgent = async (taken: WaitingLine): Promise<void> => {
+    const line = taken.text;
     if (line === "/collapse") {
       await whileReplacing(async () => {
         session = await runCollapse(session, sessionOptions(), output, "person requested (/collapse)");
@@ -640,6 +777,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     try {
       const submission = called === undefined ? await submitInput(session, message, "followUp", { rule }) : await submitSkillInput(session, called, message);
       if (rule) writeLine(output, `(${await ruleSentLine(session.brain, message)})`);
+      await handedOver(submission, taken);
       const answer = answered(submission);
       lines.waitsForRun();
       await answer;
@@ -662,9 +800,16 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       if (to === null) return writeLine(error, "(/pause, /pause on, or /pause off)");
       return beside(() => pause(to));
     }
+    if (line === "/waiting" || line.startsWith("/waiting ")) {
+      const [, how, number] = /^\/waiting(?: +(drop|steer) +(\d+|all))?$/.exec(line) ?? [];
+      if (how === undefined && line === "/waiting") return beside(listWaiting);
+      if (how === "drop") return beside(() => dropWaiting(number === "all" ? undefined : Number(number)));
+      if (how === "steer" && number !== "all") return beside(() => steerWaiting(Number(number)), nothingToSteer);
+      return writeLine(error, "(/waiting, /waiting drop <number>, /waiting drop all, or /waiting steer <number>)");
+    }
     const steered = steerMessageOf(line);
     if (steered === "") return writeLine(error, "(/steer <message>)");
-    if (steered !== undefined) return beside(() => steer(steered), nothingToSteer);
+    if (steered !== undefined) return beside(() => steer({ text: steered }), nothingToSteer);
     if (!lines.held()) return lines.add(line, question);
     // -> ADR-0006 -- §13: the worker takes nothing during a pause, so these act as they are read
     if (COMMAND.test(line)) await beside(() => command(line, question));
@@ -697,6 +842,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       if (failure !== undefined) break;
       await acting.catch(() => undefined);
       if (owed) {
+        coming = undefined;
         lines.waitsForRun();
         await exclusive(async () => {
           owed = false;
@@ -717,6 +863,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         lines.take(next);
         continue;
       }
+      // -> ADR-0006 -- §14: with no turn in the way it stops a run that the agent went on with by itself
+      coming = turns === 0 && line === "/collapse" ? next : undefined;
       lines.waitsForRun();
       await exclusive(async () => {
         // -> ADR-0006 -- §13: `/pause` could not act while the page waits for a step of the run to end
@@ -725,7 +873,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         if (closing) return;
         await acting.catch(() => undefined);
         if (owed || !lines.take(next)) return;
-        await forAgent(line);
+        await forAgent(next);
       });
     }
   } finally {

@@ -87,7 +87,7 @@ The **Tree** is a file browser. `enter` opens a folder in place, or moves the ke
 
 **Jobs** shows running processes; **Context** shows what the model reads: `/` filters it, `s` puts the largest entries first, `[` and `]` jump between its sections, and on a wide screen `enter` opens the selected entry in a pane of its own. In the relevant views, `p` pins an eligible item, `a` marks a record for archive, `d` marks it for deletion, and `u` withdraws a mark. The footer and F1 explain the keys available at your current selection.
 
-For a line-based interface, run `carto --headless` (also selected automatically when stdin is not a terminal). Use `/help` there for commands such as `/model`, `/mode`, `/collapse`, and `/quit`. While the agent works, `/steer <message>` reaches it at its next step and `/pause` holds it; every other line waits until the run has ended.
+For a line-based interface, run `carto --headless` (also selected automatically when stdin is not a terminal). Use `/help` there for commands such as `/model`, `/mode`, `/collapse`, and `/quit`. While the agent works, `/steer <message>` reaches it at its next step and `/pause` holds it; every other line waits until the run has ended, and Carto says so. `/waiting` lists the lines that wait, `/waiting drop <number>` takes one back, and `/waiting steer <number>` sends one now.
 
 ## How it works
 

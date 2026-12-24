@@ -453,6 +453,28 @@ not for the agent is carried out as it is read. Steers wait. At the end:
   breaks off.
 - At the end of the input a pause ends too. Nobody is left to end it.
 
+**What waits, and taking it back** (`/waiting`). A line that the agent has not read
+is in one of three places: in the queue, among the steers of a pause, or, when it was
+sent behind a run that the agent started itself, in pi's inbox of the session. The
+last is stored at once, so that it is not lost when Carto is killed. `waitingItems`
+reads all three in the order in which the agent gets them.
+
+- `/waiting` acts beside the worker, as `/steer` does, and the worker waits for it
+  before it takes a line. Who was first is decided in one step: `remove` and `take`
+  for a line of the queue, one commit of the store for a message in the inbox. The
+  loser is told that the line does not wait any more.
+- A message in the inbox is taken back with its Chat record. Otherwise the next head
+  would show the agent an order that the person withdrew. To send it now, only its
+  mode changes, so its record, its stamp and a rule's pin stay.
+- A number is given when a line is first told or listed, and never again. A command
+  that comes late can therefore miss, but not reach another line. The number goes
+  with the message into the session. It hangs on the Chat record there, which a
+  collapse carries over.
+- Only a plain message can become a steer. `/use` and `/rule` bring more than their
+  words, and the other lines act on the session.
+- A question and its confirmation wait as two lines. When the question is taken back,
+  it counts as called off, so the confirmation left behind does nothing.
+
 **A question** (`/wipe`, `/scratch clear`) is confirmed only by the next nonempty line
 that is read (SPEC.md §6). So the lines are compared as they are read (`questionOf`),
 and not as they act. `/pause` and `/steer` act at once, while a `/wipe` written before
@@ -470,6 +492,11 @@ type. Piped input stays plain.
   line in progress handles its own runs, so the watch acts only in an idle moment.
 - `chat` is printed when the agent speaks, and not at the end of the run. A run can
   last many minutes.
+- That a line waits is said when a run is known to be in its way, and not when the
+  line is read: a line written right behind another cannot know yet whether that one
+  starts a run. So it is looked at whenever a line is added and whenever the worker
+  or the run changes. A `/collapse` stops a run that the agent went on with by
+  itself, so it is not said to wait, unless a collapse of that run has the turn.
 - A turn in which the agent says nothing gets no remark. Silence is a real answer.
 - A message and a steer can end in the same failed run. The reason is said once. A
   run that ended because the context ran out is not "nothing left to do": the

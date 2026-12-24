@@ -18,6 +18,7 @@ import {
   type HarnessOptions,
   type ModelRef,
   type Cursor,
+  type SubmissionId,
   type TaskId,
   type UserInput,
 } from "@earendil-works/pi-durable";
@@ -1363,6 +1364,50 @@ export async function queuedInputs(session: LiveSession): Promise<number> {
   return (inbox?.items ?? []).filter((item) => item.mode !== "write").length;
 }
 
+/** A message of the person that waits in the session for a run to take it. */
+export interface QueuedMessage {
+  readonly id: SubmissionId;
+  readonly content: UserInput;
+  readonly whenBusy: "steer" | "followUp";
+  readonly recordId?: string;
+}
+
+/** The person's messages among `queuedInputs`, in the order in which they were sent. */
+export async function queuedMessages(session: LiveSession): Promise<QueuedMessage[]> {
+  const inbox = await session.harness.snapshot(InboxDoc, session.conversation.id, BACKGROUND_CONTEXT);
+  return (inbox?.items ?? []).flatMap((item) => {
+    // -> ADR-0006 -- §10: a queued wake is Carto's own, and no message
+    if (item.mode === "write" || isStateBlockText(inputText(item.content))) return [];
+    const recordId = (item.entry?.data as { chatRecordId?: unknown } | undefined)?.chatRecordId;
+    return [{ id: item.id, content: item.content as unknown as UserInput, whenBusy: item.mode, ...(typeof recordId === "string" ? { recordId } : {}) }];
+  });
+}
+
+// -> ADR-0006 -- §13: the store decides whether a run or the person was first
+/** Takes back a queued message and its Chat record. False when a run has it already. */
+export async function dropQueuedMessage(session: LiveSession, message: QueuedMessage): Promise<boolean> {
+  const submission = await session.harness.submission(message.id, BACKGROUND_CONTEXT);
+  if (submission === undefined || (await submission.abort(BACKGROUND_CONTEXT)) !== "aborted") return false;
+  const { recordId } = message;
+  if (recordId !== undefined && (await session.brain.read()).chat.some((record) => record.id === recordId)) {
+    await session.brain.apply({ kind: "delete", target: "chat", id: recordId }, session.now());
+  }
+  return true;
+}
+
+/** Makes a queued message a steer, so that the run takes it at its next step. False when a run has it already. */
+export async function steerQueuedMessage(session: LiveSession, message: QueuedMessage): Promise<boolean> {
+  const moved = await session.conversation.commit(async (tx) => {
+    const item = (await tx.doc(InboxDoc, session.conversation.id)).items.find((candidate) => candidate.id === message.id);
+    if (item === undefined || item.mode === "write") return false;
+    item.mode = "steer";
+    return true;
+  }, BACKGROUND_CONTEXT);
+  // -> ADR-0002 -- §8: a long wait returns, so a steer is read at the next boundary
+  if (moved) endLongWaits(session.jobs);
+  return moved;
+}
+
 // -> SPEC.md -- §10: a rest with a time, on a job or not, ends by itself
 /** Whether a rest is pending that ends without the person. A rest with no time is not stored, and is none. */
 export async function restsWithTime(session: LiveSession): Promise<boolean> {
@@ -1562,14 +1607,9 @@ async function unansweredInputs(session: LiveSession): Promise<Array<{ content: 
       carried.push({ content: withoutBlockPart(message.content), whenBusy: "followUp", ...(recordId === undefined ? {} : { recordId }) });
     }
   }
-  const inbox = await session.harness.snapshot(InboxDoc, session.conversation.id, BACKGROUND_CONTEXT);
-  for (const item of inbox?.items ?? []) {
-    if (item.mode === "write") continue;
-    const data = item.entry?.data as { chatRecordId?: unknown } | undefined;
-    const recordId = typeof data?.chatRecordId === "string" ? data.chatRecordId : undefined;
-    // -> ADR-0006 -- §10: a queued wake is Carto's own, and a message's old block is made again
-    if (isStateBlockText(inputText(item.content))) continue;
-    carried.push({ content: withoutBlockPart(item.content as unknown as UserInput), whenBusy: item.mode, ...(recordId === undefined ? {} : { recordId }) });
+  for (const { content, whenBusy, recordId } of await queuedMessages(session)) {
+    // -> ADR-0006 -- §10: a message's old block is made again
+    carried.push({ content: withoutBlockPart(content), whenBusy, ...(recordId === undefined ? {} : { recordId }) });
   }
   return carried;
 }

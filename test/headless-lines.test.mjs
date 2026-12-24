@@ -493,4 +493,139 @@ describe("headless reads lines while the agent works", { concurrency: true }, ()
       });
     });
   }
+
+  // Breaks caught: a message waits and nothing says so (VESSEL, 2026-12-24: two messages, 90 minutes); an order that is
+  // out of date cannot be taken back; the list gives another order than the one in which the lines go out.
+  test("a line that waits for the run is named at once, and `/waiting` lists, drops and steers it", async () => {
+    await carto(async ({ send, request, sees, text, requests, ended }) => {
+      send("start the work");
+      const first = await request();
+      send("OLD_ORDER", "SECOND_LINE", "/jobs", "THIRD_LINE", "/quit");
+      await sees("(line 1 waits until the run has ended: OLD_ORDER · /waiting steer 1 sends it now, as /steer <message> does · /waiting drop 1 takes it back)");
+      await sees("(line 5 waits until the run has ended: /quit · /waiting drop 5 takes it back)");
+      send("/waiting drop 1", "/waiting drop 1", "/waiting steer 3", "/waiting steer 2", "/waiting drop", "/waiting");
+      await sees("line 5 waits: /quit");
+      const shown = text();
+      assert.match(shown, /\(line 1 is dropped: OLD_ORDER\)\n\(no line 1 waits/);
+      assert.match(shown, /\(line 3 stays as it is/);
+      assert.match(shown, /\(line 2 is a steer now: SECOND_LINE\)\n\(\/waiting, \/waiting drop <number>/);
+      assert.match(shown, /\nline 2 waits: \/steer SECOND_LINE\nline 3 waits: \/jobs\nline 4 waits: THIRD_LINE\nline 5 waits: \/quit\n/);
+      assert.doesNotMatch(shown, /waits[^\n]*start the work/, "the first line went out at once");
+      call(first.res, "bash", { command: "echo step" });
+      const second = await request();
+      assert.match(second.body, /SECOND_LINE/);
+      assert.doesNotMatch(second.body, /OLD_ORDER|THIRD_LINE/);
+      call(second.res, "sleep", {});
+      const third = await request();
+      assert.match(third.body, /THIRD_LINE/);
+      assert.doesNotMatch(third.body, /OLD_ORDER/);
+      call(third.res, "sleep", {});
+      assert.equal(await ended(), 0);
+      assert.equal(requests(), 3);
+    });
+  });
+
+  // Breaks caught: behind a run that the agent started itself the session has the message already, so `/waiting` does not
+  // know it; a dropped one stays in Chat, or is reported as a run that was stopped.
+  for (const how of ["drop", "steer"]) {
+    test(`\`/waiting ${how}\` also reaches a message that the session holds behind the agent's own run`, async () => {
+      await carto(async ({ send, request, sees, text, said, ended }) => {
+        send("start the work");
+        call((await request()).res, "sleep", { seconds: 1 });
+        const own = await request();
+        send("FIRST_LINE", "SECOND_LINE");
+        await sees("(line 1 waits until the run has ended: FIRST_LINE");
+        await sees("(line 2 waits until the run has ended: SECOND_LINE");
+        send("/waiting");
+        await sees("line 1 waits: FIRST_LINE\nline 2 waits: SECOND_LINE\n");
+        assert.ok((await said()).includes("FIRST_LINE"), "it is stored already");
+        send(`/waiting ${how} 1`, "/quit");
+        await sees(how === "drop" ? "(line 1 is dropped: FIRST_LINE)" : "(line 1 is a steer now: FIRST_LINE)");
+        assert.equal((await said()).includes("FIRST_LINE"), how === "steer");
+        call(own.res, "bash", { command: "echo step" });
+        const next = await request();
+        assert.equal(next.body.includes("FIRST_LINE"), how === "steer");
+        call(next.res, "sleep", {});
+        const last = await request();
+        assert.match(last.body, /SECOND_LINE/);
+        assert.equal(last.body.includes("FIRST_LINE"), how === "steer");
+        call(last.res, "sleep", {});
+        assert.equal(await ended(), 0);
+        assert.doesNotMatch(text(), /the run was stopped/);
+      });
+    });
+  }
+
+  // Break caught: `/collapse` stops the agent's own run at once, and is said to wait for its end.
+  test("`/collapse` during the agent's own run is not said to wait", async () => {
+    await carto(async ({ send, request, sees, text, ended }) => {
+      send("start the work");
+      call((await request()).res, "sleep", { seconds: 1 });
+      await request();
+      send("/collapse");
+      await sees("context collapsed and rebuilt");
+      send("/quit");
+      assert.equal(await ended(), 0);
+      assert.doesNotMatch(text(), /\(line 1 waits/);
+    });
+  });
+
+  // Breaks caught: after a collapse on the agent's own time the lines wait for the whole rest of the work, unsaid; the
+  // line that the worker was shown already goes out although it was taken back.
+  test("lines sent after a collapse on the agent's own time are named as waiting, and can be taken back", async () => {
+    await carto(async ({ send, request, sees, requests, ended }) => {
+      send("start the work");
+      call((await request()).res, "sleep", { seconds: 1 });
+      call((await request()).res, "collapse", { message: "a step is done", next: "go on", keep: [], archive: [] });
+      const own = await request();
+      send("/collapse", "WAITING_LINE", "/quit");
+      await sees("(line 1 waits until the run has ended: /collapse");
+      await sees("(line 2 waits until the run has ended: WAITING_LINE");
+      send("/waiting drop all");
+      await sees("(line 3 is dropped: /quit)");
+      call(own.res, "sleep", {});
+      send("/quit");
+      assert.equal(await ended(), 0);
+      assert.equal(requests(), 3);
+    });
+  });
+
+  // Break caught: the question is taken back and its confirmation stays, and wipes without having asked.
+  test("a `/wipe confirm` whose `/wipe` was taken back wipes nothing", async () => {
+    await carto(async ({ send, request, sees, text, ended }) => {
+      send("start the work");
+      const first = await request();
+      send("/wipe", "/wipe confirm", "/waiting drop 1", "/quit");
+      await sees("(line 3 waits");
+      call(first.res, "sleep", {});
+      assert.equal(await ended(), 0);
+      assert.match(text(), /run \/wipe first; confirmation was not armed/);
+      assert.doesNotMatch(text(), /fresh session ready/);
+    });
+  });
+
+  // Breaks caught: `/waiting` ends the pause or waits for its end; a steer sent during the pause cannot be taken back.
+  test("`/waiting` during a pause leaves it on, and takes back a line from before it and a steer sent in it", async () => {
+    await carto(async ({ send, end, request, sees, requests, ended }) => {
+      send("start the work");
+      const first = await request();
+      first.res.write(chunk({ role: "assistant", content: "Part one " }));
+      send("OLD_ORDER", "NEW_STEER");
+      await sees("(line 2 waits");
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+      send("/pause on", "/steer OLD_STEER", "/waiting steer 2", "/waiting");
+      await sees("line 1 waits: OLD_ORDER");
+      await sees("line 3 waits: /steer OLD_STEER\nline 2 waits: /steer NEW_STEER\n");
+      send("/waiting drop 1", "/waiting drop 3", "/pause off");
+      await sees("on again — the agent goes on with its stream");
+      call(first.res, "bash", { command: "echo step" });
+      const second = await request();
+      assert.match(second.body, /NEW_STEER/);
+      assert.doesNotMatch(second.body, /OLD_ORDER|OLD_STEER/);
+      end();
+      call(second.res, "sleep", {});
+      assert.equal(await ended(), 0);
+      assert.equal(requests(), 2);
+    });
+  });
 });

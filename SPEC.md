@@ -2131,6 +2131,20 @@ it too, and starts the agent also when nothing was cut off. A line that is not f
 or `/mode`, is carried out at once and leaves the pause as it is. A wipe during
 a pause drops what waited, and says so. Headless rings no terminal bell (§8).
 
+On a long piece of work that wait can last for hours: a collapse the agent asked
+for does not end it, because the agent goes on after it. So headless says at once
+that a line waits for the run, once for each line, and gives it a number.
+`/waiting` lists all that the agent has not read yet, in the order in which it
+gets it: also a steer that waits for the next step or for the end of a pause, and
+a message that the session has already stored. `/waiting drop <number>` takes one
+back and `/waiting drop all` takes back all of them, `/quit` too; a message that
+is taken back leaves Chat as well, because the agent never got it. `/waiting steer
+<number>` sends a plain message now, as `/steer` does. These act when they are
+read, do not end a pause, and, like any other line, cancel a wipe that was not
+confirmed yet. A number is not used twice. When the line was sent just before,
+the answer says that it does not wait any more. A `/wipe confirm` whose `/wipe`
+was taken back wipes nothing.
+
 **A run that fails** (the server is off, the key is refused, the model is gone)
 says why in the transcript, in the place where it failed, and the line stays
 there until Carto closes or the context collapses. It is for the person: it is not in Chat, and
