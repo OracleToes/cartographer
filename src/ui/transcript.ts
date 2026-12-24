@@ -803,7 +803,7 @@ export class TranscriptView implements Component, Focusable {
     // -> ADR-0012 -- §15: a press must stay unhandled, or no text can be selected
     if (event.type === "click") {
       if (cardRange.kind === "turn") {
-        // -> ADR-0012 -- §15: folded, any of its rows opens it; open, only its header folds it
+        // -> ADR-0012 -- §15: a click on a folded round opens it; an open one folds by its header only
         const turn = Number(cardRange.id.slice("turn:".length));
         const folded = (this.turnViews.get(turn) ?? "folded") === "folded";
         // -> ADR-0012 -- §15: a click that does nothing is unhandled, so a double click selects a word
