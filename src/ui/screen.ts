@@ -2,7 +2,7 @@
 import { isKeyRelease, parseKey, renderFakeCursor, TuiAltScreen, type Terminal, type TuiAltScreenOptions } from "@earendil-works/pi-tui";
 
 import { rowText, selectionText, type SelectedRow } from "./selection.js";
-import { hasTerminalFocus, setTerminalFocus } from "./tokens.js";
+import { hasTerminalFocus, safeLine, setTerminalFocus } from "./tokens.js";
 
 const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
@@ -106,8 +106,9 @@ export class Screen extends TuiAltScreen {
     this.requestRender();
   }
 
+  // -> ADR-0011 -- §8: pi-tui calls this for every line, those of an overlay included
   /** The cursor is a block where the keys are, and a line under the character where they are not. */
   protected override resolveFakeCursor(line: string): string {
-    return super.resolveFakeCursor(hasTerminalFocus() ? line : line.replaceAll(CURSOR_START, "\x1b[4m").replaceAll(CURSOR_END, "\x1b[24m"));
+    return safeLine(super.resolveFakeCursor(hasTerminalFocus() ? line : line.replaceAll(CURSOR_START, "\x1b[4m").replaceAll(CURSOR_END, "\x1b[24m")));
   }
 }

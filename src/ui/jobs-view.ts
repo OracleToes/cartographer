@@ -15,7 +15,7 @@ import {
 import { formatExit, type JobLine, type JobSnapshot } from "../runtime/jobs.js";
 import { boxed, type PanelText } from "./frame.js";
 import { wrapText } from "./selection.js";
-import { canvasLine, columnWidth, padColumn, selectedLine, tokens } from "./tokens.js";
+import { canvasLine, columnWidth, drawable, drawableName, padColumn, selectedLine, tokens } from "./tokens.js";
 
 export type JobsInputMode = "browse" | "send" | "start";
 
@@ -42,10 +42,11 @@ function shortStatus(job: JobSnapshot): string {
 }
 
 function renderJobLine(line: JobLine): string {
-  if (line.kind === "stdin") return `${tokens.accent(">")} ${tokens.text(line.text)}`;
-  if (line.kind === "stderr") return `${tokens.danger("[stderr]")} ${tokens.text(line.text)}`;
-  if (line.kind === "system") return tokens.muted(`· ${line.text}`);
-  return tokens.text(line.text);
+  const text = drawable(line.text);
+  if (line.kind === "stdin") return `${tokens.accent(">")} ${tokens.text(text)}`;
+  if (line.kind === "stderr") return `${tokens.danger("[stderr]")} ${tokens.text(text)}`;
+  if (line.kind === "system") return tokens.muted(`· ${text}`);
+  return tokens.text(text);
 }
 
 export class JobsView implements Component, Focusable {
@@ -339,7 +340,7 @@ export class JobsView implements Component, Focusable {
     const job = this.selectedJob();
     if (job === undefined) return { title: tokens.muted("output"), keys: ["n new job"] };
     return {
-      title: `${tokens.bold(tokens.accent(job.handle))} ${tokens.bold(tokens.text(job.label))}`,
+      title: `${tokens.bold(tokens.accent(job.handle))} ${tokens.bold(tokens.text(drawableName(job.label)))}`,
       note: `${statusBadge(job)}${job.pid === undefined ? "" : tokens.faint(` · pid ${job.pid}`)}`,
       keys: job.status === "running" ? ["^d/^u scroll", "i type into it", "s SIGINT", "d stop", "n new job"] : ["^d/^u scroll", "d remove", "n new job"],
     };
@@ -368,7 +369,7 @@ export class JobsView implements Component, Focusable {
       const handleText = isSelected ? tokens.bold(tokens.accent(job.handle)) : tokens.accent(job.handle);
       const prefix = `${isSelected ? tokens.accent("▌") : " "}${padColumn(handleText, handleCells)} `;
       const labelRoom = Math.max(4, width - visibleWidth(prefix) - badgeWidth - 3);
-      const label = truncateToWidth(job.label, labelRoom, "…");
+      const label = truncateToWidth(drawableName(job.label), labelRoom, "…");
       const gap = Math.max(1, width - visibleWidth(prefix) - visibleWidth(label) - badgeWidth - 1);
       const row = `${prefix}${isSelected ? tokens.bold(tokens.text(label)) : tokens.text(label)}${" ".repeat(gap)}${badge}`;
       lines.push(isSelected ? selectedLine(row, width) : canvasLine(row, width));
@@ -389,7 +390,7 @@ export class JobsView implements Component, Focusable {
 
     const out: string[] = [
       canvasLine("", width),
-      canvasLine(`${GUTTER}${tokens.faint("$")} ${tokens.muted(truncateToWidth(job.command, Math.max(8, inner - 2), "…"))}`, width),
+      canvasLine(`${GUTTER}${tokens.faint("$")} ${tokens.muted(truncateToWidth(drawableName(job.command), Math.max(8, inner - 2), "…"))}`, width),
       canvasLine("", width),
     ];
 
@@ -405,7 +406,7 @@ export class JobsView implements Component, Focusable {
       }
     }
     if (job.pendingPartial.length > 0) {
-      for (const wrapped of wrapText(tokens.text(job.pendingPartial), inner)) {
+      for (const wrapped of wrapText(tokens.text(drawable(job.pendingPartial)), inner)) {
         out.push(canvasLine(`${GUTTER}${wrapped}`, width));
       }
     }
@@ -420,7 +421,7 @@ export class JobsView implements Component, Focusable {
     const prompt = start ? tokens.accent("$ ") : tokens.accent("> ");
     const rendered = this.input.render(Math.max(8, width - 6))[0] ?? "";
     return boxed([` ${prompt}${rendered}`], width, {
-      title: start ? tokens.bold(tokens.accent("new job")) : `${tokens.bold(tokens.accent(`type into ${job?.handle ?? ""}`))} ${tokens.muted(job?.label ?? "")}`,
+      title: start ? tokens.bold(tokens.accent("new job")) : `${tokens.bold(tokens.accent(`type into ${job?.handle ?? ""}`))} ${tokens.muted(drawableName(job?.label ?? ""))}`,
       note: start ? tokens.faint("in the project root") : "",
       keys: start ? ["enter run", "esc cancel"] : ["enter send line", "esc done"],
     }, true);
