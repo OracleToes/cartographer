@@ -45,6 +45,7 @@ import { ephemeralItemId, generationPaths, readGenerationEphemera } from "../dis
 import { createTools, refusingRepeatedParameters } from "../dist/runtime/tools.js";
 import { promptHandles, promptItemsOf } from "../dist/ui/prompt-handles.js";
 import { bashTool } from "../dist/runtime/carto-extension.js";
+import { createStreamFreeze } from "../dist/runtime/stream-freeze.js";
 import { createJobTable, sendJob, startJob, stopAllJobs, summarizeJobs } from "../dist/runtime/jobs.js";
 import { STATE_BLOCK_MARKER } from "../dist/domain/state-block.js";
 import { RestCallDoc, RestDoc, SleepTask, WOKE_LINE_LIMIT, withWokeLine, wokeLine } from "../dist/runtime/sleep-task.js";
@@ -1269,7 +1270,11 @@ for (const how of ["steer", "followUp", "skill", "now"]) {
       const skill = { name: "probe", description: "", path: join(root, "SKILL.md"), body: "PROBE_PAGE" };
       const sent = how === "skill"
         ? await sendAndGoOn(session, "steer", () => submitSkillInput(session, skill, "and ANOTHER_LINE", "steer"), true)
-        : await sendAndGoOn(session, how, () => submitInput(session, "and ANOTHER_LINE", how === "followUp" ? "followUp" : "steer"));
+        : await sendAndGoOn(session, how, async () => {
+          // The reply must not go on, and end its run, before the message is in.
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          return submitInput(session, "and ANOTHER_LINE", how === "followUp" ? "followUp" : "steer");
+        });
       assert.deepEqual([session.state.paused, session.freeze.frozen()], [false, false], "the pause is over");
       await first.wait(BACKGROUND_CONTEXT);
       await sent.wait(BACKGROUND_CONTEXT);
@@ -1287,6 +1292,74 @@ for (const how of ["steer", "followUp", "skill", "now"]) {
   });
 }
 
+// Break caught: the end of the pause sent the queue on by itself, and the new line waited for a whole reply to the old one.
+test("a message sent now, while a reply is held and another message waits, is read at once together with that one", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const stand = await pausedServer(["The answer is "], ["forty-two."]);
+  const ref = { provider: "llama-swap", modelId: "ByteShape" };
+  const models = configuredModels({ version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: stand.endpoint }, ref);
+  const session = await openLiveSession({ root, brain, models, model: ref });
+  try {
+    await submitInput(session, "what is the answer?");
+    await waitUntil(() => session.freeze.live(), "the response body");
+    const waiting = await submitInput(session, "WAITING_LINE", "followUp");
+    await togglePause(session);
+    const sent = await sendAndGoOn(session, "now", () => submitInput(session, "NEW_LINE", "steer"));
+    await Promise.all([waiting.wait(BACKGROUND_CONTEXT), sent.wait(BACKGROUND_CONTEXT)]);
+    assert.match(JSON.stringify(stand.bodies()[1].messages), /WAITING_LINE.*NEW_LINE/);
+  } finally {
+    await closeLiveSession(session);
+    await stand.close();
+    await cleanup();
+  }
+});
+
+// Breaks caught: as above, and a line sent in the moment of the pause started the agent on a state block without it.
+for (const [when, atOnce] of [["during a pause", false], ["in the same moment as the pause", true]]) {
+  test(`a message sent ${when} that stopped a tool call is in the next request, with the message that waited`, async () => {
+    const { root, brain, cleanup } = await fixture();
+    const { faux, models, captured, ref } = fauxSetup();
+    const answer = (name, args) => (context) => { captured.push(structuredClone(context.messages)); return fauxAssistantMessage([fauxToolCall(name, args, { id: `call-${captured.length}` })], { stopReason: "toolUse" }); };
+    faux.setResponses([answer("bash", { command: "touch .command-began; exec sleep 5" }), answer("sleep", {}), answer("sleep", {})]);
+    const session = await openLiveSession({ root, brain, models, model: ref });
+    try {
+      await submitInput(session, "start");
+      await waitUntil(() => existsSync(join(root, ".command-began")), "the command");
+      const waiting = await submitInput(session, "WAITING_LINE", "followUp");
+      const pause = togglePause(session);
+      if (!atOnce) assert.equal((await pause).interrupted, true);
+      const sent = await sendAndGoOn(session, "steer", () => submitInput(session, "NEW_LINE", "steer"));
+      await pause;
+      await Promise.all([waiting.wait(BACKGROUND_CONTEXT), sent.wait(BACKGROUND_CONTEXT)]);
+      await waitForRunEnd(session);
+      assert.equal(session.state.paused, false);
+      assert.match(JSON.stringify(captured[1]), /WAITING_LINE.*NEW_LINE/);
+      assert.equal(captured.length, 2, "nothing else was asked");
+    } finally {
+      await stopAllJobs(session.jobs);
+      await closeLiveSession(session).catch(() => undefined);
+      await cleanup();
+    }
+  });
+}
+
+// Break caught: the stream broke before pi knew that the run was stopped, so llama-swap was asked to unload the model.
+test("a held reply that is let go of breaks off only once its request is aborted", async () => {
+  const freeze = createStreamFreeze();
+  const request = new AbortController();
+  const open = async () => new Response(new ReadableStream({ start: (body) => body.enqueue(new Uint8Array([1])) }));
+  const models = { stream: (_model, _context, options) => options.fetch("http://127.0.0.1/", { signal: request.signal }), streamSimple: () => undefined, getModel: () => undefined };
+  const response = await freeze.gate(models).stream({}, {}, { fetch: open });
+  const reader = response.body.getReader();
+  await reader.read();
+  assert.equal(freeze.freeze(), true);
+  const broken = reader.read().then(() => "went on", () => request.signal.aborted);
+  freeze.abandon();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  request.abort();
+  assert.equal(await broken, true);
+});
+
 test("a message sent during a pause that holds nothing ends the pause and is the one thing the agent starts on", async () => {
   const { root, brain, cleanup } = await fixture();
   const stand = await pausedServer(["first "], ["answer"]);
@@ -1298,11 +1371,19 @@ test("a message sent during a pause that holds nothing ends the pause and is the
     assert.equal((await togglePause(session)).held, false);
     // As after a pause that cut a run off: without a message the end of the pause sends a state block.
     session.state.cutByPause = true;
+    await assert.rejects(sendAndGoOn(session, "steer", async () => { throw new Error("no such skill"); }), /no such skill/);
+    assert.deepEqual([session.state.paused, session.state.cutByPause], [true, true], "a message that was not sent leaves the pause");
     await (await sendAndGoOn(session, "steer", () => submitInput(session, "ONLY_LINE", "steer"))).wait(BACKGROUND_CONTEXT);
     assert.equal(session.state.paused, false);
     assert.match(JSON.stringify(stand.bodies()[0].messages), /ONLY_LINE/);
+    const asked = stand.bodies().length;
     assert.equal((await sessionTranscript(session)).filter((entry) => JSON.stringify(entry).includes("ONLY_LINE")).length, 1);
     assert.equal(stateTextsOf((await sessionTranscript(session)).flatMap((entry) => entry.model ?? [])).filter((text) => text.startsWith("<carto-state>")).length, 1, "the message's own state block and no other");
+    // The next pause cuts nothing off, so its end sends nothing.
+    await togglePause(session);
+    await togglePause(session);
+    await waitForRunEnd(session);
+    assert.equal(stand.bodies().length, asked, "the message took up the work that was cut off");
   } finally {
     await closeLiveSession(session);
     await stand.close();

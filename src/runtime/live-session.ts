@@ -1296,19 +1296,26 @@ async function pauseOrGoOn(session: LiveSession, to?: boolean): Promise<PauseOut
 // -> ADR-0006 -- §5: the message first, so that it joins the run of the held reply
 /** Sends a message and ends a pause with it. "now" stops the run. `page`: `send` waits for a step of the run. */
 export async function sendAndGoOn<T>(session: LiveSession, how: "now" | "steer" | "followUp", send: () => Promise<T>, page = false): Promise<T> {
+  // -> ADR-0006 -- §5: a pause that is still stopping the run would mark its work as cut off after this
+  await pausing.get(session);
   if (how === "now") await interruptRun(session);
   if (!session.state.paused) return send();
-  const goOn = async (): Promise<void> => {
-    // -> ADR-0006 -- §5: the message takes up the work, and not a state block
-    session.state.cutByPause = false;
+  if (!session.freeze.frozen()) {
+    // -> ADR-0006 -- §5: nothing is released, because the message takes along what is queued
+    session.state.paused = false;
+    try {
+      return await send();
+    } catch (error) {
+      session.state.paused = true;
+      throw error;
+    }
+  }
+  if (page) {
     await togglePause(session, false);
-  };
-  if (page || !session.freeze.frozen()) {
-    await goOn();
     return send();
   }
   const sent = await send();
-  await goOn();
+  await togglePause(session, false);
   return sent;
 }
 

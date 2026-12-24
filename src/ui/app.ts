@@ -1880,7 +1880,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     try {
       const whenBusy = state.sendMode === "after run" ? "followUp" : "steer";
       // -> ADR-0010 -- §8: a skill's page ahead in the queue can wait for the reply that is held
-      if (admissions > 0 && !state.collapsing && state.session.freeze.frozen()) await togglePause(state.session, false);
+      if (admissions > 0 && state.session.freeze.frozen()) {
+        if (state.sendMode === "now") await interruptRun(state.session);
+        else await togglePause(state.session, false);
+      }
       const submission = await admitting(() => sendAndGoOn(state.session, state.sendMode === "now" ? "now" : whenBusy, async () => {
         if (skillName === undefined) {
           const sent = await submitInput(state.session, message, whenBusy, { rule });
@@ -2076,7 +2079,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const held = state.session.freeze.frozen();
       pushStatus(!held ? "on again — the agent reads your line now"
         : state.sendMode === "now" ? "the held reply ends here — your line is the next thing"
-        : `on again — the held reply goes on, and the agent reads your line ${state.sendMode === "steer" ? "at its next step" : "after this run"}`);
+        : `on again — the held reply goes on, and the agent reads your line ${state.sendMode === "after run" ? "after this run" : skillName === undefined ? "at its next step" : "after the skill's page"}`);
     }
     state.pending.push({ text: message, at: Date.now(), mode: state.sendMode });
     void rebuildTranscript().catch(() => undefined);

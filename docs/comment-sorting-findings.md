@@ -69,6 +69,7 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 59 | `src/ui/app.ts`, `p` on a result while its tool runs | The pin takes the placeholder "Tool result unavailable…" under a passing id (`…:-1:r`), so the real result is not pinned. The next stand-in then wears that pin. A `d` mark has the same fault | reproduced |
 | 60 | `src/ui/app.ts` `syncContextView` | No test runs it, or any part of `runTui`. A wrong call there passes the whole suite | seen: the bug of row 15 was put back there, and 665 of 665 tests passed |
 | 61 | the state footer, `src/ui/transcript.ts` | When a server gives the same call id in two rounds, the footer names the wrong result (`X6 call bash → S1`, while the stamp says `S2`), and the transcript shows the rows "no results" and "no calls" | reproduced in the app with a fake server |
+| 62 | the header, `src/ui/app.ts` | After a pause that ended the run, the header says "● held" instead of "● paused" when a message waits | seen in the app, on `main` too |
 
 ## Hacks and leftovers
 

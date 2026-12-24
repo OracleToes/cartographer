@@ -207,9 +207,12 @@ restart.
 **A message sent during a pause** ends it (`sendAndGoOn`). With a held reply the
 message goes in first and the reply goes on after it, so the message joins that run
 and does not start another. The page of a skill is placed only between two steps of a
-run, so there the reply must go on first. When nothing is held, the pause ends first:
-what was queued before goes out before the message. The message takes up the work that
-the pause cut off, so no state block is sent for it.
+run, so there the reply must go on first. When nothing is held, the message starts the
+run, and pi places what is queued with it. So the pause ends without sending the queue
+on: that would start a run of its own, and the message would wait for its end. The
+message takes up the work that the pause cut off, so no state block is sent for it.
+When the message cannot be sent, the pause stays. A pause that is still stopping the
+run is waited for.
 
 **What is queued behind a run that was stopped or failed.** pi ends the run and
 leaves the queue as it was. Nothing places a queued message until the next input.
