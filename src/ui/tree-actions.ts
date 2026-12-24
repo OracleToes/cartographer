@@ -1,10 +1,4 @@
-/**
- * What the person does to a file from the Tree view (§6.3, §8): the commands on
- * its keys, and the acts behind them.
- *
- * They are apart from `app.ts` so that a test can press a key the way the app
- * takes it: through the registry first, and only then through the view.
- */
+// -> ADR-0009 -- §12: apart from `app.ts`, so that a test presses a key as the app takes it
 import { relative, resolve } from "node:path";
 
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
@@ -31,7 +25,7 @@ export interface TreeHost {
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** The Tree's commands. None is available while `/` takes text: the key is a letter of the search then. */
+/** The Tree's commands. None is available while `/` takes text: a key is a letter of the search then. */
 export function treeCommands(view: TreeView, host: TreeHost): Command[] {
   const ready = (): boolean => host.open() && !view.isFiltering();
   const inList = (): boolean => ready() && !view.isReading();
@@ -100,11 +94,8 @@ export function treeCommands(view: TreeView, host: TreeHost): Command[] {
   ];
 }
 
-/**
- * Seen before the registry sees the key: any key but `d` answers the view's
- * question with no, whichever command the key goes on to run. `esc` is left to
- * the view, which takes it as the answer and does nothing else.
- */
+// -> ADR-0009 -- §13: a key is an answer before it is a command
+/** Called before the registry sees a key: any key but `d` and `esc` takes the view's question back. */
 export function keepFromDeleting(view: TreeView, data: string): void {
   const mouse = data.startsWith("\x1b[<");
   if (view.waitsToDelete() && !mouse && !isKeyRelease(data) && !matchesKey(data, "d") && !matchesKey(data, "escape")) view.disarm();
@@ -115,11 +106,8 @@ export function connectTree(view: TreeView, host: TreeHost): void {
   const env = host.env ?? process.env;
   const shown = (path: string): string => relative(host.root, path);
 
-  /**
-   * Pin or unpin (§3.2). The person may pin or unpin any file, the agent's pins
-   * too. The pin is keyed by the absolute path the tree names, the key
-   * `collapse`'s `keep` writes, so one file is one pin whichever side placed it.
-   */
+  // -> ADR-0009 -- §12: one file is one pin, whichever side placed it
+  /** Pin the file, or take off the pin it has, the agent's too. */
   const pin = async (path: string, directory: boolean): Promise<void> => {
     if (directory) {
       host.notice("a folder holds no bytes to keep; pin a file in it");
@@ -133,22 +121,25 @@ export function connectTree(view: TreeView, host: TreeHost): void {
     }
     assertPinnableFile(host.root, path);
     await host.brain.apply({ kind: "file.pin", path, pinned: "user" }, Date.now());
-    // The one thing here that numbers a file: the pin is named by its handle (§5.4).
+    // -> SPEC.md -- §6.3: only a pin gives a handle here
     await (await host.brain.treeHandles(host.root)).assign([path], "file");
     host.notice(`pinned ${shown(path)} (you): the head reads it at the next collapse`);
   };
 
-  /** Take off the pins of what was deleted, the agent's too: each names a file that is gone. Returns how many. */
+  // -> SPEC.md -- §6.3: a pin of a deleted file goes, the agent's too
+  /** Take off the pins of a path and of all below it; returns how many. */
   const unpinUnder = async (path: string): Promise<number> => {
     const gone = (await host.brain.read()).files.filter((file) => isUnder(resolve(host.root, file.path), path));
     for (const file of gone) await host.brain.apply({ kind: "file.pin", path: file.path, pinned: null }, Date.now());
     return gone.length;
   };
 
-  /** What is being deleted now. A slow trash leaves the entry on the screen, and a second delete of it could meet a new file of the same name. */
+  // -> ADR-0009 -- §10: a second delete could meet a new file of the same name
+  /** The paths that are being deleted now. */
   const leaving = new Set<string>();
 
-  /** The second `d`. A trash that refuses deletes nothing: the view asks again, for a delete that is final. */
+  // -> SPEC.md -- §6.3: a trash that refuses deletes nothing, and the view asks again
+  /** Deletes the entry once the question was answered. */
   const remove = async (path: string, permanent: boolean): Promise<void> => {
     if (leaving.has(path)) {
       host.notice(`already being deleted: ${shown(path)}`);
@@ -180,7 +171,7 @@ export function connectTree(view: TreeView, host: TreeHost): void {
     }
     view.removed(path);
     host.notice(permanent ? `deleted ${shown(path)} for good` : `moved ${shown(path)} to the trash`);
-    // In a notice of its own: at the end of the one above, a long path pushes it off a narrow screen.
+    // -> ADR-0009 -- §10: a notice of its own, or a long path pushes it off a narrow screen
     const pins = await unpinUnder(path).catch((error: unknown) => errorText(error));
     if (typeof pins === "string") host.notice(`its pin stays: ${pins}`);
     else if (pins > 0) host.notice(pins === 1 ? "its pin is removed" : `${pins} pins removed`);

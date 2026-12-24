@@ -1,47 +1,28 @@
-/**
- * The frozen projection's per-generation snapshot files (§5.6):
- * `<generation>.projection.md` plus `<generation>.projection.json` under
- * `.brain/context/`. Written once, atomically; immutable for the life of
- * the generation; deleted whole when the generation ends. A crash
- * reopens the identical bytes.
- */
+// -> ADR-0004 -- §13: two files for each generation, written when it is built
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 
 import { assembleProjection, type Projection, type ProjectionPartId, type ProjectionUnit } from "../domain/projection.js";
 
-/** One unit of a written head, as its sidecar records it: which record, and a hash of its bytes. */
+/** One unit of a written head in its sidecar: which record, and a hash of its bytes. */
 export interface SnapshotUnit {
   part: ProjectionPartId;
   key: string;
   hash: string;
 }
 
-/** Compare actual rendered bytes, not record timestamps or assumed stability. */
+// -> ADR-0004 -- §12: the rendered bytes are compared, not a timestamp
 export function partHash(part: { text: string }): string {
   return createHash("sha256").update(part.text).digest("hex");
 }
 
-/**
- * The stable-first order (§5.1): the units whose bytes did not change since the
- * previous head go first, in the order that head held them; then the changed
- * and new units, in the default order. The server reuses the identical
- * beginning of the head, so an unchanged unit is never placed behind a changed
- * one. No previous units (a first collapse, or an old sidecar): the default order.
- *
- * Chat is the exception: its units are always in conversation order. Only the
- * leading run of Chat records that are unchanged and still in conversation
- * order is stable. From the first Chat record that changed, was removed or was
- * inserted, every later Chat record goes to the changed region, so an edited
- * record is never read after the messages that followed it.
- */
+// -> SPEC.md -- §5.1: the server reuses the identical beginning of the head
+/** The head with its unchanged units first; with no previous units, the default order. */
 export function orderProjection(projection: Projection, previous: readonly SnapshotUnit[]): Projection {
   const id = (unit: { part: string; key: string }) => `${unit.part}\u0000${unit.key}`;
   const current = new Map(projection.units.map((unit) => [id(unit), unit]));
-  // The stable run of Chat: position by position, the previous head's Chat
-  // units and the current ones (in conversation order) must name the same
-  // record with the same bytes. The first mismatch ends the run.
+  // -> ADR-0004 -- §12: the first Chat record that differs ends the stable run
   const chatNow = projection.units.filter((unit) => unit.part === "chat");
   const chatBefore = previous.filter((old) => old.part === "chat");
   const stableChat = new Set<ProjectionUnit>();
@@ -84,22 +65,14 @@ export function snapshotPaths(root: string, generation: string): SnapshotPaths {
   };
 }
 
-/**
- * What a generation fixes about itself when it is built, besides its head,
- * kept in its sidecar: everything the agent is sent in that generation
- * follows these, so a resume or a restart reads them back and never the
- * current settings (§10).
- */
+// -> SPEC.md -- §10: a resume or a restart reads these back, never the current settings
+/** What a generation fixes about itself when it is built, besides its head. */
 export interface GenerationFacts {
-  /** The generation has the `sleep` tool, its system prompt line and its nudge wording. */
+  /** It has the `sleep` tool, its line in the system prompt, and its words in the plain-text reminder. */
   sleep: boolean;
 }
 
-/**
- * The facts a generation's sidecar holds. A sidecar from before a fact
- * existed, or one that cannot be read, gives the default: sleep on, which is
- * what every generation had before the setting existed.
- */
+/** Sleep is on when the sidecar cannot be read or is from before that fact existed. */
 export function readGenerationFacts(sidecarPath: string): GenerationFacts {
   try {
     const sidecar = JSON.parse(readFileSync(sidecarPath, "utf8")) as { sleep?: unknown };
@@ -109,10 +82,7 @@ export function readGenerationFacts(sidecarPath: string): GenerationFacts {
   }
 }
 
-/**
- * Atomic: temp file, then rename. Either both files exist or neither does, for
- * a reader that checks both. `facts` absent: sleep on.
- */
+// -> ADR-0004 -- §13: each file is renamed into place whole, the head first
 export function writeSnapshot(root: string, generation: string, projection: Projection, createdAt: number, facts: GenerationFacts = { sleep: true }): SnapshotPaths {
   const paths = snapshotPaths(root, generation);
   const tempMarkdown = `${paths.markdown}.tmp-${process.pid}`;
@@ -122,14 +92,11 @@ export function writeSnapshot(root: string, generation: string, projection: Proj
     createdAt,
     parts: projection.parts.map((part) => ({ id: part.id, label: part.label, tokens: part.tokens, hash: partHash(part) })),
     total: projection.total,
-    // Each unit of the head, in order, with the hash of its bytes: the next
-    // collapse keeps the unchanged ones first, in this order (§5.1).
+    // -> ADR-0004 -- §12: the next collapse keeps the unchanged ones first, in this order
     units: projection.units.map((unit) => ({ part: unit.part, key: unit.key, hash: partHash(unit) })),
-    // Which Chat records the head holds: a rebuild in the middle of a
-    // generation keeps to these, so a message said since is not read twice.
+    // -> ADR-0004 -- §13: a rebuild keeps to these, so that no message is read twice
     chat: projection.chatIds,
     ephemeralItems: projection.ephemeralItems ?? [],
-    // The generation's snapshot of the sleep setting (§10).
     sleep: facts.sleep,
   };
   writeFileSync(tempMarkdown, projection.text, { mode: 0o644 });
@@ -139,19 +106,19 @@ export function writeSnapshot(root: string, generation: string, projection: Proj
   return paths;
 }
 
-/** Best-effort read-only seal; a sealed file cannot be edited in place. */
+/** Makes both files read-only; throws when one cannot be changed. */
 export function sealSnapshot(paths: SnapshotPaths): void {
   chmodSync(paths.markdown, 0o444);
   chmodSync(paths.sidecar, 0o444);
 }
 
-/** Restore owner write on live files (the crash-mid-seal repair path). */
+/** Gives the owner write access back; a failure is ignored. */
 export function unsealSnapshot(paths: SnapshotPaths): void {
   try {
     chmodSync(paths.markdown, 0o644);
     chmodSync(paths.sidecar, 0o644);
   } catch {
-    // best-effort
+    // -> sealSnapshot -- best effort: after a failure the other file may stay read-only
   }
 }
 

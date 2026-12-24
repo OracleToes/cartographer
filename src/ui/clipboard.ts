@@ -1,12 +1,4 @@
-/**
- * Every copy path shares this backend, including pi-tui's mouse selection.
- * Native clipboard tools can reach a local display; inside tmux we also load
- * the tmux paste buffer and ask tmux to forward it to the attached terminal.
- * Without tmux, over SSH or where no native tool works, the text goes to the
- * terminal itself as OSC 52, so it lands where the person sits and not on the
- * machine Carto runs on. Neither way is confirmed by the terminal, so the
- * status says what was sent and not that it arrived.
- */
+// -> ADR-0011 -- §14: every way to copy shares this, and what is not confirmed is not claimed
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -31,7 +23,7 @@ export interface ClipboardOutcome {
   error?: string;
 }
 
-/** Injection keeps the actual program and its stdin testable without a desktop or tmux server. */
+// -> ADR-0011 -- §14: a test needs no desktop and no tmux server
 export interface ClipboardOptions {
   env?: NodeJS.ProcessEnv;
   run?: (command: string, args: string[], text: string) => void;
@@ -43,21 +35,21 @@ const runProgram = (command: string, args: string[], text: string): void => {
   execFileSync(command, args, { input: text, timeout: 2_000, stdio: ["pipe", "ignore", "ignore"] });
 };
 
-/** Try tmux and the native clipboard independently; neither implies the other. */
+// -> ADR-0011 -- §14: tmux and the native tools are tried independently
+/** Copies in every way that fits here. `error`: tmux failed, also beside a way that worked, or no way worked. */
 export function writeClipboard(text: string, options: ClipboardOptions = {}): ClipboardOutcome {
   const run = options.run ?? runProgram;
   const env = options.env ?? process.env;
   const outcome: ClipboardOutcome = {};
   if (env.TMUX) {
-    // tmux's load-buffer silently ignores an empty stdin, even with -w. Do not
-    // claim the old buffer was replaced in that case.
+    // -> ADR-0011 -- §14: tmux silently ignores an empty text, and the old buffer stays
     if (text.length === 0) outcome.error = "tmux cannot store an empty buffer";
     else {
       try {
         run("tmux", ["load-buffer", "-w", "-"], text);
         outcome.tmux = "forward";
       } catch {
-        // -w arrived in tmux 3.2. Older versions can still paste the buffer.
+        // -> ADR-0011 -- §14: `-w` arrived in tmux 3.2
         try {
           run("tmux", ["load-buffer", "-"], text);
           outcome.tmux = "buffer";
@@ -124,7 +116,8 @@ export function describeFallback(result: Pick<CopyOutcome, "fallbackPath" | "fal
   return result.fallbackPath === undefined ? `fallback unavailable (${result.fallbackError ?? "unknown error"})` : `saved to ${result.fallbackPath}`;
 }
 
-/** pi-tui uses true for a confirmed native copy; a message can describe a tmux-only result honestly. */
+// -> ADR-0011 -- §14: pi-tui shows `Copied!` for true, and any text as it is
+/** For pi-tui's `copySelection`: true for a confirmed native copy, otherwise a message for the person. */
 export function createSelectionCopier(options: ClipboardOptions): (text: string) => Promise<true | string> {
   return async (text: string) => {
     if (text.trim() === "") return "nothing but space selected";
@@ -132,7 +125,7 @@ export function createSelectionCopier(options: ClipboardOptions): (text: string)
     if (clipboard.native !== undefined && clipboard.terminal === undefined) return true;
     try {
       const path = await saveFallback(text, "copy");
-      // The name comes before the folder: on a narrow terminal the end is cut.
+      // -> ADR-0011 -- §14: the name comes first, because a narrow terminal cuts the end
       const sent = clipboard.terminal === true || clipboard.tmux === "forward";
       return `${sent ? "copy sent, unverified" : describeClipboard(clipboard)} · ${basename(path)} in ${dirname(path)}`;
     } catch (error) {

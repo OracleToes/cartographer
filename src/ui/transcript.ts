@@ -1,58 +1,4 @@
-/**
- * The transcript (§8): everything the agent does, in the order it did it.
- *
- * Posting's screen is one document you read top to bottom, with the working
- * surface in front and everything else quiet around it. The transcript is that
- * document:
- *
- * - A **person's line** is a block with a cyan spine, the word `you`, and the
- *   text in body ink. It is never folded and never truncated.
- * - An **agent Chat record** is the same block in the agent's green. Chat is the
- *   only channel that addresses the person (§2.3), so it is the only thing on
- *   screen at full weight other than the person's own words.
- * - Everything else — reasoning, plain model text, tool calls and their results
- *   — is a **card**, and a card has three states: one line folded, open, and
- *   full. Open is a body with a window on it; full is the whole body and no
- *   window. It is in its own hue and quieter than Chat. A card that is
- *   streaming stays open on the last lines of what is arriving — a card you are
- *   watching is the end of it — and the moment the round lands it folds to its
- *   header.
- * - A **turn card** groups one completed model round: its tool calls, results,
- *   and any Chat it wrote, folded into one row — what it called, in each call's
- *   own hue, and the results counted at the right edge. Consecutive folded
- *   rounds stack with no row between them, so a run of work reads as a table,
- *   and a click anywhere on a folded card opens it. Chat inside the round sits
- *   under the row: visible at full weight, open by default, foldable like a
- *   card. An open round indents its cards one step under its header.
- * - **Stop-reason lines** are a faint middot and a sentence attached to the
- *   current model work. UI notifications use pi's transient flash instead.
- *
- * **A click on the header folds or opens a card.** When its body is too long
- * for the preview, a click on the body or `⋯ n lines …` rule shows it in full;
- * another body click returns to the preview. A click on a Chat block toggles its
- * pin, `ctrl+e` folds every card in view, and the wheel belongs to the page —
- * the one scrolling owner (§8) — so scrolling up simply stops following the
- * tail. The one exception is the stage at the tail while a run is on: the
- * wheel over it scrolls the round in flight on its own, and hands on to the
- * page at the stage's edges.
- *
- * The three states are not decoration: open is a window on a body, so a very
- * long result stays readable inline without pushing the transcript off the
- * screen, and full is the same card with nothing held back.
- *
- * **Every row carries its handle** (§5.4): a person's line its Chat `C`, a card the
- * `X` of the item it renders, a tool row the `R` or `S` of the result it shows —
- * the text a person quotes and a pin holds. The number is the Context view's
- * number, because the two views are one prompt seen two ways.
- *
- * Order is the context's order, not arrival order: frozen Chat and pinned
- * ephemera come first, in the head's order, followed by the live body. A line
- * submitted but not yet placed sits at the end, dimmed and labelled, until the
- * run reaches a boundary. Swept or archived content is not retained as history.
- *
- * Nothing here is data: the workspace rebuilds the landed list from the session
- * and the Brain at every drain and pushes the in-flight partial separately.
- */
+// -> ADR-0012 -- §1: everything the agent does, in the context's order
 import { matchesKey, truncateToWidth, visibleWidth, type Component, type Focusable } from "@earendil-works/pi-tui";
 
 import type { CartoBrain, Mark, PinnedEphemeral } from "../domain/records.js";
@@ -62,39 +8,36 @@ import { TEXT_END, TEXT_START, wrapText } from "./selection.js";
 import { canvasLine, drawableName, padLine, raisedLine, renderMarkdown, statusLine, statusWarnLine, tokens } from "./tokens.js";
 import { RecordControls, type RecordAction } from "./record-controls.js";
 
-/**
- * What a selected block is, in the Context view's own terms (`part`, `id`), so
- * a key pressed here is the same act as the key on that view's row: a Chat
- * block is its Brain record, a card is the ephemeral item it renders.
- */
+// -> ADR-0012 -- §12: a key here is the same act as on the Context view's row
+/** What a block is, in the Context view's terms: a Chat block its record, a card its ephemeral item. */
 export type BlockTarget = { part: "chat" | "tool-work" | "ephemera"; id: string };
 
 /** A block the keys can select: where it was drawn, and what it is. */
 type Selectable = { key: string; target?: BlockTarget; text: string; start: number; end: number; /** A landed plain-text card can be promoted to Chat (§2.3). */ promotable?: boolean; /** An agent Chat block with no Chat record (not written yet, failed, or gone): its target is the `chat` call, which `p` must not pin (§3.2). */ unboundChat?: true };
 
 
-/** What `p` says on an agent Chat block or `chat` call row that has no Chat record: there is nothing to pin (§3.2). */
+/** What `p` says on an agent Chat block or `chat` call row with no Chat record: there is nothing to pin. */
 export const NO_CHAT_RECORD = "this message has no Chat record, so it cannot be pinned";
 
 type CardBase = {
-  /** Stable across rebuilds while it lives: `ctx-<entryId>-<part>` landed, `live-<attempt>-<part>` in flight. */
+  /** The same across rebuilds: `ctx-`, `result-` or `head-` for a landed card, `live-` or `livetool-` in flight. */
   id: string;
-  /** The prompt handle (§5.4): `X3` for an item, or `R`/`S` for a completed tool result. */
+  /** `X3` for an item; `R` or `S` for a tool's result. */
   handle?: string;
-  /** True while fed from the live partial: defaults its fold open and is replaced when the round lands. */
+  /** True in flight: the card starts open, and a landed one replaces it when the round lands. */
   live?: boolean;
-  /** Live tool status, from the live round's slot; absent when landed. */
+  /** The state of a tool in flight; undefined on a landed card. */
   status?: "pending" | "running" | "sleeping" | "waiting" | "done";
-  /** Landed tool calls whose result came back as an error. */
+  /** On a tool's result: the call came back as an error. */
   failed?: boolean;
-  /** Stable Context identities for the call/part and its result, if any. */
+  /** The sweep's id of the part it renders; `resultId` is the sweep's id of the result it renders. */
   sourceId?: string;
   resultId?: string;
-  /** This item is in the frozen head, even if it has since been unpinned. */
+  /** It is in the frozen head, even if it has since been unpinned. */
   headItem?: boolean;
-  /** A deferred deletion mark on this exact item. */
+  /** The person marked this item for deletion at the next collapse. */
   deleteMarked?: boolean;
-  /** The model round this card belongs to; consecutive cards of one round fold into a turn card. */
+  /** The model round it belongs to; consecutive entries of one round fold into one turn card. */
   turn?: number;
 };
 export type CardEntry =
@@ -112,20 +55,20 @@ export type TranscriptEntry =
 export const isCard = (entry: TranscriptEntry): entry is CardEntry =>
   entry.kind === "reasoning" || entry.kind === "output" || entry.kind === "tool";
 
-/** The model round an entry belongs to, if any: cards, Chat, and stop lines carry it. */
+/** The model round of a card, of an agent's Chat or of a stop line, if it has one. */
 const turnOf = (entry: TranscriptEntry): number | undefined => {
   if (isCard(entry)) return entry.turn;
   if (entry.kind === "agent" || entry.kind === "status") return entry.turn;
   return undefined;
 };
 
-/** The plain text of an entry, for copying a whole folded turn. */
+/** The plain text of an entry, for copying a whole round. */
 const entryText = (entry: TranscriptEntry): string => {
   if (entry.kind === "tool") return `tool ${entry.name}\n${entry.output ?? entry.args}`;
   return entry.text;
 };
 
-/** Render the actual frozen Chat and pinned ephemera, in projection order. */
+/** The frozen head's Chat and pinned items, in the head's order; the head's other entries are left out. */
 export function frozenTranscript(
   text: string,
   brain: CartoBrain,
@@ -168,12 +111,12 @@ export function frozenTranscript(
   return entries;
 }
 
-/** The frozen head precedes the live body, which is ordered by its context position. */
+/** The frozen head, then the live body by its place in the context. */
 export function orderTranscript(head: readonly TranscriptEntry[], body: ReadonlyArray<{ key: number; entry: TranscriptEntry }>): TranscriptEntry[] {
   return [...head, ...[...body].sort((left, right) => left.key - right.key).map(({ entry }) => entry)];
 }
 
-/** Deliver UI status through pi's flash, suppressing rapid identical repeats. */
+/** Shows UI status through pi's flash; a repeat of the message on screen is dropped. */
 export function createStatusNotifier(flash: (message: string, durationMs: number) => void, now: () => number = Date.now): (message: string) => void {
   let last: { message: string; at: number } | undefined;
   const duration = 3_000;
@@ -181,55 +124,42 @@ export function createStatusNotifier(flash: (message: string, durationMs: number
     const at = now();
     if (last?.message === message && at - last.at >= 0 && at - last.at < duration) return;
     last = { message, at };
-    // It may name a file, and a file's name can hold anything.
+    // -> drawableName -- a message may name a file, and a file's name can hold anything
     flash(drawableName(message), duration);
   };
 }
 
-/** Spine, gap, then a six-cell label column; the body starts here and every continuation lines up under it. */
+/** A card's label column, after the spine and a gap: its body starts there, and every line of it lines up. */
 const LABEL_WIDTH = 6;
 const PREFIX_WIDTH = LABEL_WIDTH + 2;
-/** The body's left margin, added to every line after it is built. Text must fit inside it. */
+/** The left margin, added to every line after it is built: a line must leave room for it. */
 const INSET = 2;
 const SPINE = "▌";
 const GUTTER = "│ ";
 /** How many lines of a streaming card are on screen while it is arriving. */
 const LIVE_TAIL = 8;
-/**
- * The stage: the rows at the tail of the transcript reserved for the round in
- * flight while a run is on. Its height is fixed, so a round that streams open
- * and then lands as one folded row does not push the landed transcript up and
- * drop it back down every round; the landed rows above move by one row per
- * landed turn, and the work in flight plays inside the stage. A rule on top,
- * then the stage's rows: the latest of what is arriving, or blank while the
- * next round has not started.
- */
+// -> ADR-0012 -- §14: a fixed height, so the landed rows do not jump at every round
+/** Rows of the stage at the tail while a run is on, its rule included. */
 const STAGE_ROWS = 12;
-/**
- * How much of an open card is on screen before it asks to be opened fully. A
- * card that is open is read, not skimmed, so the window is generous; past it
- * the card is a window on a body, and `full` is the page.
- */
+// -> ADR-0012 -- §13: an open card is read, not skimmed
+/** How many lines of an open landed card show before it asks to be opened fully. */
 const OPEN_WINDOW = 24;
 
-/** Where a card drew, and which of its rows is the header and which the hidden-lines rule. */
+/** Where a card was drawn, and which of its rows is the header and which the hidden-lines rule. */
 interface CardRange {
   id: string;
   start: number;
   end: number;
-  /** The header row: a click here folds or opens the card; a folded turn card opens from any of its rows. */
+  /** The header's row: a click on it folds or opens the card. -1 when the stage has scrolled it out of sight. */
   header: number;
-  /** The `⋯ n earlier lines` row, when the window is hiding some: a click here shows them. */
+  /** The hidden-lines rule's row; undefined when no line is hidden or the rule is out of the stage's sight. */
   more?: number;
-  /** What the range covers: a card by default, a turn card, or a Chat burger. */
+  /** What the range covers; undefined for a card. */
   kind?: "card" | "turn" | "chat";
 }
 
-/**
- * How much of a card is on screen. A fold is one line; openness is not a
- * boolean, because a long result needs a page and a short one does not, and
- * neither needs to throw the transcript's order away.
- */
+// -> ADR-0012 -- §13: a long result needs a page and a short one does not
+/** How much of a card shows: its header, a window on its body, or the whole body. */
 type CardView = "folded" | "open" | "full";
 
 interface WrapMemo {
@@ -238,10 +168,7 @@ interface WrapMemo {
   lines: string[];
 }
 
-/**
- * What a card is called. A tool card is its tool's name, because that is the
- * name the person uses for it; the others say what kind of thing they are.
- */
+/** What a card is called: a tool card by its tool's name, the others by what kind of thing they are. */
 const kindLabel = (card: CardEntry): string => (card.kind === "reasoning" ? "thinking" : card.kind === "output" ? "text" : card.name.length > 0 ? card.name : "tool");
 const kindTint = (card: CardEntry): ((text: string) => string) =>
   card.kind === "reasoning" ? tokens.reasoning : card.kind === "output" ? tokens.output : tokens.tool;
@@ -307,11 +234,7 @@ function formatObjectArgs(obj: Record<string, unknown>): string {
   return lines.join("\n");
 }
 
-/**
- * Format tool arguments progressively:
- * If the tool name is unknown or empty, dump raw JSON text as-is.
- * Once the tool name is known, format valid parsed JSON fields into human-readable key-values.
- */
+/** Arguments as `key: value` lines; while the name is unknown or the JSON is incomplete, the raw text. */
 export function formatToolArgs(args: unknown, name?: string): string {
   if (args === undefined || args === null) return "";
   if (!name || name.trim() === "") {
@@ -329,7 +252,7 @@ export function formatToolArgs(args: unknown, name?: string): string {
         const parsed = JSON.parse(trimmed);
         if (isRecord(parsed)) return formatObjectArgs(parsed);
       } catch {
-        // Fall back to raw string
+        // -> ADR-0012 -- §13: arguments that are not complete JSON yet are shown as they are
       }
     }
     return args;
@@ -358,10 +281,7 @@ function turnFigures(items: readonly TranscriptEntry[]): Map<TranscriptEntry, Tu
   return figures;
 }
 
-/**
- * The counts as columns, so they line up from row to row: numbers end and
- * words start in one place. Every text returned has the same width.
- */
+/** The counts as columns that line up from row to row: every text returned has the same width. */
 function figureColumns(all: readonly TurnFigures[]): (figures: TurnFigures) => string {
   const count = (figures: TurnFigures) => (figures.results === 0 ? "no" : String(figures.results));
   const resultWord = (figures: TurnFigures) => (figures.results === 1 ? "result" : "results");
@@ -381,21 +301,21 @@ function figureColumns(all: readonly TurnFigures[]): (figures: TurnFigures) => s
 }
 
 export class TranscriptView implements Component, Focusable {
-  /** Set by the TUI when focus moves here: the block cursor takes the keys while it does. */
+  /** Set by the TUI when the focus moves here: the block cursor takes the keys while it is true. */
   focused = false;
   private items: TranscriptEntry[] = [];
   private queued: Array<{ text: string; mode: string }> = [];
   private liveCards: CardEntry[] = [];
   /** A run is on: the stage is reserved at the tail even between rounds. */
   private running = false;
-  /** The first live row the stage shows, when the person has scrolled it; `undefined` follows the tail. */
+  /** The first live row the stage shows, when the person has scrolled it; undefined follows the tail. */
   private stageScroll: number | undefined;
-  /** Where the stage drew: its rows, and how many live rows it is a window on. */
+  /** Where the stage was drawn; `capacity` is how many of the `total` live rows it shows. */
   private stage: { start: number; end: number; total: number; capacity: number } | undefined;
   private views = new Map<string, CardView>();
-  /** Turn fold state, keyed by model round id; a round the person opens stays open. */
+  /** Each round's fold, by its id; a round the person opens stays open. */
   private turnViews = new Map<number, "folded" | "open">();
-  /** Chat-burger fold state, keyed by record/source id; a burger lands open. */
+  /** True for a Chat block in a round that is folded, by its record or source id; it lands open. */
   private chatFolds = new Map<string, boolean>();
   private wrapMemo = new Map<string, WrapMemo>();
   private ranges: CardRange[] = [];
@@ -406,19 +326,19 @@ export class TranscriptView implements Component, Focusable {
   private selecting = false;
   private cursorKey: string | undefined;
   private cursorIndex = 0;
-  /** The first archive press on an ephemeral card is a confirmation, as in the Context view. */
+  /** The card whose first `a` waits for a second one, as in the Context view. */
   private archiveConfirmation: string | undefined;
-  /** The same four marks every other view has; one class holds `!`'s arming. */
+  /** The marks every view has; this class holds whether `!` is armed. */
   readonly controls = new RecordControls();
 
-  /** `p` on the selected card (same signature as the Context view's); on a Chat block it pins the record (§3.2). */
+  /** `p` on the selected card or Chat block; on a Chat block it pins the record. */
   onTogglePin?: (part: BlockTarget["part"], id: string) => void;
   /** `p` on an agent Chat block with no Chat record: nothing is pinned, and the person is told why. */
   onPinRefused?: (reason: string) => void;
   onArchive?: (part: BlockTarget["part"], id: string, now: boolean) => void;
   onDelete?: (part: BlockTarget["part"], id: string, now: boolean) => void;
   onWithdrawMark?: (part: BlockTarget["part"], id: string) => void;
-  /** Leave block selection (the host hands focus back to the prompt). */
+  /** Leave block selection: the host hands the focus back to the prompt. */
   onLeave?: () => void;
   /** Keep the selected block on screen: the host scrolls its pane to these lines. */
   onReveal?: (start: number, end: number) => void;
@@ -438,7 +358,7 @@ export class TranscriptView implements Component, Focusable {
     return this.selecting;
   }
 
-  /** Select the last block, the one nearest the prompt. False when there is nothing to select. */
+  /** Select the last block, the one nearest the prompt; false when there is nothing to select. */
   startSelecting(): boolean {
     this.render(this.lastWidth);
     const last = this.selectables.at(-1);
@@ -459,7 +379,7 @@ export class TranscriptView implements Component, Focusable {
     this.cacheWidth = -1;
   }
 
-  /** The id the keys act on: the selected block's key. */
+  /** The key of the selected block, which the marks act on; undefined when none is selected. */
   selectedKey(): string | undefined {
     return this.selecting ? this.cursorKey : undefined;
   }
@@ -484,43 +404,37 @@ export class TranscriptView implements Component, Focusable {
     if (block !== undefined) this.onReveal?.(block.start, block.end);
   }
 
-  /** Copy the entire selected block, independent of folding or viewport size. */
+  /** The whole text of the selected block, whatever its fold or the viewport. */
   selectedText(): string | undefined {
     if (!this.selecting) return undefined;
     this.render(this.lastWidth);
     return this.selectedBlock()?.text;
   }
 
-  /** The stable source identity of the selected block, if it has one. */
+  /** What the selected block is; undefined when it has no identity a key can act on. */
   selectedTarget(): BlockTarget | undefined {
     if (!this.selecting) return undefined;
     this.render(this.lastWidth);
     return this.selectedBlock()?.target;
   }
 
-  /** Which kind of thing is selected: a card (an ephemeral item) or a Chat block can be pinned. */
+  /** The part of the selected block; undefined when nothing on it can be pinned or marked. */
   selectedPart(): BlockTarget["part"] | undefined {
     return this.selecting ? this.selectedBlock()?.target?.part : undefined;
   }
 
-  /**
-   * The text of the selected block when it can become Chat (§2.3): a landed
-   * plain-text card. `undefined` for everything else — reasoning, tool calls,
-   * Chat blocks, and text still arriving — so the palette command and its key
-   * are one act and cannot drift.
-   */
+  // -> ADR-0012 -- §12: one act for the key and the palette, so they cannot drift
+  /** The selected block's text when it can become Chat (a landed plain-text card); undefined for all else. */
   promoteSelected(): string | undefined {
     if (!this.selecting) return undefined;
     const block = this.selectedBlock();
     return block?.promotable === true ? block.text : undefined;
   }
 
-  /** Pin or unpin the selected card or Chat block, the act `p` performs; the palette calls this. */
+  /** Pin or unpin the selected card or Chat block; `p` and the palette both call this. */
   pinSelected(): void {
     const block = this.selectedBlock();
-    // A Chat block before its record exists targets the live item (the `chat`
-    // call, or the person's line) for marks. Pinning that item would not hold
-    // the words against the agent, so `p` refuses, as the Context view does.
+    // -> ADR-0012 -- §12: a pin on the live item would not hold the words against the agent
     if (block?.unboundChat === true) {
       this.onPinRefused?.(NO_CHAT_RECORD);
       return;
@@ -529,7 +443,7 @@ export class TranscriptView implements Component, Focusable {
     if (target?.part === "tool-work" || target?.part === "ephemera" || target?.part === "chat") this.onTogglePin?.(target.part, target.id);
   }
 
-  /** Mark the selected block, the act `a` and `d` perform; the palette calls this. */
+  /** Mark the selected block; `a`, `d` and the palette all call this. */
   markSelected(action: RecordAction): void {
     this.controls.mark(this.cursorKey, action);
   }
@@ -544,11 +458,7 @@ export class TranscriptView implements Component, Focusable {
     return armed;
   }
 
-  /**
-   * A mark waits for the collapse unless `!` armed it. An ephemeral card
-   * archives at once but asks first, like the Context view's rows: the first
-   * `a` is a confirmation (the block turns red), the second archives.
-   */
+  // -> SPEC.md -- §4.1: an ephemeral item asks first, and the second `a` archives it at once
   private markBlock(key: string, action: RecordAction, now: boolean): void {
     const target = this.selectables.find((block) => block.key === key)?.target;
     if (target === undefined) return;
@@ -564,11 +474,7 @@ export class TranscriptView implements Component, Focusable {
     this.cacheWidth = -1;
   }
 
-  /**
-   * Block selection. The marks and `p` come through the command registry like
-   * every view's; what is left here is moving the cursor and leaving, on the
-   * same keys the Context view uses.
-   */
+  /** The keys that move the cursor, fold and leave; `p` and the marks come through the command registry. */
   handleInput(data: string): void {
     if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
       this.onLeave?.();
@@ -581,7 +487,7 @@ export class TranscriptView implements Component, Focusable {
     else if (data === "G") this.moveCursor(this.selectables.length - 1);
   }
 
-  /** `enter`/`space`: open or fold the selected block — a turn, a Chat burger, or a card. */
+  /** `enter` or `space`: open or fold the selected block: a round, a Chat block in one, or a card. */
   private toggleSelected(): void {
     const block = this.selectedBlock();
     if (block === undefined) return;
@@ -600,11 +506,8 @@ export class TranscriptView implements Component, Focusable {
     this.reveal();
   }
 
-  /**
-   * Open or fold a round. Opening shows its work: the round's cards join it
-   * open, unless the person has already chosen a state for one of them — a
-   * manual fold survives the round being folded and reopened.
-   */
+  // -> ADR-0012 -- §13: a manual fold survives the round being folded and opened again
+  /** Open or fold a round; opening also opens each of its cards whose state the person has not chosen. */
   private toggleTurn(turn: number): void {
     const opens = (this.turnViews.get(turn) ?? "folded") === "folded";
     this.turnViews.set(turn, opens ? "open" : "folded");
@@ -624,16 +527,16 @@ export class TranscriptView implements Component, Focusable {
     this.cacheWidth = -1;
   }
 
-  /** Replace the in-flight partial's cards (rendered after the landed list, before the queued lines). */
+  /** Replace the cards of the round in flight, rendered after the landed list and before the queued lines. */
   setLive(cards: CardEntry[]): void {
-    // A new round starts with the stage following its tail again.
+    // -> ADR-0012 -- §14: a new round follows its tail again
     if (cards.length === 0 || cards[0]?.id !== this.liveCards[0]?.id) this.stageScroll = undefined;
     this.liveCards = [...cards];
     this.pruneState();
     this.cacheWidth = -1;
   }
 
-  /** Whether a run is in flight: while it is, the stage is reserved at the tail (see `STAGE_ROWS`). */
+  /** Whether a run is in flight: while it is, the stage is reserved at the tail. */
   setRunning(running: boolean): void {
     if (this.running === running) return;
     this.running = running;
@@ -641,7 +544,6 @@ export class TranscriptView implements Component, Focusable {
     this.cacheWidth = -1;
   }
 
-  /** The landed list plus the current in-flight tail, for sealing at a collapse. */
   snapshot(): TranscriptEntry[] {
     return [...this.items, ...this.liveCards];
   }
@@ -665,12 +567,8 @@ export class TranscriptView implements Component, Focusable {
     this.cacheWidth = -1;
   }
 
-  /**
-   * Every card deepens one step, or every card folds when any of them is more
-   * than folded. One key for "show me the working", pressed again to put it
-   * back. A card inside a folded round is not on screen, so it does not count
-   * as open.
-   */
+  // -> ADR-0012 -- §13: a card inside a folded round does not count as open
+  /** Open every card and round, or fold them all when any on screen is open. */
   toggleAllCards(): void {
     const ids = this.cardIds();
     const turns = this.turnIds();
@@ -713,11 +611,7 @@ export class TranscriptView implements Component, Focusable {
     return this.liveCards.find((card) => card.id === id);
   }
 
-  /**
-   * The state a card is in. A card in flight opens by itself — you are watching
-   * it arrive — and a card that has landed starts folded, because the transcript
-   * is read for what it said, not for every argument it passed.
-   */
+  // -> ADR-0012 -- §13: a card in flight opens by itself, and a landed one starts folded
   private viewOf(card: CardEntry): CardView {
     return this.views.get(card.id) ?? (card.live === true ? "open" : "folded");
   }
@@ -745,7 +639,7 @@ export class TranscriptView implements Component, Focusable {
     };
   }
 
-  /** Plain text of everything currently rendered, for `/copy` — cards in full, never folded. */
+  /** Plain text of the whole transcript, for `/copy`: cards in full, never folded. */
   toPlainText(): string {
     const lines: string[] = [];
     for (const entry of this.items) {
@@ -766,12 +660,8 @@ export class TranscriptView implements Component, Focusable {
     return lines.join("\n");
   }
 
-  /**
-   * A voice block: a header row carrying the coloured spine, label and handle,
-   * followed by body lines in body ink. The spine runs the block's full height,
-   * so a long reply reads as one object and the person's words and the agent's
-   * are told apart by the bar beside them, not only by the label at the top.
-   */
+  // -> ADR-0012 -- §13: the spine runs the full height, so a long reply is one object
+  /** A voice block: a header row with spine, label and handle, then the body's lines. */
   private block(who: "you" | "carto" | "system", text: string, width: number, handle?: string, extra?: string): string[] {
     const tint = who === "you" ? tokens.person : who === "system" ? tokens.warn : tokens.agent;
     const label = who;
@@ -825,13 +715,11 @@ export class TranscriptView implements Component, Focusable {
 
   private cardHeader(card: CardEntry, width: number, view: CardView, depth: number): string {
     const tint = kindTint(card);
-    // A caret opens or folds the card; the full glyph marks its deeper body.
     const glyph = view === "folded" ? "▸" : view === "open" ? "▾" : "⇣";
     const labelText = kindLabel(card);
     const label = tint(tokens.bold(labelText));
     const gap = "  ";
-    // The handle follows the label, as it does on a voice block (`you C1`), so
-    // every card's caret sits in the same column whether it has a handle or not.
+    // -> ADR-0012 -- §13: every caret stands in one column, with a handle or without
     const handle = card.handle === undefined ? "" : ` ${tokens.faint(card.handle)}`;
     const keyPrefix = `${"  ".repeat(depth + 1)}${tint(glyph)} ${TEXT_START}${label}${handle}`;
 
@@ -857,11 +745,7 @@ export class TranscriptView implements Component, Focusable {
     return `${keyPrefix}${gap}${tokens.muted(preview)}${tail}`;
   }
 
-  /**
-   * One card, and where each of its rows landed. A card in flight keeps a
-   * window on the end of what is arriving; the rule that counts the hidden
-   * lines is the control that shows them, so the count is never a dead end.
-   */
+  /** One card's lines, and where its header and its hidden-lines rule landed. */
   private renderCard(card: CardEntry, width: number, start: number, depth = 0): { lines: string[]; range: CardRange } {
     const view = this.viewOf(card);
     const lines = [this.cardHeader(card, width, view, depth)];
@@ -876,13 +760,7 @@ export class TranscriptView implements Component, Focusable {
     const gutter = `${tokens.rule(GUTTER)}${TEXT_START}`;
     const paint = (line: string): string =>
       card.kind === "reasoning" ? tokens.reasoning(line) : card.kind === "output" ? tokens.output(line) : tokens.text(line);
-    // A card in flight keeps a window on the end of what is arriving — that is
-    // where the words are, so the rule counting what came earlier sits above
-    // them. A card that has landed is read from its start, and past the open
-    // window it keeps a head; the rule counting what is still below sits where
-    // the reader arrives at it, under the last shown line. Either way the rule
-    // is the control that shows the hidden lines, and `full` is the page with
-    // no window on it at all.
+    // -> ADR-0012 -- §13: a card in flight shows its end and a landed one its start
     const shown = card.live === true ? LIVE_TAIL : OPEN_WINDOW;
     const windowed = view !== "full" && total > shown;
     if (windowed) {
@@ -908,12 +786,7 @@ export class TranscriptView implements Component, Focusable {
     return this.ranges.find((range) => y >= range.start && y < range.end);
   }
 
-  /**
-   * The header folds or opens a card. A folded turn card is one object: a click
-   * on any of its rows opens it. The body (including the hidden-lines rule)
-   * toggles a long card between preview and full. A click never pins or marks:
-   * those are keys, on a selected block. The wheel stays the page's.
-   */
+  // -> ADR-0012 -- §15: a click never pins or marks; those are keys
   handleMouse(event: import("@earendil-works/pi-tui").TuiMouseEvent): import("@earendil-works/pi-tui").TuiMouseEventResult | undefined {
     if (event.type === "wheel") return this.wheelStage(event.y, event.wheelDelta ?? 0);
     if (this.stage !== undefined && event.y === this.stage.start) {
@@ -927,14 +800,13 @@ export class TranscriptView implements Component, Focusable {
     const cardRange = this.rangeAt(event.y);
     if (cardRange === undefined) return undefined;
 
-    // A press is not handled: pi-tui starts a text selection from it, and a press that does not move comes back as a click.
+    // -> ADR-0012 -- §15: a press must stay unhandled, or no text can be selected
     if (event.type === "click") {
       if (cardRange.kind === "turn") {
-        // A folded turn card is one object: a click anywhere on it opens it.
-        // Once open it is a container of cards, so only its header folds it again.
+        // -> ADR-0012 -- §15: a click on a folded round opens it; an open one folds by its header only
         const turn = Number(cardRange.id.slice("turn:".length));
         const folded = (this.turnViews.get(turn) ?? "folded") === "folded";
-        // A click that does nothing is not handled, so a double click selects a word there.
+        // -> ADR-0012 -- §15: a click that does nothing is unhandled, so a double click selects a word
         if (!folded && event.y !== cardRange.header) return undefined;
         this.toggleTurn(turn);
         this.cacheWidth = -1;
@@ -956,8 +828,7 @@ export class TranscriptView implements Component, Focusable {
       } else if (cardRange.more !== undefined) {
         this.views.set(card.id, "full");
       } else {
-        // A short preview already shows everything: there is no full view to
-        // expand to, and a body tap must not collapse it.
+        // -> ADR-0012 -- §15: a short body shows everything already, and a click must not fold it
         return undefined;
       }
       this.cacheWidth = -1;
@@ -966,11 +837,8 @@ export class TranscriptView implements Component, Focusable {
     return undefined;
   }
 
-  /**
-   * The wheel over the stage scrolls the stage: its window moves through the
-   * live rows while the page stays put. At either edge the wheel is handed on,
-   * so a flick past the stage's top or tail scrolls the page as it always has.
-   */
+  // -> ADR-0012 -- §14: the page stays put until the stage is at its edge
+  /** Scrolls the stage under the wheel; undefined hands the wheel on to the page. */
   private wheelStage(y: number, delta: number): import("@earendil-works/pi-tui").TuiMouseEventResult | undefined {
     const stage = this.stage;
     if (stage === undefined || delta === 0 || y < stage.start || y >= stage.end) return undefined;
@@ -983,7 +851,6 @@ export class TranscriptView implements Component, Focusable {
     return { handled: true, render: true };
   }
 
-  /** The first thing a person sees: what this is, and the three keys that get them around. */
   private emptyState(width: number): string[] {
     const project = this.options.project ?? "this project";
     const rule = tokens.rule("─".repeat(Math.max(1, Math.min(width - 4, 46))));
@@ -1018,7 +885,7 @@ export class TranscriptView implements Component, Focusable {
       return this.cacheLines;
     }
     let first = true;
-    /** True right after a folded, Chat-less turn row: the next such row stacks under it with no gap. */
+    // -> ADR-0012 -- §13: a folded round without Chat stacks under the one above it
     let stacking = false;
     const gap = () => {
       stacking = false;
@@ -1032,12 +899,11 @@ export class TranscriptView implements Component, Focusable {
       const drawn = this.renderCard(card, width, start, depth);
       lines.push(...drawn.lines);
       this.ranges.push(drawn.range);
-      // Streaming cards can be copied, but only landed cards have a mark target.
+      // -> ADR-0012 -- §12: a card in flight can be copied, but not marked
       const id = card.live === true ? undefined : (card.resultId ?? card.sourceId);
       const target: BlockTarget | undefined = id === undefined ? undefined : { part: card.headItem === true ? "ephemera" : "tool-work", id };
       const text = card.kind === "tool" ? `tool ${card.name}\n${card.output ?? card.args}` : card.text;
-      // A landed plain-text card is the one card that can be promoted to Chat
-      // (§2.3): the person recovers a message the model leaked into text.
+      // -> SPEC.md -- §2.3: the person recovers a message the model leaked into text
       const promotable = card.kind === "output" && card.live !== true;
       this.selectables.push({ key: `card:${card.id}`, ...(target === undefined ? {} : { target }), ...(promotable ? { promotable } : {}), text, start, end: lines.length });
     };
@@ -1045,7 +911,7 @@ export class TranscriptView implements Component, Focusable {
       const text = `◆ ${mark.action} on collapse · ${mark.author === "user" ? "you" : "agent"}`;
       for (const line of wrapText(text, Math.max(1, width - INSET - 2))) lines.push(`  ${TEXT_START}${tokens.warn(line)}`);
     };
-    /** Chat inside a round: the burger. Open by default, folded by its header — click or `enter`. */
+    /** Chat inside a round: open by default, folded by its header with a click or `enter`. */
     const pushChatBurger = (entry: Extract<TranscriptEntry, { kind: "agent" }>, width: number) => {
       gap();
       const start = lines.length;
@@ -1065,13 +931,8 @@ export class TranscriptView implements Component, Focusable {
       this.ranges.push({ id: key, start, end: lines.length, header: start, kind: "chat" });
       this.selectables.push({ key: `chatblock:${key}`, ...(target === undefined ? {} : { target }), ...(target?.part === "tool-work" ? { unboundChat: true as const } : {}), text: entry.text, start, end: lines.length });
     };
-    /**
-     * One completed model round: its calls, results and Chat, folded into one
-     * row. The row names what the round called, each name in its own hue and a
-     * repeat counted rather than repeated, and counts the results at the right
-     * edge. The word that is the same on every round is left out, so what
-     * differs between rounds is what the eye lands on.
-     */
+    // -> ADR-0012 -- §13: what differs between rounds is what the eye lands on
+    /** One completed model round, folded into one row or open with its cards under it. */
     const pushTurn = (segment: TranscriptEntry[]) => {
       const first = segment[0];
       if (first === undefined) return;
@@ -1098,14 +959,12 @@ export class TranscriptView implements Component, Focusable {
       const glyph = `  ${tokens.tool(folded ? "▸" : "▾")} ${TEXT_START}`;
       const plainLabels = names.map((name) => (name.count > 1 ? `${name.label} ×${name.count}` : name.label)).join(", ");
       const columns = summaryOf(figures.get(first) ?? { results: 0, lines: 0 });
-      // The row: caret, the names, any mark, then the count at the right edge.
-      // When the pane is too narrow for the names and the count, the names are
-      // truncated and the count follows them on the same row.
+      // -> ADR-0012 -- §13: in a narrow pane the names are cut and the count follows them
       const markText = marks.length > 0 ? ` ${marks.join(" ")}` : "";
       const markWidth = marks.length > 0 ? 1 + visibleWidth(marks.join(" ")) : 0;
       const rowWidth = width - INSET - 1;
       const roomBeside = (text: string) => Math.max(1, rowWidth - visibleWidth(glyph) - markWidth - text.length - 2);
-      // Too narrow for the columns and a readable name: the row keeps its own short count.
+      // -> ADR-0012 -- §13: too narrow for the columns and a readable name
       const inColumns = roomBeside(columns) >= Math.min(plainLabels.length, 12);
       const summary = inColumns ? columns : columns.trim().replace(/ +/g, " ");
       const labelRoom = roomBeside(summary);
@@ -1118,9 +977,7 @@ export class TranscriptView implements Component, Focusable {
       const room = rowWidth - visibleWidth(left) - summary.length;
       lines.push(room >= 2 ? `${left}${" ".repeat(room)}${tokens.faint(summary)}` : `${left} ${tokens.faint(`· ${summary}`)}`);
       if (folded) {
-        // The folded card is one row on the header band, and any Chat it carries
-        // sits under it, drawn as Chat is drawn everywhere. Stop-reason lines are
-        // not part of it; they arrive when the turn opens.
+        // -> ADR-0012 -- §13: a stop line shows only when the round is open
         for (const burger of burgers) pushChatBurger(burger, width);
       } else {
         for (const entry of segment) {
@@ -1133,9 +990,9 @@ export class TranscriptView implements Component, Focusable {
         }
       }
       stacking = stacks;
-      // The turn is walked before its children, and copies whole, folded or not.
+      // -> ADR-0012 -- §13: the round is walked before its children, and copies whole
       this.selectables.splice(selectAt, 0, { key: `turn:${turn}`, text: segment.map(entryText).join("\n\n"), start, end: lines.length });
-      // The range goes last, so a click on a child finds the child's range first.
+      // -> rangeAt -- takes the first match, so a child's range must come before its round's
       this.ranges.push({ id: `turn:${turn}`, start, end: lines.length, header: start, kind: "turn" });
     };
     const figures = turnFigures(this.items);
@@ -1174,8 +1031,7 @@ export class TranscriptView implements Component, Focusable {
         const key = entry.recordId !== undefined ? `chat:${entry.recordId}`
           : (entry.kind === "person" || entry.kind === "agent") && entry.sourceId !== undefined
             ? `${entry.kind}:${entry.sourceId}` : `message:${index}`;
-        // A person's line with no record is an ephemeral line and keeps its pin;
-        // an agent's block with no record is a `chat` call whose record is still to come.
+        // -> ADR-0012 -- §12: a person's line with no record can be pinned; an agent's cannot
         this.selectables.push({ key, ...(target === undefined ? {} : { target }), ...(entry.kind === "agent" && target?.part === "tool-work" ? { unboundChat: true as const } : {}), text: entry.text, start, end: lines.length });
       } else {
         const text = entry.tone === "warn" ? statusWarnLine(entry.text) : statusLine(entry.text);
@@ -1202,15 +1058,8 @@ export class TranscriptView implements Component, Focusable {
     return this.cacheLines;
   }
 
-  /**
-   * The stage (see `STAGE_ROWS`): a rule, then a fixed number of rows that are
-   * a window on the round in flight. The cards are drawn as usual and the
-   * window follows their tail — a card in flight is read at its end — unless
-   * the person has scrolled it: the wheel over the stage moves the window
-   * through the live rows on its own, and the page's scroll is untouched. The
-   * stage has its own scrollbar down its right edge, and while the window is
-   * off the tail the rule becomes the "jump to latest" control, as on the page.
-   */
+  // -> ADR-0012 -- §14: a window on the round in flight
+  /** Draws the stage at the end of `lines`; `suppressGap` leaves out the blank line before its first card. */
   private pushStage(lines: string[], width: number, headers: Set<number>, pushCard: (card: CardEntry) => void, suppressGap: () => void): void {
     if (lines.length > 0) lines.push("");
     const ruleRow = lines.length;
@@ -1226,8 +1075,7 @@ export class TranscriptView implements Component, Focusable {
     if (top >= max) this.stageScroll = undefined;
     const below = max - top;
     const ruleWidth = Math.max(1, width - INSET - 2);
-    // Off the tail, the rule carries the page's own "jump to latest" control:
-    // a click on it returns the window to the tail.
+    // -> ADR-0012 -- §14: off the tail, the rule is the "jump to latest" control
     const chip = below > 0 ? ` ↓ jump to latest · ${below} line${below === 1 ? "" : "s"} below ` : "";
     lines[ruleRow] = chip.length === 0
       ? `  ${TEXT_END}${tokens.rule("─".repeat(ruleWidth))}`
@@ -1237,14 +1085,12 @@ export class TranscriptView implements Component, Focusable {
       for (let row = total; row < capacity; row++) lines.push("");
       return;
     }
-    // The stage's own scrollbar, down its right edge: a proportional thumb on
-    // a hairline track, as the page draws its own.
+    // -> ADR-0012 -- §14: the stage has its own scrollbar, drawn as the page draws its own
     const thumbLength = Math.max(1, Math.round((capacity * capacity) / total));
     const thumbStart = max === 0 ? 0 : Math.round((top / max) * (capacity - thumbLength));
     const scrollbarAt = (row: number): string =>
       row >= thumbStart && row < thumbStart + thumbLength ? tokens.muted("┃") : tokens.rule("│");
-    // Keep the window [top, top + capacity) of the live rows; everything the
-    // cards recorded about their rows moves with it, and rows outside it go.
+    // -> ADR-0012 -- §14: what the cards recorded about their rows moves with the window
     lines.splice(bodyStart + top + capacity);
     lines.splice(bodyStart, top);
     const windowEnd = bodyStart + capacity;
@@ -1274,10 +1120,7 @@ export class TranscriptView implements Component, Focusable {
     }
   }
 
-  /**
-   * The lines of the selected block, so the page can mark them. A block that has
-   * gone from the list (deleted, archived) leaves the cursor on its neighbour.
-   */
+  /** The selected block's lines; when the block has gone, the cursor moves to its neighbour. */
   private cursorLines(): { start: number; end: number } | undefined {
     if (!this.selecting) return undefined;
     let at = this.selectables.findIndex((block) => block.key === this.cursorKey);
@@ -1289,16 +1132,11 @@ export class TranscriptView implements Component, Focusable {
     return block;
   }
 
-  /**
-   * The body breathes: a left margin on every line, and the page's own colour
-   * run to the pane's right edge, so the transcript reads as a surface rather
-   * than as glyphs floating on whatever the terminal had. Entry headers sit
-   * one step above the body so each entry's boundary reads at a glance.
-   */
+  // -> ADR-0012 -- §13: the page is a surface, and a header sits one step above it
   private inset(lines: string[], width: number, selected?: { start: number; end: number }, headers?: ReadonlySet<number>): string[] {
     const armed = selected !== undefined && this.archiveConfirmation === this.cursorKey;
     return lines.map((line, index) => {
-      // The cursor is a bar in the margin, red when the next key archives.
+      // -> ADR-0012 -- §12: red while the next `a` archives
       const inside = selected !== undefined && index >= selected.start && index < selected.end;
       const margin = inside ? `${armed ? tokens.danger("▌") : tokens.accent("▌")} ` : "  ";
       if (line.length === 0) return headers?.has(index) ? raisedLine(margin, width) : canvasLine("", width);

@@ -1,12 +1,4 @@
-/**
- * The skills view (§7): every skill Carto found, grouped by the repository it
- * came in, with the page of the selected one below the list.
- *
- * The person turns a skill on or off for this project here, or arms one for a
- * one-off call: the next message they send carries that skill's page in front
- * of it. A skill that is on is the agent's to read whenever it wants; an armed
- * one is read once, with one message.
- */
+// -> ADR-0013 -- §6: a skill is on for the project, or armed for one message
 import { matchesKey, visibleWidth, type Component, type Focusable, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 
 import type { Skill } from "../runtime/skills.js";
@@ -26,7 +18,7 @@ export interface SkillsViewData {
 
 type Row = { group: string; skill?: undefined } | { group: string; skill: Skill };
 
-/** The label of a group: the repository, or a plain word for skills that sit on their own. */
+/** An empty group holds the skills that sit on their own, in no repository. */
 const groupLabel = (group: string): string => (group === "" ? "on their own" : group);
 
 export class SkillsView implements Component, Focusable {
@@ -36,15 +28,12 @@ export class SkillsView implements Component, Focusable {
   onToggle?: (name: string) => void;
   /** Arm or disarm the named skill for the next message. */
   onUse?: (name: string) => void;
-  /**
-   * The drawn line of the selected row, so the app can keep it in view. Called
-   * only on the render after the selection may have moved, so the wheel can
-   * scroll the cursor off screen.
-   */
+  // -> ADR-0013 -- §6: on no other render, so the wheel can move the cursor off the screen
+  /** Called with the drawn line of the cursor, on the render after the cursor may have moved. */
   onCursorLine?: (line: number) => void;
   /** Called when a press lands inside a pane, so the host gives this view the keys. */
   onFocus?: () => void;
-  /** Set when the selection may have moved: the next render reports the cursor line once. */
+  /** Set when the cursor may have moved; the next render reports its line and clears this. */
   private revealCursor = true;
 
   private data: SkillsViewData = { skills: [], enabled: [], roots: [] };
@@ -60,7 +49,7 @@ export class SkillsView implements Component, Focusable {
     if (after?.group !== before?.group || after?.skill?.name !== before?.skill?.name) this.revealCursor = true;
   }
 
-  /** The rows as drawn: one per group, then that group's skills unless it is folded. */
+  /** One row for each group, then that group's skills unless it is folded. */
   private rows(): Row[] {
     const rows: Row[] = [];
     const groups = [...new Set(this.data.skills.map((skill) => skill.group))].sort((left, right) => left.localeCompare(right));
@@ -75,7 +64,7 @@ export class SkillsView implements Component, Focusable {
   private clamp(): void {
     const rows = this.rows();
     this.selectedIndex = Math.max(0, Math.min(rows.length - 1, this.selectedIndex));
-    // Land on a skill when there is one: a fresh view should not open on a heading.
+    // -> ADR-0013 -- §6: a fresh view does not open on a heading
     if (rows[this.selectedIndex]?.skill === undefined && rows[this.selectedIndex + 1]?.skill !== undefined && this.selectedIndex === 0) this.selectedIndex = 1;
   }
 
@@ -83,7 +72,7 @@ export class SkillsView implements Component, Focusable {
     return this.rows()[this.selectedIndex]?.skill;
   }
 
-  /** The selected skill's page, or the group's name, for the copy command. */
+  /** The page of the selected skill, or the name of the selected group: what `y` copies. */
   selectedText(): string | undefined {
     const row = this.rows()[this.selectedIndex];
     if (row === undefined) return undefined;
@@ -91,7 +80,6 @@ export class SkillsView implements Component, Focusable {
   }
 
   invalidate(): void {
-    // Stateless between frames.
   }
 
   handleInput(data: string): void {
@@ -122,7 +110,7 @@ export class SkillsView implements Component, Focusable {
     }
   }
 
-  /** `space` on a skill toggles it; on a group it folds or unfolds the group. */
+  /** `space` or `enter`: turns a skill on or off, folds or unfolds a group. */
   activate(): void {
     this.revealCursor = true;
     const row = this.rows()[this.selectedIndex];
@@ -147,21 +135,19 @@ export class SkillsView implements Component, Focusable {
     return { handled: true, render: true };
   }
 
-  /** The split's list, mounted in its own scroll view. */
   readonly listPane: Component = {
     invalidate: () => {},
     render: (width) => this.renderList(width),
     handleMouse: (event) => {
       if (event.type === "press") {
         this.onFocus?.();
-        // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+        // -> ADR-0013 -- §8: pi-tui starts a text selection from a press nobody handled
         return undefined;
       }
       return this.handleMouse(event);
     },
   };
 
-  /** The split's detail: the selected skill's page. */
   readonly detailPane: Component = {
     invalidate: () => {},
     render: (width) => this.renderPage(width),
@@ -171,7 +157,6 @@ export class SkillsView implements Component, Focusable {
     },
   };
 
-  /** What the list's panel says: how many skills are on, and the one the next message carries. */
   listText(): PanelText {
     const on = this.data.skills.filter((skill) => this.data.enabled.includes(skill.name)).length;
     return {
@@ -200,7 +185,7 @@ export class SkillsView implements Component, Focusable {
         ...this.data.roots.map((root) => canvasLine(`   ${tokens.faint(root)}`, width)),
       ];
     }
-    // `on` and `off` stand in a column of their own, inside the pane however long a name is.
+    // -> ADR-0013 -- §6: the column stays inside the pane, however long a name is
     const column = Math.min(columnWidth(rows.map((row) => row.skill?.name ?? "")), Math.max(8, width - 10));
     const lines = rows.map((row, index) => {
       const selected = index === this.selectedIndex;
@@ -217,7 +202,7 @@ export class SkillsView implements Component, Focusable {
         const draw = (shown: string): string => `${cursor}  ${on ? tokens.agent("●") : tokens.faint("○")} ${on ? tokens.bold(ink(shown)) : ink(shown)}`;
         const state = `  ${on ? tokens.agent("on") : tokens.faint("off")}${next}`;
         text = `${padColumn(draw(name), column + 5)}${state}`;
-        // What an armed skill says is worth more than its place in the column.
+        // -> ADR-0013 -- §6: that a skill is armed is worth more than its place in the column
         if (next !== "" && visibleWidth(text) > width) text = `${draw(row.skill.name)}${state}`;
       }
       return selected ? selectedLine(text, width, this.focused) : canvasLine(text, width);
@@ -239,12 +224,12 @@ export class SkillsView implements Component, Focusable {
     return lines.map((line) => canvasLine(`  ${line}`, width));
   }
 
-  /** The two panes as one column: a stand-alone frame. The app lays the panes out itself. */
+  /** The two panes as one column, for a stand-alone frame: the app lays the panes out itself. */
   render(width: number): string[] {
     return [...this.renderList(width), ...this.renderPage(width)];
   }
 
-  /** Tell the app where the cursor is, once per selection move: other renders leave the scroll alone. */
+  /** Calls `onCursorLine` once for each time the cursor may have moved. */
   private reportCursor(line: number): void {
     if (!this.revealCursor) return;
     this.revealCursor = false;

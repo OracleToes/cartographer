@@ -1,15 +1,4 @@
-/**
- * The `jobs` book (§8): live view and interactive console for persistent piped
- * processes (`J1`, `J2`, …).
- *
- * Shared live with the agent: every line the agent sends echoes here (`> …`),
- * and every line the person types here goes to the child's stdin and shows up
- * on the agent's next `bash` call into that job / `<carto-state>` unread count.
- *
- * Follows the split-pane shape of `AtlasView` and `LedgerView`: a header row,
- * a job list on the left, live scrollable output on the right, and a bottom
- * input bar for stdin or starting a new command.
- */
+// -> ADR-0013 -- §7: one live console, shared by the person and the agent
 import {
   Input,
   matchesKey,
@@ -160,7 +149,7 @@ export class JobsView implements Component, Focusable {
     return found ?? this.jobs[0];
   }
 
-  /** The selected job and its retained output, including an unfinished line. */
+  /** The selected job, its command and its kept output, an unfinished line included: what `y` copies. */
   selectedText(): string | undefined {
     const job = this.selectedJob();
     if (job === undefined) return undefined;
@@ -319,7 +308,7 @@ export class JobsView implements Component, Focusable {
   private handleListMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "press") {
       this.onFocus?.();
-      // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+      // -> ADR-0013 -- §8: pi-tui starts a text selection from a press nobody handled
       return undefined;
     }
     if (event.type === "click") {
@@ -335,7 +324,6 @@ export class JobsView implements Component, Focusable {
     return undefined;
   }
 
-  /** What the list's panel says: how many jobs run and how many have ended. */
   listText(): PanelText {
     const running = this.jobs.filter((job) => job.status === "running").length;
     const ended = this.jobs.length - running;
@@ -347,7 +335,6 @@ export class JobsView implements Component, Focusable {
     };
   }
 
-  /** What the detail's panel says: the job, its state, and the keys that act on it. */
   detailText(): PanelText {
     const job = this.selectedJob();
     if (job === undefined) return { title: tokens.muted("output"), keys: ["n new job"] };
@@ -371,7 +358,7 @@ export class JobsView implements Component, Focusable {
     const selected = this.selectedJob()?.handle;
     const lines: string[] = [];
     const handleCells = columnWidth(this.jobs.map((job) => job.handle));
-    // The short states share a column; a long one (`○ signal SIGTERM`) takes room from its own row only.
+    // -> SPEC.md -- §8: a long state (`○ signal SIGTERM`) takes room from its own row only
     const stateCells = columnWidth(this.jobs.map(shortStatus), 0, 6);
     for (const job of this.jobs) {
       this.rowHandles.push(job.handle);
@@ -425,7 +412,7 @@ export class JobsView implements Component, Focusable {
     return out;
   }
 
-  /** The line being typed, in a panel of its own; nothing while nothing is. */
+  /** A panel of its own while a line is typed, and no rows otherwise. */
   private renderInputBar(width: number): string[] {
     const job = this.selectedJob();
     const start = this.mode === "start";
@@ -439,7 +426,7 @@ export class JobsView implements Component, Focusable {
     }, true);
   }
 
-  /** The two panes as one column: a stand-alone frame. The app lays the panes out itself. */
+  /** The two panes as one column, for a stand-alone frame: the app lays the panes out itself. */
   render(width: number): string[] {
     return [...this.renderList(width), ...this.renderDetail(width)];
   }

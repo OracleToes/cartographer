@@ -1,30 +1,4 @@
-/**
- * The stream freeze behind `^v` (§9).
- *
- * Pausing stops the run where it stands — and, if nothing else is written, lets
- * the very same reply go on when the pause is lifted. Nothing is committed or
- * discarded by a pause, and the agent is not told it happened.
- *
- * pi-ai starts the network read as soon as the provider is called and buffers
- * events in memory, so refusing to pull from the provider's event stream only
- * buffers the whole reply. The freeze therefore sits at the response body: the
- * `fetch` pi hands the provider is wrapped, and the provider is handed a body
- * stream whose `pull()` waits while the gate is frozen. While it waits, nothing
- * reads the upstream socket: the kernel's buffers fill, TCP pushes back, and
- * the server stops mid-token. Opening the gate lets the same `pull()` go on
- * reading the same HTTP response, token for token — no second request, nothing
- * replayed. That is the whole of §9's pause.
- *
- * `abandon` is not a pause: it lets go of every body, so the run ends aborted.
- * It exists for the paths that are interrupting anyway — a line or a command
- * written while the agent is held, `^x`, and a collapse.
- *
- * The gate is per session and covers every conversation the session serves: the
- * models the harness is given are gated once (`gate`), so the agent, its tasks,
- * and its hooks all pass through the same gate. `options.fetch` is pi's own
- * request option for exactly this (`ProviderRequestOptions.fetch`), so nothing
- * about a request changes; only the body that comes back.
- */
+// -> ADR-0008 -- §9: a pause holds the response body, and the same response goes on after it
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { ModelRef } from "@earendil-works/pi-durable";
 
@@ -32,28 +6,22 @@ import { isLocalProvider } from "./config.js";
 import type { createModelTelemetry } from "./model-telemetry.js";
 
 export interface StreamFreeze {
-  /**
-   * Hold a live response body. False when nothing is in flight, so the pause
-   * lands on the round of tool calls instead and the agent starts nothing of
-   * its own.
-   */
+  // -> ADR-0008 -- §9: with nothing to hold, the pause lands on the round of tool calls
+  /** Closes the gate. False, and the gate is left as it was, when no response body is in flight. */
   freeze(): boolean;
-  /** Let a held body go on. False when none was held. */
+  /** Opens the gate, and held bodies go on. False when it was open. */
   resume(): boolean;
-  /** Let go of every body: the connection is torn down and the run ends aborted. */
+  /** Lets go of every body: the connection is torn down. It does not stop the run: pi sees a broken stream. */
   abandon(): void;
-  /** Whether a body is held right now. */
+  /** Whether the gate is closed. */
   frozen(): boolean;
   /** Whether any response body is in flight, held or not. */
   live(): boolean;
-  /**
-   * The models to hand the harness: the registry's own, except that every
-   * request's response body goes through the gate. Call once, before opening.
-   */
+  /** The registry for the harness, with every response body behind the gate. Call once, before opening. */
   gate(models: Models, telemetry?: ReturnType<typeof createModelTelemetry>, selected?: () => ModelRef): Models;
 }
 
-/** One upstream body in flight, with its own dying mark. */
+/** One upstream body in flight; `dying` once it is let go of. */
 interface BodyState {
   dying: boolean;
 }
@@ -72,31 +40,21 @@ export function createStreamFreeze(): StreamFreeze {
     waiters = [];
     for (const resolve of list) resolve();
   };
-  // Register first, then re-check: the freeze can lift between `pull`'s check
-  // and this push, and a waiter pushed after its signal was consumed would
-  // sleep forever. Resolving early is safe — `pull` loops back and parks again
-  // if the gate is still frozen.
+  // -> ADR-0008 -- §9: register first, then check again, or a waiter could sleep forever
   const wait = () =>
     new Promise<void>((resolve) => {
       waiters.push(resolve);
       if (!frozen) resolve();
     });
 
-  /**
-   * A body that reads upstream only while the gate is open, and is held
-   * mid-stream while it is frozen. The consumer calls `pull` again, so parking
-   * here parks the read itself, not the reply.
-   */
+  /** A body that reads upstream only while the gate is open. */
   const gatedBody = (upstream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> => {
     const reader = upstream.getReader();
     const state: BodyState = { dying: false };
     bodies.add(state);
     const done = () => bodies.delete(state);
-    // A chunk that has been read but not yet handed on. It is delivered only
-    // once the gate is open, because a read already in flight when the pause
-    // lands comes back with the server's next token: enqueueing it blindly would
-    // let the reply creep one token past the pause, which is exactly what the
-    // test that guards this refuses.
+    // -> ADR-0008 -- §9: a read in flight when the pause lands must wait too
+    /** A chunk that has been read but not yet handed on. */
     let held: Uint8Array | undefined;
     return new ReadableStream<Uint8Array>({
       async pull(controller) {
@@ -105,15 +63,13 @@ export function createStreamFreeze(): StreamFreeze {
             try {
               await reader.cancel();
             } catch {
-              // The server is already gone; nothing to let go of.
+              // -> ADR-0008 -- §9: the server is already gone
             }
             controller.error(ABORT());
             done();
             return;
           }
-          // While frozen nothing is read and nothing is delivered: the socket
-          // stops being drained and the server is pushed back on. This, and only
-          // this, is the pause.
+          // -> ADR-0008 -- §9: this, and only this, is the pause
           if (frozen) {
             await wait();
             continue;
@@ -121,8 +77,7 @@ export function createStreamFreeze(): StreamFreeze {
           if (held !== undefined) {
             controller.enqueue(held);
             held = undefined;
-            // Delivery happened; the consumer's next pull comes when it wants
-            // more. Looping here instead would spin the gate reading upstream.
+            // -> ADR-0008 -- §9: to loop here instead would go on reading upstream
             return;
           }
           let reading: { done: boolean; value?: Uint8Array | undefined };
@@ -138,8 +93,6 @@ export function createStreamFreeze(): StreamFreeze {
             done();
             return;
           }
-          // Read, but not yet given: the loop re-checks the gate above before
-          // this chunk reaches the consumer.
           if (reading.value !== undefined) held = reading.value;
         }
       },
@@ -148,7 +101,7 @@ export function createStreamFreeze(): StreamFreeze {
         try {
           await reader.cancel(reason);
         } catch {
-          // The server is already gone; nothing to let go of.
+          // -> ADR-0008 -- §9: the server is already gone
         }
         done();
       },
@@ -170,22 +123,10 @@ export function createStreamFreeze(): StreamFreeze {
     };
 
   return {
-    /**
-     * A shallow copy of the registry with its two streaming calls gated and
-     * recovered llama-swap model lookups reconciled with the selection. Auth,
-     * catalog enumeration, and refresh remain the registry's own. The gate belongs here rather
-     * than on the provider object because the provider is shared by every
-     * session on it (`configuredModels` builds it once): wrapping it would
-     * outlive the session that froze it, and double-wrap after a collapse.
-     */
+    // -> ADR-0008 -- §9: on the registry, because the provider outlives the session
     gate(models: Models, telemetry?: ReturnType<typeof createModelTelemetry>, selected?: () => ModelRef): Models {
       const gated = Object.create(models) as Models;
-      // A durable generation can be reopened after preparation committed but
-      // before its request started. Its checkpoint still names the old model,
-      // even though the agent document has been updated. Resolve that request
-      // to the person's current llama-swap selection, including its capacity
-      // and endpoint, rather than sending the checkpoint's stale id. This is
-      // per session and never alters a stream already in flight.
+      // -> ADR-0008 -- §10: a reopened request still names the old model
       Object.defineProperty(gated, "getModel", {
         value: (provider: string, id: string) => {
           const current = selected?.();

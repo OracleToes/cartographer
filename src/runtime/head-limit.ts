@@ -1,32 +1,22 @@
-/**
- * The head limit of the agent's `collapse` (§4), and what takes the space in
- * a forecast head. The `collapse` tool refuses with this listing, and the
- * state block and footer name the largest pins from it when a collapse now
- * would not help (§5.3). One listing, so the two cannot drift.
- */
+// -> ADR-0005 -- §11: one listing for the refusal, the state and the stop
 import { handleOf } from "../domain/handles.js";
 import { NEXT_LEDGER_ID } from "../domain/projection.js";
 import { estimateTokens } from "../domain/estimate.js";
 import { COLLAPSE_WARNING_PERCENT } from "../domain/state-block.js";
 import type { CollapseForecast } from "./collapse.js";
 
-/** How many percentage points the new head must leave under the collapse warning. */
+/** Points from the collapse warning down to the head limit; fewer, or none, where the floor is higher. */
 export const HEAD_LIMIT_GAP_POINTS = 10;
 
-/**
- * The lowest head limit, in percent of the window. System, tools and a state
- * block take ~5k tokens, ~15% of a 32k window: a limit under 20% would leave
- * almost no room for a head, so a low warning would make nearly every
- * collapse refuse (or the escape would let every one through).
- */
+// -> ADR-0005 -- §11: a lower limit would refuse nearly every collapse
+/** The lowest head limit, in percent of the window. */
 export const HEAD_LIMIT_FLOOR_PERCENT = 20;
 
-/** The head limit for a collapse warning: the gap under it, never below the floor. */
+/** In percent of the window: the gap under the warning, never below the floor. */
 export function headLimitPercent(warningPercent: number = COLLAPSE_WARNING_PERCENT): number {
   return Math.max(HEAD_LIMIT_FLOOR_PERCENT, warningPercent - HEAD_LIMIT_GAP_POINTS);
 }
 
-/** How the limit relates to the warning, in one plain sentence. */
 export function headLimitSentence(warningPercent: number = COLLAPSE_WARNING_PERCENT): string {
   const limit = headLimitPercent(warningPercent);
   return limit === warningPercent - HEAD_LIMIT_GAP_POINTS
@@ -47,11 +37,7 @@ export interface HeadCost {
   pin?: true;
 }
 
-/**
- * What takes the space in a forecast head, unit by unit, in projection order.
- * `fileHandle` names a pinned file by its stable handle (absent: the path).
- * `messageId` is the Chat record of the collapse being forecast, if any.
- */
+/** The units of a forecast head, in its order. `messageId`: the Chat record of the collapse itself, if any. */
 export async function headCosts(
   forecast: CollapseForecast,
   them: string,
@@ -90,11 +76,8 @@ export function largestCosts(costs: readonly HeadCost[], count: number): HeadCos
   return [...costs].sort((left, right) => right.tokens - left.tokens).slice(0, count);
 }
 
-/**
- * What no change by the agent can remove: what sits beside the head plus each
- * fixed unit. When that alone is above the limit, no collapse by the agent can
- * get under it, so the limit is not applied (the deadlock escape).
- */
+// -> ADR-0005 -- §11: when this alone is above the limit, the limit is not applied
+/** Tokens that no change by the agent can remove: `beside` the head, plus each fixed unit. */
 export function unremovableTokens(beside: number, costs: readonly HeadCost[]): number {
   return beside + costs.reduce((sum, cost) => sum + (cost.fixed === undefined ? 0 : cost.tokens), 0);
 }

@@ -1,16 +1,4 @@
-/**
- * The keyboard-shortcuts panel (§8, Posting's `f1`).
- *
- * Posting answers "what can I press here?" with a scrollable modal that lists
- * every binding in effect, grouped, with the keys in one column and the verb in
- * another. It is the long form of the footer, drawn from the same registry, so
- * it is never a document that has to be kept in step by hand.
- *
- * Ours also carries the two things that are not keystrokes: the commands'
- * palette-only entries, and the slash commands that still exist for typing
- * (`/copy` and friends). A person should never have to read source to find out
- * what the app can do.
- */
+// -> ADR-0010 -- §4: the long form of the footer, drawn from the same list
 import { matchesKey, wrapTextWithAnsi, type Component, type Focusable } from "@earendil-works/pi-tui";
 
 import type { Command } from "./commands.js";
@@ -33,7 +21,8 @@ export class HelpPanel implements Component, Focusable {
   constructor(
     private readonly commands: readonly Command[],
     private readonly extras: () => HelpExtra[],
-    /** Rows the panel may take, borders included: an overlay is cut at its height, and a cut panel has no foot. */
+    // -> ADR-0010 -- §4: pi-tui cuts an overlay at its height, and a cut panel has no foot
+    /** Rows the panel may take, borders included. */
     private readonly height: () => number = () => Number.MAX_SAFE_INTEGER,
   ) {}
 
@@ -49,14 +38,13 @@ export class HelpPanel implements Component, Focusable {
   }
 
   invalidate(): void {
-    // Stateless.
+    // -> ADR-0010 -- §4: the rows are made again at every render
   }
 
   render(width: number): string[] {
     const body: string[] = [];
 
-    // Grouped by name, in the order the groups first appear: the registry is
-    // written screen by screen, but a person reads the panel group by group.
+    // -> ADR-0010 -- §4: a person reads the panel group by group
     const rows: Array<{ group?: string; key: string; label: string; hint?: string }> = [];
     const order: string[] = [];
     for (const command of this.commands) if (!order.includes(command.group)) order.push(command.group);
@@ -87,8 +75,7 @@ export class HelpPanel implements Component, Focusable {
       });
     }
 
-    // Overlays in pi-tui are rendered via `render(width)` directly rather than
-    // through `ScrollView` layout, so HelpPanel clamps its own scroll offset.
+    // -> ADR-0010 -- §4: an overlay has no ScrollView, so the panel limits its own offset
     const room = Math.max(1, Math.min(body.length, this.height() - 2));
     this.offset = Math.max(0, Math.min(this.offset, body.length - room));
     const shown = body.slice(this.offset, this.offset + room);
@@ -100,7 +87,7 @@ export class HelpPanel implements Component, Focusable {
   }
 }
 
-/** A key as it is spelled on a keycap: the modifier glyphs Posting uses, and nothing clever. */
+/** A key as it is spelled on a keycap: `^p`, `⇧⇥`, `esc`. */
 export function keyText(key: string): string {
   return key
     .replace(/^ctrl\+/, "^")

@@ -1,25 +1,4 @@
-/**
- * The collapse (§4) and the archive (§3.3, §4.1).
- *
- * One Pi store per generation. A collapse ends the live context, creates a
- * fresh store for the new generation, and moves what is leaving into the
- * archive — Carto's own database under `.brain/`, not the old store. The old
- * store is then deleted whole, which is what makes the sweep a real deletion
- * of the previous context rather than of a copy (§3.4); the archive's rows are
- * the record of what survived it.
- *
- * The sweep and the Brain's writes for the collapse land in one transaction
- * (§2): a crash during a collapse cannot leave a Brain that lost a record to a
- * sweep the archive never took, or an archive holding something the Brain
- * still has.
- *
- * The frozen projection snapshot for a generation is written once, at
- * creation, and is immutable until purge.
- *
- * Recovery uses a journal committed with the Brain and archive. A transition
- * that did not commit keeps its original store; one that committed keeps its
- * destination. Unjournaled stores whose history is ambiguous are preserved.
- */
+// -> ADR-0005 -- §1: one store for each generation, and the old one is deleted whole
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -43,7 +22,8 @@ import { applyWrite, type BrainWrite } from "../domain/brain.js";
 import { assertFileScope, isImageFile, lexicalProjectPath, readProjectSettings, resolvePinnedFile, resolveReadReference } from "./workspace.js";
 import { contextDirectory, orderProjection, readGenerationFacts, removeSnapshot, snapshotPaths, writeSnapshot, type SnapshotUnit } from "./projection-files.js";
 
-/** The previous head's units. A sidecar written before units existed has none: the default order, once. */
+// -> ADR-0004 -- §12: with no units, the default order is used
+/** The units of the previous head; empty when its sidecar has none or cannot be read. */
 function snapshotUnitOrder(path: string): SnapshotUnit[] {
   try {
     const sidecar = JSON.parse(readFileSync(path, "utf8")) as { units?: unknown };
@@ -109,7 +89,7 @@ export function discoverGenerations(root: string): GenerationFiles[] {
       mtimeMs,
     });
   }
-  // Newest first. Ties fall back to the generation name, which starts with a timestamp.
+  // -> ADR-0005 -- §1: a generation's name starts with a timestamp
   return generations.sort((left, right) => (right.mtimeMs - left.mtimeMs) || right.generation.localeCompare(left.generation));
 }
 
@@ -122,17 +102,14 @@ function unlinkIfExists(path: string): void {
   try {
     unlinkSync(path);
   } catch {
-    // already gone
+    // -> ADR-0005 -- §3: recovery checks afterwards that the files are gone
   }
 }
 
 const activeCollapses = new Set<string>();
 
-/**
- * Resolve an interrupted cross-database collapse before the ordinary generation
- * cleanup runs. The Brain journal is written before any destination file and is
- * committed atomically with the sweep. Never infer success from timestamps.
- */
+// -> ADR-0005 -- §3: never infers success from timestamps
+/** Finishes or undoes a cut-off collapse, or throws and keeps its journal. `finishing`: the collapse itself calls. */
 export async function recoverCollapse(root: string, brain: BrainStore, finishing = false): Promise<void> {
   if (activeCollapses.has(resolve(root)) && !finishing) throw new Error("A collapse is still running for this project.");
   await brain.recoverCollapseJournal(async (journal) => {
@@ -161,8 +138,7 @@ export async function recoverCollapse(root: string, brain: BrainStore, finishing
     }
     const discardId = journal.committed ? journal.source : journal.destination;
     const discard = generationPaths(root, discardId);
-    // A partially written destination is disposable only before the Brain commit;
-    // after commit, the old source is disposable only because the archive owns it.
+    // -> ADR-0005 -- §3: the old store may go only because the archive has what it held
     unlinkIfExists(discard.store);
     if (existsSync(discard.store)) throw new Error("Collapse recovery could not remove the superseded store; its journal remains for retry.");
     unlinkIfExists(`${discard.store}-wal`);
@@ -174,17 +150,12 @@ export async function recoverCollapse(root: string, brain: BrainStore, finishing
   });
 }
 
-/**
- * Bring the generations in line with the rules at open. Returns the live
- * generation, or null when none is valid and one must be created.
- */
+/** The live generation, or null when one must be created, and the names of the remainders it removed. */
 export async function reconcileGenerations(root: string, brain: BrainStore): Promise<{ live: GenerationFiles | null; removed: string[] }> {
   await recoverCollapse(root, brain);
   const generations = discoverGenerations(root);
   const stores = generations.filter((generation) => generation.hasStore);
-  // Legacy unjournaled crash remainders are ambiguous: a newer store may have
-  // been created before the sweep committed. Also, a store whose snapshot has
-  // gone missing may still hold the only copy of live messages. Never guess.
+  // -> ADR-0005 -- §3: such a store may hold the only copy of live messages
   if (stores.some((generation) => !generation.hasMarkdown || !generation.hasSidecar)) {
     throw new Error("A generation store is missing its snapshot; all generation files were preserved for recovery.");
   }
@@ -199,32 +170,18 @@ export async function reconcileGenerations(root: string, brain: BrainStore): Pro
   return { live: stores[0] ?? null, removed };
 }
 
-/**
- * The ephemeral items a generation's store held, as the archive takes them.
- *
- * Read from the store's own entries table (`entries`, under the `live_`
- * prefix, one JSON `record` per row), before the store is deleted whole — what
- * a sweep moves out of a store, it moves out of a store that is then gone
- * (§3.4). Each item is kept as what it was, so a restore can put it back as
- * that thing (§3.3), and the entity a result came from is derived the same way
- * the prompt derives it (§5.4): the call it answers already carries the handle.
- *
- * Only what §3.1 calls ephemeral is taken. A Brain record or a Chat record is
- * not in the store's body and is not swept here; a record leaves the Brain by
- * its own mark (§4.1).
- */
+// -> ADR-0005 -- §4: what is taken, and as what
+/** The ephemeral items that are still in a store's context. Throws when the store cannot be read. */
 export async function readGenerationEphemera(storePath: string, generation: string): Promise<IncomingItem[]> {
   if (!existsSync(storePath)) throw new Error(`Live generation store is missing: ${storePath}`);
-  // Failure to read the old store must abort collapse before the store is
-  // removed. Treating a damaged database as an empty one destroys its only copy.
+  // -> ADR-0005 -- §5: a damaged store read as an empty one would lose the only copy
   const database = await openNodeSqliteDatabase(storePath, { mode: "read-only" });
   try {
     const table = await database.get<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'live_entries'",
     );
     if (table === undefined) {
-      // A freshly created generation has an empty SQLite file before Pi opens
-      // it. A database with other tables but no entries is not that state.
+      // -> ADR-0005 -- §5: a new store has no tables until Pi opens it
       const other = await database.get<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1",
       );
@@ -234,12 +191,7 @@ export async function readGenerationEphemera(storePath: string, generation: stri
     const rows = await database.all<{ id: string; head: number | null; record: string }>(
       "SELECT id, head, record FROM live_entries ORDER BY id",
     );
-    // Only what is still in the context is swept. A head marker starts a new
-    // context — a reset — and everything before it is already out of the model's
-    // view, so sweeping it would put text in the archive that the collapse did
-    // not take out of the context. Compaction is declined here and a collapse
-    // builds a new store rather than cutting, so the newest head is the whole of
-    // it; there is no second, later cut to walk.
+    // -> ADR-0005 -- §5: what is before the newest head marker has left the context already
     const newestHead = rows.reduce<number>((latest, row) => (row.head === null ? latest : Math.max(latest, Number(row.id))), 0);
     const tools = new Map<string, { name: string; path?: string }>();
     const callMessages = new Map<string, unknown>();
@@ -251,8 +203,7 @@ export async function readGenerationEphemera(storePath: string, generation: stri
       });
     const removed = removedPartKeys(parsed.map(({ entry }) => entry), generation);
     const changedParts = editedPartValues(parsed.map(({ entry }) => entry), generation);
-    // Pi's context edits supersede the raw model contribution. A delete applied
-    // now must not reappear in the archive when the old store is swept.
+    // -> ADR-0005 -- §5: an item deleted now must not come back in the archive
     const edits = new Map<string, NonNullable<StoredEntry["edits"]>[number]>();
     for (const { entry } of parsed) {
       for (const edit of entry.edits ?? []) edits.set(String(edit.target), edit);
@@ -262,8 +213,7 @@ export async function readGenerationEphemera(storePath: string, generation: stri
       if (edit !== undefined) item.entry = { ...item.entry, model: edit.action === "replace" ? (edit.messages ?? []) : [] };
     }
     for (const { original } of parsed) {
-      // Keep pairing metadata even when an edit removed the call. The result's
-      // original bytes must still be recoverable rather than silently discarded.
+      // -> ADR-0005 -- §5: a result needs its call, also when an edit removed the call
       for (const call of toolCallsOf(original)) tools.set(call.id, call);
       for (const message of original.model ?? []) {
         if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
@@ -274,8 +224,7 @@ export async function readGenerationEphemera(storePath: string, generation: stri
         }
       }
     }
-    // Prefer the call actually in the context when saving a result's restore
-    // payload, but retain the original as a fallback for an omitted call.
+    // -> ADR-0005 -- §5: the call as it is in the context now is preferred
     for (const { entry } of parsed) {
       for (const call of toolCallsOf(entry)) tools.set(call.id, call);
       for (const message of entry.model ?? []) {
@@ -294,8 +243,7 @@ export async function readGenerationEphemera(storePath: string, generation: stri
       const keys = oldMessage?.role === "assistant" && message?.role === "assistant"
         ? stablePartKeys(oldMessage.content, message.content, removed.get(id) ?? new Set(), changedParts.get(id))
         : undefined;
-      // The entity is what a restore needs to put the item back where it was:
-      // the tool call's own id, and for a result the call it answers.
+      // -> ADR-0005 -- §5: a restore needs the id of the call
       const callId = callIdOf(entry);
       const call = callId === undefined ? undefined : tools.get(callId);
       const tool = call?.name;
@@ -309,7 +257,7 @@ export async function readGenerationEphemera(storePath: string, generation: stri
           const callMessage = callMessages.get(callId);
           if (callMessage !== undefined) model = [callMessage, withoutResultFooter(message)];
         } else if (message?.role === "user") {
-          // Restored without the block the message once carried: that was a past state.
+          // -> ADR-0005 -- §5: the state block it once carried is a past state
           model = [{ ...message, content: withoutBlockPart(message.content) }];
         }
         incoming.push({
@@ -331,12 +279,8 @@ export async function readGenerationEphemera(storePath: string, generation: stri
   }
 }
 
-/**
- * The last `X`/`R`/`S` number a generation's store used (§5.4): its base plus
- * every item its log numbered, an omitted one included. The next generation's
- * numbering starts above this, so a number is never given twice, whatever was
- * swept or pinned. A missing or empty store used nothing.
- */
+// -> SPEC.md -- §5.4: the next generation numbers above these
+/** The last `X`, `R` and `S` numbers a store used, omitted items included; `base` when it holds no entries. */
 export async function readGenerationHandleTotals(storePath: string, base: HandleBase): Promise<HandleBase> {
   if (!existsSync(storePath)) throw new Error(`Live generation store is missing: ${storePath}`);
   const database = await openNodeSqliteDatabase(storePath, { mode: "read-only" });
@@ -357,7 +301,7 @@ export async function readGenerationHandleTotals(storePath: string, base: Handle
   }
 }
 
-/** One row of the store's entries table, as far as the sweep reads it. */
+/** One row of the store's `live_entries` table, as far as it is read here. */
 interface StoredEntry {
   kind?: string;
   data?: unknown;
@@ -365,12 +309,8 @@ interface StoredEntry {
   edits?: Array<{ target: string | number; action: "omit" | "replace"; messages?: Array<{ role?: string; content?: unknown }> }>;
 }
 
-/**
- * Keep a part's original key after Carto edits a sibling. The original entry
- * remains in Pi's append-only log, and each edit records the exact removed key.
- * Never guess if another writer changed the contribution or an old edit cannot
- * be reconciled: guessing could delete or pin a different, identical sibling.
- */
+// -> ADR-0005 -- §6: a guess could delete or pin a different, identical part
+/** The original keys of the parts in `current`. Throws when they cannot be told for certain. */
 export function stablePartKeys(original: unknown, current: unknown, removed: ReadonlySet<string>, changed?: ReadonlyMap<string, string>): string[] {
   if (!Array.isArray(original) || !Array.isArray(current)) throw new Error("Cannot identify edited context parts safely");
   let thinking = 0;
@@ -386,7 +326,7 @@ export function stablePartKeys(original: unknown, current: unknown, removed: Rea
   return candidates.map(({ key }) => key);
 }
 
-/** Exact edited values, recorded with Pi's context edit so identities are never guessed. */
+/** The new JSON of each part that Carto edited, by entry id and part key. */
 export function editedPartValues(entries: readonly { kind?: string | undefined; data?: unknown }[], generation: string): Map<string, Map<string, string>> {
   const changed = new Map<string, Map<string, string>>();
   for (const entry of entries) {
@@ -402,7 +342,7 @@ export function editedPartValues(entries: readonly { kind?: string | undefined; 
   return changed;
 }
 
-/** Carto's persisted part removals, keyed by original entry id. */
+/** The keys of the parts that Carto removed, by entry id. */
 export function removedPartKeys(entries: readonly { kind?: string | undefined; data?: unknown }[], generation: string): Map<string, Set<string>> {
   const removed = new Map<string, Set<string>>();
   for (const entry of entries) {
@@ -418,7 +358,6 @@ export function removedPartKeys(entries: readonly { kind?: string | undefined; d
   return removed;
 }
 
-/** A tool call in one entry, by the id the model issued and the tool's name. */
 function toolCallsOf(entry: StoredEntry): Array<{ id: string; name: string; path?: string }> {
   const calls: Array<{ id: string; name: string; path?: string }> = [];
   for (const message of entry.model ?? []) {
@@ -427,9 +366,7 @@ function toolCallsOf(entry: StoredEntry): Array<{ id: string; name: string; path
       if (part === null || typeof part !== "object" || (part as { type?: unknown }).type !== "toolCall") continue;
       const call = part as { id?: unknown; name?: unknown; arguments?: unknown };
       if (typeof call.id !== "string" || typeof call.name !== "string") continue;
-      // What a `read` was a read of is in the call's arguments, and the call is
-      // the last place it exists once the store is gone: a result says only
-      // what came back. Keeping it lets the archive say what restoring means.
+      // -> ADR-0005 -- §5: only the call says what a `read` was a read of
       const args = call.arguments;
       const path =
         args !== null && typeof args === "object" && typeof (args as { path?: unknown }).path === "string"
@@ -441,7 +378,7 @@ function toolCallsOf(entry: StoredEntry): Array<{ id: string; name: string; path
   return calls;
 }
 
-/** The tool call a tool result answers, when the entry is one. */
+/** The call that a tool result answers; undefined for any other entry. */
 function callIdOf(entry: StoredEntry): string | undefined {
   for (const message of entry.model ?? []) {
     const id = (message as { toolCallId?: unknown }).toolCallId;
@@ -450,12 +387,12 @@ function callIdOf(entry: StoredEntry): string | undefined {
   return undefined;
 }
 
-/** The model context one entry carried, as the text a person would read. */
+/** The reasoning and the text of an entry, blank parts left out. */
 function modelTexts(entry: StoredEntry): { thinking: string[]; text: string[] } {
   const thinking: string[] = [];
   const text: string[] = [];
   for (const rawMessage of entry.model ?? []) {
-    // A tool result's text is its content: the state footer is not part of it.
+    // -> ADR-0004 -- §8: the state footer is not part of a result's text
     const message = withoutResultFooter(rawMessage);
     if (!Array.isArray(message.content)) {
       if (typeof message.content === "string" && message.content.trim().length > 0) text.push(message.content);
@@ -474,23 +411,13 @@ function modelTexts(entry: StoredEntry): { thinking: string[]; text: string[] } 
   return { thinking, text };
 }
 
-/**
- * What one entry contributes to the archive. Nothing for the bookkeeping an
- * entry can also carry — a marker, a reset, a diagnostics payload — because
- * none of it is something the person could have been reading.
- */
-/**
- * The id a swept ephemeral item goes by, and the id the person pins it under.
- *
- * Both sides call this: the collapse, when it writes the item into the archive
- * and decides whether a pin keeps it here, and the Context view, which offers
- * the pin. A pin is only a promise if it names the thing being swept, so the
- * name is made in one place rather than each side spelling it out.
- */
+// -> ADR-0005 -- §4: a pin is a promise only if it names the thing that is swept
+/** The id of an ephemeral item, when it is swept and when it is pinned. */
 export function ephemeralItemId(generation: string, entryId: string | number, key: string): string {
   return `${generation}:${entryId}:${key}`;
 }
 
+/** The items one entry gives the archive; none for bookkeeping, a `chat` call or a kept state block. */
 export function ephemeralPartsOf(entry: StoredEntry, tool: string | undefined, keys?: readonly string[]): Array<{ key: string; value: NonNullable<IncomingItem["ephemeral"]> }> {
   const parts: Array<{ key: string; value: NonNullable<IncomingItem["ephemeral"]> }> = [];
   const role = entry.model?.find((message) => typeof message.role === "string")?.role;
@@ -521,33 +448,22 @@ export function ephemeralPartsOf(entry: StoredEntry, tool: string | undefined, k
     const containsImage = Array.isArray(content) && content.some((part) => part !== null && typeof part === "object" && (part as { type?: unknown }).type === "image");
     const result = [...text, ...(containsImage ? ["[image]"] : [])].join("\n");
     if (result.trim().length === 0) return parts;
-    // A read's result is its own kind, because that is the one a restore has to
-    // make true again rather than merely put back (§5.5).
+    // -> SPEC.md -- §5.5: a collapse reads a pinned `read` again
     const kind: EphemeralKind = tool === "read" ? "readResult" : "toolResult";
     parts.push({ key: "r", value: { kind, text: result } });
     return parts;
   }
-  // A person's message is the one kind that is somebody's words rather than the
-  // model's own: restoring it puts a message back, so it is not `plainText`.
-  // A kept state block is Carto's own message, rebuilt fresh in the next store:
-  // it is not the person's, and archiving it would only bury real items.
-  // A person's message may carry the block that started its run as a leading
-  // part: that part is Carto's, so the person's words are read without it.
+  // -> ADR-0005 -- §4: a state block is Carto's own message, not the person's words
   const personText = role === "user" ? userText(entry.model?.find((message) => message.role === "user")?.content) : undefined;
   if (personText !== undefined && isStateBlockText(personText)) return parts;
   const kind: EphemeralKind = role === "user" ? "personMessage" : "plainText";
-  // A user message can contain multiple text blocks, but is one Chat line and
-  // one selectable contribution. Its recorded text concatenates those blocks.
+  // -> ADR-0005 -- §4: a message is one item, however many text blocks it has
   const values = personText !== undefined ? [personText] : text;
   for (const [index, value] of values.entries()) if (value.trim()) parts.push({ key: `x${index}`, value: { kind, text: value } });
   return parts;
 }
 
-/**
- * A pinned file's text as it stands, or `undefined` when it cannot be read:
- * missing, inaccessible, or not a regular file. The head says
- * so in its place, and the pin's stale mark does the same in the state.
- */
+/** The file as it is now; undefined when it is missing, not readable, not a regular file, or an image. */
 function readPinnedFile(root: string, path: string, readResult = false): string | undefined {
   let real: string | null;
   try { real = readResult ? resolveReadReference(root, path, readProjectSettings(root).pathScope) : resolvePinnedFile(root, path); }
@@ -561,24 +477,19 @@ function readPinnedFile(root: string, path: string, readResult = false): string 
   }
 }
 
-/** The read tool's own bounds on what one read returns (pi-durable's `read`). */
+// -> ADR-0005 -- §7: the limits of pi-durable's own `read`
 const READ_MAX_LINES = 2000;
 const READ_MAX_BYTES = 50 * 1024;
 
-/** pi-durable's `formatSize`, so a note says a size the way `read` says it. */
+// -> ADR-0005 -- §7: a copy of pi-durable's `formatSize`, which it does not export
 function formatReadSize(bytes: number): string {
   if (bytes < 1024) return `${bytes}B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
 }
 
-/**
- * The text a fresh `read` of `path` with this `offset` and `limit` would give,
- * from the file's current `text`: the selected lines, then the harness notes
- * the tool adds (lines left, truncation), rendered as pi-durable renders them.
- * An offset past the end gives the tool's own error, never a throw. Used only
- * for a sliced read; a whole-file pin keeps the file's text as it is.
- */
+// -> ADR-0005 -- §7: the same text as a fresh `read` of that slice
+/** The lines and the notes that `read` adds. An offset past the end gives its error text, never a throw. */
 export function renderReadSlice(text: string, path: string, offset: number | undefined, limit: number | undefined): string {
   const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
   const lines = body.split("\n");
@@ -596,7 +507,7 @@ export function renderReadSlice(text: string, path: string, offset: number | und
     end = Math.max(start, Math.trunc(endLine) < 0 ? Math.max(total + Math.trunc(endLine), 0) : Math.trunc(endLine)); // a negative end counts from the last line, as `slice` does
   }
   const selected = lines.slice(start, end).join("\n");
-  // Counted like the tool's `truncateHead`: a trailing newline adds no line.
+  // -> ADR-0005 -- §7: counted as `read` counts, so a last newline adds no line
   const counted = selected === "" ? [] : selected.endsWith("\n") ? selected.split("\n").slice(0, -1) : selected.split("\n");
   const bytes = Buffer.byteLength(selected, "utf8");
   let output = selected;
@@ -605,7 +516,7 @@ export function renderReadSlice(text: string, path: string, offset: number | und
     const first = counted[0] ?? "";
     const firstBytes = Buffer.byteLength(first, "utf8");
     if (firstBytes > READ_MAX_BYTES) {
-      // The first line alone is over the byte limit: its start, cut on a character.
+      // -> ADR-0005 -- §7: the first line alone is over the byte limit
       let cut = Buffer.from(first, "utf8").subarray(0, READ_MAX_BYTES).toString("utf8");
       if (cut.endsWith("\uFFFD") && !first.startsWith(cut)) cut = cut.slice(0, -1);
       const shown = Buffer.byteLength(cut, "utf8");
@@ -632,17 +543,11 @@ export function renderReadSlice(text: string, path: string, offset: number | und
   return [output, ...(message === undefined ? [] : [note(message.severity, message.text)])].filter((part) => part !== "").join("\n");
 }
 
-/** The package `read` tool's parameters, made once: the schema its calls are coerced by. */
+/** The parameters of the package's `read` tool; undefined until the first use. */
 let readParameters: Tool["parameters"] | undefined;
 
-/**
- * The slice a `read` call asked for: its `offset` and `limit`, coerced the way
- * the harness coerces them before `read` runs (pi-ai's `validateToolArguments`
- * with the `read` tool's own schema), so `"10"` from a small model is the 10 the
- * read used. Each is kept only when it is then a finite number. A read without
- * them is a whole-file read and gives `{}`. Arguments that fail the schema are
- * taken as they are.
- */
+// -> ADR-0005 -- §7: `"10"` from a small model is the 10 that the read used
+/** The `offset` and `limit` of a `read` call, as the tool takes them; `{}` for a whole-file read. */
 export function readSliceOf(args: unknown): { offset?: number; limit?: number } {
   if (args === null || typeof args !== "object") return {};
   let coerced: unknown = args;
@@ -659,13 +564,8 @@ export function readSliceOf(args: unknown): { offset?: number; limit?: number } 
   };
 }
 
-/**
- * A pinned `read` result as the collapse reads it again (§5.5): the slice the
- * read took, from the file as it now stands, or the whole file when the read
- * took none (and for a pin stored before reads kept their slice). `undefined`
- * when the file cannot be read. The collapse and its forecast both come here,
- * so what the head holds and what is measured are the same text.
- */
+// -> ADR-0005 -- §7: the collapse and its forecast must read the same text
+/** A pinned `read` read again: its slice, or the whole file if it took none. Undefined when it cannot be read. */
 export function readPinnedRead(root: string, entity: NonNullable<PinnedEphemeral["entity"]>): string | undefined {
   if (entity.path === undefined) return undefined;
   const text = readPinnedFile(root, entity.path, true);
@@ -673,7 +573,7 @@ export function readPinnedRead(root: string, entity: NonNullable<PinnedEphemeral
   return renderReadSlice(text, entity.path, entity.offset, entity.limit);
 }
 
-/** Resolve project paths and their symlink targets, returning null when inaccessible. */
+/** The path under the real root; null when it, or where its links lead, is outside the project or in `.brain`. */
 function safeResolve(root: string, path: string): string | null {
   try {
     assertFileScope(root, path, "strict");
@@ -683,17 +583,13 @@ function safeResolve(root: string, path: string): string | null {
   }
 }
 
-/** Read current file pins for a newly frozen projection. */
+/** Each pinned file read now, by the path of its pin; undefined when it cannot be read. */
 export function pinnedFileTexts(root: string, brain: CartoBrain): Map<string, string | undefined> {
   return new Map(brain.files.map((file) => [file.path, readPinnedFile(root, file.path)]));
 }
 
-/**
- * The `F` handle of each pinned file the head will name (§5.4), by pin path.
- * A file that was read at this collapse is on disk, so collapsing touches it:
- * it gets a handle if it has none. A file that could not be read is stale and
- * gets none. Done here, before the pure projection runs.
- */
+// -> ADR-0005 -- §7: the head names each file it holds by its handle
+/** The `F` handle of each pinned file that could be read, by the path of its pin; a new one if it had none. */
 export async function pinnedFileHandleMap(root: string, brain: BrainStore, files: CartoBrain["files"], texts: ReadonlyMap<string, string | undefined>): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   const table = files.length === 0 ? undefined : await brain.treeHandles(root);
@@ -709,14 +605,11 @@ export async function pinnedFileHandleMap(root: string, brain: BrainStore, files
   return found;
 }
 
-/** A pinned file's text with the stat it was read under. */
+/** The text of a file with the stat it was read under, by its full path. */
 export type PinnedTextCache = Map<string, { mtimeMs: number; size: number; text: string | undefined }>;
 
-/**
- * `pinnedFileTexts` for a caller that asks every round: a file whose path,
- * mtime and size are unchanged is not read again, only stat'd. Same texts as
- * `pinnedFileTexts` (a file that cannot be resolved or read maps to undefined).
- */
+// -> ADR-0005 -- §7: for a caller that asks every round
+/** The same as `pinnedFileTexts`, but a file with the same time and size is not read again. */
 export function pinnedFileTextsCached(root: string, brain: CartoBrain, cache: PinnedTextCache): Map<string, string | undefined> {
   const result = new Map<string, string | undefined>();
   const seen = new Set<string>();
@@ -747,12 +640,8 @@ function mtimeOf(root: string, path: string): number | null {
   }
 }
 
-/**
- * Check every Atlas file attachment against the filesystem and apply the
- * resulting collapse-time marks. Must run before the snapshot is rendered,
- * so the frozen projection carries the fresh-from-rebuild truth: a drifted
- * attachment marks the node stale, a fresh one clears the mark, like a pin.
- */
+// -> ADR-0005 -- §2: before the head is rendered, so that the head shows the marks as they are now
+/** Sets and clears the stale marks of the Atlas nodes, one write each; returns the Brain after them. */
 export async function refreshFreshness(root: string, brain: CartoBrain, apply: BrainStore["apply"], now: number): Promise<CartoBrain> {
   const stale = new Set(staleAtlasNodeIds(brain, (path) => mtimeOf(root, path)));
   let next = brain;
@@ -765,43 +654,26 @@ export async function refreshFreshness(root: string, brain: CartoBrain, apply: B
   return next;
 }
 
-/** The Brain writes a collapse makes, besides advancing the handle counters, and what they rest on. */
+/** The Brain writes that a collapse shares with its forecast, and what they rest on. */
 interface CollapseWritePlan {
-  /** Every Brain record carrying a mark, with its action. */
   leaving: LeavingRecord[];
-  /** Pinned ephemeral items: they are in the Brain, so the sweep leaves them. */
+  /** Ids of the pinned items, which the sweep leaves. */
   pins: Set<string>;
-  /** Ephemeral items marked for deletion. */
+  /** Ids of the items the person marked for deletion, pinned ones included. */
   deletions: Set<string>;
   /** The writes before the handle counters advance: the ephemeral deletions. */
   first: { write: BrainWrite; now: number }[];
-  /** The writes after: the marked records leaving, pinned files' stale marks, pinned reads made true. */
+  /** The writes after: the marked records leave, pinned files get stale marks, pinned reads get their new text. */
   rest: { write: BrainWrite; now: number }[];
   /** Each pinned file as the collapse reads it. */
   fileTexts: Map<string, string | undefined>;
 }
 
-/**
- * What a collapse writes to the Brain, worked out from the Brain alone. The
- * collapse uses it, and so does the forecast, so the two cannot disagree on
- * what leaves the Brain or what the pinned files hold.
- */
+// -> ADR-0005 -- §10: the collapse and its forecast cannot disagree on what leaves
 function planCollapseWrites(root: string, refreshed: CartoBrain, now: number, texts?: Map<string, string | undefined>): CollapseWritePlan {
-  // What is leaving the Brain: every record carrying a mark, with its action.
-  // The writes below take each one out of the Brain, because an applied mark is
-  // a mark gone and, for archive, the record is a Brain record no longer (§4.1).
+  // -> SPEC.md -- §4.1: an applied mark is gone, and so is the record from the Brain
   const leaving = markedForCollapse(refreshed);
-  // What is leaving the old store (§3.1, §3.4).
-  //
-  // An ephemeral item survives a collapse only if it is pinned (§3.1), and a pin
-  // is a promise it stays where it is, so a pinned item is not swept: it is in
-  // the Brain, and the new generation's head is built from the Brain. Everything
-  // else the store held is swept. The store is then deleted whole, so nothing
-  // swept has been copied anywhere the context could still read it.
-  //
-  // A pin outlives the store it was placed in: the item is in the Brain, and the
-  // head is rebuilt from the Brain, so it is in the next store's head without
-  // being read out of this one.
+  // -> ADR-0005 -- §4: a pinned item is in the Brain, and the new head is built from the Brain
   const pins = new Set(refreshed.ephemera.filter((item) => item.pinned !== undefined).map((item) => item.id));
   const deletions = new Set(refreshed.ephemeralDeletes ?? []);
   const first: { write: BrainWrite; now: number }[] = [];
@@ -814,13 +686,7 @@ function planCollapseWrites(root: string, refreshed: CartoBrain, now: number, te
     rest.push({ write: { kind: "mark.clear", target: record.kind, id: record.id }, now });
     rest.push({ write: { kind: "delete", target: record.kind, id: record.id }, now });
   }
-  // A pinned file is read again here, at the collapse, so the head holds the
-  // file as it now stands rather than a quotation of an earlier read (§5.1,
-  // §5.5). A pinned `read` result is made true the same way (§5.5): its text
-  // becomes what the file holds now, in the same slice for a sliced read, and
-  // if the file is gone it keeps its text and is marked stale, because a pin
-  // that silently kept the old bytes would be the stale quotation the pin
-  // exists to prevent.
+  // -> ADR-0005 -- §7: a pin that kept the old bytes would be a stale quotation
   const fileTexts = texts ?? pinnedFileTexts(root, refreshed);
   for (const file of refreshed.files) {
     const text = fileTexts.get(file.path);
@@ -840,24 +706,18 @@ function planCollapseWrites(root: string, refreshed: CartoBrain, now: number, te
   return { leaving, pins, deletions, first, rest, fileTexts };
 }
 
-/** The Brain and head a collapse would build now, without collapsing. */
+/** What a collapse would build now, without collapsing. */
 export interface CollapseForecast {
   /** The Brain after the collapse's writes. */
   brain: CartoBrain;
   /** Each pinned file as the collapse would read it. */
   fileTexts: Map<string, string | undefined>;
-  /** The head the collapse would freeze, in projection order. */
+  /** The head the collapse would freeze, in the default order. */
   projection: Projection;
 }
 
-/**
- * The head a collapse would freeze if it ran on this Brain now (§5.3): the
- * marked records gone, pinned files and pinned reads read fresh, archive items
- * marked for restore back (when `archive` is given). It writes nothing. The
- * state block's after-collapse line and the `collapse` tool's head limit both
- * use it. The head's order and the person's handed-on messages are left out:
- * they move bytes, not size.
- */
+// -> ADR-0005 -- §10: who uses it, and what it leaves out
+/** Writes nothing. With `archive`, the Brain records marked for restore are counted too. */
 export function forecastCollapse(
   root: string,
   brain: CartoBrain,
@@ -874,50 +734,35 @@ export function forecastCollapse(
       if (write !== undefined) next = applyWrite(next, write, now);
     }
   }
-  // The forecast is costed in the mode the head will be built in: an index
-  // head is far smaller than a full one, and the head limit must see that.
+  // -> ADR-0005 -- §10: an index head is far smaller than a full one
   const choices = options.atlasMode === undefined ? {} : { atlasMode: options.atlasMode };
   return { brain: next, fileTexts: plan.fileTexts, projection: projectContext(next, plan.fileTexts, person, choices) };
 }
 
 export interface CollapseOptions {
-  /** The collapse's own clock; defaults to now. */
+  /** The collapse's own clock. Absent: the system's. */
   now?: () => number;
-  /**
-   * The name the agent calls the person, written into the head this collapse
-   * freezes. Absent: the launching account, resolved here — the head is what
-   * the agent reads after the collapse, so it must name somebody either way.
-   */
+  // -> ADR-0004 -- §11: the head must name somebody either way
+  /** The name the agent calls the person. Absent: the account that launched Carto. */
   person?: string;
-  /** How the head this collapse freezes shows the Atlas (config `atlasMode`). Absent: "full". */
+  /** How the new head shows the Atlas. Absent: `full`. */
   atlasMode?: AtlasMode;
-  /**
-   * The text of the person's messages this collapse hands straight to the new
-   * generation as its first turn. Their Chat records stay in the Brain but are
-   * left out of the head, so each is read once: as that turn (§2.3).
-   */
+  // -> SPEC.md -- §3.1: each of them is read once, as the first turn
+  /** Texts of the person's messages that start the new generation; their Chat records stay out of the head. */
   carriedTexts?: readonly string[];
-  /** Exact Chat identities of handed-on inputs, when known. */
+  /** The same messages by the ids of their Chat records, when known. */
   carriedChatIds?: readonly string[];
-  /**
-   * The model an archived item's rebuilt restore payload is stamped with. An
-   * unpinned item that only the Brain held (pinned in an earlier generation)
-   * goes to the archive from its pin, because its original messages left with
-   * their store (§3.1). Absent: "unknown".
-   */
+  // -> ADR-0005 -- §8: the item's own messages left with their store
+  /** The model stamped on an item that is archived from its pin. Absent: `unknown`. */
   model?: { api: string; provider: string; model: string };
-  /**
-   * A lean rebuild (§4, "Bounded"): every pin the agent placed is removed, and
-   * `chat` (the System Chat record that tells the agent) is written, inside the
-   * collapse's own Brain transaction, so they commit or fail with it. A removed
-   * item is released like any unpin, so it goes to the archive like a swept one.
-   */
+  // -> SPEC.md -- §4: a failed collapse must leave the agent's pins as they were
+  /** A lean rebuild: the agent's pins on items and files go, and `chat` is the record that tells the agent. */
   lean?: { chat: ChatRecord };
 }
 
 const UNKNOWN_MODEL = { api: "unknown", provider: "unknown", model: "unknown" } as const;
 
-/** The Brain writes that remove every pin the agent placed (§4, "Bounded"). The person's pins stay. */
+/** The writes that remove the agent's pins on items and files. Its pins on Atlas nodes stay. */
 export function agentPinRemovals(brain: CartoBrain): BrainWrite[] {
   return [
     ...brain.ephemera.filter((item) => item.pinned === "agent").map((item): BrainWrite => ({ kind: "ephemeral.unpin", id: item.id, author: "agent" })),
@@ -925,26 +770,20 @@ export function agentPinRemovals(brain: CartoBrain): BrainWrite[] {
   ];
 }
 
-/**
- * A pinned item that only the Brain holds, on its way to the archive. Its
- * store is gone, so the messages a restore needs are rebuilt from the pin:
- * the call (named by the pin's entity) and its result, or the one message the
- * item was. Usage is zero, because the original response's is gone.
- */
+// -> ADR-0005 -- §8: only the Brain holds it, so its messages are made again
+/** A pinned item as the archive takes it: its call and result, or its one message, with zero usage. */
 export function archivedPinOf(item: PinnedEphemeral, model: { api: string; provider: string; model: string }): IncomingItem {
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
   const callId = item.entity?.callId ?? `call_pin_${item.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(-40)}`;
   const tool = item.entity?.tool ?? (item.kind === "readResult" ? "read" : "bash");
-  // A pinned call's text is the call itself, `name {arguments}`, so its
-  // arguments (a bash command among them) come back from it. A pinned result
-  // keeps only its output and entity: its command is not stored anywhere.
+  // -> ADR-0005 -- §8: a pinned call's text holds its arguments, a result's command is nowhere
   let args: Record<string, unknown> = {};
   if (item.kind === "toolCall" && item.text.startsWith(`${tool} `)) {
     try {
       const parsed: unknown = JSON.parse(item.text.slice(tool.length + 1));
       if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) args = { ...(parsed as Record<string, unknown>) };
     } catch {
-      // Not the call's own form: the entity is all there is.
+      // -> ADR-0005 -- §8: then the pin's entity is all there is
     }
   }
   if (item.entity?.path !== undefined) args.path = item.entity.path;
@@ -989,30 +828,23 @@ export function archivedPinOf(item: PinnedEphemeral, model: { api: string; provi
 }
 
 export interface CollapseReport {
-  /** The fresh generation, its snapshot written and immutable. */
+  /** The new generation; its head is on disk. */
   generation: string;
-  /** The generation whose store was swept and deleted at this collapse. */
+  /** The generation whose store was swept and deleted. */
   swept: string;
-  /** Archive items whose one collapse of grace ran out here. */
+  /** Ids of the archive items whose grace ran out. */
   dropped: readonly string[];
-  /** Brain records the sweep moved out of the Brain because they were marked for archive. */
+  /** Ids of the Brain records that moved into the archive. */
   archived: readonly string[];
-  /**
-   * Items a mark restored. A Brain record went back inside the collapse's own
-   * transaction; an ephemeral item has no home in the Brain, so it travels here
-   * for the caller to put back into the live context (§3.3).
-   */
+  // -> ADR-0005 -- §2: an ephemeral item is placed when the new generation opens
+  /** What a restore mark brought back; the Brain records are in the Brain already. */
   restored: readonly ArchivedItem[];
-  /** Archive items a mark deleted for good. */
+  /** Ids of the archive items that a mark deleted for good. */
   deleted: readonly string[];
 }
 
-/**
- * Collapse: refresh the Brain's freshness marks, render the frozen projection
- * for the new generation, move what is leaving into the archive, delete the
- * old store whole, and VACUUM the Brain. The caller owns the live session's
- * lifecycle around this call.
- */
+// -> ADR-0005 -- §2: the steps, and why they are in this order
+/** The caller closes the live session before, and opens the new generation after. */
 export async function collapse(root: string, brain: BrainStore, options: CollapseOptions = {}): Promise<CollapseReport> {
   const key = resolve(root);
   if (activeCollapses.has(key)) throw new Error("A collapse is already running for this project.");
@@ -1037,29 +869,20 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   if (live === undefined) throw new Error("No live generation exists to collapse.");
   if (!live.hasMarkdown || !live.hasSidecar) throw new Error("The live generation is missing its snapshot; all files were preserved.");
   const generation = newGenerationId(new Date(now));
-  // The new generation takes its snapshot of the person's sleep setting now,
-  // read before anything moves, so a bad settings file stops the collapse
-  // before it has changed anything (§10).
+  // -> ADR-0005 -- §2: a bad settings file stops the collapse here
   const facts = { sleep: readProjectSettings(root).sleep };
 
-  // A lean rebuild removes the agent's pins and writes its System Chat first,
-  // in the same transaction as everything below; the plan is worked out on
-  // the Brain without those pins, so a pinned read is not refreshed back in
-  // and a removed item is swept like any unpinned one.
+  // -> ADR-0005 -- §8: planned without those pins, so what is removed is swept like the rest
   const leanWrites: { write: BrainWrite; now: number }[] = options.lean === undefined
     ? []
     : [...agentPinRemovals(refreshed), { kind: "chat.record", record: options.lean.chat } as BrainWrite].map((write) => ({ write, now }));
   let planned = refreshed;
   for (const step of leanWrites) planned = applyWrite(planned, step.write, step.now);
 
-  // What leaves, what is swept, and the Brain writes that record it (§3.1,
-  // §3.4, §4.1): one plan, shared with the forecast the `collapse` tool checks.
+  // -> ADR-0005 -- §10: one plan, shared with the forecast
   const plan = planCollapseWrites(root, planned, now);
   const { leaving, pins, deletions, fileTexts } = plan;
-  // A person's message is Chat once it is sent (§2.3), and Chat is swept like
-  // any Brain record: only when it is marked for archive, and then as the
-  // record. Its copy in the old store is the same words, so it is not swept a
-  // second time as an ephemeral. A line with no record behind it still is.
+  // -> ADR-0005 -- §4: a message is swept as its Chat record, and not a second time as a line
   const recorded = new Map<string, number>();
   for (const record of refreshed.chat) if (record.author === "user") recorded.set(record.text, (recorded.get(record.text) ?? 0) + 1);
   const isRecordedPerson = (item: IncomingItem): boolean => {
@@ -1073,43 +896,32 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   const swept = stored.filter(
     (item) => !pins.has(item.id) && !deletions.has(item.id) && !isRecordedPerson(item),
   );
-  // Every item unpinned since the last collapse, by the agent, the person or a
-  // lean rebuild, is released, not forgotten (§3.1). One this store holds is
-  // swept above, from the store, and only there. One it does not hold was
-  // pinned in an earlier generation: only the Brain has it, so it is archived
-  // from its pin. The person's delete mark wins: deleted, not archived. The
-  // list is emptied in the same transaction, so each is archived once.
+  // -> ADR-0005 -- §8: an item that this store does not hold is archived from its pin, once
   const inStore = new Set(stored.map((item) => item.id));
   const released = planned.releasedEphemera ?? [];
   for (const item of released) {
     if (inStore.has(item.id) || deletions.has(item.id) || pins.has(item.id)) continue;
     const incoming = archivedPinOf(item, options.model ?? UNKNOWN_MODEL);
-    // A person's message the person pinned is Chat too: its record already
-    // holds the words, so it is not archived a second time as a line.
+    // -> ADR-0005 -- §4: its Chat record already holds the words
     if (!isRecordedPerson(incoming)) swept.push(incoming);
   }
 
-  // The Brain the new generation is built from: the marks applied, so a record
-  // that is archived or deleted is not in the head it was swept out of (§2,
-  // §4.1). The same writes go into the transaction below, so what is rendered
-  // and what is committed are the same Brain.
+  // -> ADR-0005 -- §2: what is rendered and what is committed are the same Brain
   const writes: { write: BrainWrite; now: number }[] = [...leanWrites, ...plan.first];
   if (released.length > 0) writes.push({ write: { kind: "ephemeral.released-swept" }, now });
-  // The next generation numbers its items above every number this one used.
+  // -> SPEC.md -- §5.4: a number is never given twice
   const used = await readGenerationHandleTotals(live.store, baseOf(refreshed.handles.counters));
   writes.push({ write: { kind: "handles.advance", counters: advanceBase(used, refreshed.ephemera.flatMap((item) => (item.handle === undefined ? [] : [item.handle]))) }, now });
   writes.push(...plan.rest);
 
   let next = refreshed;
   for (const step of writes) next = applyWrite(next, step.write, step.now);
-  // Restored Brain records are committed by the same sweep and must already
-  // be present in the frozen head. Ephemeral restores go to the live store.
+  // -> ADR-0005 -- §2: a restored record must be in the frozen head already
   for (const item of applyArchiveMarks(archive).restored) {
     const write = writeBackOf(item);
     if (write !== undefined) next = applyWrite(next, write, now);
   }
-  // A handed-on record stays in the body, not also the head. Prefer its exact
-  // identity; carriedTexts is retained for older callers without identities.
+  // -> ADR-0005 -- §2: a handed-on message is in the body, so not also in the head
   const handedOn = new Set<string>(options.carriedChatIds ?? []);
   for (const text of options.carriedTexts ?? []) {
     const record = [...next.chat].reverse().find((candidate) => candidate.author === "user" && candidate.text === text && !handedOn.has(candidate.id));
@@ -1122,9 +934,7 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
     ...(options.atlasMode === undefined ? {} : { atlasMode: options.atlasMode }),
   }), snapshotUnitOrder(live.sidecar));
 
-  // Reserve the handoff before creating any destination files. Recovery can
-  // distinguish a partial destination from a committed sweep even if the
-  // process stops at any point between those operations.
+  // -> ADR-0005 -- §3: the journal is written before any file of the new generation
   const destination = generationPaths(root, generation);
   if (existsSync(destination.store) || existsSync(destination.markdown) || existsSync(destination.sidecar)) {
     throw new Error("New collapse generation already exists; refusing to overwrite it.");
@@ -1138,18 +948,12 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
       throw new Error("New collapse generation already exists; refusing to overwrite it.");
     }
   });
-  // 1. Snapshot first: no store exists for the new generation until the bytes
-  //    are frozen on disk.
+  // -> ADR-0005 -- §2: no store exists until the head is frozen on disk
   writeSnapshot(root, generation, projection, now, facts);
-  // 1b. The generation exists only when its store does: an empty, valid
-  //     database, so an open-time reconcile cannot mistake the frozen
-  //     snapshot for a crash remainder and delete it. Pi creates its tables on
-  //     first open.
+  // -> ADR-0005 -- §2: recovery keeps a committed generation only when its store is there
   const created = await openNodeSqliteDatabase(generationPaths(root, generation).store);
   await created.close();
-  // 1c. The Brain writes that record what the sweep did — a mark applied is a
-  //     mark gone — plus the moves out of the Brain and the store, and the
-  //     archive's expiry, all in one transaction (§2, §3.4).
+  // -> ADR-0005 -- §2: the Brain, the sweep and the expiry are one transaction
   const applied = await brain.applyCollapse({
     writes,
     generation,
@@ -1161,8 +965,7 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
     ],
     now,
   });
-  // 2. The journal is committed with the sweep, so the same recovery path
-  // safely deletes the old store whether we finish here or crash beforehand.
+  // -> ADR-0005 -- §3: the journal is committed, so recovery deletes the old store
   await recoverCollapse(root, brain, true);
   return {
     generation,
@@ -1174,30 +977,13 @@ async function performCollapse(root: string, brain: BrainStore, options: Collaps
   };
 }
 
-/**
- * Re-freeze the head for the live generation, in place (§4.1).
- *
- * This is the one sanctioned exception to a snapshot's immutability. Applying
- * an action now is a rebuild at that point, and the head is the projection of
- * the Brain — so a Brain record that left the Brain has to leave the head in
- * the same step, or the person would be shown a prompt the model no longer
- * reads. Everything before the changed entry stays byte-identical, which is
- * what the provider's cached prefix is paid for again from there; that is the
- * cost §4.1 names, and it is why the UI says so before the key is pressed.
- *
- * Nothing else moves: the generation stays, the store stays, nothing is swept
- * and no grace is spent, because this is not a collapse.
- */
+// -> ADR-0005 -- §9: the one exception to a frozen head
+/** Freezes the head of the live generation again, in place. Nothing is swept, and no grace is spent. */
 export function rewriteHeadSnapshot(root: string, generation: string, brain: CartoBrain, person: string, now: number, atlasMode?: AtlasMode): void {
   const fileTexts = pinnedFileTexts(root, brain);
-  // Chat said since the freeze is in the body, and a rebuilt head keeps to the
-  // records the frozen one held: the head gathers in new Chat at a collapse,
-  // not before, or the model would read the same words twice (§2.3). A
-  // snapshot from before Chat was in the head listed none, so it holds none.
+  // -> ADR-0004 -- §13: Chat said since the freeze is in the body already
   let held: ReadonlySet<string> | undefined;
-  // An item unpinned since the freeze stays in the head until the collapse
-  // archives it (§3.1), under the handle and with the bytes the frozen head
-  // gave it: the rebuild changes only the entry the person acted on.
+  // -> ADR-0004 -- §13: it stays in the head, as frozen, until the collapse archives it
   let released: Array<{ handle: string; item: PinnedEphemeral }> = [];
   try {
     const sidecar = JSON.parse(readFileSync(snapshotPaths(root, generation).sidecar, "utf8")) as { chat?: unknown; ephemeralItems?: unknown };
@@ -1209,9 +995,7 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
     held = undefined;
   }
   const paths = snapshotPaths(root, generation);
-  // The head was built at a collapse, which gave each pinned file its handle;
-  // re-freezing keeps the handles that head already shows rather than looking
-  // them up again (this function is synchronous and does no table I/O).
+  // -> ADR-0005 -- §9: the handles that the head already shows, not looked up again
   const fileHandles = new Map<string, string>();
   const previous = readFileSync(paths.markdown, "utf8");
   for (const file of brain.files) {
@@ -1224,14 +1008,14 @@ export function rewriteHeadSnapshot(root: string, generation: string, brain: Car
     ...(held === undefined ? {} : { chat: held }),
     fileHandles,
     released,
-    // A head rebuilt mid-generation keeps the mode it was frozen in.
+    // -> ADR-0005 -- §9: the session's mode, which can differ from the frozen head's
     ...(atlasMode === undefined ? {} : { atlasMode }),
   });
-  // The re-frozen head is the same generation: it keeps that generation's facts.
+  // -> ADR-0004 -- §13: the same generation keeps its facts
   writeSnapshot(root, generation, orderProjection(projection, snapshotUnitOrder(paths.sidecar)), now, readGenerationFacts(paths.sidecar));
 }
 
-/** A Brain record a collapse is about to act on, and the archive row it becomes when it is archived. */
+/** A marked Brain record, and the archive row it becomes; a deleted one has no `incoming`. */
 interface LeavingRecord {
   kind: "chat" | "ledger" | "atlas";
   id: string;
@@ -1239,18 +1023,13 @@ interface LeavingRecord {
   incoming?: IncomingItem;
 }
 
-/**
- * Every Brain record carrying a mark (§4.1). An archive mark moves the record
- * into the archive; a delete mark removes it, for real, and leaves nothing
- * behind.
- */
+/** Every Brain record with an archive or delete mark. */
 function markedForCollapse(brain: CartoBrain): LeavingRecord[] {
   const out: LeavingRecord[] = [];
   const take = (kind: "chat" | "ledger" | "atlas", record: { id: string; mark?: { action: string }; pinned?: "user" | "agent" }): void => {
     const action = record.mark?.action;
     if (action !== "archive" && action !== "delete") return;
-    // The record as it stood in the Brain, minus the mark it was carrying; a
-    // person's pin on it moves onto the archived item (§3.2).
+    // -> archivedRecordOf -- without its mark, and the person's pin moves to the archived item
     const archived = archivedRecordOf(record);
     out.push({
       kind,

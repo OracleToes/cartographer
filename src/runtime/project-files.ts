@@ -1,18 +1,4 @@
-/**
- * The project's files, for the person's Tree view (§6.3).
- *
- * `ProjectFiles` reads one folder when the view shows it, and walks the whole
- * project in the background for search and folder sizes. Both work in short
- * slices: a large project never holds up the screen.
- *
- * What is never read: `.brain` (the Brain's own storage), `.git` (the
- * repository) and what a link points to (a link is listed, never entered).
- * Files git ignores are left out until the person asks for them, by the rules
- * of `gitignore.ts`; an ignored folder is not entered at all.
- *
- * The rest of this file is what the view does with one file: read its text,
- * ask git about it, and delete it.
- */
+// -> ADR-0009 -- §7: the project's files, read in short slices
 import { execFile } from "node:child_process";
 import { accessSync, constants, lstatSync, opendirSync, realpathSync, type Stats } from "node:fs";
 import { lstat, open, rm, stat } from "node:fs/promises";
@@ -57,19 +43,22 @@ export interface FolderTotal {
   files: number;
   /** Something in it could not be read, so the figures are a lower bound. */
   partial: boolean;
-  /** What the figures leave out, and a delete would take: entries git ignores, and a `.git` or `.brain`. */
+  /** Entries git ignores: the figures leave them out, and a delete would take them. */
   hidden: number;
+  /** It holds a `.git` or a `.brain`: the figures leave it out, and a delete would take it. */
   walled: boolean;
 }
 
 /** How long a slice of background work may hold the thread. */
 const SLICE_MS = 8;
-/** A read this small is finished before the caller goes on, so a folder opens on the key press. */
+// -> ADR-0009 -- §7: a folder opens on the key press
+/** Steps of a read that run before the caller goes on. A step is one entry of a folder. */
 const FIRST_STEPS = 2_000;
 
 export class WallError extends Error {}
 
-/** The absolute path, when it is inside the project and not in `.brain` or `.git` (§2.3, §7). */
+// -> ADR-0009 -- §2: two walls, around the project and around its storage
+/** The absolute path; a WallError outside the project or in `.brain` or `.git`. Links are not followed. */
 export function insideProject(root: string, path: string): string {
   const top = resolve(root);
   const target = resolve(top, path);
@@ -86,7 +75,7 @@ export const isUnder = (path: string, folder: string): boolean => path === folde
 
 /** Folders first, then by name without regard to case. */
 export function inOrder(entries: readonly ProjectEntry[]): ProjectEntry[] {
-  // Plain comparison of a key made once: `localeCompare` on a folder of 40,000 files holds the thread for most of a second.
+  // -> ADR-0009 -- §7: `localeCompare` holds the thread on a large folder
   return entries
     .map((entry) => ({ entry, key: `${entry.directory ? 0 : 1}${entry.name.toLowerCase()}\u0000${entry.name}` }))
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
@@ -100,7 +89,7 @@ interface Rules {
   ignored: boolean;
 }
 
-/** Run `work` in slices, giving the thread back between them. Its first `free` steps run at once. */
+/** Runs `work` in slices of SLICE_MS, its first `free` steps at once. Undefined when `signal` stopped it. */
 async function inSlices<T>(work: Generator<undefined, T>, free: number, signal?: AbortSignal): Promise<T | undefined> {
   let begun = performance.now();
   for (let taken = 0; ; taken += 1) {
@@ -109,7 +98,7 @@ async function inSlices<T>(work: Generator<undefined, T>, free: number, signal?:
     if (taken < free || performance.now() - begun < SLICE_MS) continue;
     await new Promise((next) => setImmediate(next));
     if (signal?.aborted === true) {
-      // Closes the folder it was reading.
+      // -> ADR-0009 -- §7: this closes the folder the walk was reading
       work.return(undefined as T);
       return undefined;
     }
@@ -148,11 +137,12 @@ export class ProjectFiles {
   get showsIgnored(): boolean { return this.ignoredShown; }
   /** Every file and folder the walk has found so far, or found last time. */
   get entries(): readonly ProjectEntry[] { return this.found; }
-  /** True once a walk has reached the end: until then search and sizes do not know the whole project. */
+  /** A walk has reached the end. Until then search and sizes do not know the whole project. */
   get complete(): boolean { return this.finishedAt !== undefined; }
   get walking(): boolean { return this.stop !== undefined; }
-  /** How old the last finished walk is, and how long it took. */
+  /** Milliseconds since the last finished walk; infinite when there is none. */
   get walkAge(): number { return this.finishedAt === undefined ? Number.POSITIVE_INFINITY : performance.now() - this.finishedAt; }
+  /** Milliseconds the last finished `walk` took; 0 when there is none. */
   get walkTook(): number { return this.tookMs; }
 
   folder(path: string): Folder | undefined { return this.folders.get(path); }
@@ -178,7 +168,7 @@ export class ProjectFiles {
     await inSlices(this.reading(paths), FIRST_STEPS);
   }
 
-  /** The same, without giving the thread back: for a preview and for tests. */
+  /** The same as `read`, without giving the thread back. */
   readNow(paths: readonly string[]): void {
     toTheEnd(this.reading(paths));
   }
@@ -188,7 +178,7 @@ export class ProjectFiles {
     const shown = this.ignoredShown;
     for (const path of paths) {
       const folder = yield* this.list(path, this.rulesOf(path, known));
-      // `showIgnored` was called meanwhile: this reading answers a question nobody asks any more.
+      // -> ADR-0009 -- §7: `showIgnored` was called meanwhile, and nobody asks for this reading any more
       if (shown !== this.ignoredShown) return;
       this.folders.set(path, folder);
     }
@@ -223,9 +213,7 @@ export class ProjectFiles {
           if (ignored && !this.ignoredShown) { hidden += 1; continue; }
           let facts: Stats;
           try { facts = lstatSync(childPath); } catch {
-            // Deleted since the folder was read: it is not an entry any more. But a name that is not
-            // UTF-8 cannot be asked for either, and that entry is there: it is shown, and nothing can be done with it.
-            // Such a folder cannot be read, so whatever holds it is not counted as if it were known whole.
+            // -> ADR-0009 -- §7: deleted meanwhile, or a name that is not UTF-8, which is still listed
             if (child.name.includes("\ufffd")) entries.push({ name: child.name, path: childPath, directory: child.isDirectory(), link: child.isSymbolicLink(), size: 0, mtimeMs: 0, ignored });
             continue;
           }
@@ -241,11 +229,8 @@ export class ProjectFiles {
     return { path, entries: inOrder(entries), hidden, walled };
   }
 
-  /**
-   * Walk the whole project, breadth first. The first walk is of use while it
-   * runs: what it has found is in `entries`, and `progress` is called now and
-   * then. A later walk replaces the known project when it has finished.
-   */
+  // -> ADR-0009 -- §7: the first walk is of use while it runs, a later one when it has finished
+  /** Walk the whole project. `progress` is called now and then in the first walk, and when any walk finishes. */
   async walk(progress: () => void = () => {}): Promise<void> {
     this.halt();
     const stop = new AbortController();
@@ -290,14 +275,14 @@ export class ProjectFiles {
     if (first) this.found = found;
     const queue: Array<{ path: string; rules: Rules }> = [{ path: this.root, rules: { chain: baseIgnoreChain(this.root), ignored: false } }];
     let told = performance.now();
-    // The queue grows while it is walked: the loop takes what is pushed on it too.
+    // -> ADR-0009 -- §7: the loop also takes what is pushed on the queue while it runs
     for (const { path, rules } of queue) {
       const folder = yield* this.list(path, rules);
       folders.set(path, folder);
       if (first) this.folders.set(path, folder);
       for (const entry of folder.entries) {
         found.push(entry);
-        // An ignored folder is listed when the person asked for ignored files, and walked like any other then.
+        // -> ADR-0009 -- §5: an ignored folder that is shown is walked like any other
         if (entry.directory) queue.push({ path: entry.path, rules: { chain: deeperIgnoreChain(rules.chain, entry.path), ignored: entry.ignored } });
       }
       if (first && performance.now() - told > 250) {
@@ -305,7 +290,7 @@ export class ProjectFiles {
         told = performance.now();
       }
     }
-    // Children come after their folder, so backwards every total is ready when its folder needs it.
+    // -> ADR-0009 -- §7: children come after their folder, so backwards every total is ready in time
     const totals = new Map<string, FolderTotal>();
     for (const folder of [...folders.values()].reverse()) {
       yield;
@@ -339,18 +324,14 @@ export class ProjectFiles {
       for (const path of this.folders.keys()) if (isUnder(path, gone)) this.folders.delete(path);
     }
     const kept = this.found.filter((entry) => !paths.some((gone) => isUnder(entry.path, gone)));
-    // In place: a first walk that is still running adds to this same array.
+    // -> ADR-0009 -- §7: in place, because a first walk that still runs adds to this same array
     this.found.length = 0;
     for (const entry of kept) this.found.push(entry);
   }
 }
 
-/**
- * The entries whose path matches, the best first. Each word of the query must
- * be in the path as it is written; only when no path has them all is a looser
- * match tried (the letters in order, pi's fuzzy match), so an exact word is not
- * lost among paths that merely contain its letters.
- */
+// -> ADR-0009 -- §9: an exact word is not lost among paths that merely contain its letters
+/** The entries whose path matches, the best first; none for an empty query. */
 export function searchEntries(root: string, entries: readonly ProjectEntry[], query: string): ProjectEntry[] {
   const words = query.toLowerCase().split(/\s+/).filter((word) => word !== "");
   if (words.length === 0) return [];
@@ -377,11 +358,8 @@ export function formatSize(bytes: number): string {
   return `${Math.round(value)}${unit}`;
 }
 
-/**
- * The files Atlas nodes are attached to, by absolute path, each with the
- * handles of its nodes. An attachment outside the project is left out: the
- * tree cannot show it.
- */
+// -> ADR-0009 -- §12: the tree cannot show a file outside the project
+/** The handles of the Atlas nodes attached to each file in the project, by the file's absolute path. */
 export function atlasAttachedPaths(brain: CartoBrain, root: string): Map<string, string[]> {
   const attached = new Map<string, string[]>();
   const top = resolve(root);
@@ -399,9 +377,8 @@ export function atlasAttachedPaths(brain: CartoBrain, root: string): Map<string,
   return attached;
 }
 
-// ── One file ───────────────────────────────────────────────────────────────
 
-/** The most text the view reads of one file. */
+/** The most bytes the view reads of one file. */
 export const TEXT_LIMIT = 256 * 1024;
 
 export type FileText = { text: string; cut: boolean } | { problem: string };
@@ -409,7 +386,7 @@ export type FileText = { text: string; cut: boolean } | { problem: string };
 /** The start of a file as text, or why there is none to show. */
 export async function readFileText(path: string, limit = TEXT_LIMIT): Promise<FileText> {
   try {
-    // Asked before opening: opening a pipe or a device can wait for ever.
+    // -> ADR-0009 -- §8: opening a pipe or a device can wait for ever
     const facts = await stat(path);
     if (!facts.isFile()) return { problem: facts.isDirectory() ? "a link to a folder" : "not a regular file" };
     const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -424,7 +401,7 @@ export async function readFileText(path: string, limit = TEXT_LIMIT): Promise<Fi
       const bytes = buffer.subarray(0, Math.min(length, limit));
       if (bytes.includes(0)) return { problem: "a binary file" };
       const cut = length > limit;
-      // `stream` keeps back a character the limit cut in two.
+      // -> ADR-0009 -- §8: `stream` keeps back a character that the limit cut in two
       return { text: new TextDecoder().decode(bytes, { stream: cut }), cut };
     } finally {
       await file.close();
@@ -436,44 +413,44 @@ export async function readFileText(path: string, limit = TEXT_LIMIT): Promise<Fi
 
 const runGit = (cwd: string, args: readonly string[]): Promise<string | undefined> =>
   new Promise((done) => {
-    // Without optional locks: this runs while the agent commits, and must not hold the index against it.
+    // -> ADR-0009 -- §8: git must not hold the index against the agent, which may be committing
     execFile("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 20_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }, (error, stdout) => done(error === null ? stdout : undefined));
   });
 
-/** What git says of each changed file, by absolute path; nothing when this is no repository. */
+/** What git says of each changed file, by absolute path: `new`, or its status letters. Empty when git fails. */
 export async function gitStatuses(root: string): Promise<Map<string, string>> {
   const statuses = new Map<string, string>();
   const top = (await runGit(root, ["rev-parse", "--show-toplevel"]))?.trim();
   if (top === undefined || top === "") return statuses;
-  // Git names paths from the repository, with links resolved; the tree names them from the root as given.
+  // -> ADR-0009 -- §8: git names a path from the repository, with links resolved
   let realRoot: string;
   try { realRoot = realpathSync(root); } catch { return statuses; }
-  // `-z`: a path with a space or a newline comes through whole. All untracked files: each new file by name, not its folder.
+  // -> ADR-0009 -- §8: `-z` for spaces and newlines, and each new file by its own name
   const records = (await runGit(root, ["status", "--porcelain", "-z", "--untracked-files=all"]))?.split("\u0000") ?? [];
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index];
     if (record === undefined || record.length < 4) continue;
     const code = record.slice(0, 2);
     const path = resolve(top, record.slice(3));
-    // The source of a rename or a copy is the next field, not a record of its own.
+    // -> ADR-0009 -- §8: the source of a rename or a copy is the next field
     if (/[RC]/.test(code)) index += 1;
     if (isUnder(path, realRoot)) statuses.set(resolve(root, relative(realRoot, path)), code === "??" ? "new" : code.trim());
   }
   return statuses;
 }
 
-// ── Delete ─────────────────────────────────────────────────────────────────
 
-/** The path, when the person may delete it here: inside the project, not the project itself, not `.brain` or `.git`. */
+// -> SPEC.md -- §6.3: what cannot be deleted from the Tree
+/** The path, when the person may delete it here. Throws when not. */
 export function deletablePath(root: string, path: string): string {
   const target = insideProject(root, path);
   if (target === resolve(root)) throw new WallError("the project itself is not deleted from here.");
-  // Its folder may be reached through a link that leaves the project.
+  // -> ADR-0009 -- §10: its folder may be reached through a link that leaves the project
   insideProject(realpathSync(root), realpathSync(dirname(target)));
   return target;
 }
 
-/** `gio`, where the machine has it: it moves files to the desktop's trash. */
+/** The path of `gio`, which moves files to the desktop's trash; undefined when the machine has none. */
 export function trashProgram(env: NodeJS.ProcessEnv = process.env): string | undefined {
   for (const folder of (env.PATH ?? "").split(delimiter)) {
     if (folder === "") continue;
@@ -502,7 +479,8 @@ export async function deleteForGood(root: string, path: string): Promise<void> {
   await rm(deletablePath(root, path), { recursive: true });
 }
 
-/** The folder, or the nearest one above it that exists: a clean build must not strand the view. */
+// -> ADR-0009 -- §12: a clean build must not strand the view
+/** The folder, or the nearest one above it that exists; the root for a path outside the project. */
 export function standingFolder(root: string, path: string): string {
   const top = resolve(root);
   let folder = resolve(top, path);

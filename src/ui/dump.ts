@@ -1,6 +1,2 @@
-/**
- * The /copy-session context flattening (the person's diagnostic logs).
- * Re-exported from `domain/dump.ts` so both UI dumps and cross-collapse
- * diagnostic history share one flattening implementation.
- */
+// -> src/runtime/collapse-log.ts flattenEntry -- the session dump and the collapse log share it
 export { flattenEntry, truncateDumpText, type ContextDumpEntry } from "../domain/dump.js";

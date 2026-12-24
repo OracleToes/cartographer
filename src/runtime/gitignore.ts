@@ -1,25 +1,4 @@
-/**
- * `.gitignore` semantics for the project tree scan (§6.3).
- *
- * Scope, deliberately: the project root's `.gitignore`, the repository's
- * `.git/info/exclude`, and nested `.gitignore` files below the anchor.
- * Comments, blank lines, negation (`!`), directory-only rules (trailing `/`),
- * anchored rules (leading `/`, or containing `/`), basename rules (no
- * slash), `**`, `*`, `?`, and `[...]` classes. Deeper files win; within a
- * file, later lines win; the last matching rule decides, and negation is a
- * re-include.
- *
- * Ignored directories are pruned from the walk, not filtered from the
- * output — git cannot re-include a file whose parent directory is excluded,
- * so neither can this. Pruning is where the saving comes from.
- *
- * Deviations from git, on purpose: the global excludes file and
- * `core.excludesfile` are not read; `.ignore` files are not read; the rules
- * apply even outside a git repository (a root `.gitignore` is the project's
- * own statement of what is generated, and repo-boundary quirks are not
- * something an agent-facing map should inherit). Patterns containing a slash
- * anchor at the `.gitignore` file's directory, as git does.
- */
+// -> ADR-0009 -- §5: which of git's ignore rules hold here, and which do not
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
@@ -28,33 +7,30 @@ export interface IgnoreRule {
   readonly negate: boolean;
   /** A trailing `/` rule: matches directories only. */
   readonly dirOnly: boolean;
-  /** True when the pattern may contain or start with a slash: matched against the path relative to the file's directory. */
+  /** Matched against the path relative to the file's directory; when false, against the name alone. */
   readonly anchored: boolean;
   /** The compiled glob, anchored at both ends. */
   readonly regex: RegExp;
 }
 
 export interface IgnoreFile {
-  /** Absolute directory the file lives in (posix separators). */
+  /** Absolute directory that anchored rules are relative to, with `/` separators. */
   readonly refDir: string;
-  /** Rules in file order; evaluation reads them backwards. */
+  /** In the order of the file: a later rule wins. */
   readonly rules: readonly IgnoreRule[];
 }
 
-/** Root-anchored chain: `.git/info/exclude` and the root `.gitignore`. Parsed once per scan. */
+/** The ignore files that hold in one folder, from the root down: a later file wins. */
 export interface IgnoreChain {
   readonly files: readonly IgnoreFile[];
-  /** Absolute paths of the ignore files already loaded; prevents double-loading when the base walk and the scan meet. */
+  /** Absolute paths of the files already loaded, so that none is loaded twice. */
   readonly paths: ReadonlySet<string>;
 }
 
 const escapeRe = (text: string): string => text.replace(/[.+^${}()|[\]\\]/g, "\\$&");
 
-/**
- * Compile a glob to an anchored RegExp. A double-star followed by a slash
- * may match zero or more leading directories; `*` and `?` stay inside one
- * segment; bracketed classes pass through with `!` as negation.
- */
+// -> ADR-0009 -- §5: what each sign of a pattern means
+/** The pattern as a RegExp for a whole path or name. Throws on a class such as `[z-a]`. */
 function globToRegex(glob: string): RegExp {
   let out = "";
   let index = 0;
@@ -99,7 +75,7 @@ function globToRegex(glob: string): RegExp {
   return new RegExp(`^${out}$`);
 }
 
-/** Parse one line of a gitignore file; returns the rule, or null for comments/blanks/bad patterns. */
+/** The rule on one line; null for a comment, a blank line or a bare `!` or `/`. Throws as globToRegex does. */
 export function parseRuleLine(rawLine: string): IgnoreRule | null {
   let line = rawLine.replace(/\r$/, "");
   if (line.trim() === "") return null;
@@ -132,7 +108,7 @@ export function parseRuleLine(rawLine: string): IgnoreRule | null {
 
 const posixPath = (absolute: string): string => absolute.split(sep).join("/");
 
-/** Load a gitignore file relative to `refDir`; unreadable files yield no rules. */
+/** The rules of a file, relative to `refDir`; none when it cannot be read, or when one of its lines throws. */
 export function loadIgnoreFile(filePath: string, refDir: string): IgnoreFile {
   let rules: IgnoreRule[] = [];
   try {
@@ -146,10 +122,7 @@ export function loadIgnoreFile(filePath: string, refDir: string): IgnoreFile {
   return { refDir: posixPath(refDir), rules };
 }
 
-/**
- * The base chain for a scan rooted at `root`: `.git/info/exclude` first, then
- * the root `.gitignore` (later files win). Missing files contribute nothing.
- */
+/** The chain at the root: `.git/info/exclude`, then the root's `.gitignore`. A missing file adds nothing. */
 export function baseIgnoreChain(root: string): IgnoreChain {
   const files: IgnoreFile[] = [];
   const paths = new Set<string>();
@@ -166,12 +139,8 @@ export function baseIgnoreChain(root: string): IgnoreChain {
   return { files, paths };
 }
 
-/**
- * The chain for `refDir`, extended with its own `.gitignore` if it has one.
- * Call for directories below the root; the root's own file is already in the
- * base chain. `entryNames` are the names listed in the directory (from
- * readdir), so no extra syscall is made; omit them outside a listing.
- */
+// -> ADR-0009 -- §5: `entryNames`, the names a listing found, saves a look at the disk
+/** The chain with this folder's own `.gitignore`, when it has one. For a folder below the root. */
 export function deeperIgnoreChain(chain: IgnoreChain, absoluteDir: string, entryNames?: readonly string[]): IgnoreChain {
   const candidate = join(absoluteDir, ".gitignore");
   if (chain.paths.has(candidate)) return chain;
@@ -191,11 +160,7 @@ const relativePosix = (refDir: string, absolutePosix: string): string => {
   return rel.split(sep).join("/");
 };
 
-/**
- * True when the path is ignored by the chain. Deeper files win; within a
- * file, later lines win; the last matching rule decides. `directory` must be
- * the lstat verdict (symlinks are leaves, not directories).
- */
+/** Whether the chain ignores the path. `directory` is the `lstat` verdict: false for a link to a folder. */
 export function isIgnored(chain: IgnoreChain, absolutePath: string, basename: string, directory: boolean): boolean {
   const posix = posixPath(absolutePath);
   for (let fileIndex = chain.files.length - 1; fileIndex >= 0; fileIndex -= 1) {

@@ -1,40 +1,4 @@
-/**
- * The llama-swap provider (§8).
- * Rewritten fresh for the rebuild, informed by main's documented approach:
- *
- * - keyless: llama-swap serves keyless llama.cpp locally; Pi's OpenAI client
- *   needs a non-empty internal value, and the `authorization: null` header
- *   removes the resulting Authorization header before the request leaves;
- * - OpenAI-compatible `/v1` endpoint, openAI-completions API;
- * - llama.cpp's OpenAI-compatible server accepts streamed usage: it honours
- *   `stream_options.include_usage` and finishes the stream with a `usage`
- *   chunk (prompt/completion tokens) — verified against ggml-org/llama.cpp's
- *   own server test suite (tools/server/tests) on 2026-11-20. llama-swap
- *   proxies that chunk through; pi-ai parses it, and the state block anchors
- *   its fullness line on the last reported input.
- * - llama.cpp accepts system messages but not the developer role,
- *   reasoning_effort, or store; max_tokens field, not max_completion_tokens;
- * - the window: the person's configured `contextWindow` always wins — it is
- *   a hard override, not a ceiling, and may raise the server's number. With
- *   no config, the server's advertised capacity is the truth. With neither,
- *   the window is 0 — unknown; pi treats contextWindow <= 0 as unclamped,
- *   and the UI renders "window unknown", never a made-up number.
- *
- * Catalog dynamics go through Pi's own machinery, not a hand-rolled probe:
- * `refreshModelsAuth: "configured"` (a keyless server is configured when its
- * endpoint is) and `fetchModels` maps the server's `/v1/models` listing onto
- * Model objects, reading capacity from top-level `context_length`, then
- * `context_window`, then legacy `meta.n_ctx`. Pi restores the last persisted
- * catalog before the network phase, runs the refresh through
- * `Models.refresh()`, and publishes transactionally; on a fetch error the
- * error lands in the refresh result's error map and the previous catalog
- * stands (retain-on-failure by design). The driver calls `refresh()` once
- * before opening the session and after every settled run — once llama.cpp
- * has loaded a model, its true capacity rides the next request.
- *
- * A server from `localProviders` is the same provider under its own name, with
- * its own endpoint, window pin and vision list.
- */
+// -> ADR-0008 -- §3: one kind of provider for `llama-swap` and every server in `localProviders`
 import { createModels, createProvider, type Models, type Provider } from "@earendil-works/pi-ai/models";
 import type { Model } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
@@ -44,27 +8,16 @@ import { ConfigError, unknownProvider, type GlobalConfig, type LocalProviderConf
 
 export const LLAMA_SWAP_PROVIDER_ID = "llama-swap";
 
-/**
- * How long a server may take to list its models. A computer that is asleep or
- * off the network drops the connection attempt in silence, and without a limit
- * the start of a run and the model picker would wait on it for minutes.
- */
+// -> ADR-0008 -- §4: a computer that is asleep drops the connection attempt in silence
+/** How long a server may take to list its models. */
 export const LIST_TIMEOUT_MS = 5_000;
 
-/**
- * pi's Model requires maxTokens and always sends max_tokens; with an unknown
- * window (contextWindow <= 0) pi skips its clamp, so this sentinel — int32
- * max — means "as many tokens as the server's real context allows", which
- * llama.cpp honours by generating until done or context exhausted.
- */
+// -> ADR-0008 -- §2: as many tokens as the server's real context allows
+/** pi's `maxTokens` when the window is unknown. */
 export const UNKNOWN_MAX_TOKENS = 2_147_483_647;
 
-/**
- * The active context window. The person's configured number always wins —
- * it may raise the server's advertised capacity (a hard override, the
- * reverse of a ceiling). With no config, the server's advertised capacity is
- * the truth. With neither, 0 — unknown.
- */
+// -> ADR-0008 -- §2: the person's number wins, also over a smaller advertised one
+/** The configured window, else the advertised one, else 0: unknown. */
 function resolveContextWindow(configured?: number, advertised?: number): number {
   if (configured !== undefined && configured > 0) return configured;
   if (advertised !== undefined && advertised > 0) return advertised;
@@ -76,6 +29,7 @@ function maxTokensFor(window: number): number {
   return window > 0 ? window : UNKNOWN_MAX_TOKENS;
 }
 
+// -> ADR-0008 -- §3: what llama.cpp's server accepts, and what it does not
 export const LLAMA_SWAP_COMPAT = {
   supportsDeveloperRole: false,
   supportsReasoningEffort: false,
@@ -87,11 +41,8 @@ export const LLAMA_SWAP_COMPAT = {
 type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status?: number; json(): Promise<unknown> }>;
 export interface LlamaSwapDeps {
   fetchImpl?: FetchLike;
-  /**
-   * Returns the active model id when the active model belongs to `provider`
-   * (for bare llama-server mirroring and `/props` fallback after mid-session
-   * switches), or undefined when it belongs to another provider.
-   */
+  // -> ADR-0008 -- §4: whose name a bare llama-server's capacity is given
+  /** The active model's id when that model is on `provider`, else undefined. */
   activeModelId?: (provider: string) => string | undefined;
   /** How long a server may take to list its models; `LIST_TIMEOUT_MS` by default. */
   listTimeoutMs?: number;
@@ -99,7 +50,8 @@ export interface LlamaSwapDeps {
   environment?: NodeJS.ProcessEnv;
 }
 
-/** Capacity advertised by one listing entry; field order per llama-swap and legacy llama.cpp. */
+// -> ADR-0008 -- §4: the order of the fields
+/** The capacity one listing entry advertises, and the field it came from. */
 export function advertisedCapacityOf(entry: unknown): { capacity: number; source: "context_length" | "context_window" | "meta.n_ctx" | "n_ctx" } | undefined {
   if (typeof entry !== "object" || entry === null) return undefined;
   const record = entry as Record<string, unknown>;
@@ -119,12 +71,8 @@ export function advertisedCapacityOf(entry: unknown): { capacity: number; source
   return undefined;
 }
 
-/**
- * Vision as advertised by one listing entry. The OpenAI-compatible field is
- * `architecture.input_modalities`; a few servers also put `input_modalities`
- * at the top level. "image" in either array means the model accepts image
- * input; absent or text-only means text-only.
- */
+// -> SPEC.md -- §6: a top-level `input_modalities` also counts
+/** Whether one listing entry advertises image input; false when it says nothing. */
 export function advertisedVisionOf(entry: unknown): boolean {
   if (typeof entry !== "object" || entry === null) return false;
   const record = entry as Record<string, unknown>;
@@ -141,13 +89,11 @@ export function advertisedVisionOf(entry: unknown): boolean {
   return hasImage(record.input_modalities);
 }
 
-/** Best-effort read of llama.cpp's `/props` (`default_generation_settings.n_ctx`) when `/models` omits capacity. */
+/** The capacity in llama.cpp's `/props`; undefined when there is none or the request fails. */
 async function fetchPropsCapacity(fetchImpl: FetchLike, base: string, modelId: string, signal?: AbortSignal): Promise<number | undefined> {
   try {
     const root = base.replace(/\/v1$/, "");
-    // A proxy can route /props to a model and may load it as a side effect.
-    // Name the selected model and forbid autoload: capacity discovery must
-    // never swap models, especially while another request is streaming.
+    // -> ADR-0008 -- §4: capacity discovery must never swap models
     const query = new URLSearchParams({ model: modelId, autoload: "false" });
     const response = await fetchImpl(`${root}/props?${query}`, signal === undefined ? undefined : { signal });
     if (!response.ok) return undefined;
@@ -167,14 +113,8 @@ async function fetchPropsCapacity(fetchImpl: FetchLike, base: string, modelId: s
   }
 }
 
-/**
- * One server-listing entry as a Model, or undefined when it names no usable
- * id. The window is the configured pin when the person set one, else the
- * advertised capacity, else 0 (unknown). Image input is enabled when the
- * entry advertises `architecture.input_modalities` with "image", or when the
- * id is in the explicit `visionModels` allowlist — either signal alone is
- * enough.
- */
+// -> SPEC.md -- §6: the listing or `visionModels` alone is enough for image input
+/** One listing entry as a Model, or undefined when it names no usable id. */
 export function catalogModel(entry: unknown, configured: number | undefined, endpoint: string, visionModels: readonly string[] = [], provider = LLAMA_SWAP_PROVIDER_ID): Model<"openai-completions"> | undefined {
   if (typeof entry !== "object" || entry === null) return undefined;
   const record = entry as Record<string, unknown>;
@@ -227,12 +167,8 @@ export function modelsForConfig(config: GlobalConfig, model: ModelRef, deps: Lla
   throw unknownProvider(model.provider, config);
 }
 
-/**
- * The provider for one local server. `baselineId` is the model the run
- * starts on; it is in the catalog before the server has listed anything. A run
- * that starts on another provider has no baseline: the catalog is then the
- * server's own listing.
- */
+// -> ADR-0008 -- §4: the starting model is in the catalog before the server has listed anything
+/** `baselineId` is the model the run starts on; undefined when that is on another provider. */
 function localProvider(server: LocalServer, baselineId: string | undefined, deps: LlamaSwapDeps): Provider {
   const { id: provider, endpoint, contextWindow: configured, visionModels } = server;
   const listTimeoutMs = deps.listTimeoutMs ?? LIST_TIMEOUT_MS;
@@ -245,9 +181,7 @@ function localProvider(server: LocalServer, baselineId: string | undefined, deps
     provider,
     baseUrl: endpoint,
     contextWindow: baselineWindow,
-    // pi clamps this to the room left in the window on every request (when
-    // the window is unknown, pi sends this as-is — the sentinel). No
-    // artificial cap of Carto's.
+    // -> ADR-0008 -- §2: pi clamps this to the room left, and Carto adds no cap of its own
     maxTokens: maxTokensFor(baselineWindow),
     input: visionModels?.includes(baselineId) ? ["text" as const, "image" as const] : ["text" as const],
     reasoning: false,
@@ -259,23 +193,19 @@ function localProvider(server: LocalServer, baselineId: string | undefined, deps
     id: provider,
     name: provider,
     baseUrl: endpoint,
+    // -> ADR-0008 -- §3: pi's client needs a value, and the null header keeps it from being sent
     auth: {
       apiKey: {
         name: "Keyless llama-swap server",
         resolve: async () => ({ auth: { apiKey: "unused", headers: { authorization: null } } }),
       },
     },
-    // `refreshModelsAuth` ("configured") exists on pi's Provider type but
-    // createProvider does not forward it; the default "credential" path is
-    // sufficient here regardless — the keyless apiKey resolve always yields a
-    // credential, so the network phase runs. OAuth is absent, so no token can
-    // ever be refreshed. Revisit if pi exposes the declaration on the input.
+    // -> ADR-0008 -- §4: `createProvider` does not pass on `refreshModelsAuth`, and its default is enough
     models: baseline === undefined ? [] : [baseline],
     fetchModels: async (context) => {
       if (!context.allowNetwork) return [];
       const base = (context.baseUrl ?? endpoint).replace(/\/+$/, "");
-      // Errors propagate into the refresh result's error map; the previous
-      // catalog stands (pi's retain-on-failure design, not a swallow).
+      // -> ADR-0008 -- §4: an error goes to pi, and the previous catalog stands
       const deadline = AbortSignal.timeout(listTimeoutMs);
       const signal = context.signal === undefined ? deadline : AbortSignal.any([context.signal, deadline]);
       const failed = (error: unknown): never => {
@@ -296,11 +226,7 @@ function localProvider(server: LocalServer, baselineId: string | undefined, deps
       const models = data
         .map((entry) => catalogModel(entry, configured, endpoint, visionModels, provider))
         .filter((candidate): candidate is Model<"openai-completions"> => candidate !== undefined);
-      // A bare llama-server reports its GGUF filename in /v1/models while
-      // answering requests for the configured route name; mirror its advertised
-      // capacity onto the active model id when no exact id match exists.
-      // No active llama-swap model (the run is on another provider): the
-      // listing stands as the server gave it.
+      // -> ADR-0008 -- §4: a bare llama-server lists its file name, not the name it is asked for
       const activeId = deps.activeModelId === undefined ? baselineId : deps.activeModelId(provider);
       if (activeId === undefined) return models;
       let target = models.find((candidate) => candidate.id === activeId);
@@ -314,8 +240,7 @@ function localProvider(server: LocalServer, baselineId: string | undefined, deps
           }
         }
       }
-      // When no pin is set and /v1/models omits capacity for the active model,
-      // check llama.cpp's passive /props endpoint as a best-effort fallback.
+      // -> ADR-0008 -- §4: `/props` is asked last
       if (baselineWindow === 0 && (target === undefined || target.contextWindow === 0)) {
         const propsCapacity = await fetchPropsCapacity(fetchImpl, base, activeId, signal);
         if (propsCapacity !== undefined) {
@@ -335,12 +260,8 @@ function localProvider(server: LocalServer, baselineId: string | undefined, deps
   });
 }
 
-/**
- * A pi-ai registry with every provider this configuration can use, so a run
- * can switch between them. The provider of the starting model is always set.
- * Every local server in the config is also set; Anthropic is also set when the
- * environment holds a credential for it.
- */
+// -> ADR-0008 -- §5: when Anthropic is one of them
+/** A registry with every provider this configuration can use, so a run can switch between them. */
 export function configuredModels(config: GlobalConfig, model: ModelRef, deps: LlamaSwapDeps = {}): Models {
   const models = createModels();
   const onAnthropic = model.provider === ANTHROPIC_PROVIDER_ID;

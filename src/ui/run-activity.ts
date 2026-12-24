@@ -1,8 +1,5 @@
-/**
- * The UI has two sources of activity: submissions admitted by the person and
- * Pi's actual live run, which can also start after a collapse or a timed wake.
- * A late settlement of a submission must not hide a newer, autonomous run.
- */
+// -> ADR-0010 -- §11: a late end of a submission must not hide a newer run
+/** Whether the agent works: by the person's submissions, or by the run that pi reports. */
 export class RunActivity {
   private submissions = 0;
   private live = false;

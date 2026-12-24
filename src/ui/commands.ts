@@ -1,23 +1,4 @@
-/**
- * The command registry (§8, Posting's idiom).
- *
- * Posting has one list of actions per screen; every binding, the footer bar,
- * the `f1` help panel and the `^p` palette are all projections of that one
- * list. That is why a key you learn in the palette is the key that works, and
- * why the panel cannot drift from the app. Carto does the same:
- *
- * - a key declared here is matched here, in declaration order;
- * - the footer is drawn from the commands that are `available` where the cursor
- *   is, most useful first;
- * - `f1` lists *every* command, grouped, with its key — including the ones the
- *   footer has no room for;
- * - the palette lists the same commands, optionally renamed at the moment it
- *   opens (`Layout: stacked` ↔ `side by side`).
- *
- * Commands whose key is `undefined` are palette-only (a layout or a mode that
- * has no keypress of its own). A command's `label` is written as a verb phrase
- * so a footer reads like a sentence when skimmed.
- */
+// -> ADR-0010 -- §2: one list; every binding, the footer, `f1` and the palette come from it
 import { isKeyRelease, isKeyRepeat, matchesKey, type KeyId } from "@earendil-works/pi-tui";
 
 export interface Command {
@@ -31,9 +12,9 @@ export interface Command {
   brief?: string;
   /** `undefined` for a palette-only command. */
   key?: KeyId;
-  /** Shown in `f1` and the palette between the key and the label when it is not obvious. */
+  /** Shown after the label in `f1`; the palette does not show it, but its search reads it. */
   hint?: string;
-  /** Not drawn in the footer even when available (help travels in the palette). */
+  /** Not drawn in the footer even when available. */
   quiet?: boolean;
   /** A held key does not run it again, where the terminal tells a repeat from a press. */
   once?: boolean;
@@ -44,28 +25,27 @@ export interface Command {
 
 const isGeneral = (command: Command): boolean => command.key === "escape" || command.key?.startsWith("ctrl+") === true;
 
-/** Stop must remain dispatchable even before an autonomous run's watch arrives. */
+// -> ADR-0010 -- §5: a run can start by itself, before the watch tells of it
 export function stopCommand(run: () => void): Command {
   return { id: "stop", group: "the run", label: "stop the run", brief: "stop", key: "ctrl+x", run, available: () => true };
 }
 
-/** The documented copy slash commands are local actions, not messages to the agent. */
+// -> ADR-0010 -- §7: these are acts of the app, not messages to the agent
+/** What `/copy` or `/copy-session` copies; undefined for any other line. */
 export function copySlashCommand(message: string): "transcript" | "session" | undefined {
   if (message === "/copy") return "transcript";
   if (message === "/copy-session") return "session";
   return undefined;
 }
 
-/**
- * `esc` leaves a view for the transcript, unless the view has something of its
- * own to undo first: then the key goes to the view. The registry sees every key
- * before the view does, so a view that is not asked here never gets its `esc`.
- */
+// -> ADR-0010 -- §3: a view that is not asked here never gets its `esc`
+/** `leave` runs on `esc` when a view is open (`elsewhere`) that has nothing of its own to undo (`holds`). */
 export function backCommand(leave: () => void, elsewhere: () => boolean, holds: () => boolean): Command {
   return { id: "back", brief: "back", group: "anywhere", label: "back to the transcript", key: "escape", run: leave, available: () => elsewhere() && !holds() };
 }
 
-/** Copy a semantic selection, leaving text entry and empty views to their own keys. */
+// -> ADR-0010 -- §3: text entry and empty views keep their own keys
+/** The `y` command; not available while `selection` gives undefined. */
 export function copySelectionCommand(selection: () => string | undefined, copy: (text: string) => void): Command {
   return {
     id: "copy-selection", group: "the record", label: "copy selected item", brief: "copy",
@@ -75,10 +55,7 @@ export function copySelectionCommand(selection: () => string | undefined, copy: 
   };
 }
 
-/**
- * Every key a command claims. `matchesKey` is the only matcher used, so the
- * footer, `f1` and the input router cannot disagree about what a key is.
- */
+// -> ADR-0010 -- §2: `matchesKey` is the only matcher, so nothing can disagree about a key
 export class Registry {
   constructor(private readonly commands: Command[]) {}
 
@@ -86,7 +63,7 @@ export class Registry {
     return this.commands;
   }
 
-  /** Commands that would do something right now, in declaration order. */
+  /** Commands that would do something right now, in declaration order; one whose `available` throws is left out. */
   active(): Command[] {
     return this.commands.filter((command) => {
       try {
@@ -97,12 +74,8 @@ export class Registry {
     });
   }
 
-  /**
-   * The footer: the active commands that want to be in it. Where two share a
-   * key, only the first is listed, because it is the one the key runs. A plain
-   * key acts on what is under the cursor, so plain keys come before the
-   * `ctrl` ones, which mostly work anywhere: the row is cut at its end.
-   */
+  // -> ADR-0010 -- §2: the row is cut at its end, so plain keys come first
+  /** The active commands that want to be in the footer; of two with the same key, the one the key runs. */
   footer(): Command[] {
     const taken = new Set<KeyId>();
     return this.active().filter((command) => {
@@ -112,10 +85,9 @@ export class Registry {
     }).sort((left, right) => Number(isGeneral(left)) - Number(isGeneral(right)));
   }
 
-  /** Match a keystroke. Returns true when a command consumed it. */
+  /** True when a command took the key, also when `once` kept a held key from running it again. */
   dispatch(data: string): boolean {
-    // A terminal with the Kitty protocol also tells when a key is let go. pi-tui
-    // drops that for a component, but this runs before it: it is not a press.
+    // -> ADR-0010 -- §3: a terminal may also tell when a key is let go
     if (isKeyRelease(data)) return false;
     for (const command of this.commands) {
       if (command.key === undefined) continue;
@@ -134,5 +106,4 @@ export class Registry {
   }
 }
 
-/** The label a command carries right now, for the palette: a toggling command says what pressing it does. */
 export const commandLabel = (command: Command): string => command.label;

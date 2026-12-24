@@ -1,38 +1,4 @@
-/**
- * The headless driver: a bare line-based stdin/stdout loop, for driving the
- * agent where there is no screen.
- *
- * Lines are read at once, also while the agent works. `/pause` and `/steer` act
- * when they are read; every other line waits for the run to end, and then they
- * are carried out in the order they were written, so a script can send a
- * message and `/quit` and still get its answer.
- *
- * Line semantics:
- *   /steer     — /steer <message> gives the run the message at its next step.
- *   /collapse  — the person collapses the context on the spot: run the
- *                ceremony, print the plain report, keep going.
- *   /pause     — /pause holds the run where it is and /pause off lets it go on
- *                (§9): nothing is committed or discarded, and the agent is not
- *                told. What waited when the pause came goes on waiting until
- *                /pause off. A message, /collapse or /quit typed during the pause
- *                ends it, and drops a held reply; /resume ends it and goes on.
- *   /help      — the commands.
- *   /quit      — end the session (also on stdin EOF).
- *   anything else — a person message to the agent.
- *
- * The only words the person sees are the agent's `chat` tool calls: plain
- * model text never reaches the person, and a turn with nothing to say ends
- * with nothing to print. When the agent asks to collapse (the collapse tool),
- * or the model's limits force one, the driver performs the ceremony at once,
- * says what happened, carries any unanswered message of the person's into the
- * rebuilt context, and the agent goes on by itself — until the bound on
- * automatic collapse says the rebuild got nowhere, which it reports and stops.
- *
- * If `capacity` is given, the window is re-discovered after every settled run;
- * the active window follows the provider's catalog — the configured pin
- * always wins; without one, the advertised capacity (unknown until the
- * server has loaded and is telling the truth).
- */
+// -> ADR-0006 -- §13: lines are read while the agent works, and carried out in order
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
@@ -70,14 +36,8 @@ export interface HeadlessOptions extends LiveSessionOptions {
   input: Readable;
   output: Writable;
   error?: Writable;
-  /**
-   * When true, Pi's provider-catalog refresh runs before the session opens
-   * and after every settled run (llama-swap advertises a model's capacity
-   * only once it has loaded). The active window then follows the provider's
-   * catalog: a configured pin always wins; without one, the advertised
-   * capacity is used. Refresh failures are silent by design — the last
-   * known window stands.
-   */
+  // -> ADR-0008 -- §4: a server knows its capacity only after it has loaded the model
+  /** Refresh the model's window before the session opens and after a settled run. A failure is silent. */
   refreshCapacity?: boolean;
   /** Called after `/model` switches models so the host can persist or track the selection. */
   onModelChange?: (model: ModelRef) => Promise<void> | void;
@@ -106,7 +66,7 @@ const HELP = [
 /** Lines that are not for the agent: typed during a pause, they are carried out at once and do not end it. */
 const COMMAND = /^\/(help|jobs|skills?|wipe|wipe confirm|scratch clear|scratch confirm|(mode|model|skill)( .*)?)$/;
 
-/** The message of a `/steer <message>` line; undefined when the line is not one. */
+/** The message of a `/steer <message>` line: empty when there is none, undefined for any other line. */
 function steerMessageOf(line: string): string | undefined {
   return line === "/steer" || /^\/steer\s/.test(line) ? line.slice("/steer".length).trim() : undefined;
 }
@@ -129,7 +89,8 @@ async function drainVisibleChat(
   return lines;
 }
 
-/** Exported for the tests. The provider's catalog is the single source of the active window: the configured pin, else the advertised capacity, else 0 (unknown). */
+// -> ADR-0008 -- §2: the catalog is the one source of the active window
+/** Refreshes the catalog and takes over a changed window, saying so. Exported for the tests. */
 export async function applyCapacityRefresh(
   session: LiveSession,
   refresh: () => Promise<void>,
@@ -139,8 +100,7 @@ export async function applyCapacityRefresh(
   output: Writable,
 ): Promise<void> {
   await refresh();
-  // The person may have switched models while a slow server was asked: its
-  // answer is about the model that was active then, not the one that is now.
+  // -> ADR-0006 -- §14: the answer is about the model that was active when a slow server was asked
   const active = session.state.activeModel;
   if (active.provider !== providerId || active.modelId !== modelId) return;
   const next = models.getModel(providerId, modelId)?.contextWindow;
@@ -170,7 +130,7 @@ async function runCollapse(
     {},
     { automatic, ...(trigger === undefined ? {} : { trigger }) },
   ).catch(async (err: unknown) => {
-    // Past the point where the old session closed there is none to go back to: that is a failed session.
+    // -> ADR-0006 -- §14: with the old session closed there is none to go back to
     const closed = await Promise.race([session.harness.closed.then(() => true), new Promise<false>((resolve) => setImmediate(resolve, false))]);
     throw closed && !(err instanceof SessionFailed) ? new SessionFailed(err) : err;
   });
@@ -195,7 +155,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   const sessionOptions = (): HeadlessOptions => ({ ...options, brain, model: activeModel, jobs });
   const refresh = async () => {
     if (!advertisesCapacity(activeModel.provider)) return;
-    // Silent on failure: an unreachable server leaves the last known window standing.
+    // -> ADR-0006 -- §14: an unreachable server leaves the last known window standing
     await options.models.refresh({ providers: [activeModel.provider] }).catch(() => undefined);
   };
   if (options.refreshCapacity === true) await refresh();
@@ -213,7 +173,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     }
   };
   const bindSession = (target: LiveSession) => {
-    // A run can last for many minutes: whoever reads the output hears the agent when it speaks.
+    // -> ADR-0006 -- §14: the agent is heard when it speaks, not when the run ends
     target.state.onChat = () => printVisibleChat().catch(() => undefined);
     target.state.onResponse = () => {
       if (options.refreshCapacity === true && target === session && target.state.contextWindow <= 0) {
@@ -237,9 +197,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   writeLine(output, HELP);
 
   const inputIsTTY = (options.input as Readable & { isTTY?: boolean }).isTTY === true;
-  // Interactive mode on a TTY: readline manages the terminal (echo, line
-  // editing); without it a person may reach a promptless screen with no way
-  // to type. Piped use stays non-terminal.
+  // -> ADR-0006 -- §13: without readline a person at a terminal has no echo and no line editing
   const rl = createInterface({ input: options.input, terminal: inputIsTTY });
   const lines = createLineQueue();
   let linesSeen = 0;
@@ -255,9 +213,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     lines.stop();
   };
 
-  // Everything that touches the session runs one at a time: a line, and the
-  // collapse a run ended in. `/pause` and `/steer` are the exceptions: they must
-  // reach a run in progress, and wait only while a collapse replaces the session.
+  // -> ADR-0006 -- §13: `/pause` and `/steer` do not take a turn: they must reach a run in progress
   let queue: Promise<unknown> = Promise.resolve();
   const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
     const run = queue.then(work, work);
@@ -281,32 +237,26 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     }
   };
 
-  // A message and a steer can end in the same failed run: the reason is said once.
+  // -> ADR-0006 -- §14: a message and a steer can end in the same failed run
   let endsReported = 0;
   const reportEnd = (settled: Parameters<typeof runEndText>[0], reportedBefore: number): void => {
-    // A run that ended because the context ran out is not "nothing left
-    // to do": the collapse that follows is the answer.
+    // -> ADR-0006 -- §14: when the context ran out, the collapse that follows is the answer
     if (settled.status === "done" || session.state.collapseRequested !== null || endsReported !== reportedBefore) return;
     endsReported += 1;
     writeLine(error, `(${runEndText(settled)})`);
   };
 
-  /**
-   * Let the current chain of runs end, say what the agent said, and carry out
-   * the collapse it ended in — the agent's own, or one forced by the model's
-   * limits — then keep going with the run that collapse starts, until nothing
-   * more is asked or the bound on automatic collapse says stop.
-   */
+  // -> SPEC.md -- §4: the agent goes on by itself until the bound says stop
+  /** Lets the runs end, prints the chat, and carries out each collapse they ask for. */
   const settleRuns = async (): Promise<void> => {
     if (closing) return;
     for (;;) {
       await waitForRunEnd(session);
       if (closing) break;
-      // Silence is a real answer: an agent with nothing to say ends its turn
-      // without a chat call, and that needs no remark from the driver.
+      // -> ADR-0006 -- §14: an agent that says nothing gets no remark
       await printVisibleChat();
       const verdict = await session.reviewCollapseRequest();
-      // The review reads the Brain: the driver may have begun closing meanwhile.
+      // -> ADR-0006 -- §14: closing may have begun while the review read the Brain
       if (verdict.kind === "none" || closing) break;
       if (verdict.kind === "stop") {
         writeLine(error, `(${verdict.explanation})`);
@@ -327,14 +277,13 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       await watchSession();
     }
   };
-  /** The same after a run that a line started: the server can say the model's window now. */
+  /** `settleRuns`, and then the model's window: the server can say it now. */
   const settle = async (): Promise<void> => {
     await settleRuns();
     if (!closing) await refreshWindow();
   };
 
-  // The agent also runs without a line: a timed rest wakes it. Watching the
-  // live run is how its chat is heard and its collapse is carried out then.
+  // -> ADR-0006 -- §14: a timed rest wakes the agent without a line
   let watch: { stop(): Promise<unknown> } | undefined;
   const stopWatch = async (): Promise<void> => {
     const current = watch;
@@ -349,7 +298,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     const mine = session;
     live = false;
     bindSession(mine);
-    // A failed session runs nothing more, also when the agent was working on its own and no line waits for it.
+    // -> ADR-0006 -- §14: a failed session ends headless, also when no line waits
     void mine.harness.closed.then((end) => {
       if (end.kind === "failed" && mine === session && !closing) fail(new SessionFailed(end.error));
     });
@@ -361,7 +310,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       live = call.value.run !== undefined;
       lines.notify();
       if (closing || live) return;
-      // Only an idle moment: a line in progress settles its own runs.
+      // -> ADR-0006 -- §14: only an idle moment: a line in progress settles its own runs
       void exclusive(async () => {
         if (mine === session) await settle();
       }).catch((err: unknown) => writeLine(error, `(the run failed: ${err instanceof Error ? err.message : String(err)})`));
@@ -383,10 +332,9 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       writeLine(error, "(wipe unavailable: this host cannot replace the project Brain)");
       return;
     }
-    // What waited behind the pause was meant for the session that goes.
+    // -> SPEC.md -- §9: a wipe during a pause drops what waited, and says so
     const held = pausedSteers.splice(0).length + (lines.held() ? lines.drop() : 0);
-    // Prevent wake/watch callbacks from scheduling another collapse while we
-    // interrupt and drain any work already admitted against the old session.
+    // -> ADR-0006 -- §12: nothing that watches may start a collapse while the old session is drained
     closing = true;
     const waited = held + (await queuedInputs(session).catch(() => 0));
     if (waited > 0) writeLine(output, `(${waited} waiting line${waited === 1 ? " is" : "s are"} dropped with the session)`);
@@ -394,7 +342,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     await interruptRun(session);
     abandonAnswer();
     await queue;
-    // A watch already being installed when reset began must also be stopped.
+    // -> ADR-0006 -- §12: a watch that was being set when the wipe began
     await stopWatch();
     await interruptRun(session);
     await capacityRefreshFlight?.catch(() => undefined);
@@ -426,7 +374,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     const settled = await Promise.race([submission.wait(BACKGROUND_CONTEXT), gone]).finally(() => unanswered.delete(submission));
     if (settled !== undefined) reportEnd(settled, reported);
   };
-  /** The same for a run no line waits for now. */
+  /** `answered`, for a run that no line waits for: the next line does. */
   const answeredLater = (submission: Submission): void => {
     owed = true;
     unanswered.add(submission);
@@ -437,11 +385,12 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     });
   };
 
-  /** Act on the session beside the worker, once no line is half handed over, no session half replaced, and nothing else is in the way. */
+  // -> ADR-0006 -- §13: not while a line is half handed over or the session is replaced
+  /** Acts on the session beside the worker, once nothing is in the way. Undefined when headless ends. */
   const beside = async <T>(act: () => Promise<T>, inTheWay = (): boolean => false): Promise<T | undefined> => {
     while (lines.busy() || replacing !== undefined || inTheWay()) await (replacing ?? lines.changed());
     if (closing || failure !== undefined) return undefined;
-    // In the same step as the check: nothing comes between them.
+    // -> ADR-0006 -- §13: in the same step as the check, so nothing comes between them
     const work = act();
     acting = work;
     return work;
@@ -458,12 +407,13 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     if (outcome.submission !== undefined) answeredLater(outcome.submission);
   };
 
-  /** End the pause so that the agent goes on: with the reply that was held, with what was sent meanwhile, or by itself. */
+  // -> SPEC.md -- §9: what ended the pause decides what the agent goes on with
+  /** Ends the pause so that the agent goes on. `always`: start it also when nothing was cut off. */
   const goOn = async (always: boolean): Promise<void> => {
-    // Before the held reply ends, so that they join the run it belongs to.
+    // -> ADR-0006 -- §13: before the held reply goes on, so that they join its run
     if (session.freeze.frozen()) await sendPausedSteers();
     const steered = pausedSteers.length > 0;
-    // The steers start the agent.
+    // -> ADR-0006 -- §13: the steers start the agent, not the end of the pause
     if (steered) session.state.cutByPause = false;
     const outcome = await togglePause(session, false);
     owed = true;
@@ -472,14 +422,14 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     await sendPausedSteers();
     if (always && !outcome.resumed && !outcome.released && !steered && outcome.submission === undefined) await startAgent();
   };
-  /** End the pause for a line that takes its place: a held reply is dropped, and what was sent meanwhile goes out. */
+  /** Ends the pause for a line that takes its place. A held reply is dropped, and the steers go out. */
   const endPause = async (): Promise<void> => {
     if (session.freeze.frozen()) {
       writeLine(output, "(the held reply ends here)");
-      // Stopping the run, not only its stream: a stream that breaks off is asked for again.
+      // -> ADR-0006 -- §13: stops the run and not only the stream, because pi asks for a broken stream again
       await interruptRun(session);
     }
-    // The line that ends the pause is what comes next.
+    // -> ADR-0006 -- §13: the line that ends the pause is what comes next
     session.state.cutByPause = false;
     await togglePause(session, false);
     owed = true;
@@ -488,7 +438,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
 
   const pause = async (to: boolean | undefined): Promise<void> => {
     const want = to ?? !session.state.paused;
-    // First of all: the pause can end the run, and then the next line would go out.
+    // -> ADR-0006 -- §13: held first: the pause can end the run, and the next line would go out
     if (want) lines.hold();
     cancelConfirmation();
     try {
@@ -511,10 +461,11 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     writeLine(output, "(the agent is paused: it gets this at /pause off)");
   };
 
-  /** With no run to steer, a steer does not overtake the line that is about to go out: it joins the run that line starts. */
+  // -> ADR-0006 -- §13: a steer does not overtake the line that is about to start a run
+  /** No run to steer, and a line waits that will start one. */
   const nothingToSteer = (): boolean => !session.state.paused && !live && unanswered.size === 0 && lines.waiting() > 0 && !closing && failure === undefined;
 
-  /** Any line but the confirmation itself calls off a wipe or a clear that waits for one. */
+  /** Calls off a wipe or a scratch clear that waits for its confirmation. */
   const cancelConfirmation = (): void => {
     if (wipeArmed) { wipeArmed = false; writeLine(output, "(wipe cancelled)"); }
     if (scratchClearArmed) { scratchClearArmed = false; writeLine(output, "(scratch clear cancelled)"); }
@@ -574,7 +525,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         if (argument === "edit" || argument === "read-only") setProjectModes(session, { readOnly: argument === "read-only" });
         else if (argument === "strict" || argument === "relaxed") setProjectModes(session, { pathScope: argument });
         else if (argument === "sleep-on" || argument === "sleep-off") {
-          // Saved now; the agent's tools and prompt change at the next collapse (§10).
+          // -> SPEC.md -- §10: saved now; the tools and the prompt change at the next collapse
           const on = setProjectModes(session, { sleep: argument === "sleep-on" }).sleep;
           writeLine(output, on ? "sleep on — the agent gets it at the next collapse" : "sleep off — the agent loses it at the next collapse");
         } else if (argument !== "") { writeLine(error, "(/mode edit, read-only, strict, relaxed, sleep-on, or sleep-off)"); return; }
@@ -655,7 +606,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       }
       return settle();
     }
-    // `/use <skill> <message>`: the message goes in with that skill's page in front of it.
+    // -> SPEC.md -- §7: the skill's page goes in front of the message
     let message = line;
     let called: ReturnType<typeof scanSkills>[number] | undefined;
     if (line === "/use" || line.startsWith("/use ")) {
@@ -667,9 +618,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       }
       message = rest.trim();
     }
-    // `/rule <message>`: the message goes in as any other, and its Chat record
-    // is written already pinned by the person (§3.2), so it stays in the head
-    // through every collapse until the person unpins or retires it.
+    // -> SPEC.md -- §3.2: the Chat record is written already pinned by the person
     const ruleText = ruleMessageOf(line);
     const rule = ruleText !== undefined;
     if (ruleText !== undefined) {
@@ -707,7 +656,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     if (steered === "") return writeLine(error, "(/steer <message>)");
     if (steered !== undefined) return beside(() => steer(steered), nothingToSteer);
     if (!lines.held()) return lines.add(line);
-    // During a pause the worker takes nothing, so what is not for the agent is carried out here.
+    // -> ADR-0006 -- §13: the worker takes nothing during a pause, so these act as they are read
     if (COMMAND.test(line)) await beside(() => command(line));
     else {
       await beside(async () => {
@@ -726,7 +675,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     });
   };
   rl.on("line", (raw) => takeIn(() => accept(raw)));
-  // Nobody is left to end a pause.
+  // -> ADR-0006 -- §13: nobody is left to end a pause
   rl.on("close", () => takeIn(async () => {
     if (lines.held()) await beside(endPause).catch(() => undefined);
     lines.end();
@@ -757,16 +706,16 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         await command(line);
         continue;
       }
-      // Strict non-action when already running.
+      // -> ADR-0006 -- §13: does nothing during a run, and must not wait for it and then start another
       if (line === "/resume" && (await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT).catch(() => undefined))?.run !== undefined) {
         lines.take(next);
         continue;
       }
       lines.waitsForRun();
       await exclusive(async () => {
-        // A skill's page is placed only between two steps of a run, and `/pause` could not act until then: the line waits here.
+        // -> ADR-0006 -- §13: `/pause` could not act while the page waits for a step of the run to end
         if (/^\/use\s/.test(line)) await settleRuns();
-        // A wipe waits for this step to end, so this step does not wait for the wipe.
+        // -> ADR-0006 -- §12: the wipe waits for this step, so this step must not wait for the wipe
         if (closing) return;
         await acting.catch(() => undefined);
         if (owed || !lines.take(next)) return;
@@ -780,7 +729,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     lines.stop();
     await watch?.stop().catch(() => undefined);
     await queue;
-    // What a session that already failed says about closing is not the first error.
+    // -> ADR-0006 -- §14: what a failed session says about closing is not the first error
     if (sessionClosed) await stopAllJobs(jobs);
     else await closeWithJobs(session, jobs).catch((err: unknown) => { if (failure === undefined) throw err; });
   }

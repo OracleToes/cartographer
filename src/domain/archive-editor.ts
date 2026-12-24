@@ -1,8 +1,8 @@
-/** Editing an archived item updates both its displayed text and its restore payload. */
+// -> ADR-0003 -- §16: the shown text and the messages a restore uses change together
 import type { Message, TextContent } from "@earendil-works/pi-ai";
 import type { ArchivedItem } from "./archive.js";
 
-/** Text to put in the editor. Tool call arguments are structured JSON. */
+/** The text to edit; for a tool call its arguments as JSON. Throws when its saved messages do not fit. */
 export function archivedEphemeralText(item: ArchivedItem): string {
   const value = item.ephemeral;
   if (value === undefined) throw new Error("Not an archived ephemeral item.");
@@ -22,7 +22,7 @@ export function archivedEphemeralText(item: ArchivedItem): string {
   return value.text;
 }
 
-/** Replace text without discarding image or other non-text content. */
+/** Puts `text` where the first text part was, or first, and drops the other text parts; the rest stays. */
 function textParts<T extends { type: string }>(parts: T[], text: string): T[] {
   let inserted = false;
   const result: T[] = [];

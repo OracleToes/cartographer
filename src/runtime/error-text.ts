@@ -1,8 +1,5 @@
-/**
- * An error with what caused it, for stderr. A failed session's own message says
- * only that storage failed; the first error, and where it was thrown, is in its
- * `cause`, and is all there is to find the fault by afterwards.
- */
+// -> ADR-0007 -- §16: the cause is all there is to find the fault by afterwards
+/** The message, then each cause behind it, with its stack. */
 export function errorWithCauses(error: unknown): string {
   const lines = [error instanceof Error ? error.message : String(error)];
   let last = error;
@@ -15,7 +12,7 @@ export function errorWithCauses(error: unknown): string {
   return lines.join("\n");
 }
 
-/** The message of the first error behind this one, in one line. */
+/** The message of the first error behind this one, on one line. */
 export function firstCause(error: unknown): string {
   let first = error;
   const seen = new Set<unknown>();

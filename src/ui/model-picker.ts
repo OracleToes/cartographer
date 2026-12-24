@@ -1,11 +1,4 @@
-/**
- * The model picker overlay (same Posting idiom as `palette.ts`).
- *
- * Indexes every model exposed by the configured provider(s) (e.g. llama-swap's
- * `/v1/models`), lets the person fuzzy-filter and pick one, and supports
- * on-demand refresh (`ctrl+r`) without blocking the TUI while the provider is
- * queried.
- */
+// -> ADR-0010 -- §17: every model of the providers, filtered as you type
 import {
   fuzzyFilter,
   Input,
@@ -72,7 +65,7 @@ export class ModelPicker implements Component, Focusable {
     this.input.onEscape = () => this.onClose?.();
   }
 
-  /** Replace the indexed models (for example after an async provider refresh), preserving any typed filter. */
+  /** Show these models; the typed filter stays, and the selected model when it is still listed. */
   setModels(
     models: readonly IndexedModel[],
     update: { activeLabel?: string; loading?: boolean; error?: string; running?: boolean } = {},
@@ -101,7 +94,7 @@ export class ModelPicker implements Component, Focusable {
         ? [...this.models]
         : fuzzyFilter([...this.models], query, (model) => `${model.provider}/${model.modelId} ${model.modelId}`);
     const windowOf = (model: IndexedModel): string => (model.contextWindow > 0 ? model.contextWindow.toLocaleString("en-US") : "window unknown");
-    // Together these fit beside the longest name shown; a wider provider, or an unknown window, runs over.
+    // -> ADR-0010 -- §17: with these limits the columns fit beside the longest name shown
     const providerCells = columnWidth(matched.map((model) => model.provider), 0, 12);
     const windowCells = columnWidth(matched.map(windowOf), 0, 9);
     const items: SelectItem[] = matched.map((model) => {

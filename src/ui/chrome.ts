@@ -1,22 +1,11 @@
-/**
- * The chrome (§8, and Posting's layout): the two rows that are not panels.
- *
- *   carto  project  9d40c1        READ ONLY        model · 32,768 · ● working
- *   …the panels…
- *   ^g edit  p pin  a archive                 f1 shortcuts  ^p palette  ^o jump
- *
- * The header states the mode in the spec's own words (§6.1). The view is not
- * named here: its panel's border names it. The footer puts the keys that work
- * where the cursor is on the left, because they are what changes, and the three
- * that work everywhere on the right, where they never move.
- */
+// -> ADR-0011 -- §15: the two rows that are not panels
 import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 
 import { canvasLine, tokens } from "./tokens.js";
 
-/** The archive is a layer (§3.3), not a screen: the same UI over a different layer. */
+// -> SPEC.md -- §3.3: the archive is the same UI over a different layer, not a screen
 export type Layer = "context" | "archive";
-/** The books, plus the context itself. `archive` is not here: it is a layer, not a book. */
+/** What the workspace can show. `archive` is not here: it is a layer. */
 export type ViewMode = "chat" | "atlas" | "ledger" | "tree" | "context" | "jobs" | "skills";
 export type SendMode = "steer" | "after run" | "now";
 
@@ -29,11 +18,8 @@ export interface HeaderState {
   failed?: boolean;
 }
 
-/**
- * The sleep flag (§10): nothing while the agent has `sleep` and keeps it; else
- * what it has now, and when that changes. The generation keeps its snapshot
- * until the next collapse, so a toggle shows here before the agent sees it.
- */
+// -> SPEC.md -- §10: a toggle changes nothing for the agent until the next collapse
+/** `now` is what the generation has, `next` is the setting. Empty while the agent has `sleep` and keeps it. */
 export function sleepLabel(now: boolean, next: boolean): string {
   if (now && next) return "";
   if (now) return tokens.warn(tokens.bold("NO SLEEP at collapse"));
@@ -44,22 +30,16 @@ export class HeaderView implements Component {
   constructor(private readonly state: HeaderState) {}
 
   invalidate(): void {
-    // Stateless; reads the live session reference.
   }
 
   render(outer: number): string[] {
     const width = Math.max(1, outer - 2);
-    // Three zones, so a long project name can never push the figures around:
-    // the mark and the project on the left, the mode in the middle, the model
-    // and its capacity on the right. Each zone is cut to fit; nothing overlaps.
+    // -> ADR-0011 -- §15: three zones, so a long project name never pushes the figures around
     const capacity = this.state.session.state.contextWindow;
     const window = capacity > 0 ? capacity.toLocaleString("en-US") : "window unknown";
 
     const left = `${tokens.bold(tokens.accent("carto"))}  ${tokens.bold(tokens.text(this.state.project))}  ${tokens.faint(this.state.session.generation.slice(-6))}`;
-    // The middle zone carries the states that change what the agent may do: the
-    // mode, and the pause (§9). A pause holds the run where it is, so the header
-    // says so rather than leaving `working` to imply progress that is not
-    // happening.
+    // -> ADR-0011 -- §15: `working` would imply progress that a pause holds back
     const paused = this.state.session.state.paused;
     const middle = [
       this.state.session.state.readOnly ? tokens.warn(tokens.bold("READ ONLY")) : "",
@@ -76,8 +56,7 @@ export class HeaderView implements Component {
         : tokens.faint("○ idle");
     const dot = tokens.faint(" · ");
 
-    // On a narrow terminal the model goes first, then its window: whether the
-    // agent is working, and in which mode, is never what is cut.
+    // -> SPEC.md -- §8: the model goes first, then its window, never the mode or the state
     const middleWidth = visibleWidth(middle);
     const least = Math.min(24, visibleWidth(left));
     const right = [[tokens.muted(this.state.modelLabel), tokens.muted(window), status].join(dot), [tokens.muted(window), status].join(dot)]
@@ -115,19 +94,17 @@ export class FooterView implements Component {
   constructor(private readonly hints: () => FooterHint[]) {}
 
   invalidate(): void {
-    // Stateless; the hint list is rebuilt on every frame.
   }
 
   render(width: number): string[] {
     const hints = this.hints();
     const draw = (hint: FooterHint): string => `${tokens.accent(hint.key)} ${tokens.muted(hint.label)}`;
     const inner = Math.max(1, width - 2);
-    // On a phone's width only the first of them stays: it lists all the others,
-    // and the row is for the keys of the view that is open.
+    // -> ADR-0011 -- §15: the first is the shortcuts, which list all the others
     const always = hints.filter((hint) => hint.always === true).slice(0, width < 60 ? 1 : undefined).map(draw).join("  ");
     const here = hints.filter((hint) => hint.always !== true).map(draw);
     const room = inner - visibleWidth(always) - 3;
-    // Whole hints only: a key whose verb is cut off says nothing.
+    // -> ADR-0011 -- §15: a key whose verb is cut off says nothing
     let left = "";
     for (const hint of here) {
       const next = left === "" ? hint : `${left}  ${hint}`;

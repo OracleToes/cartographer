@@ -1,51 +1,4 @@
-/**
- * The context (§8): the prompt the model reads, in the order it reads it.
- *
- * This view is not a browser for the Brain and not a debug dump. It is the
- * prefill itself — head, body, tail (§5) — with a fold tree over it:
- *
- * - **head** is fixed and clustered by type: the system prompt, the tool
- *   definitions, then the Brain (atlas, ledger, chat) and the pinned material;
- * - **body** is the live context in the order it occurred: the person's
- *   messages, reasoning, tool calls, and their results, one entry at a time;
- * - **tail** appears only in a stand-alone frame; a live context keeps its state
- *   blocks and deltas in the body, where they were placed (§5.6).
- *
- * Everything carries its generation-local handle (§5.4), because the handle is
- * how the agent addresses the item and how the person talks about it. The
- * numbers come from the Brain's table for records and from prompt order for
- * everything ephemeral.
- *
- * **The view has two forms, as the books have.** On a wide screen it is a list
- * and a detail (`listPane`, `detailPane`, each mounted by the
- * host in its own scroll view): the list is one line an entry, and the detail
- * is the entry under the cursor in full, so reading a long entry never moves
- * the list. `enter` or `l` gives the detail the keys, and `h` or `esc` gives
- * them back. On a narrow screen, in a stand-alone frame and in a test it is one
- * pane (`render`), and an entry's body opens under its own row.
- *
- * **Every entry carries a fold, and none starts open.** The prompt is long,
- * and its shape is the first thing to read: a row is one line — its handle, its
- * name, and a one-line summary — until `enter` or a click opens it. A tool
- * call's arguments, a result, the person's own message: all of them fold the
- * same way, so there is one class of row here and not two. A section heading
- * closes its section to one line, and `toggleAll` folds the whole prompt.
- *
- * **Moving.** `j`/`k` walk the entries; `ctrl+d`/`ctrl+u` go half a pane; `[`
- * and `]` go to a section heading; `{` and `}` go to the person's messages;
- * `/` filters; `s` puts the largest entry first. A filter and the size order
- * are ways to look at the prompt and never change it (§5.2): the header names
- * the one that is on.
- *
- * `tab` swaps between the **human** view and the **real** view for
- * schema-shaped content: the same entry, as a person reads it and as the model
- * receives it.
- *
- * Marks are made here and are not deletions (§4.1): `a` marks the entry under
- * the cursor for archive, `d` marks it for delete, `u` withdraws a mark, `!`
- * arms "now" so the next mark is applied at once instead of waiting for the
- * collapse, and `c` collapses.
- */
+// -> ADR-0012 -- §1: the prompt itself, not a browser for the Brain
 import {
   Input,
   matchesKey,
@@ -75,32 +28,29 @@ export interface ContextToolItem {
   parameters: unknown;
 }
 
-/** A kept state message of the body: a full block or a compact delta, where it sits in the context. */
+/** A kept state message of the body: a full block, a delta or a footer, where it sits in the context. */
 export interface ContextStateMessage {
   id: string | number;
   entry: number;
-  /** Within its entry: a block carried by a person's message precedes that message. */
+  /** Its place within its entry: a block carried by a person's message precedes that message. */
   order: number;
   text: string;
-  /** The footer a tool result carries: a row of its own directly under that result, labelled "state footer". */
+  /** True for the footer a tool result carries: a row of its own directly under that result. */
   footer?: boolean | undefined;
 }
 
 export interface ContextDialogueMessage {
   id: string | number;
-  /** Generation-scoped sweep identity for a live person message. */
+  /** The sweep's id of a live person message. */
   targetId?: string | undefined;
-  /** Exact Chat identity, or null when the live entry cannot be safely matched. */
+  /** Its Chat record; null when it cannot be matched safely, undefined when it is to be matched by its text. */
   recordId?: string | null | undefined;
-  /** The Chat handle the message was stamped with, when it carries one. */
+  /** The Chat handle it was stamped with; undefined when it carries no stamp. */
   handle?: string | undefined;
   /** The stamp line itself, as the model receives it ahead of the words. */
   stamp?: string | undefined;
-  /**
-   * The context entry this message is, and where it sits in the body. A message
-   * id can be a composite (`"7-0"` for a chat call's part), so the order comes
-   * from here rather than from parsing the id.
-   */
+  // -> ADR-0012 -- §7: the order is never parsed from an id
+  /** The context entry this message is, by its place in the context. */
   entry?: number | undefined;
   order?: number | undefined;
   role: string;
@@ -109,80 +59,62 @@ export interface ContextDialogueMessage {
 }
 
 export interface ContextWorkItem {
-  /** The item's id, which is also the id a pin on it uses: the sweep names it the same way (§3.1). */
+  /** Also the id of a pin on it: the sweep names the item the same way. */
   id: string | number;
-  /**
-   * The context entry this item belongs to. The body is ordered by entry, then
-   * by the item's place within it — never by parsing the id, which is a
-   * generation-stamped sweep key and carries no order of its own.
-   */
+  // -> ADR-0012 -- §7: the order is never parsed from an id
+  /** The context entry it belongs to: the body is ordered by entry, then by `order`. */
   entry?: number | undefined;
-  /** The item's place within its entry: thinking and text in part order, a result after its call. */
+  /** Its place within its entry: a part's index; a result is last, and only its footer sorts after it. */
   order?: number | undefined;
   kind: string;
   name?: string | undefined;
   args?: string | undefined;
   output?: string | undefined;
-  /** For a result: the stamp line it carries as its first text part, as the model receives it. */
+  /** For a result: the stamp line that is its first text part, as the model receives it. */
   stamp?: string | undefined;
   text?: string | undefined;
-  /** For a result: the row id of the call it answers, so it can take that call's handle. */
+  /** For a result: the row id of the call it answers. */
   callId?: string | undefined;
-  /** The pin the Brain holds for this item, if it is being kept through a collapse. */
+  /** Who placed the pin the Brain holds for this item; undefined when it has none. */
   pinned?: "user" | "agent" | undefined;
-  /** The text a result carries to a `read`, which is the kind a restore has to make true again. */
+  /** For a result: the tool that produced it. */
   tool?: string | undefined;
-  /** The entity a pin on this item records: the call, its tool, and the path a `read` read. */
+  /** For a result: the call it answers, its tool, and the path that call was given. */
   payload?: { callId: string; tool?: string | undefined; path?: string | undefined } | undefined;
-  /**
-   * For a `chat` call: the id of the Chat record the call writes. The record
-   * may not exist yet (the call is running, or it failed); the view looks it up
-   * in the Brain, and the row acts on the record only when it is there (§3.2).
-   */
+  // -> ADR-0012 -- §12: the row acts on the record only when it is there
+  /** For a `chat` call: the id of the Chat record it writes, which the Brain may not hold (yet running, failed, gone). */
   chatRecordId?: string | undefined;
 }
 
 export interface ContextViewData {
   brain: CartoBrain;
   systemPrompt: string;
-  /** The exact frozen projection bytes the model reads in the opening user turn. */
+  // -> ADR-0012 -- §5: the head is these bytes, never a render of today's Brain
+  /** The exact frozen projection the model reads; when undefined, the view renders the Brain instead. */
   projectionText?: string | undefined;
-  /** Frozen head identities, including items unpinned since the freeze. */
+  /** The items in the frozen head, by handle, including those unpinned since the freeze. */
   headEphemera?: ReadonlyMap<string, PinnedEphemeral> | undefined;
   tools: ContextToolItem[];
   transcriptMessages: ContextDialogueMessage[];
   toolWorkItems: ContextWorkItem[];
-  /**
-   * The prompt's ephemeral handles (§5.4), numbered by `promptHandles` over the
-   * same items the transcript numbers — so `X3` is the same item in both views.
-   * Absent in a preview with no numbering of its own; the view then numbers its
-   * rows itself, which is right for a frame that stands alone.
-   */
+  // -> ADR-0012 -- §2: `X3` is the same item in both views
+  /** The numbering from `promptHandles`; when undefined, the view numbers its rows itself. */
   handles?: PromptHandles | undefined;
-  /**
-   * The state blocks and deltas kept in the body. When given, they are rows of
-   * the body in their own places and there is no tail: nothing is appended per
-   * request, so nothing is "always current". Absent only in a stand-alone frame.
-   */
+  // -> ADR-0012 -- §7: with these there is no tail
+  /** The state blocks, deltas and footers kept in the body; undefined only in a stand-alone frame. */
   stateMessages?: ContextStateMessage[] | undefined;
   /** A stand-alone frame's block, shown as a tail when there are no `stateMessages`. */
   stateBlockText?: string | undefined;
-  /**
-   * The name the agent calls the person. Used only where this view renders a
-   * head of its own (no frozen bytes to show), so the words match the agent's.
-   */
+  /** The name the agent calls the person; when undefined, the view says "you". */
   person?: string | undefined;
-  /** How a head this view renders itself shows the Atlas (config `atlasMode`). Absent: "full". */
+  /** How a head this view renders itself shows the Atlas (config `atlasMode`); undefined is "full". */
   atlasMode?: AtlasMode | undefined;
-  /**
-   * The handles the tree minted, path to handle (§5.4): a pinned file is named
-   * in the head by the handle the tree gave it, and re-deriving the numbering
-   * here would let the two disagree.
-   */
+  // -> ADR-0012 -- §6: numbering files here again would let the two disagree
+  /** The handles the project's table gave files, by path. */
   treeHandles?: Record<string, string> | undefined;
 }
 
-/** What a node can be marked: the part of the product a mark on it would touch. */
+/** What a mark or a pin on a row acts on: a part of the product, and the id in it. */
 export type MarkTarget = {
   part: "atlas" | "ledger" | "chat" | "transcript" | "tool-work" | "tools" | "ephemera" | "files";
   id: string | number;
@@ -204,36 +136,33 @@ export type NodeKind =
   | "state";
 
 export interface PromptNode {
-  /** Stable within a redraw: the fold state is keyed on it. */
+  /** The same across refreshes: the fold and the cursor are kept by it. */
   id: string;
-  /** The generation-local handle (§5.4): what the agent calls this item. */
+  /** What the agent calls this item; a file with no handle has its path, a message with none has "". */
   handle: string;
   kind: NodeKind;
-  /** The name it goes by: a tool's name, a record's title, `you`, `bash`. */
+  /** The name it goes by: a tool's name, a record's kind, `you`, `thinking`. */
   label: string;
   /** What a folded entry says instead of its body. */
   summary: string;
-  /** The body in the human view. */
+  /** The body as a person reads it. */
   body: string;
-  /** Schema-shaped content: the same entry as the model receives it. */
+  /** The same entry as the model receives it; undefined when the view has only the one form. */
   real?: string;
-  /** Where a mark on this node lands. Absent for the parts of the prompt the person cannot remove. */
+  /** Where a mark lands; undefined for the instructions, a state row, and a record gone from the Brain. */
   target?: MarkTarget;
-  /**
-   * Where `p` lands when it is not `target`: a `chat` call with no Chat record,
-   * which has no pin to offer; or a person's line with no Chat record, whose
-   * pin keeps its ephemeral `X`, as the transcript's does (§5.4).
-   */
+  // -> ADR-0012 -- §12: a `chat` call, or a person's line, with no Chat record
+  /** Where `p` lands when that is not `target`. */
   pinTarget?: MarkTarget;
-  /** The marked action already recorded on it, if any. */
+  /** What is pending on it, in the words the row shows: a mark, a waiting pin, or that it leaves the head. */
   marked?: string;
-  /** What a pin on this row records, for an item that came from a tool call. */
+  /** For a result: the call it answers, its tool, and the path that call was given. */
   payload?: { callId: string; tool?: string | undefined; path?: string | undefined } | undefined;
-  /** Who keeps this entry in the head, for an entry the person pinned. */
+  /** Who placed the pin that keeps this entry; undefined when it has none. */
   pinned?: "user" | "agent" | undefined;
-  /** The handle the pin badge names, when it is not the row's own: a `chat` call row pins its record's `C` (§3.2). */
+  /** The handle the pin badge names, when not the row's own: a `chat` call's row pins its record's `C`. */
   pinHandle?: string | undefined;
-  /** Estimated token cost of this entry as the model receives it. */
+  /** Estimated token cost of the entry as the model receives it. */
   tokens: number;
 }
 
@@ -259,11 +188,10 @@ export const contextKindInk: Record<NodeKind, (text: string) => string> = {
   state: tokens.warn,
 };
 
-/** Cells the name column takes, so the summaries line up under each other. */
+/** Cells the name column takes, so that the summaries line up under each other. */
 const NAME_COLUMN = 14;
-/** The open body's gutter: five spaces and the rule, then one space. */
 const BODY_GUTTER = `     ${tokens.rule("│")} ${TEXT_START}`;
-/** Its visible width — what the wrap must leave room for. */
+/** The visible width of `BODY_GUTTER`: what the wrap must leave room for. */
 const BODY_INSET = 7;
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
@@ -272,50 +200,34 @@ const formatTokenCost = (count: number): string => `~${count.toLocaleString("en-
 
 /** One entry of the frozen head, as the bytes the model reads. */
 export interface FrozenEntry {
-  /** `A3`, `L1`, `C2`, `X1` for a record; the path for a pinned file. */
+  /** `A3`, `L1`, `C2` or `X1` for a record or an item; the path for a pinned file. */
   key: string;
   kind: "atlas" | "ledger" | "chat" | "ephemera" | "files";
-  /** The entry's own lines, exactly as they sit in the head (a file's or a Chat record's length line included). */
+  /** Its own lines, exactly as they sit in the head (a file's or a Chat record's length line included). */
   lines: string[];
-  /**
-   * The lines after the header, without the length line. For a file and a Chat
-   * record that is the text exactly as written; for the other kinds it is as
-   * they sit in the head (indented).
-   */
+  /** The lines after the header and the length line: as written for a file and a Chat record, else still indented. */
   body: string[];
-  /** Set when the entry sits under a `<group> — continued` title: a later part of its group (§5.1). */
+  /** Set when it sits under a `<group> — continued` title: a later part of its group. */
   continued?: true;
 }
 
-/**
- * The frozen projection, as entries. The projection is prefixed to the first
- * user turn on the wire; splitting it back into
- * its entries is a read of those bytes, never a re-render of the Brain. Records
- * are found by their handle. A Chat record and a pinned file are found by their
- * header, then the length line that follows it (`⟂ 4 lines`), then exactly that
- * many lines: their text sits in the head as written, so it can hold any line,
- * and only the count says where it stops. The text is never scanned, so a line
- * in it that looks like a header, a region title, a blank gap or a length line
- * is just text. A head written before the length line existed has none; its text
- * is read as indented lines and the indentation is removed.
- */
+// -> ADR-0012 -- §5: a read of the frozen bytes; a counted text is never scanned
+/** The frozen projection, split back into its entries, in the head's order. */
 export function parseProjection(text: string): FrozenEntry[] {
   const entries: FrozenEntry[] = [];
   let region: FrozenEntry["kind"] | undefined;
-  /** Whether the part being read has a `— continued` title. */
   let continued = false;
   let current: FrozenEntry | undefined;
-  /** Entries read without a length line: the indent of their text is to be removed. */
+  // -> ADR-0012 -- §5: a head from before the length line has an indent to remove
   const legacy = new Set<FrozenEntry>();
   const REGIONS: Array<[RegExp, FrozenEntry["kind"]]> = [
     [/^Atlas — what you understand about the project$/, "atlas"],
-    // The same part in a head built with `atlasMode: "index"`.
     [new RegExp(`^${ATLAS_INDEX_TITLE}$`), "atlas"],
     [/^Ledger — what you are working on$/, "ledger"],
     [/^Chat — what you and .* have said to each other$/, "chat"],
     [/^Pinned files — read again at this collapse$/, "files"],
     [/^Pinned — what .* kept in front of you$/, "ephemera"],
-    // A later part of a kind the head already began (§5.1's stable-first order).
+    // -> SPEC.md -- §5.1: a later part of a kind the head already began
     [/^Atlas — continued$/, "atlas"],
     [/^Ledger — continued$/, "ledger"],
     [/^Chat — continued$/, "chat"],
@@ -343,7 +255,7 @@ export function parseProjection(text: string): FrozenEntry[] {
         current.lines.push(line);
         continue;
       }
-      // Between entries an empty line is the gap between this part and the next.
+      // -> ADR-0012 -- §5: between entries an empty line is the gap before the next part
       if (line === "") {
         region = undefined;
         current = undefined;
@@ -366,7 +278,7 @@ export function parseProjection(text: string): FrozenEntry[] {
     } else {
       continue;
     }
-    // A file's header or a Chat record's header: the length line, then that many lines.
+    // -> ADR-0012 -- §5: the header, the length line, then exactly that many lines
     const key = region === "chat" ? HEADER.chat?.exec(line)?.[1] ?? line : /^(?:F\d+ )?(.*) · pinned by /.exec(line)?.[1] ?? line;
     const counted = /^⟂ (\d+) lines?$/.exec(all[at + 1] ?? "");
     const end = counted === null ? -1 : at + 2 + Number(counted[1]);
@@ -382,7 +294,7 @@ export function parseProjection(text: string): FrozenEntry[] {
   }
   for (const entry of entries) {
     if (!legacy.has(entry) && entry.body.length > 0) continue;
-    // The blank line that separates two parts belongs to neither.
+    // -> ADR-0012 -- §5: the blank line between two parts belongs to neither
     while (entry.lines.length > 1 && entry.lines[entry.lines.length - 1] === "") entry.lines.pop();
     const rest = entry.lines.slice(1);
     entry.body = legacy.has(entry) ? rest.map((line) => (line.startsWith("  ") ? line.slice(2) : line)) : rest;
@@ -399,7 +311,7 @@ export function headEphemeraHandles(text: string): Set<string> {
   );
 }
 
-/** A frozen entry as a person reads it: its header without the handle, its text as written. */
+/** A frozen entry as a person reads it: no handle in its header (a file keeps it), no indent on its text. */
 function readable(entry: FrozenEntry): { summary: string; body: string } {
   const [first = ""] = entry.lines;
   const text =
@@ -415,32 +327,29 @@ function readable(entry: FrozenEntry): { summary: string; body: string } {
 export class ContextView implements Component, Focusable {
   focused = false;
   onBack?: () => void;
-  /** Fired on `d`: mark the entry for delete, applied at once when `now` is set (§4.1). */
+  /** `d`: mark the entry for delete; `now` applies it at once. */
   onDelete?: (partId: string, itemId: string | number, now: boolean) => void;
-  /** Fired on `a`: mark the entry for archive, applied at once when `now` is set (§4.1). */
+  /** `a`: mark the entry for archive; `now` archives it at once, and is always set for an ephemeral item. */
   onArchive?: (partId: string, itemId: string | number, now: boolean) => void;
   onCollapse?: () => void;
-  /** Fired on `u` over an entry that names a Brain record: withdraw the mark on it (§4.1). */
+  /** `u`: withdraw the mark on the entry, the delete mark on an ephemeral item included. */
   onWithdrawMark?: (partId: string, itemId: string | number) => void;
-  /** Fired on `p`: pins an ephemeral item or a Chat record, or unpins a file. Atlas and Ledger have no pin on this layer (§3.2). */
+  /** `p`: pin or unpin the entry; also called for one that can carry no pin, and the host then says why. */
   onTogglePin?: (partId: string, itemId: string | number) => void;
-  /**
-   * Bring a rendered line range into view. The view lives in a scroll pane, so
-   * moving the cursor below the fold would otherwise carry it off screen; the
-   * host fills this in with the pane's own `scrollTo`.
-   */
+  // -> ADR-0012 -- §9: only the pane can scroll
+  /** Bring these rendered lines into view; called in the single pane only. */
   onReveal?: (start: number, end: number) => void;
-  /** Called when a click lands inside a split pane, so the host keeps keyboard focus on this view. */
+  /** A press landed in this view: the host gives it the keyboard focus. */
   onFocus?: () => void;
 
-  /** The split's list, mounted in its own scroll view. */
+  /** The split's list, mounted by the host in its own scroll view. */
   readonly listPane: Component = {
     invalidate: () => {},
     render: (width) => this.renderListRows(width),
     handleMouse: (event) => this.handleListMouse(event),
   };
 
-  /** The split's detail, mounted in its own scroll view. */
+  /** The split's detail, mounted by the host in its own scroll view. */
   readonly detailPane: Component = {
     invalidate: () => {},
     render: (width) => this.renderSelectedDetail(width),
@@ -459,7 +368,7 @@ export class ContextView implements Component, Focusable {
   private filtering = false;
   /** Largest first, in place of the prompt's order. */
   private bySize = false;
-  /** Sections closed to their heading, by title. */
+  /** The titles of the sections closed to their heading. */
   private closedSections = new Set<string>();
   private haystacks = new WeakMap<PromptNode, string>();
   private shapes = new WeakMap<PromptNode, { name: string; badge: string; summary: string; history: boolean }>();
@@ -467,17 +376,17 @@ export class ContextView implements Component, Focusable {
 
   private data: ContextViewData | undefined;
   private sections: PromptSection[] = [];
-  /** The flattened order the cursor walks: section boundaries included. */
+  /** Headings and entries in one list, in the prompt's order; the cursor is an index into it. */
   private rows: Array<{ section: number } | { node: PromptNode; section: number }> = [];
   private cursor = 0;
   private nowArmed = false;
-  /** The first archive press is a confirmation, not a deferred archive mark. */
+  /** The target whose first `a` waits for a second one; this is no archive mark. */
   private archiveConfirmation: string | undefined;
   private showReal = false;
   private folded = new Map<string, boolean>();
   private hits: Array<{ start: number; end: number; index: number }> = [];
 
-  /** Bind the host's per-pane scroll views, so the keys drive real viewport scrolling. */
+  /** Bind the host's scroll view of each pane, so that the keys scroll it. */
   attachScrolls(listScroll: ScrollView, detailScroll: ScrollView): void {
     this.listScroll = listScroll;
     this.detailScroll = detailScroll;
@@ -488,10 +397,7 @@ export class ContextView implements Component, Focusable {
     return this.filtering;
   }
 
-  /**
-   * True while `esc` has something of this view's to undo before it leaves:
-   * the filter being typed, a filter that was kept, or the detail's focus.
-   */
+  /** True while `esc` has something here to undo first: the filter, typed or kept, or the detail's focus. */
   holdsEscape(): boolean {
     return this.filtering || this.filterInput.getValue() !== "" || (this.split && this.focusedPane === "detail");
   }
@@ -508,11 +414,7 @@ export class ContextView implements Component, Focusable {
       this.rows.push({ section: index });
       for (const node of section.nodes) this.rows.push({ node, section: index });
     });
-    // The cursor stays on the entry it was on, by id, across a refresh. The app
-    // refreshes this view on a timer while a run is going; resetting to the top
-    // each time is what made the cursor look like it jumped while scrolling.
-    // If it disappears, prefer the previous surviving entry, then the next
-    // one. Deleting the last entry therefore moves up instead of to the top.
+    // -> ADR-0012 -- §9: a refresh keeps the cursor on its entry, or near it
     const findOld = (row: (typeof oldRows)[number] | undefined): number =>
       row !== undefined && "node" in row
         ? this.rows.findIndex((candidate) => "node" in candidate && candidate.node.id === row.node.id)
@@ -522,21 +424,20 @@ export class ContextView implements Component, Focusable {
       for (let at = oldCursor - 1; at >= 0 && held < 0; at -= 1) held = findOld(oldRows[at]);
       for (let at = oldCursor + 1; at < oldRows.length && held < 0; at += 1) held = findOld(oldRows[at]);
     }
-    // A cursor on a heading stays on that heading.
     if (previous !== undefined && !("node" in previous)) {
       held = this.rows.findIndex((candidate) => !("node" in candidate) && this.sections[candidate.section]?.title === previousTitle);
     }
     this.cursor = held >= 0 ? held : this.firstEntry();
-    // A held entry can be one the filter or a closed section no longer shows.
+    // -> ADR-0012 -- §9: the held entry can be one that is not shown any more
     this.settle();
   }
 
-  /** The ordered prompt used by both the full view and the sidebar map. */
+  /** The prompt in its order; the sidebar's map draws it too. */
   promptSections(): readonly PromptSection[] {
     return this.sections;
   }
 
-  /** Estimated size of everything the model reads, for the header. */
+  /** Estimated size of everything the model reads. */
   private totalTokens(): number {
     if (this.data === undefined) return 0;
     return (
@@ -551,11 +452,7 @@ export class ContextView implements Component, Focusable {
     );
   }
 
-  /**
-   * The bytes of the head's projection section: the frozen file when there is
-   * one. When the file is missing the section renders the Brain itself, the same
-   * way, so this does too.
-   */
+  // -> ADR-0012 -- §5: only a frame with no frozen bytes renders the Brain
   private headText(data: ContextViewData): string {
     return data.projectionText ?? projectContext(data.brain, new Map(), data.person, data.atlasMode === undefined ? {} : { atlasMode: data.atlasMode }).text;
   }
@@ -567,13 +464,9 @@ export class ContextView implements Component, Focusable {
     const frozenKeys = new Set(frozen.map((entry) => entry.key));
     const person = data.person ?? "you";
 
-    // ── head ────────────────────────────────────────────────────────────────
-    // The head, in §5.1's order: the system prompt, the tool definitions, then
-    // the frozen projection. The tools are declared to the provider alongside
-    // the system message; the rest is the message itself.
+    // -> SPEC.md -- §5.1: the order of the head
     const head: PromptNode[] = [];
 
-    // The system prompt, then the tool definitions (§5.1): the instructions are the first section of the system message.
     head.push({
       id: "system",
       handle: "H",
@@ -598,11 +491,7 @@ export class ContextView implements Component, Focusable {
       });
     });
 
-    // A row for what the head holds that the Brain no longer does, or holds
-    // differently: the head is frozen, so the model still reads it. Nothing here
-    // is listed for what the head does NOT hold: this view is the context as it
-    // is, so a record or a pin that is waiting for the next collapse has no row in
-    // the head. It shows where it really is (a pinned item's body row, the state message).
+    // -> ADR-0012 -- §6: a row for what the head holds, and none for what it does not
     const GONE = "gone from the Brain since the freeze · the head holds it until the next collapse";
 
     const mark = (m: Mark | undefined): { marked: string } | Record<string, never> =>
@@ -620,7 +509,7 @@ export class ContextView implements Component, Focusable {
       const id = handles.entries.find((entry) => entry.kind === kind && entry.handle === handle)?.id;
       if (id === undefined) return undefined;
       if (kind === "atlas") {
-        // An Atlas node's pin keeps it whole in an index head (§3.2); the row wears it as a Chat row does.
+        // -> SPEC.md -- §3.2: a node's pin keeps it whole in an index head
         const node = data.brain.atlas.find((candidate) => candidate.id === id);
         return node === undefined ? undefined : { id, mark: node.mark, pinned: node.pinned };
       }
@@ -655,24 +544,18 @@ export class ContextView implements Component, Focusable {
         ...((entry.kind === "ephemera" || entry.kind === "chat" || entry.kind === "atlas") && at?.pinned !== undefined ? { pinned: at.pinned } : {}),
       };
     };
-    // A Chat record is in the context once (§2.3). One in the frozen head is
-    // listed here. The person's words said since the freeze are the live body
-    // rows below, which act on the record; the agent's own are in the body as
-    // their `chat` call. Neither is in the head until the next collapse, so
-    // neither is listed here.
+    // -> ADR-0012 -- §7: a Chat record is listed once
     const liveSaid = data.transcriptMessages.filter((message) => message.role === "user");
     const recordOfLine = new Map<number, ChatRecord>();
     for (const chat of data.brain.chat) {
       const handle = handleOf(handles, "chat", chat.id);
       if (chat.author !== "user" || (handle !== undefined && frozenKeys.has(handle))) continue;
-      // The live line it was recorded as, matched in the order said.
+      // -> ADR-0012 -- §7: matched in the order said
       const line = liveSaid.findIndex((message, at) => !recordOfLine.has(at) &&
         (message.recordId === chat.id || (message.recordId === undefined && message.text === chat.text)));
       if (line !== -1) recordOfLine.set(line, chat);
     }
-    // The head holds a pinned file as the collapse read it: those lines are the
-    // row, in both views. A file pinned since then is not in the head and has no
-    // row here; the state's pins line says a pin is waiting.
+    // -> ADR-0012 -- §6: a file pinned since the freeze has no row here
     const pinnedFiles = new Map(data.brain.files.map((file) => [file.path === "" ? "." : file.path, file]));
     const treeHandle = (path: string) => data.treeHandles?.[path === "." ? "" : path] ?? data.treeHandles?.[path] ?? path;
     const shownFiles = new Set<string>();
@@ -690,35 +573,24 @@ export class ContextView implements Component, Focusable {
         body,
         real,
         tokens: estimateTokens(real),
-        // A file the head holds is a row you can act on whether or not it is still
-        // pinned: `p` unpins it, and on the row that says it is leaving, `p` pins it
-        // again, so the head keeps it.
+        // -> ADR-0012 -- §6: it can be acted on whether or not it is still pinned
         target: { part: "files" as const, id: file?.path ?? entry.key },
         ...(file === undefined
           ? { marked: "unpinned since the freeze · leaves the head at the next collapse" }
           : { pinned: file.pinned }),
       } satisfies PromptNode;
     };
-    // The rows are in the order the head holds its entries, not sorted by kind:
-    // a collapse puts unchanged records first, so a group can be split into
-    // several parts (§5.1). A row in a later part of its group says so, as the
-    // part's `— continued` title does to the model.
+    // -> SPEC.md -- §5.1: the head's own order, so a group can come in several parts
     for (const entry of frozen) {
       const node = entry.kind === "files" ? fileRow(entry) : frozenRecord(entry as FrozenEntry & { kind: "atlas" | "ledger" | "chat" | "ephemera" });
       head.push(entry.continued === true ? { ...node, label: `${node.label} — continued` } : node);
     }
 
-    // ── body ────────────────────────────────────────────────────────────────
-    // The body is never sorted by kind: the person's messages, the reasoning, the
-    // calls and their results sit in the order the model receives them. The app
-    // hands two lists; their ids are the context entry numbers, so the merge is
-    // by that number and nothing else.
-    // Ordered by entry number, then by place within the entry (§5: the body is
-    // the order the model receives). A caller that does not supply the fields
-    // gets its list's own order, which is already the order it was built in.
+    // -> ADR-0012 -- §7: by entry, then by place in the entry, never by kind
     const candidates: Array<{ key: number; order: number; node: PromptNode }> = [];
     let workCount = 0;
     let resultCount = 0;
+    // -> ADR-0012 -- §2: with a numbering given, a row that has no handle shows none
     const counted = (letter: string, count: number): string => (data.handles === undefined ? `${letter}${count}` : "");
     for (const item of data.toolWorkItems) {
       if (item.kind === "toolResult") resultCount += 1;
@@ -742,7 +614,6 @@ export class ContextView implements Component, Focusable {
           },
         });
       } else if (item.kind === "output") {
-        // The model's own plain text: part of what it receives next round.
         candidates.push({
           key,
           order: suffix,
@@ -760,12 +631,7 @@ export class ContextView implements Component, Focusable {
         });
       } else if (item.kind === "toolCall") {
         const callText = item.args ? `${item.name ?? ""}\n${item.args}` : (item.name ?? "");
-        // The agent's own Chat since the freeze is this call (§2.3). Once the
-        // call wrote its Chat record, the row is that record, as the transcript's
-        // Chat block is: `p` pins the record, and a/d/u mark it (§3.2). Pinning
-        // the call item instead would not hold the words against the agent, and
-        // would carry them twice into the next head. Before the record exists,
-        // `p` says so rather than pinning the call.
+        // -> ADR-0012 -- §12: a pin on the call would not hold the words against the agent
         const chatRecord = item.name === "chat" && item.chatRecordId !== undefined
           ? data.brain.chat.find((record) => record.id === item.chatRecordId)
           : undefined;
@@ -795,8 +661,6 @@ export class ContextView implements Component, Focusable {
           order: suffix,
           node: {
             id: String(item.id),
-            // A result is its own item with its own handle (§5.4, §5.5): `R`,
-            // or `S` when the shell produced it.
             handle: data.handles?.result(String(item.id)) ?? counted("R", resultCount),
             kind: "result",
             label: "result",
@@ -814,16 +678,16 @@ export class ContextView implements Component, Focusable {
     let personIndex = 0;
     for (const message of data.transcriptMessages) {
       if (message.role !== "user") continue;
-      // A mark placed on the live line lands on the record it was.
+      // -> ADR-0012 -- §12: a mark on the live line lands on its record
       const chatRecord = recordOfLine.get(personIndex++);
       const chatMark = chatRecord?.mark;
       candidates.push({
         key: message.entry ?? Number.MAX_SAFE_INTEGER,
-        // A person's message precedes the work its entry produced.
+        // -> ADR-0012 -- §7: a person's message precedes the work its entry produced
         order: message.order ?? -1,
         node: {
           id: `msg-${String(message.id)}`,
-          // The person's message is its Chat record: the stamped handle, else the bound record's (an older entry has no stamp).
+          // -> ADR-0012 -- §2: an older entry has no stamp, so its record names it
           handle: message.handle ?? (chatRecord === undefined ? "" : handleOf(handles, "chat", chatRecord.id) ?? ""),
           kind: "person",
           label: "you",
@@ -834,8 +698,7 @@ export class ContextView implements Component, Focusable {
           target: chatRecord === undefined ? { part: "transcript", id: message.targetId ?? message.id } : { part: "chat", id: chatRecord.id },
           ...(chatMark === undefined ? {} : { marked: `${chatMark.action} on collapse · ${chatMark.author === "user" ? (data.person ?? "you") : "agent"}` }),
           ...(chatRecord?.pinned === undefined ? {} : { pinned: chatRecord.pinned }),
-          // A line with no Chat record is an ephemeral `X` (§5.4): `p` pins that
-          // item, as the transcript does, and the row wears the item's pin.
+          // -> ADR-0012 -- §12: with no Chat record the line is an ephemeral `X`
           ...(chatRecord === undefined && message.targetId !== undefined
             ? {
               pinTarget: { part: "tool-work" as const, id: message.targetId },
@@ -845,8 +708,7 @@ export class ContextView implements Component, Focusable {
         },
       });
     }
-    // A kept block or delta is a row of the body where it sits; the newest one
-    // is the current report, older ones are history.
+    // -> ADR-0012 -- §7: a row where it sits, and only the newest one is current
     const states = data.stateMessages ?? [];
     states.forEach((message, index) => {
       const delta = message.text.trimStart().startsWith("<carto-state-delta>");
@@ -857,7 +719,7 @@ export class ContextView implements Component, Focusable {
           id: `state-${String(message.id)}`,
           handle: "B",
           kind: "state",
-          // A continuation that carries the plain-text nudge says so: it is part of the row's kept text.
+          // -> ADR-0012 -- §7: the nudge is part of the row's kept text
           label: `${message.footer === true ? "state footer" : delta ? "state delta" : "state block"}${carriesPlainTextNudge(message.text) ? " + plain-text nudge" : ""}${index === states.length - 1 ? " · current" : " · history"}`,
           summary: oneLine(message.text),
           body: message.text,
@@ -867,9 +729,7 @@ export class ContextView implements Component, Focusable {
       });
     });
     const body = candidates.sort((left, right) => left.key - right.key || left.order - right.order).map((entry) => entry.node);
-    // A pin placed since the freeze is not in the head, so it has no row there.
-    // The item it pins is a body row right now, so that row carries the pin and
-    // says it waits for the collapse, the way a row marked for delete says so.
+    // -> ADR-0012 -- §7: a waiting pin shows on the body row it pins
     const pendingPins: PromptNode[] = [];
     for (const node of body) {
       if (node.pinned === undefined || node.target?.part !== "tool-work") continue;
@@ -883,8 +743,7 @@ export class ContextView implements Component, Focusable {
     for (const node of body) {
       if (node.target !== undefined && deletions.has(String(node.target.id))) node.marked = "delete on collapse · you";
     }
-    // The numbering is the transcript's, when the app supplied it: `X3` names
-    // one item, and the two views are two renderings of one prompt (§5.4).
+    // -> ADR-0012 -- §2: the given numbers replace the view's own count
     if (data.handles !== undefined) {
       for (const node of body) {
         const rowId = node.id.replace(/^(work|msg)-/, "");
@@ -893,12 +752,7 @@ export class ContextView implements Component, Focusable {
       }
     }
 
-    // ── stand-alone frame's block ───────────────────────────────────────────
-    // (Only a frame with no kept state messages has this; a real context has no tail.)
-    // The state block lists every pin, so a pin placed since the freeze is in the
-    // context right now in exactly one place: its `pins:` line. A file pinned
-    // since the freeze has no other row, so the tail carries the highlight for it
-    // (and for the items above), and says whose pins are waiting.
+    // -> ADR-0012 -- §7: only a stand-alone frame has a tail, and it names the waiting pins
     const waiting = [
       ...data.brain.files.filter((file) => !shownFiles.has(file.path === "" ? "." : file.path)).map((file) => treeHandle(file.path === "" ? "." : file.path)),
       ...pendingPins.map((node) => node.handle),
@@ -924,15 +778,9 @@ export class ContextView implements Component, Focusable {
     ];
   }
 
-  /**
-   * The whole context on one screen: every entry closed to its one-line summary,
-   * or every entry open if any of them was closed. This is the counterpart to
-   * the per-row fold, for when the person wants the shape of the prompt back
-   * rather than a page of prose.
-   */
+  // -> ADR-0012 -- §8: the counterpart to the fold of one row
+  /** Closes every entry, or opens them all when none is open; in the split it does so with the sections. */
   toggleAll(): void {
-    // The split has no fold on an entry, so there the same act closes every
-    // section to its heading, or opens them all.
     if (this.split) {
       const anyShown = this.sections.some((section) => !this.closedSections.has(section.title));
       this.closedSections = new Set(anyShown ? this.sections.map((section) => section.title) : []);
@@ -946,20 +794,19 @@ export class ContextView implements Component, Focusable {
     for (const node of nodes) this.folded.set(node.id, !anyOpen);
   }
 
-  /** Full selected entry in the current human/model display mode, even when folded. */
+  /** The whole selected entry in the current display mode, even when folded; undefined while `/` takes text. */
   selectedText(): string | undefined {
     if (this.filtering) return undefined;
     const node = this.selectedNode();
     return node === undefined ? undefined : this.showReal && node.real !== undefined ? node.real : node.body;
   }
 
-  /** Stable identity of the selected row, including the source it acts on. */
+  /** The row the keys act on; undefined on a heading, and while `/` takes text. */
   selectedEntry(): PromptNode | undefined {
-    // While `/` takes text the keys are letters, so nothing is selected to act on.
     return this.filtering ? undefined : this.selectedNode();
   }
 
-  /** Pin or unpin the row under the cursor, the same act `p` performs. The palette calls this. */
+  /** Pin or unpin the row under the cursor; `p` and the palette both call this. */
   pinSelected(): void {
     const node = this.selectedNode();
     const target = node?.pinTarget ?? node?.target;
@@ -967,12 +814,8 @@ export class ContextView implements Component, Focusable {
     this.onTogglePin?.(target.part, target.id);
   }
 
-  /**
-   * Mark the entry under the cursor for archive or for delete (§4.1). The same
-   * act the `a` and `d` keys perform, so the palette cannot drift from the key.
-   * A mark waits for the collapse unless `!` armed it, and arming is spent by
-   * the mark it armed.
-   */
+  // -> ADR-0012 -- §12: one act for the key and the palette, so they cannot drift
+  /** Mark the row under the cursor. The mark waits for the collapse unless `!` armed it, and spends the arming. */
   markSelected(action: "archive" | "delete"): void {
     const target = this.selectedNode()?.target;
     if (target === undefined) return;
@@ -989,7 +832,7 @@ export class ContextView implements Component, Focusable {
     else this.onDelete?.(target.part, target.id, now);
   }
 
-  /** Withdraw the mark on the entry under the cursor (§4.1). The palette calls this. */
+  /** Withdraw the mark on the row under the cursor, or the first `a` that waits for a second one. */
   withdrawSelected(): void {
     const target = this.selectedNode()?.target;
     if (target === undefined) return;
@@ -1000,36 +843,31 @@ export class ContextView implements Component, Focusable {
     this.onWithdrawMark?.(target.part, target.id);
   }
 
-  /** Arm or disarm apply-now, and say which it is now: the next mark is spent either way. */
+  /** Arm or disarm apply-now, and return which it is now; the next mark spends it. */
   toggleApplyNow(): boolean {
     this.nowArmed = !this.nowArmed;
     return this.nowArmed;
   }
 
-  /** One drawn row, by the part it belongs to and its id: what a pin or a mark acts on. */
+  /** The row whose mark lands on this part and id. */
   nodeFor(part: MarkTarget["part"], id: string | number): PromptNode | undefined {
     return this.sections
       .flatMap((section) => section.nodes)
       .find((node) => node.target?.part === part && String(node.target.id) === String(id));
   }
 
-  // ── what is on screen ──────────────────────────────────────────────────────
-
   private nodeAt(index: number): PromptNode | undefined {
     const row = this.rows[index];
     return row !== undefined && "node" in row ? row.node : undefined;
   }
 
-  /** The filter's words, lower case. An entry is shown when it holds every one of them. */
+  /** The filter's words, in lower case. */
   private terms(): string[] {
     return this.filterInput.getValue().toLowerCase().split(/\s+/).filter((term) => term.length > 0);
   }
 
-  /**
-   * Does the entry hold every word of the filter? The match is on plain
-   * substrings, not the fuzzy match the books use: an entry can be a whole
-   * file, and letters in any order are found in every long text.
-   */
+  // -> ADR-0012 -- §10: plain substrings: a fuzzy match is found in every long text
+  /** Whether the entry holds every word of the filter. */
   private matches(node: PromptNode, terms: readonly string[]): boolean {
     if (terms.length === 0) return true;
     let text = this.haystacks.get(node);
@@ -1041,13 +879,8 @@ export class ContextView implements Component, Focusable {
     return terms.every((term) => haystack.includes(term));
   }
 
-  /**
-   * The rows on screen, in the order they are drawn, as indexes into `rows`.
-   * A closed section keeps its heading and hides its entries; the filter hides
-   * the entries that do not match; the size order drops the headings and puts
-   * the largest entry first. None of these changes the prompt (§5.2): they are
-   * ways to look at it, and the header says when one is on.
-   */
+  // -> ADR-0012 -- §10: ways to look at the prompt; none of them changes it
+  /** The rows on screen, in the order they are drawn, as indexes into `rows`. */
   private shown(): number[] {
     const terms = this.terms();
     const out: number[] = [];
@@ -1063,7 +896,7 @@ export class ContextView implements Component, Focusable {
     return out;
   }
 
-  /** The split list, one line each: a row's index, or `undefined` for the gap above a heading. */
+  /** The split list, one line each: a row's index, or undefined for the gap above a heading. */
   private listLayout(): Array<number | undefined> {
     const out: Array<number | undefined> = [];
     for (const index of this.shown()) {
@@ -1083,14 +916,14 @@ export class ContextView implements Component, Focusable {
     return direction === 1 ? this.firstEntry() : this.lastEntry();
   }
 
-  /** Half a pane of entries in a direction, stopping at the edge. */
+  /** Half a pane of entries in a direction; ten in the single pane or when the height is unknown. Stops at the edge. */
   private page(direction: 1 | -1): number {
     const entries = this.shown().filter((index) => this.nodeAt(index) !== undefined);
     if (entries.length === 0) return this.cursor;
     const viewport = this.split ? this.listScroll?.viewportHeight ?? 0 : 0;
     const stride = viewport > 2 ? Math.floor(viewport / 2) : 10;
     let at = entries.indexOf(this.cursor);
-    // From a heading, start at the entry under it.
+    // -> ADR-0012 -- §9: from a heading, count from the entry under it
     if (at === -1) at = Math.max(0, entries.findIndex((index) => index > this.cursor));
     return entries[Math.max(0, Math.min(entries.length - 1, at + direction * stride))] ?? this.cursor;
   }
@@ -1107,13 +940,12 @@ export class ContextView implements Component, Focusable {
     return this.cursor;
   }
 
-  /** Put the cursor on a row and bring it into view. */
   private moveTo(index: number): void {
     this.cursor = index;
     this.revealCursor();
   }
 
-  /** Move to the next or the previous section heading: `]` and `[`. From an entry, `[` is its own heading. */
+  /** Move to the next or the previous heading: `]` and `[`. From an entry, `[` is its own heading. */
   jumpSection(direction: 1 | -1): void {
     this.focusedPane = "list";
     this.moveTo(this.seek(direction, (index) => this.nodeAt(index) === undefined));
@@ -1125,7 +957,7 @@ export class ContextView implements Component, Focusable {
     this.moveTo(this.seek(direction, (index) => this.nodeAt(index)?.kind === "person"));
   }
 
-  /** Start taking a `/` filter. Every key is a letter of it until `enter` or `esc`. */
+  /** Start taking a `/` filter: every key is a letter of it until `enter` keeps it or `esc` clears it. */
   startFilter(): void {
     this.focusedPane = "list";
     this.filtering = true;
@@ -1133,21 +965,18 @@ export class ContextView implements Component, Focusable {
     this.settle();
   }
 
-  /** Swap between the prompt's order and largest first. Returns whether the size order is on. */
+  /** Swap between the prompt's order and largest first; returns whether largest first is on. */
   toggleSizeOrder(): boolean {
     this.bySize = !this.bySize;
     this.focusedPane = "list";
-    // The size order has no headings, so a cursor on one moves to an entry.
+    // -> ADR-0012 -- §10: the size order has no headings
     if (this.bySize && this.nodeAt(this.cursor) === undefined) this.cursor = this.firstEntry();
     this.settle();
     this.revealCursor();
     return this.bySize;
   }
 
-  /**
-   * Keep the cursor on a row that is drawn. When its section closed it moves to
-   * that heading; when the filter hid it, to the first entry that is left.
-   */
+  /** Keep the cursor on a drawn row: its section's heading when that closed, else the first entry left. */
   private settle(): void {
     const shown = this.shown();
     if (shown.includes(this.cursor)) return;
@@ -1157,13 +986,8 @@ export class ContextView implements Component, Focusable {
     this.cursor = closed && shown.includes(heading) ? heading : this.firstEntry();
   }
 
-  /**
-   * Scroll the cursor's row into view after a move. In the split the list is
-   * one line a row, so the line is known without a render, and the detail goes
-   * back to its top for the new entry. In the single pane the line offsets come
-   * from the last render, which is the only place they exist; a view that has
-   * not rendered yet has nothing to reveal, and the next one will.
-   */
+  // -> ADR-0012 -- §9: in the single pane the lines are known only from the last render
+  /** Scroll the cursor's row into view after a move; in the split the detail goes back to its top. */
   private revealCursor(): void {
     if (this.split) {
       this.detailScroll?.scrollToStart();
@@ -1173,7 +997,7 @@ export class ContextView implements Component, Focusable {
       const viewport = scroll.viewportHeight;
       if (viewport <= 0) return;
       const top = scroll.scrollTop;
-      // One row of the list stays in sight either side of the cursor.
+      // -> ADR-0012 -- §9: one row stays in sight either side of the cursor
       if (line < top + 1) scroll.scrollTo(Math.max(0, line - 1));
       else if (line >= top + viewport - 1) scroll.scrollTo(Math.max(0, line - (viewport - 2)));
       return;
@@ -1228,7 +1052,7 @@ export class ContextView implements Component, Focusable {
       return;
     }
     const inDetail = this.split && this.focusedPane === "detail";
-    // `esc` undoes one thing at a time: the detail's focus, then a kept filter, then the view.
+    // -> ADR-0012 -- §9: `esc` undoes one thing at a time
     if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
       if (inDetail) {
         this.focusedPane = "list";
@@ -1244,7 +1068,7 @@ export class ContextView implements Component, Focusable {
       return;
     }
 
-    // The marks are the same in both panes, as they are in the books.
+    // -> ADR-0012 -- §12: the marks are the same in both panes
     if (matchesKey(data, "!")) {
       this.toggleApplyNow();
       return;
@@ -1271,7 +1095,6 @@ export class ContextView implements Component, Focusable {
     }
 
     if (inDetail) {
-      // The detail is the entry in full: these keys read it, and `h` goes back to the list.
       if (matchesKey(data, "h") || matchesKey(data, "left")) this.focusedPane = "list";
       else if (matchesKey(data, "j") || matchesKey(data, "down")) this.detailScroll?.scrollBy(1);
       else if (matchesKey(data, "k") || matchesKey(data, "up")) this.detailScroll?.scrollBy(-1);
@@ -1290,9 +1113,7 @@ export class ContextView implements Component, Focusable {
       this.toggleSizeOrder();
       return;
     }
-    // `j` and `k` walk the entries and pass over a heading: a heading is reached
-    // with `[`, `]`, `h` or a click, so a walk down the prompt never stops on a
-    // row with nothing to mark.
+    // -> ADR-0012 -- §9: a walk never stops on a row with nothing to mark
     if (matchesKey(data, "j") || matchesKey(data, "down")) {
       this.moveTo(this.step(1));
       return;
@@ -1339,7 +1160,7 @@ export class ContextView implements Component, Focusable {
     const onHeading = !("node" in row);
     const closed = this.closedSections.has(this.sections[row.section]?.title ?? "");
     if (matchesKey(data, "h") || matchesKey(data, "left")) {
-      // As in the tree: `h` closes what is open under the cursor, else goes up to the heading.
+      // -> ADR-0012 -- §8: from an entry to its heading, then the section closes
       if (onHeading) {
         if (!closed) this.toggleSection(row.section);
       } else if (!this.bySize) {
@@ -1369,19 +1190,18 @@ export class ContextView implements Component, Focusable {
     this.detailScroll?.scrollToStart();
   }
 
-  /** The single pane's mouse: a click lands on a row, and folds it. */
+  /** The single pane's mouse: a click anywhere in an entry, or on a heading, folds it. */
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "wheel") return undefined; // the scroll view owns the wheel
     if (event.type === "press") {
       this.onFocus?.();
-      // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+      // -> ADR-0012 -- §15: a press must stay unhandled, or no text can be selected
       return undefined;
     }
     if (event.type !== "click") return undefined;
     const hit = this.hits.find((range) => event.y >= range.start && event.y < range.end);
     if (hit === undefined) return undefined;
     this.cursor = hit.index;
-    // A click anywhere in an entry folds it, not only on the line it hit.
     this.toggleAt(hit.index);
     return { handled: true, render: true, focus: true };
   }
@@ -1390,7 +1210,7 @@ export class ContextView implements Component, Focusable {
   private handleListMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "press") {
       this.onFocus?.();
-      // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+      // -> ADR-0012 -- §15: a press must stay unhandled, or no text can be selected
       return undefined;
     }
     if (event.type !== "click") return undefined;
@@ -1405,7 +1225,7 @@ export class ContextView implements Component, Focusable {
   }
 
   private handleDetailMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    // Nothing is handled: pi-tui selects text here, by drag, double and triple click.
+    // -> ADR-0012 -- §15: nothing is handled, so pi-tui selects text here
     if (event.type === "press") {
       this.focusedPane = "detail";
       this.onFocus?.();
@@ -1414,7 +1234,7 @@ export class ContextView implements Component, Focusable {
   }
 
   invalidate(): void {
-    // Stateless.
+    // -> ADR-0012 -- §11: what is kept is keyed by the entry, so nothing is dropped
   }
 
   /** What the list's panel says: how large the prompt is, and which way of looking at it is on. */
@@ -1429,9 +1249,7 @@ export class ContextView implements Component, Focusable {
     return {
       title: `${tokens.bold(tokens.text("context"))}${filterText(this.filterInput, this.filtering, this.focused)}${count}${order}`,
       note: tokens.muted(`~${this.totalTokens().toLocaleString("en-US")} tokens`),
-      // "Now" is a rebuild in place, not a collapse (§4.1), and the line says so:
-      // a key that turns out to be the most expensive operation there is would be
-      // worse than no key at all.
+      // -> ADR-0012 -- §12: "now" is the most expensive act there is, so the border says it
       ...(this.nowArmed ? { alert: tokens.danger("next mark applies now, rebuilding in place") } : {}),
       mode: this.showReal ? tokens.warn("as the model receives it") : tokens.faint("as a person reads it"),
     };
@@ -1466,7 +1284,7 @@ export class ContextView implements Component, Focusable {
     return this.split && this.focusedPane === "detail";
   }
 
-  /** The single pane (a narrow terminal, a stand-alone frame, a test): the list, and each open entry's body under its row. */
+  /** The single pane (a narrow terminal, a stand-alone frame, a test): the list, with each open entry's body. */
   render(width: number): string[] {
     this.split = false;
     const lines: string[] = [];
@@ -1504,23 +1322,19 @@ export class ContextView implements Component, Focusable {
     });
   }
 
-  /** The columns every shown row shares: a handle's, and a token figure's at the right edge. */
+  /** Measure the columns every shown row shares: the handle's, and the token figure's at the right edge. */
   private measureColumns(): void {
     const nodes = this.shown().flatMap((index) => this.nodeAt(index) ?? []);
     const dearest = nodes.reduce((most, node) => Math.max(most, node.tokens), 0);
     this.columns = { handle: handleColumn(nodes.map((node) => node.handle)), cost: nodes.length === 0 ? 0 : formatTokenCost(dearest).length };
   }
 
-  /** A list row's colour: the page, and the selection's own tint, quieter while the detail has the keys. */
+  /** A list row on the page's colour, or on the selection's, quieter while the detail has the keys. */
   private paintListRow(text: string, width: number, selected: boolean): string {
     return selected ? selectedLine(text, width, this.focusedPane === "list") : canvasLine(text, width);
   }
 
-  /**
-   * A section's heading: its fold, its name, and on the right how many entries
-   * it holds and what they cost. What it says about itself is dropped first
-   * when the pane is narrow, then the figures.
-   */
+  /** A heading's row: fold, name, count and cost. A narrow pane drops the subtitle first, then the figures. */
   private headingText(sectionIndex: number, width: number, selected: boolean): string {
     const section = this.sections[sectionIndex];
     if (section === undefined) return "";
@@ -1542,20 +1356,13 @@ export class ContextView implements Component, Focusable {
     return name;
   }
 
-  /**
-   * Are this entry's contents on screen in the single pane? Nothing starts
-   * open, so this is the fold and only the fold: what a click and `enter` act
-   * on there. The split has no fold on an entry, because the detail is the body.
-   */
+  // -> ADR-0012 -- §8: the split has no fold on an entry
+  /** Whether the entry's body is shown in the single pane; none starts open. */
   private isOpen(node: PromptNode): boolean {
     return this.folded.get(node.id) === true;
   }
 
-  /**
-   * `enter` or a click, on whatever the cursor or the pointer landed on: an
-   * entry folds or unfolds; a section heading closes the section to its one
-   * line, or opens it, which is how a long head becomes one line again.
-   */
+  /** Fold or unfold the entry; on a heading, close or open its section. */
   private toggleAt(cursor: number): void {
     const row = this.rows[cursor];
     if (row === undefined) return;
@@ -1571,14 +1378,10 @@ export class ContextView implements Component, Focusable {
     this.settle();
   }
 
-  /**
-   * One entry's row: handle, name, summary, cost; then its body when it is open
-   * in the single pane. In the split's list a row is always its one line, with
-   * its mark and pin cut to a word: the detail beside it says them in full.
-   */
+  // -> ADR-0012 -- §11: in the split's list a mark and a pin are cut to a word
+  /** One entry's row, then its body when it is open; in the split's list always the one line. */
   private renderNode(node: PromptNode, width: number, selected: boolean, inList: boolean): string[] {
-    // The pin badge names who placed it; a view with no person of its own says
-    // "you", which is what a stand-alone frame means.
+    // -> ADR-0012 -- §11: a view with no person of its own says "you"
     const who = this.data?.person ?? "you";
     const open = !inList && this.isOpen(node);
     const confirmed = node.target !== undefined && this.archiveConfirmation === `${node.target.part}:${String(node.target.id)}`;
@@ -1592,27 +1395,23 @@ export class ContextView implements Component, Focusable {
     const handle = ink(`${node.handle.padEnd(this.columns.handle)} `);
     const markText = node.marked === undefined ? "" : inList ? (node.marked.split(" ")[0] ?? "") : node.marked;
     const mark = markText === "" ? "" : `${tokens.warn(`◆ ${markText}`)} `;
-    // One name column. The handle's prefix already says what kind of thing the
-    // entry is, so the column holds its name: `read`, `bash`, `thinking`. An
-    // Atlas or Ledger record has no name but its own title, so it has no column
-    // and the title starts where a name would.
+    // -> ADR-0012 -- §11: the handle's letter already says the kind
     let name = "";
     if (shape.name !== "") {
       const clipped = truncateToWidth(selected ? tokens.bold(ink(shape.name)) : ink(shape.name), NAME_COLUMN, "…");
       name = `${clipped}${" ".repeat(Math.max(1, NAME_COLUMN - visibleWidth(clipped)))}`;
     }
     const badge = shape.badge === "" ? "" : `${tokens.warn(shape.badge)} `;
-    // A pin is an entry of its own and names itself by what it marks (§5.4),
-    // so the row carries `P <handle>` and who placed it.
+    // -> ADR-0012 -- §2: a pin is named by the entry it marks
     const pinned =
       node.pinned === undefined
         ? ""
         : inList
           ? `${tokens.pin("P")} `
           : `${tokens.pin(`P ${(node.pinHandle ?? node.handle).trim()} ${node.pinned === "user" ? who : "agent"}`)} `;
-    // Put the pending action before the name and preview so it survives narrow panes.
+    // -> ADR-0012 -- §11: the pending action comes first, so it survives a narrow pane
     const head = `${cursor} ${glyph}${handle}${mark}${name}${badge}${pinned}`;
-    // As wide as the dearest, so every preview ends in the same place.
+    // -> ADR-0012 -- §11: as wide as the dearest, so every preview ends in one place
     const costText = formatTokenCost(node.tokens).padStart(this.columns.cost);
     const cost = confirmed ? tokens.danger(costText) : tokens.muted(costText);
     const costWidth = visibleWidth(costText);
@@ -1622,8 +1421,7 @@ export class ContextView implements Component, Focusable {
     const lines: string[] = [];
 
     if (!open) {
-      // Right-align each entry's token cost so costs can be scanned down a column,
-      // leaving room for the preview (and keeping pending marks intact on narrow panes).
+      // -> ADR-0012 -- §11: costs are scanned down a column at the right edge
       const roomWithCost = width - headWidth - costWidth - 3;
       if (roomWithCost >= 8) {
         const preview = truncateToWidth(summary, roomWithCost, "…");
@@ -1631,7 +1429,7 @@ export class ContextView implements Component, Focusable {
         lines.push(paint(`${head}${inkSummary(preview)}${" ".repeat(gap)}${cost}`));
         return lines;
       }
-      // No room for a preview: the cost needs only its own cells.
+      // -> ADR-0012 -- §11: with no preview the cost takes only its own cells
       const ownCost = costText.trimStart();
       if (headWidth + ownCost.length + 2 <= width) {
         const gap = width - headWidth - ownCost.length - 1;
@@ -1649,16 +1447,8 @@ export class ContextView implements Component, Focusable {
     return lines;
   }
 
-  /**
-   * What a row says in its one line. The data keeps the label and the summary
-   * as they are; this is only how the row spends its cells:
-   *
-   * - an Atlas or Ledger record shows its title where the name would be, and
-   *   not the time it was written, which the detail has;
-   * - a state row's name is its form, `current` is a badge, and a row that is
-   *   history is drawn faint, so the one report that is current stands out;
-   * - a result says how many lines it is before its first line.
-   */
+  // -> ADR-0012 -- §11: how a row spends its cells
+  /** What a row says in its one line; the entry's own label and summary stay as they are. */
   private shapeOf(node: PromptNode): { name: string; badge: string; summary: string; history: boolean } {
     const known = this.shapes.get(node);
     if (known !== undefined) return known;
@@ -1687,12 +1477,8 @@ export class ContextView implements Component, Focusable {
     return shape;
   }
 
-  /**
-   * The body of an entry that is on screen: a paragraph, never a preview and
-   * never clipped. It wraps to the column, and `BODY_INSET` is the exact
-   * visible width of the `│` gutter plus its space, so a wrapped line lands
-   * inside the pane instead of one column past it where `padLine` would clip it.
-   */
+  // -> ADR-0012 -- §11: a wrapped line must land inside the pane
+  /** An open entry's body in full, wrapped to the pane; no lines when it is empty. */
   private renderBody(node: PromptNode, width: number, ink: (text: string) => string): string[] {
     const body = this.showReal && node.real !== undefined ? node.real : node.body;
     if (body.trim().length === 0) return [];
@@ -1733,7 +1519,7 @@ export class ContextView implements Component, Focusable {
     return lines;
   }
 
-  /** The entry's text, wrapped to the detail. Kept between frames: an entry can be a whole file. */
+  // -> ADR-0012 -- §11: kept between frames, because an entry can be a whole file
   private detailBody(node: PromptNode, width: number): string[] {
     const real = this.showReal && node.real !== undefined;
     const kept = this.detailKept;
@@ -1756,7 +1542,7 @@ export class ContextView implements Component, Focusable {
     return lines;
   }
 
-  /** A heading's detail: what the section costs, which kinds of entry spend it, and the largest entries. */
+  /** A heading's detail: what the section costs, which kinds of entry spend it, and the five largest entries. */
   private renderSectionDetail(sectionIndex: number, width: number): string[] {
     const section = this.sections[sectionIndex];
     if (section === undefined) return [canvasLine("", width)];

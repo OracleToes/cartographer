@@ -1,4 +1,4 @@
-/** Pure, condition-based guidance derived from observations already in context. */
+// -> ADR-0004 -- §5: guidance comes only from what was observed
 
 export type StateCapability = "read" | "collapse" | "bash";
 export type StaleKind = "atlas" | "file-modified" | "file-unavailable" | "read-modified" | "read-unavailable";
@@ -16,7 +16,7 @@ export function staleGuidance(kind: StaleKind | undefined, capabilities: Readonl
   return undefined;
 }
 
-/** Only fields provided by Pi's actual messages are interpreted here. */
+/** The only fields of pi's messages that are interpreted here. */
 export interface ObservedMessage {
   readonly role: string;
   readonly content?: unknown;
@@ -27,10 +27,8 @@ export interface ObservedMessage {
 interface ToolCall { id: string; name: string }
 interface ToolRound { calls: ToolCall[]; results: Map<string, boolean> }
 
-/**
- * Report failures in the latest completed visible tool round, not unresolved
- * problems. Incomplete rounds, orphan results and omitted calls are not guessed.
- */
+// -> ADR-0004 -- §5: what is incomplete or ambiguous is not guessed
+/** One line for each failed call of the latest visible tool round that has all its results. */
 export function latestToolFailures(
   messages: readonly ObservedMessage[],
   resultHandles: ReadonlyMap<string, string> = new Map(),

@@ -1,19 +1,4 @@
-/**
- * The context bar (§8): a full-width track in a panel of its own, with its
- * figures set into the top edge, always visible.
- *
- * Its width is the server's own capacity — the total llama.cpp reports for its
- * `-c` setting — and filling it is a picture of the context, not a gauge against
- * a budget. It reports three quantities, each in its own colour:
- *
- * - **fill**, occupied context in one colour;
- * - **prefilled** and **to prefill**, during a prompt read, each in its own
- *   colour over only the uncached tail. The cached prefix keeps the fill colour.
- *
- * Occupancy uses reported usage when available and estimates otherwise. The
- * progress comes from llama.cpp, never from a provider's headers. When a server
- * that was reporting goes quiet the last values stay, greyed.
- */
+// -> SPEC.md -- §8: a picture of the context, not a gauge against a budget
 import { visibleWidth, type Component } from "@earendil-works/pi-tui";
 
 import { bottomEdge, edgeLine, sided, topEdge, type PanelText } from "./frame.js";
@@ -23,20 +8,20 @@ import { barTokens, canvasLine, tokens } from "./tokens.js";
 export interface ContextBarState {
   session: {
     state: {
-      /** The server's advertised capacity for `-c`; 0 = unknown. */
+      /** The model's context window (the server's `-c`); 0 when it is not known. */
       contextWindow: number;
       /** The server's own input count from the last response, if one has arrived. */
       lastReportedInput?: number | undefined;
       lastReportedOutput?: number | undefined;
-      /** Estimated tool-work tokens as of the last response; the bar adds only what came after. */
+      /** Estimated tool-work tokens up to and with the last response; the bar adds only what came after. */
       toolWorkAtLastReport?: number | undefined;
       /** True while a model request is prefilling or generating. */
       requestActive?: boolean | undefined;
       /** A held stream is not making progress. */
       paused?: boolean | undefined;
-      /** True while llama.cpp is reading the prompt. */
+      /** True from the start of a request until its first sign of generation, or its end. */
       prefillActive?: boolean | undefined;
-      /** Tokens of the current prompt already read, when the server is reporting progress. */
+      /** Tokens of the current prompt already read, cached ones included; undefined until the server reports. */
       prefilledTokens?: number | undefined;
       prefillTotal?: number | undefined;
       prefillCached?: number | undefined;
@@ -45,7 +30,7 @@ export interface ContextBarState {
       decodeRate?: number | undefined;
       prefillRateStale?: boolean | undefined;
       decodeRateStale?: boolean | undefined;
-      /** True when a server that was reporting has stopped: the figures are the last known ones. */
+      /** True when the last request failed, until the next one starts: the figures are the last known ones. */
       serverLost?: boolean | undefined;
     };
   };
@@ -88,11 +73,13 @@ const formatPrefill = (
   return { full: `${compact} ${pct}%${eta}`, compact, eta };
 };
 
-/** btop's meter: a row of squares, lit up to the figure. An estimate is hollow, so it never passes for a measurement. */
+/** btop's meter: a row of squares, lit up to the figure. */
 const FULL = "■";
+// -> ADR-0011 -- §18: hollow, so that an estimate never passes for a measurement
 const ESTIMATE = "□";
 
-/** Below this many screen rows the bar is two rows without its box: a short terminal needs its lines for the work. */
+// -> ADR-0011 -- §18: a short terminal needs its lines for the work
+/** Below this many screen rows the bar is two rows without its box. */
 export const BAR_BOX_FROM = 26;
 export const barRows = (screenRows: number): number => (screenRows >= BAR_BOX_FROM ? 3 : 2);
 
@@ -150,7 +137,7 @@ export class TokenBarView implements Component {
     ].join("|");
     if (this.cacheWidth === width && this.cacheKey === key) return this.cacheLines;
 
-    // Status has its own row; it never takes columns from the track.
+    // -> ADR-0011 -- §18: the figures take no columns from the track
     const shown = unknown ? `${thousands(used)} · window unknown` : `${thousands(used)} / ${thousands(contextWindow)}`;
     const qualifier = measured && toolWorkSince === 0 ? "" : "~";
     const rate = (value: number | undefined, stale?: boolean) => value === undefined ? "—" : `${value.toFixed(1)}${stale ? "*" : ""}`;
@@ -161,17 +148,14 @@ export class TokenBarView implements Component {
     const rates = `${rateValues} tok/s`;
     const cacheText = reportedCachedTokens === undefined ? "" : ` · cached ${thousands(reportedCachedTokens)}`;
     const base = `${qualifier}${shown}`;
-    // Keep both speeds visible where possible, shortening progress and then
-    // dropping the shared unit before dropping the rates altogether.
     const percent = `${Math.round(clamp01(used / window) * 100)}%`;
     const full = unknown ? "context" : `context ${percent}`;
-    // The figures sit in the top edge, beside the title and the corners. On a
-    // narrow screen the title gives way first: the time left and the two speeds are
-    // what the person watches, and the meter below already shows the share.
+    // -> ADR-0011 -- §18: the title gives way first, and the meter still shows the share
     const roomBeside = (name: string): number => Math.max(0, width - (name === "" ? 6 : name.length + 9));
     const wanted = [...(prefillText.eta === "" ? [] : [base + prefillText.full + rateValues]), base + rateValues];
     const title = wanted.flatMap((label) => [full, ...(unknown ? [] : [percent]), ""].filter((name) => visibleWidth(label) <= roomBeside(name)))[0] ?? full;
     const labelWidth = roomBeside(title);
+    // -> ADR-0011 -- §18: what gives way, in order; the unit goes before the speeds
     const candidates = [base + prefillText.full + cacheText + rates,
       ...(prefillText.eta === "" ? [] : [base + prefillText.full + rates, base + prefillText.full + rateValues]),
       base + prefillText.compact + cacheText + rates, base + prefillText.compact + cacheText + rateValues,
@@ -187,26 +171,23 @@ export class TokenBarView implements Component {
     const track = barTokens.track(FULL);
     const cells: string[] = new Array(barWidth).fill(track);
     const occupied = serverLost ? tokens.faint(FULL) : measured ? barTokens.fill(FULL) : barTokens.estimate(ESTIMATE);
-    // One colour for occupied context, regardless of its contents. A live
-    // prompt overlays only its uncached tail; the rest stays as it was.
+    // -> SPEC.md -- §8: one colour for occupied context, whatever it holds
     for (let cell = 0; cell < filled; cell += 1) cells[cell] = occupied;
     if (prefillActive && prefillTotal !== undefined && prefillTotal > 0 && prefilledTokens !== undefined && prefillCached !== undefined) {
-      // Without a window, show progress against the prompt's own length.
+      // -> SPEC.md -- §8: without a window, the progress is drawn against the prompt's own length
       const denom = unknown ? prefillTotal : window;
       const scale = (n: number) => Math.min(barWidth, Math.max(0, Math.round(n / denom * barWidth)));
       const cached = scale(Math.min(prefillCached, prefillTotal));
       const prefilled = Math.max(cached, scale(Math.min(prefilledTokens, prefillTotal)));
       const total = scale(prefillTotal);
-      // The reported cached prefix is already occupied, even when the previous
-      // usage is unavailable. It is never painted as prefill progress.
+      // -> ADR-0011 -- §18: the cached prefix is occupied already, so it is never painted as progress
       for (let cell = 0; cell < cached; cell += 1) cells[cell] = (serverLost ? tokens.faint : barTokens.fill)(FULL);
       for (let cell = cached; cell < prefilled; cell += 1) cells[cell] = (serverLost ? tokens.faint : barTokens.prefilled)(FULL);
       for (let cell = prefilled; cell < total; cell += 1) cells[cell] = (serverLost ? tokens.faint : barTokens.pending)(FULL);
     }
 
     const tint = serverLost ? tokens.faint : unknown ? tokens.muted : measured ? tokens.muted : tokens.faint;
-    // Only the current phase's figures are live. Keep stale figures and a lost
-    // server quiet, and don't suggest progress while a stream is held paused.
+    // -> ADR-0011 -- §18: only the figures of the current phase are lit
     const active = requestActive && !paused && !serverLost;
     const prefillTint = active && prefillActive && prefillRate !== undefined && !prefillRateStale ? tokens.warn : tint;
     const decodeTint = active && !prefillActive && decodeRate !== undefined && !decodeRateStale ? tokens.accent : tint;

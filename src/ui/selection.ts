@@ -1,12 +1,4 @@
-/**
- * What a mouse selection takes from a drawn row: the text, and nothing Carto
- * drew around it (§8).
- *
- * The selection is pi-tui's, and it works on the rows as they are drawn. A row
- * does not say where its text begins, or that it ends only because the pane
- * did. So the views say it, with marks in the row that a terminal ignores:
- * "primary font" (SGR 10), said more than once, which no program prints.
- */
+// -> ADR-0011 -- §12: the views mark where the text of a row begins and ends
 import { sliceByColumn, stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 const mark = (times: number): string => `\x1b[10${";10".repeat(times - 1)}m`;
@@ -15,18 +7,16 @@ const mark = (times: number): string => `\x1b[10${";10".repeat(times - 1)}m`;
 export const TEXT_START = mark(2);
 /** The row's text is over: what follows is a scrollbar, or a rule on a row without text. */
 export const TEXT_END = mark(3);
-/** The two spaces before this were put there to set a line of code off; the ones before those belong to the text. */
+/** The two spaces before this set a line of code off; the ones before those belong to the text. */
 export const CODE_START = mark(4);
 const CODE_INDENT = 2;
-/** The line goes on in the next row. The count of spaces the wrap dropped comes on top. */
+/** Said this often or more, the line goes on in the next row; the spaces the wrap dropped come on top. */
 const WRAPPED = 5;
-/** A terminal takes at least sixteen values in one sequence. */
+// -> ADR-0011 -- §12: a terminal may limit the values in one sequence
+/** Dropped spaces beyond this many are not counted. */
 const MOST_SPACES = 12;
 
-/**
- * pi-tui's wrap, with each row that the wrap ended marked as such. A row that
- * ends where a line of the text ends has no mark.
- */
+/** pi-tui's wrap. A row that the wrap ended has a mark; one that ends where a line of the text ends has none. */
 export function wrapText(text: string, width: number): string[] {
   const rows = wrapTextWithAnsi(text, width);
   if (rows.length === 1) return rows;
@@ -57,11 +47,8 @@ interface RowText {
 
 const MARKS = /(\x1b\[10(?:;10)+m)/;
 
-/**
- * The text of a pane's row, or of a screen's row between the two columns the
- * pane has there. A word longer than the pane is drawn under an empty row that
- * has only the `dropped` spaces of its line: they are this row's then.
- */
+// -> ADR-0011 -- §13: `dropped` is for a word longer than the pane, drawn under an empty row
+/** The text of a pane's row, or of a screen's row between the two columns the pane has there. */
 export function rowText(line: string, from = 0, to = visibleWidth(line), dropped = 0): RowText {
   let start = from;
   let end = Math.min(to, visibleWidth(line));
@@ -86,7 +73,7 @@ export function rowText(line: string, from = 0, to = visibleWidth(line), dropped
     else wrapped = part.split(";").length - WRAPPED;
   }
   const cells = stripTerminalSequences(sliceByColumn(line, start, Math.max(0, end - start), true));
-  // A row that does not say where its text begins can begin with the cursor's bar, in the place of a space.
+  // -> ADR-0011 -- §13: the cursor's bar stands in the place of a space
   const text = marked || code !== undefined ? cells : cells.replace(/^ *▌/, (bar) => " ".repeat(bar.length));
   const lead = text.slice(0, text.length - text.trimStart().length);
   const first = Math.min(end, start + visibleWidth(lead));
@@ -111,12 +98,8 @@ const shared = (leads: readonly string[]): number => {
   return length;
 };
 
-/**
- * The selected rows as text. A line the pane wrapped is one line again. Lines
- * keep their indentation relative to each other, so selected code is still
- * code: the first line is measured as it is drawn, also when the selection
- * starts after its indentation. `before` is the row above the selection.
- */
+// -> ADR-0011 -- §13: lines keep their indentation relative to each other
+/** The selected rows as text, a wrapped line as one line. `before` is the row above the selection. */
 export function selectionText(rows: readonly SelectedRow[], before = ""): string {
   const read: Array<RowText & { said: string; joined: number | undefined; whole: boolean }> = [];
   let above = rowText(before);
@@ -127,14 +110,14 @@ export function selectionText(rows: readonly SelectedRow[], before = ""): string
     const said = stripTerminalSequences(sliceByColumn(line, from, Math.max(0, Math.min(end, text.end) - from), true)).trimEnd();
     const goesOn = text.end > text.start ? above.wrapped : undefined;
     if (text.end <= text.start && text.wrapped !== undefined) {
-      // The empty row above a long word can also stand inside a line, after a row that was full.
+      // -> ADR-0011 -- §13: the empty row above a long word can also stand inside a line
       above = goesOnAfter(above) ? { ...above, wrapped: above.wrapped + text.wrapped } : text;
       continue;
     }
     above = text;
     read.push({ ...text, said, joined: under === undefined ? goesOn : undefined, whole: start <= text.start });
   }
-  // Rows that say where their text begins and rows that do not are measured apart.
+  // -> ADR-0011 -- §13: marked and bare rows are measured apart
   const margin = (marked: boolean): number =>
     shared(read.filter((row) => row.end > row.start && row.joined === undefined && row.marked === marked).map((row) => row.lead));
   const margins = { marked: margin(true), bare: margin(false) };

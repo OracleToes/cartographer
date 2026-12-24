@@ -100,10 +100,12 @@ listed, as in a wipe. Scratch off is a no-op with the reason reported.
 ## 8. Spill writer (spill.ts)
 
 A long `bash` command's full output is kept in `.scratch/carto/spills/<G>/`,
-inside the project and outside the `.brain` wall, so `read` reaches the
-spill file in both scope modes. There is no fallback location (Decided 12):
-when the spill file cannot be created the command fails with pi's own
-"Failed to preserve complete shell output", and pi kills the command.
+inside the project and outside the `.brain` wall, so `read` reaches the spill
+file in both scope modes. There is no fallback location (Decided 12): when the
+spill file cannot be created the command fails with pi's own "Failed to preserve
+complete shell output", and pi kills the command. Carto's own `bash` does not do
+this today: it cuts the output to its end, and the command goes on (ADR 0007
+§11).
 
 The override never calls `super.createTempFile` — that would leave an empty
 `tmp-XXXX` directory in the OS temp directory. It `lstat`s every level of

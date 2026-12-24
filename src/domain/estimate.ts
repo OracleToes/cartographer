@@ -8,7 +8,7 @@ import {
 
 export { calculateContextTokens, estimateContextTokens, estimateMessageTokens, estimateTextTokens };
 
-/** Estimated tokens from text length, using pi-ai's 3.5 chars/token estimator. */
+/** Estimated from the length of the text: pi-ai counts 3.5 characters for a token. */
 export const estimateTokens = (text: string): number => estimateTextTokens(text);
 
 const isPiMessage = (value: unknown): value is Message => {
@@ -26,7 +26,7 @@ const isPiMessage = (value: unknown): value is Message => {
   return false;
 };
 
-/** Estimated tokens of a Pi message or JSON-serialized value; non-serializable values cost 0. */
+/** Estimated tokens of a Pi message, or of a value as JSON; 0 for one JSON leaves out, such as undefined. */
 export const estimateSerialized = (value: unknown): number => {
   if (isPiMessage(value)) return estimateMessageTokens(value);
   const json = JSON.stringify(value);

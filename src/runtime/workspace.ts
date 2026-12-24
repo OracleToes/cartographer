@@ -1,11 +1,4 @@
-/**
- * The project boundary (§6).
- *
- * Every Carto tool that names a path resolves it against the project root, and
- * `.brain` is refused before the package's file tools ever see the path — a
- * scoping boundary, not a trust gate (§6.1). The shell cannot be scoped this
- * way; its cwd is the root and the boundary is what the agentic tools enforce.
- */
+// -> ADR-0009 -- §2: the project boundary, for the tools that name a path
 import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -14,14 +7,12 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export class WorkspaceError extends Error {}
 
-/** `.brain` named by a tool path: scoped out, not a permission the agent lacks. */
+// -> SPEC.md -- §6.2: a limit of scope, not a permission the agent lacks
+/** A tool path leads into `.brain`. */
 export class BrainWallError extends Error {}
 
-/**
- * `.brain` is not the agent's (§6.2). Refusing it here keeps the wall in one
- * place: every file tool passes through it, and the package's tools never see
- * the path.
- */
+// -> ADR-0009 -- §2: the wall is in one place
+/** Throws a BrainWallError when a folder or file between `rootReal` and `real`, or `real` itself, is `.brain`. */
 export function refuseBrainPath(rootReal: string, real: string): void {
   const rel = relative(rootReal, real);
   if (rel === "") return;
@@ -32,19 +23,14 @@ export function refuseBrainPath(rootReal: string, real: string): void {
   }
 }
 
-/**
- * The one identity a path has under a project root: a path inside the real
- * root comes back as the root as given plus the relative part, so a symlinked
- * root and its real directory name one file the same way. A path outside the
- * root comes back unchanged. Only the root is canonicalised: two links to one
- * file stay two identities. The pin tool and the tree-handle table share it.
- */
+// -> ADR-0009 -- §2: a linked root and its real directory name one file the same way
+/** A path inside the real root, given back under `root` as it was given; any other path unchanged. */
 export function canonicalUnderRoot(root: string, path: string): string {
   const rel = relative(realpathSync(root), path);
   return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? path : resolve(root, rel);
 }
 
-/** Lexically resolve a path inside the root, without requiring it to exist. Throws WorkspaceError. */
+/** The path under the real root, by its name alone; it need not exist. Throws outside the root and in `.brain`. */
 export function lexicalProjectPath(root: string, path: string): string {
   const rootReal = realpathSync(root);
   const named = resolve(root, path);
@@ -62,17 +48,15 @@ export function lexicalProjectPath(root: string, path: string): string {
 }
 
 
-/** Person-owned project settings live outside the agent's Brain projection. */
+// -> ADR-0009 -- §4: these settings are the person's, and are kept outside the agent's Brain
 export type PathScope = "strict" | "relaxed";
 export interface ProjectSettings {
   readOnly: boolean;
   pathScope: PathScope;
   /** Names of the skills that are on for this project. */
   skills: string[];
-  /**
-   * The agent has the `sleep` tool (§10). Default on. A generation takes its
-   * snapshot of this when it is built; a change reaches the agent at the next collapse.
-   */
+  // -> SPEC.md -- §10: a generation takes its snapshot of this when it is built
+  /** The agent has the `sleep` tool. On by default; a change reaches the agent at the next collapse. */
   sleep: boolean;
 }
 
@@ -103,10 +87,11 @@ export function readProjectSettings(root: string): ProjectSettings {
   };
 }
 
-/** Merge and atomically replace the settings file before updating live state. */
+// -> ADR-0009 -- §4: the file is written before the live state changes
+/** Merge `update` into the settings file, which is replaced in one step; returns all the settings. */
 export function writeProjectSettings(root: string, update: Partial<ProjectSettings>): ProjectSettings {
   const next: ProjectSettings = { ...readProjectSettings(root), ...update };
-  // A project with no skill on, and sleep on, keeps the file it always had.
+  // -> SPEC.md -- §6.1: a project that changes none keeps the file it always had
   const { skills, sleep, ...modes } = next;
   const stored = { ...modes, ...(skills.length === 0 ? {} : { skills }), ...(sleep ? {} : { sleep }) };
   const directory = join(root, ".brain");
@@ -120,7 +105,8 @@ export function writeProjectSettings(root: string, update: Partial<ProjectSettin
   return next;
 }
 
-/** Guard the actual path used by a package tool, including existing symlink targets. */
+// -> ADR-0009 -- §3: the walls hold for the place the links lead to as well
+/** Throws when the path, or what it leads to, is in `.brain`, or outside in `strict` scope, or a link leads nowhere. */
 export function assertFileScope(root: string, path: string, scope: PathScope): void {
   const named = resolve(root, path);
   const rootReal = realpathSync(root);
@@ -129,7 +115,7 @@ export function assertFileScope(root: string, path: string, scope: PathScope): v
     ? resolve(rootReal, fromRoot) : named;
   refuseBrainPath(resolve(sep), absolute);
   if (scope === "strict") lexicalProjectPath(rootReal, absolute);
-  // For a not-yet-existing create target, resolve its closest existing parent.
+  // -> ADR-0009 -- §3: a file still to be made is judged by its nearest parent that exists
   let ancestor = absolute;
   while (true) {
     try {
@@ -155,14 +141,16 @@ export function assertFileScope(root: string, path: string, scope: PathScope): v
   }
 }
 
-/** The pin names a project entry; its symlink target may be outside the project. */
+// -> SPEC.md -- §6: a pin may follow a link out of the project
+/** The path of the pinned entry itself. Throws when it is outside the project, or leads to `.brain` or nowhere. */
 export function resolvePinnedFile(root: string, path: string): string {
   const resolved = lexicalProjectPath(root, path);
   assertFileScope(root, resolved, "relaxed");
   return resolved;
 }
 
-/** Recognize the image families Pi reads. File contents, not extensions, decide. */
+// -> ADR-0009 -- §3: the contents decide, not the extension
+/** The file starts with the signature of a PNG, JPEG, GIF, WebP or BMP image. */
 export function isImageFile(path: string): boolean {
   const fd = openSync(path, "r");
   try {
@@ -177,12 +165,12 @@ export function isImageFile(path: string): boolean {
   } finally { closeSync(fd); }
 }
 
-/** Verify a pin is readable now; it will be checked again when the head is rebuilt. */
+/** Throws when the file cannot be pinned now: outside the walls, not a regular file, not readable, an image. */
 export function assertPinnableFile(root: string, path: string): void {
   const resolved = resolvePinnedFile(root, path);
   try {
     if (!statSync(resolved).isFile()) throw new WorkspaceError(`Cannot pin ${path}: it is not a regular file.`);
-    // Check readability now as well as again at collapse; the file may change later.
+    // -> ADR-0009 -- §3: readable now, and checked again when a head is built
     accessSync(resolved, constants.R_OK);
     if (isImageFile(resolved)) throw new WorkspaceError(`Cannot pin ${path}: image pins are not supported yet.`);
   } catch (error) {
@@ -193,7 +181,7 @@ export function assertPinnableFile(root: string, path: string): void {
 
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
-/** A path placed as the package's environment places it: `~` and `file://` are resolved, every other character is kept. */
+/** The path as pi's environment places it: `~` and `file://` are resolved, other characters are kept. */
 function placePath(root: string, path: string): string {
   if (path === "~") return homedir();
   if (path.startsWith("~/")) return join(homedir(), path.slice(2));
@@ -203,8 +191,8 @@ function placePath(root: string, path: string): string {
   return resolve(root, path);
 }
 
-/** The spellings the package's `read` and `edit` look for, in its order: the path
- * as written and its macOS variants, then the same with plain spaces. */
+// -> ADR-0009 -- §3: the same spellings as pi's `read` and `edit`, in the same order
+/** The path as written and its macOS variants, then the same with plain spaces. */
 function pathSpellings(path: string): Set<string> {
   let given = path;
   if (path.startsWith("file://")) {
@@ -215,7 +203,7 @@ function pathSpellings(path: string): Set<string> {
   return new Set([...variants(given), ...variants(given.replace(UNICODE_SPACES, " "))]);
 }
 
-/** The first spelling of a path that exists. Each is guarded before it is inspected. */
+/** The first spelling of a path that exists. Each is checked by assertFileScope before it is looked for. */
 function existingSpelling(root: string, path: string, scope: PathScope): string | undefined {
   for (const spelling of pathSpellings(path)) {
     const candidate = placePath(root, spelling);
@@ -225,14 +213,14 @@ function existingSpelling(root: string, path: string, scope: PathScope): string 
   return undefined;
 }
 
-/** The file a `read` or `edit` path names, found by the package's own rule: the first
- * spelling that exists, or the path as written. Only the given path is varied, never the root. */
+// -> ADR-0009 -- §3: found by the rule of pi's own tools
+/** The file a `read` or `edit` names: the first spelling that exists, or else the path as written. */
 export function resolveToolFile(root: string, path: string, scope: PathScope): string {
   return existingSpelling(root, path, scope) ?? placePath(root, path);
 }
 
-/** The file a saved read names. A read saved before pi-durable 1.11 may carry a leading
- * `@` that the tool dropped then, so that form is tried last. */
+// -> ADR-0009 -- §3: a read saved before pi-durable 1.11 may carry a leading `@`
+/** The file a saved read names: as resolveToolFile finds it, or else without a leading `@`. */
 export function resolveReadReference(root: string, path: string, scope: PathScope): string {
   return existingSpelling(root, path, scope)
     ?? (path.startsWith("@") ? existingSpelling(root, path.slice(1), scope) : undefined)

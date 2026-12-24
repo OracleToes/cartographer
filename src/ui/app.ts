@@ -1,28 +1,5 @@
+// -> ADR-0010 -- §1: the workspace, put together from the views
 import { leadingBlockPart, personChatBindings, stampHandleOf, stampTextOf, userText } from "../domain/chat-identity.js";
-/**
- * The workspace (§8).
- *
- * Posting's anatomy, in Carto's names: one header line that says where you are,
- * a full-height sidebar on the left, one working area in front, one context bar
- * spanning the bottom, and one footer that lists the keys that work *here*.
- * Everything the person can press is declared once, in `commands.ts`; the
- * footer, `f1`, and `^p` are all drawn from it, so no two of them can disagree.
- *
- * The books are layers of the same workspace, not separate screens:
- *
- * - the **transcript** is the boot view and the only place you type;
- * - the **atlas** and the **ledger** are the Brain, read, and marked from there;
- * - the **context** is the prompt the model reads, and the only place surgery happens;
- * - the **archive** is a layer over the working area, toggled by `ctrl+t`, the
- *   sidebar's layer row, or the palette (§3.3) — it is the person's, and no
- *   handle names it to the agent.
- *
- * The context bar is the one thing that is never not there: one row, spanning
- * the whole width, its width the server's own capacity.
- *
- * State is one explicit value; behaviour is functions over it (§8). Pi
- * performs; Carto adds only the composition.
- */
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { snapshotPaths } from "../runtime/projection-files.js";
@@ -128,11 +105,12 @@ import type { HandleBase } from "../domain/item-handles.js";
 import { enablePromptPathCompletion } from "./prompt-completion.js";
 
 export interface CartoTuiOptions extends LiveSessionOptions {
-  /** When true, the provider catalog is re-discovered before boot and after every settled run (llama-swap advertises capacity once the model has loaded). */
+  // -> ADR-0008 -- §4: a server knows its capacity once the model is loaded
+  /** Ask the active local server for its models before boot and after every settled run. */
   refreshCapacity?: boolean;
-  /** Called after the person switches models in the UI so the host can persist or track the selection. */
+  /** Called after the person switched models, so the host can save the choice; a throw is only shown as a notice. */
   onModelChange?: (model: ModelRef) => Promise<void> | void;
-  /** Host notice shown when a wiped workspace reopens. */
+  /** Shown for a moment once the workspace is open; the CLI sets it after a wipe, done or failed. */
   startupNotice?: string;
 }
 
@@ -147,30 +125,28 @@ interface TuiState {
   model: ModelRef;
   sendMode: SendMode;
   view: ViewMode;
-  /** The layer over the working area. `archive` is the person's, and only the person's (§3.3). */
+  // -> SPEC.md -- §3.3: the archive layer is the person's, and only the person's
   layer: Layer;
-  /** Submissions and observed Pi runs, including autonomous ones. */
   activity: RunActivity;
   readonly running: boolean;
-  /** The person's submitted lines awaiting placement in the context, in order. */
+  /** Lines the person sent that are not in the context yet, in order. */
   pending: PendingItem[];
   collapsing: boolean;
-  /** Why the agent stopped collapsing by itself; shown in the transcript until the person speaks. */
+  /** Why the agent stopped collapsing by itself; cleared by the person's next message or resume. */
   notes: string[];
-  /** Counts collapses, so a submission one withdrew does not report itself as a failure. */
+  // -> ADR-0010 -- §7: a submission that a collapse withdrew does not report itself as a failure
+  /** Counts collapses, failed ones too. */
   collapseEpoch: number;
-  /** The person's own choice with `^h`; until they make one, the terminal's width decides. */
+  /** The person's own choice with `^h`; undefined until they make one, and then the terminal's width decides. */
   sidebarChoice: boolean | undefined;
   overlayOpen: boolean;
   overlayHandle: OverlayHandle | undefined;
-  /** Live watch on the in-flight partial (`pi.live`); stopped at collapse and shutdown, re-armed on the new session. */
+  /** The watch on the run in flight; a collapse and the way out stop it, and a new session gets its own. */
   liveWatch: { stop(): Promise<unknown> } | undefined;
-  /** Cheap change signature so the 1.5s timer does not bust the render cache when nothing moved. */
+  /** What the transcript was last drawn from; the same value again draws nothing. */
   sig: string;
-  /**
-   * When the last Ctrl-C found the line empty, if it did. A second press inside
-   * the window leaves; anything else lets the arming lapse (see `compose.ts`).
-   */
+  // -> ADR-0010 -- §5: it lapses, so an old press never makes the next one quit
+  /** When `^c` last found the line empty; undefined before that, and after the press that leaves. */
   ctrlCArmedAt: number | undefined;
 }
 
@@ -225,7 +201,7 @@ interface MessageLike {
   role?: string;
   content?: unknown;
   timestamp?: number;
-  /** pi-ai's stop reason for the landed assistant turn: stop, length, toolUse, error, aborted… */
+  /** pi-ai's stop reason of a landed assistant message: stop, length, toolUse, error, aborted. */
   stopReason?: string;
 }
 
@@ -243,7 +219,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
 }
 
-/** Tool arguments pretty-printed for the card body; a partial object stringifies to the partial JSON, never a throw. */
+/** Never throws: a partial object gives the partial JSON, and what JSON cannot hold gives `String(value)`. */
 function prettyArgs(value: unknown): string {
   try {
     return JSON.stringify(value ?? {}, null, 2) ?? "{}";
@@ -252,10 +228,8 @@ function prettyArgs(value: unknown): string {
   }
 }
 
-/**
- * The in-flight partial (`pi.live`) as foldable cards: the streaming
- * thinking/text blocks in content order, then the current round's tool slots.
- */
+// -> ADR-0010 -- §11: what a card in flight stands for
+/** The run in flight as cards: the streamed parts in content order, then the tool slots not among them. */
 function liveCardsOf(live: LiveState | undefined, handles: PromptHandles): CardEntry[] {
   const cards: CardEntry[] = [];
   if (live === undefined) return cards;
@@ -298,8 +272,7 @@ function liveCardsOf(live: LiveState | undefined, handles: PromptHandles): CardE
       live: true,
       name: slot.name,
       args: "",
-      // A slot whose call has not streamed into the message yet is still the
-      // call it is, so it is numbered by the call's id like any other.
+      // -> ADR-0010 -- §11: the slot's call has landed, and the card is found by the call's id
       ...handleOf(slot.callId),
       ...(output === undefined ? {} : { output }),
       status: slot.status,
@@ -308,16 +281,11 @@ function liveCardsOf(live: LiveState | undefined, handles: PromptHandles): CardE
   return cards;
 }
 
-/**
- * The numbering for a generation, as the transcript shows it: the prompt's
- * landed items, then the in-flight partial after them, numbered once. A card in
- * flight therefore takes the next handle rather than restarting at `X1`, which
- * is what the person sees in the two views at the same moment.
- */
+// -> ADR-0010 -- §11: numbering in flight goes on from what landed, and does not start at `X1`
+/** The handles of the landed items, then of the items in flight, which take the next `X` numbers. */
 function generationHandles(live: LiveState | undefined, landed: readonly PromptItem[], base: HandleBase): PromptHandles {
   if (live === undefined) return promptHandles(landed);
   const partial: PromptItem[] = [];
-  // The partial's items take the next numbers after everything landed, which is what they will have when they land.
   const last = lastNumbers(landed, base);
   const next = (): { handle: string } => ({ handle: `X${++last.X}` });
   const content = (live.generation?.message as { content?: unknown } | undefined)?.content;
@@ -341,11 +309,8 @@ function generationHandles(live: LiveState | undefined, landed: readonly PromptI
   return promptHandles([...landed, ...partial]);
 }
 
-/**
- * The person's `p` on a Chat record (§3.2): pin it, or unpin it when it is
- * pinned. Pinning withdraws a pending mark the agent placed. Returns the status
- * line to show; a record no longer in the Brain changes nothing.
- */
+// -> SPEC.md -- §3.2: the person's pin on a Chat record, which withdraws the agent's mark
+/** Pins, or unpins what is pinned; `status` is the line to show, `changed` is false when the record is gone. */
 export async function toggleChatPin(brain: Pick<BrainStore, "read" | "apply">, id: string, now: number): Promise<{ status: string; changed: boolean }> {
   const brainState = await brain.read();
   const record = brainState.chat.find((candidate) => candidate.id === id);
@@ -361,24 +326,16 @@ export async function toggleChatPin(brain: Pick<BrainStore, "read" | "apply">, i
   };
 }
 
-/**
- * The status line for the person's pin on an Atlas node, placed or removed.
- * The head is frozen, so an index head changes at the next collapse; a full
- * head holds every node whole already, and there the pin only holds the node
- * against the agent.
- */
+// -> ADR-0010 -- §14: the head is frozen, and a full head holds every node whole already
+/** The status line for the person's pin on an Atlas node, placed or removed. */
 export function atlasPinStatus(named: string, pinning: boolean, atlasMode: AtlasMode | undefined, markWithdrawn = false): string {
   const index = atlasMode === "index";
   if (!pinning) return index ? `unpinned ${named}: the head shows it as an index entry after the next collapse` : `unpinned ${named}`;
   return `pinned ${named}: ${index ? "the head holds it whole after the next collapse, and " : ""}the agent cannot archive or delete it${markWithdrawn ? "; its mark is withdrawn" : ""}`;
 }
 
-/**
- * The person's `p` on an Atlas node (§3.2): pin it, or unpin it when the
- * person's pin is on it. The person's pin replaces one the agent placed and
- * withdraws a pending mark of the agent's. A node no longer in the Brain
- * changes nothing.
- */
+// -> SPEC.md -- §3.2: the person's pin replaces the agent's and withdraws the agent's mark
+/** Pins, or removes the person's own pin; `changed` is false when the node is no longer in the Brain. */
 export async function toggleAtlasPin(brain: Pick<BrainStore, "read" | "apply">, id: string, now: number, atlasMode?: AtlasMode): Promise<{ status: string; changed: boolean }> {
   const brainState = await brain.read();
   const node = brainState.atlas.find((candidate) => candidate.id === id);
@@ -404,7 +361,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const jobs = options.jobs ?? createJobTable({
     root: options.root,
     ...(options.now === undefined ? {} : { now: options.now }),
-    // A command the person starts in the jobs view runs where `bash` runs its own.
+    // -> ADR-0001 -- §4: a command the person starts runs where `bash` runs its own
     ...(options.scratch?.on === true && options.scratch.scratchDir !== undefined ? { scratchDir: options.scratch.scratchDir } : {}),
   });
   const session = await openLiveSession({ ...options, jobs });
@@ -454,10 +411,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const header = new HeaderView(headerState);
   const barState: ContextBarState = { session: headerState.session, parts: { system: 0, transcript: 0, toolWork: 0 } };
   const tokenBar = new TokenBarView(barState, () => terminal.rows);
-  // Pi reports raw llama.cpp progress between durable transcript updates.
-  // Repaint the bar on those events, without rebuilding the whole transcript;
-  // when a cold server first answers and the window is still unknown, re-query
-  // the catalog immediately so the bar populates during the first run.
+  // -> ADR-0010 -- §13: the bar is drawn on the server's events, without a rebuild of the transcript
   const bindTelemetry = (session: LiveSession) => {
     session.state.onTelemetry = () => tui.requestRender();
     session.state.onResponse = () => {
@@ -473,11 +427,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const lit = (where: () => boolean) => (): boolean => !state.overlayOpen && where();
   const transcriptLit = lit(() => transcript.isSelecting());
   const transcriptScroll = new PaneScrollView(transcript, { follow: "end", primary: true, overscroll: "chain", focused: transcriptLit });
-  /**
-   * The prompt is a panel like the others. pi-tui's editor draws a rule above
-   * and below its text and leaves the sides open, so the border is put on here;
-   * the completion list goes inside it, under a divider.
-   */
+  // -> ADR-0010 -- §1: pi-tui's editor leaves its sides open, so the border is put on here
   class PromptEditor extends Editor {
     private above = 0;
     private below = 0;
@@ -523,9 +473,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const treeView = new TreeView();
   const archiveView = new ArchiveView();
 
-  // Each view has a list and a detail in scroll views of their own. On a narrow
-  // terminal only the Context view differs: it is one fold tree in one. The
-  // scrollbar is the panel's right border, so it takes the panel's colour.
+  // -> ADR-0010 -- §1: a list and a detail, each in a scroll view of its own
   const atlasListScroll = new PaneScrollView(atlasView.listPane, { primary: false, overscroll: "contain", focused: lit(() => !atlasView.detailHasKeys()) });
   const atlasDetailScroll = new PaneScrollView(atlasView.detailPane, { primary: false, overscroll: "contain", focused: lit(() => atlasView.detailHasKeys()) });
   atlasView.attachScrolls(atlasListScroll, atlasDetailScroll);
@@ -547,9 +495,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   const contextScroll = new PaneScrollView(contextView, { primary: false, overscroll: "contain", focused: lit(() => true) });
   contextView.attachScrolls(contextListScroll, contextDetailScroll);
   contextView.onFocus = () => tui.setFocus(contextView);
-  // A ScrollView does not follow a child's cursor, and a list is taller than
-  // the pane in any real project: keep the selected row in view, with a row of
-  // context on either side rather than the cursor pinned to an edge.
+  // -> ADR-0010 -- §1: a ScrollView does not follow a child's cursor
   const followCursor = (scroll: ScrollView, line: number): void => {
     const viewport = scroll.viewportHeight;
     if (viewport <= 0) return;
@@ -606,7 +552,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         options.root,
         contextTokens,
         archive,
-        // What the folder the person's Tree view starts at holds, once the project has been read.
+        // -> ADR-0010 -- §13: the folder the Tree starts at, once the project has been read
         projectFiles.total(treeView.startsAt() || projectFiles.root),
         {
           total: jobSummaries.length,
@@ -623,8 +569,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   await refreshSidebar();
 
-  // A UI notice is not a message in the conversation. Pi owns the transient
-  // display; repeated keypresses do not create a pile of identical flashes.
+  // -> SPEC.md -- §8: a notice is not a message in the conversation
   const pushStatus = createStatusNotifier((text, duration) => flash(text, duration));
 
   const frozenItemsOf = async (): Promise<ReadonlyMap<string, import("../domain/records.js").PinnedEphemeral>> => {
@@ -634,8 +579,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     return sidecar.ephemeralItems === undefined ? state.session.state.headEphemera ?? new Map() : new Map(sidecar.ephemeralItems.map(({ handle, item }) => [handle, item]));
   };
 
-  /** Read again what the Tree view shows. */
-  // One refresh at a time; calls that arrive meanwhile collapse into one more run with the newest Brain.
+  // -> ADR-0010 -- §13: one refresh at a time, then one more with the newest Brain
   let treeLoading: Promise<void> | undefined;
   let treeNoticed = "";
   let treeQueued: Awaited<ReturnType<BrainStore["read"]>> | undefined;
@@ -655,7 +599,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           await treeView.refresh(data, await brain.treeHandles(options.root));
           treeNoticed = "";
         } catch (error) {
-          // No table (closed database, lock): the tree still shows, without handles, and says so.
+          // -> ADR-0009 -- §12: the Tree still shows, with the handles it read before
           try { treeView.setData(data); } catch { /* said below */ }
           const text = errorText(error);
           if (text !== treeNoticed) pushStatus(`tree handles unavailable: ${text}`);
@@ -668,10 +612,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     return treeLoading;
   };
 
-  /** Work that repeats while the Tree is open rests ten times as long as it took, so it never takes much of the machine. */
+  // -> ADR-0010 -- §13: such work never takes much of the machine
+  /** The rest in ms for work begun at `begun`: ten times as long as it took, and `least` at the least. */
   const restAfter = (begun: number, least: number): number => Math.max(least, 10 * (Date.now() - begun));
 
-  /** Walk the whole project in the background: search, folder sizes and the sidebar's figures come from it. */
+  /** Walk the whole project in the background, for search, folder sizes and the sidebar's figures. */
   const walkProject = (): void => {
     void projectFiles.walk(() => { treeView.walked(); tui.requestRender(); }).then(() => refreshSidebar()).catch(() => undefined);
   };
@@ -691,7 +636,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
   };
 
-  /** What the context holds, or undefined when the session failed: a failure must not take the workspace with it. */
+  // -> ADR-0010 -- §16: a failure must not take the workspace with it
+  /** What the context holds; undefined when the session failed. */
   const landedEntries = async (session: LiveSession): Promise<ContextEntryLike[] | undefined> => {
     try {
       return (await sessionTranscript(session)) as unknown as ContextEntryLike[];
@@ -703,11 +649,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   const syncContextView = async (brainState: Awaited<ReturnType<BrainStore["read"]>>) => {
     const session = state.session;
-    // The generation whose store these entries are in: an item's pin id is built
-    // from it, so the pin names the item the sweep will name (§3.1).
+    // -> ADR-0010 -- §12: a pin's id is made from it, so the pin names what the sweep will name
     const generation = state.session.generation;
-    // The list this generation was given: its snapshot of the sleep setting
-    // decides whether `sleep` is in it (§10), never the live setting.
+    // -> SPEC.md -- §10: the generation's snapshot of the sleep setting, never the live one
     const productTools = createTools({
       root: options.root,
       brain,
@@ -715,21 +659,18 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       jobs,
       sleep: state.session.state.sleep,
     });
-    // The tools the model is offered, as the extension registers them: `bash`
-    // is Carto's own, over the same job table.
+    // -> ADR-0010 -- §12: the tools the model is offered, with Carto's own `bash`
     const allTools: ContextToolItem[] = [...productTools, cartoBashTool(options.bashTimeoutSeconds, jobs, options.scratch, undefined, options.bashMaxWaitSeconds)].map((t) => ({
       name: t.name,
       description: t.description,
       parameters: t.parameters,
     }));
 
-    // The frozen projection is the actual snapshot the model reads — the
-    // exact bytes, never a re-render of the live records. The extension
-    // falls back to a Brain render only when the file is missing.
+    // -> ADR-0010 -- §12: the exact bytes the model reads, never a new render
     const projectionText = await readFile(state.session.markdownPath, "utf8").catch(() => undefined);
 
     const read = await landedEntries(session);
-    // A failed session cannot be read any more: the view keeps what it last showed.
+    // -> ADR-0010 -- §16: the view keeps what it last showed
     if (read === undefined) return;
     const { entries, handles } = contextPrompt(read, generation, state.session.state.handleBase);
     const headIdsForContext = await readFile(snapshotPaths(options.root, generation).sidecar, "utf8")
@@ -740,8 +681,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const stateMessages: ContextStateMessage[] = [];
     const toolWorkItems: ContextWorkItem[] = [];
 
-    // A tool's name is not on its result, only the call's id; walking the calls
-    // first is what lets a result say which tool produced it.
+    // -> ADR-0012 -- §4: only the call names the tool and the file
     const callNames = new Map<string, { name: string; path?: string }>();
     for (const entry of entries) {
       for (const message of (entry.model ?? []) as unknown[]) {
@@ -766,21 +706,17 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const id = entry.id ?? i;
       const ts = message.timestamp;
       if (role === "user") {
-        // A block may be a message of its own or the leading part of a person's
-        // message; either way it is a row of the body, not the person's words.
+        // -> ADR-0010 -- §12: a block is a row of the body, not the person's words
         const kept = leadingBlockPart(message.content) ?? (isStateBlockMessage(message as BlockMessageLike) && !isMarkerMessage(message as BlockMessageLike) ? userText(message.content) : undefined);
         if (kept !== undefined) stateMessages.push({ id, entry: i, order: -2, text: kept });
         const textContent = userText(message.content);
         if (textContent && !isStateBlockMessage(message as BlockMessageLike)) {
-          // The entry number is the order; the id may be composite for other
-          // kinds, so the view is told where the body sits rather than guessing.
+          // -> ADR-0012 -- §7: the order is never parsed from an id
           transcriptMessages.push({ id, targetId: ephemeralItemId(generation, id, "x0"), entry: i, order: -1, role, text: textContent, timestamp: ts, recordId: personBindings.get(id) ?? null, ...(stampHandleOf(message.content) === undefined ? {} : { handle: stampHandleOf(message.content), stamp: stampTextOf(message.content) }) });
         }
       } else if (role === "assistant") {
         const content = Array.isArray(message.content) ? (message.content as unknown[]) : [];
-        // Counted per entry, the same way the sweep counts them, so `t0` means
-        // one thing on both sides. A tool call is named by its part: it has an
-        // id of its own and does not need counting.
+        // -> ADR-0010 -- §12: a part has the sweep's key, so `t0` means one thing on both sides
         for (let j = 0; j < content.length; j++) {
           const part = content[j];
           if (!isRecord(part)) continue;
@@ -791,8 +727,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           } else if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
             toolWorkItems.push({ id: ephemeralItemId(generation, id, partKey), entry: i, order: j, kind: "output", text: part.text });
           } else if (part.type === "toolCall" && typeof part.name === "string") {
-            // Every call is a call the model receives, `chat` included: the
-            // person's view of it is Chat, the model's is a call with arguments.
+            // -> ADR-0010 -- §12: every call is a call the model receives, `chat` included
             toolWorkItems.push({
               id: ephemeralItemId(generation, id, partKey),
               entry: i,
@@ -800,8 +735,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
               kind: "toolCall",
               name: part.name,
               args: prettyArgs(part.arguments),
-              // The Chat record a `chat` call writes, as the transcript binds it:
-              // the row acts on that record once it exists (§3.2).
+              // -> ADR-0012 -- §12: the row acts on that Chat record once it exists
               ...(part.name === "chat" && typeof part.id === "string" ? { chatRecordId: `chat:${part.id}` } : {}),
             });
           }
@@ -815,11 +749,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       }
     }
 
-    // A timer refresh may have begun before a mark was written. Read the Brain
-    // again immediately before drawing, so that stale refresh cannot hide it.
+    // -> ADR-0010 -- §12: an older refresh must not hide a mark written meanwhile
     brainState = await brain.read();
-    // A pin the person placed before the collapse is a promise the item stays,
-    // so the row says it is pinned rather than waiting to be pinned again.
+    // -> ADR-0010 -- §12: a pin placed before the collapse is a promise that the item stays
     for (const item of toolWorkItems) {
       const held = brainState.ephemera.find((carried) => carried.id === String(item.id));
       if (held === undefined) continue;
@@ -832,8 +764,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       systemPrompt: cartoInstructions(state.session.state.person, state.session.state.sleep, state.session.state.atlasMode),
       person: state.session.state.person,
       atlasMode: state.session.state.atlasMode,
-      // Never replace a missing frozen snapshot with today's mutable Brain.
-      // Keep the last snapshot of this generation if one was read already.
+      // -> ADR-0010 -- §12: a missing snapshot is never replaced by today's Brain
       projectionText: projectionText ?? (lastFrozen?.generation === generation ? lastFrozen.text : ""),
       headEphemera,
       tools: allTools,
@@ -841,13 +772,13 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       toolWorkItems,
       handles,
       stateMessages,
-      // A pinned file is named by its project handle from the table (§5.4), else by its path.
+      // -> ADR-0004 -- §11: a file has the handle the table gave it, else its path
       treeHandles: Object.fromEntries(await pinnedFileHandles(brain, options.root, brainState.files).catch(() => [])),
     });
     if (sidebar.setContextSections(contextView.promptSections())) tui.requestRender();
   };
 
-  /** Focus follows the view: Posting's rule, and the reason the footer can be honest. */
+  // -> ADR-0010 -- §3: focus follows the view, so the footer can be true
   const focusCurrent = () => {
     if (state.layer === "archive") {
       tui.setFocus(archiveView);
@@ -872,7 +803,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     const brainState = await brain.read();
 
     if (view === "jobs") {
-      // Opening the jobs view counts what exited jobs left running.
+      // -> ADR-0002 -- §5: leftovers are counted when the jobs view opens
       countLeftovers(jobs);
       jobsView.setData(snapshotJobs(jobs));
     } else if (view === "atlas") {
@@ -892,11 +823,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     tui.requestRender();
   };
 
-  /**
-   * The archive layer (§3.3): the same workspace, the person's layer instead of
-   * the agent-facing one. Toggling it never re-reads the archive twice; the app
-   * owns the state and both the sidebar and the header show it.
-   */
+  // -> SPEC.md -- §3.3: the same workspace, over the person's layer
   const refreshArchive = async () => {
     archiveView.setData(await brain.readArchive());
     tui.requestRender();
@@ -947,9 +874,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       .then(() => pushStatus(`stopped ${handle}`))
       .catch((error) => pushStatus(`stop failed: ${errorText(error)}`));
   };
-  // Job activity is coalesced: output can arrive in many chunks a second. Only
-  // a change (a job appearing, exiting, leaving, its unread state turning)
-  // refreshes the sidebar; the jobs view copies its buffers only while shown.
+  // -> ADR-0010 -- §13: output can arrive in many chunks a second
   let jobsTimer: ReturnType<typeof setTimeout> | undefined;
   let jobsChanged = false;
   const flushJobs = () => {
@@ -971,8 +896,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   treeView.onWalk = walkProject;
   treeView.onBack = () => void switchToView("chat");
   contextView.onCollapse = () => void runCollapse("context surgery");
-  // Keep the cursor on screen as it walks: the view knows which rendered lines
-  // its row occupies, and the pane is the only thing that can scroll to them.
+  // -> ADR-0012 -- §9: only the pane can scroll
   contextView.onReveal = (start, end) => {
     const top = contextScroll.scrollTop;
     const height = contextScroll.viewportHeight;
@@ -980,13 +904,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     else if (end > top + height) contextScroll.scrollTo(Math.max(0, Math.min(start, end - height)));
   };
 
-  /**
-   * The person's archive operations (§3.3). There is no tool for any of these,
-   * and no handle that names an archived item: the agent does not know the
-   * archive exists.
-   */
-  // Serialize the person's actions, including the two presses of delete. A
-  // fast second press must not race the mark or an older refresh.
+  // -> SPEC.md -- §3.3: there is no tool for these, and no handle names an archived item
+  // -> ADR-0010 -- §15: the acts take turns, the two presses of delete included
   let archiveActionQueue: Promise<void> = Promise.resolve();
   const queueArchiveAction = (action: () => Promise<void>) => {
     archiveActionQueue = archiveActionQueue.then(action).catch((error: unknown) => {
@@ -1005,7 +924,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       await refreshSidebar();
     });
   };
-  /** Mark one archived item for restore, applied by the next collapse (§4.1). */
   archiveView.onRestore = (id) => {
     queueArchiveAction(async () => {
       const result = await brain.applyArchive({ kind: "mark", id, action: "restore", author: "user" });
@@ -1018,14 +936,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
     });
   };
-  /**
-   * Apply an archive mark now (§4.1).
-   *
-   * Restoring an ephemeral item before the collapse it belongs to still rebuilds,
-   * because the item's home is a live store and the only one being built is the
-   * next generation's. That is the honest cost of putting it back early, and the
-   * status line says so rather than pretending the head was untouched.
-   */
   archiveView.onApplyNow = (id, action) => {
     queueArchiveAction(async () => {
       if (action === "delete") {
@@ -1044,10 +954,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const pending = (await brain.readArchive()).items.find((item) => item.id === id);
       if (pending === undefined) return;
       if (pending.record === undefined) {
-        // An ephemeral item's home is the live context, so it is written there
-        // first and only then taken out of the archive: a store that will not
-        // take it leaves it in the archive, where it still is, rather than
-        // nowhere (§3.3).
+        // -> ADR-0010 -- §15: into the live context first, and only then out of the archive
         if (!(await restoreEphemeral(state.session, pending))) {
           pushStatus("the live context would not take it back; it is still in the archive");
           tui.requestRender();
@@ -1064,7 +971,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
     });
   };
-  /** Withdraw the mark on an archived item: the item stays where it is (§4.1). */
   archiveView.onWithdrawMark = (id) => {
     queueArchiveAction(async () => {
       const result = await brain.applyArchive({ kind: "mark", id, action: null, author: "user" });
@@ -1073,7 +979,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
     });
   };
-  /** Mark one archived item for delete; the next collapse is what deletes it (§4.1). */
   archiveView.onDelete = (id) => {
     queueArchiveAction(async () => {
       const result = await brain.applyArchive({ kind: "mark", id, action: "delete", author: "user" });
@@ -1087,11 +992,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     });
   };
 
-  // Block selection in the transcript acts through the Context view's own
-  // handlers: a Chat block is its Brain record, a card is an ephemeral item, and
-  // a pin or a mark means the same thing here as on that view's row (§3.2, §4.1).
-  // A card's id names an item in the live store until it is pinned and carried,
-  // and then the Brain's copy.
+  // -> ADR-0012 -- §12: a block is the same act as the Context view's row
+  // -> ADR-0010 -- §14: a card's item is in the live store, or carried in the Brain
   const blockPart = async (part: "chat" | "tool-work" | "ephemera", id: string): Promise<"chat" | "tool-work" | "ephemera"> =>
     part !== "tool-work" || !(await brain.read()).ephemera.some((item) => item.id === id) ? part : "ephemera";
   const onBlock = (act: (part: "chat" | "tool-work" | "ephemera") => void, part: "chat" | "tool-work" | "ephemera", id: string) =>
@@ -1103,8 +1005,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       });
   transcript.onTogglePin = (part, id) =>
     onBlock(async (routed) => {
-      // A pin keeps the text the Context view drew for the row, and that view
-      // draws only while it is open: bring it up to date first.
       if (routed === "tool-work") await syncContextView(await brain.read());
       contextView.onTogglePin?.(routed, id);
     }, part, id);
@@ -1118,7 +1018,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   transcript.onReveal = (start, end) => {
     const top = transcriptScroll.scrollTop;
     const height = transcriptScroll.viewportHeight;
-    // Moving the cursor is reading back: stay where it is rather than snapping to the end.
+    // -> ADR-0010 -- §1: moving the cursor is reading back, so the end is not followed
     if (start < top) transcriptScroll.scrollTo(start, { disableFollow: true });
     else if (end > top + height) transcriptScroll.scrollTo(Math.max(0, end - height), { disableFollow: true });
   };
@@ -1139,7 +1039,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
   transcript.onLeave = leaveBlockSelection;
 
-  /** Redraw whichever view shows Brain state from the Brain as it now stands. */
+  /** Draw the open view again when it shows Brain records, from the Brain as it now stands. */
   const refreshBrainViews = async () => {
     const fresh = await brain.read();
     if (state.view === "atlas") atlasView.setData(fresh, liveStaleMarks(fresh, options.root));
@@ -1163,14 +1063,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     },
   };
   connectTree(treeView, treeHost);
-  /**
-   * Pin or unpin one ephemeral item in the live context (§3.1, §3.2). This is
-   * the person's action, and the only thing that keeps an item through a
-   * collapse: an unpinned ephemeral is swept, and the archive is where it goes.
-   */
   const toggleEphemeralPin = async (_brainState: Awaited<ReturnType<BrainStore["read"]>>, rowId: string) => {
-    // The item as the frozen head shows it, or else as the live context does:
-    // its store is about to be gone, and pinning keeps the text, not a live view (§5.5).
+    // -> ADR-0010 -- §14: a pin keeps the item's text, because its store is about to be gone
     let where: "frozen head" | "live context" = "live context";
     const result = await togglePersonEphemeralPin(brain, rowId, async () => {
       const frozen = [...(await frozenItemsOf()).values()].find((item) => item.id === rowId);
@@ -1180,9 +1074,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }, Date.now(), options.root);
     if (result === "image") { pushStatus("image results cannot be pinned yet"); return; }
     if (result === "gone") { pushStatus("that item is no longer in the live context"); return; }
-    // A read of an Atlas node: the pin went on the node, not on the quotation of it.
+    // -> togglePersonEphemeralPin -- a read of an Atlas node pins the node, not the quotation of it
     if (typeof result === "object") pushStatus(atlasPinStatus(result.atlas, result.pinned, state.session.state.atlasMode));
-    // An unpinned item is released, not deleted: the next collapse archives it (§3.1).
+    // -> SPEC.md -- §3.1: released, not deleted: the next collapse archives it
     else pushStatus(result === "unpinned" ? "unpinned an item in the live context" : `pinned an item in the ${where}`);
     await refreshSidebar();
     if (state.view === "context") await syncContextView(await brain.read());
@@ -1192,9 +1086,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   contextView.onTogglePin = (partId: string, itemId: string | number) => {
     void (async () => {
       const brainState = await brain.read();
-      // A Chat record carries the person's pin on the context layer: it holds
-      // the record against the agent's archive and delete (§3.2). Only the
-      // person's press places or removes it.
+      // -> SPEC.md -- §3.2: the person's pin holds the record against the agent's archive and delete
       if (partId === "chat") {
         const toggled = await toggleChatPin(brain, String(itemId), Date.now());
         pushStatus(toggled.status);
@@ -1208,9 +1100,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         tui.requestRender();
         return;
       }
-      // An Atlas node carries a pin too: the person's holds the node against
-      // the agent's archive and delete, and an index head holds a pinned node
-      // whole (§3.2). The head is frozen, so the row changes at the next collapse.
+      // -> SPEC.md -- §3.2: an index head holds a pinned node whole, from the next collapse on
       if (partId === "atlas") {
         const toggled = await toggleAtlasPin(brain, String(itemId), Date.now(), state.session.state.atlasMode);
         pushStatus(toggled.status);
@@ -1221,8 +1111,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         tui.requestRender();
         return;
       }
-      // The Ledger has no pin on the context layer: a pin only stops a sweep,
-      // and the Brain is not swept. Its pins live in the archive (§3.2).
+      // -> SPEC.md -- §3.2: a Ledger record is pinned only in the archive
       if (partId === "ledger" || partId === "transcript") {
         pushStatus(partId === "transcript"
           ? NO_CHAT_RECORD
@@ -1231,9 +1120,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         return;
       }
       if (partId === "files") {
-        // The head's file row toggles (§3.2). A pinned file is unpinned by the
-        // person, whoever pinned it; a row the head still holds after its pin was
-        // taken off pins it again, as the person's, under the same path.
+        // -> ADR-0012 -- §6: a file the head still holds can be pinned again, under the same path
         const path = String(itemId);
         const held = brainState.files.find((file) => file.path === path);
         if (held === undefined) {
@@ -1258,8 +1145,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         await toggleEphemeralPin(brainState, String(itemId));
         return;
       }
-      // A tool row is the prompt's to describe, not the person's to pin: there
-      // is no entry to keep, only a schema in the system prompt.
+      // -> ADR-0010 -- §14: a tool's row is a schema in the prompt, with no entry to keep
       if (partId !== "tool-work") return;
     })().catch((error: unknown) => {
       pushStatus(`pin failed: ${errorText(error)}`);
@@ -1267,16 +1153,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     });
   };
 
-  /**
-   * Context surgery (§4.1): `a` marks one entry for archive, `d` marks it for
-   * delete, `!` arms apply-now, `u` withdraws a mark, and `c` collapses. A mark
-   * is not the act — the entry stays visible until a collapse applies it — and
-   * apply-now is the act, done at once.
-   */
+  // -> SPEC.md -- §4.1: a mark is not the act: a collapse applies it, or `!` at once
   const markRecord = async (partId: string, itemId: string | number, action: "archive" | "delete", now: boolean) => {
-    // A mark on a Brain record, whichever view the person pointed at it from
-    // (§4.1). A chat record arrives from the transcript; the rest arrive by the
-    // id the Context view drew them under.
     const brainState = await brain.read();
     const found =
       partId === "chat" && brainState.chat.find((record) => String(record.id) === String(itemId)) !== undefined
@@ -1291,13 +1169,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         await brain.apply({ kind: "mark.set", target: found.kind, id: found.id, action, author: "user" }, Date.now());
         pushStatus(`marked ${found.kind} record for ${action} at the next collapse`);
       } else {
-        // §4.1: applying now is the mark's own application, done at once. A
-        // Brain record leaves the Brain here — into the archive, or out of
-        // existence — and the head is re-frozen from the Brain as it now stands.
-        // That rebuild is the cost the section names: the bytes before the
-        // changed entry are untouched, and everything after them is paid for
-        // again. Nothing is swept, no grace is spent, and the generation does
-        // not move, because this is not a collapse.
+        // -> ADR-0010 -- §14: the mark's own application, and no collapse: nothing is swept
         const applied = await applyRecordActionNow(state.session, brain, options.root, found.kind, found.id, action);
         pushStatus(
           applied
@@ -1319,7 +1191,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
     if (partId === "transcript" || partId === "tool-work" || partId === "ephemera") {
       const id = String(itemId);
-      // The decision is the runtime's (§3.1, §4.1); this only says what it did.
+      // -> applyEphemeralActionNow -- it decides, and this only says what it did
       const source = partId === "ephemera" ? "head" : "live";
       const frozen = source === "head" ? [...(await frozenItemsOf()).values()].find((item) => item.id === id) : undefined;
       const result = await applyEphemeralActionNow(state.session, id, source, action, now, frozen);
@@ -1357,7 +1229,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   contextView.onDelete = (partId, itemId, now) => queueContextAction(() => markRecord(partId, itemId, "delete", now));
   contextView.onArchive = (partId, itemId, now) => queueContextAction(() => markRecord(partId, itemId, "archive", now));
 
-  /** The person may withdraw either author's mark on a Brain record (§4.1). */
+  // -> SPEC.md -- §4.1: the person may withdraw a mark of either author
   const withdrawRecordMark = async (target: "chat" | "ledger" | "atlas", id: string) => {
     try {
       await brain.apply({ kind: "mark.clear", target, id, author: "user" }, Date.now());
@@ -1372,8 +1244,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     tui.requestRender();
   };
 
-  // Atlas and Ledger give the person the same four acts the Context view has,
-  // routed into the same functions: one mark means one thing in every view.
+  // -> ADR-0010 -- §14: one mark means one thing in every view
   for (const [book, view] of [["atlas", atlasView], ["ledger", ledgerView]] as const) {
     view.controls.onMark = (id, action, now) => queueContextAction(() => markRecord(book, id, action, now));
     view.controls.onWithdraw = (id) => queueContextAction(() => withdrawRecordMark(book, id));
@@ -1405,15 +1276,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       await withdrawRecordMark(kind, String(itemId));
     });
   };
-  // ── The screen ────────────────────────────────────────────────────────────
-  // Panels edge to edge (frame.ts): one header row across the top, the sidebar
-  // and the open view under it, the context bar across the bottom, and the keys
-  // that work here on the last row. There is no margin: the borders do that
-  // work, and a terminal's rows are for the content.
+  // -> ADR-0010 -- §1: panels edge to edge, and no margin
   const rows = () => terminal.rows;
   const footer = new FooterView(() => footerHints());
   const filling = { basis: 0, grow: 1, minSize: 3 };
-  /** The sidebar's 28 cells would be most of a phone's screen, so there it waits for `^h`. */
+  // -> ADR-0010 -- §1: its 28 cells would be most of a phone's screen
   const sidebarShown = (width: number): boolean => isSidebarShown(width, state.sidebarChoice);
   /** The width the open view has, which decides whether it can be two panels. */
   const viewWidth = (viewport: Viewport): number => viewport.width - (sidebarShown(viewport.width) ? sidebarWidth : 0);
@@ -1423,7 +1290,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     detail: PaneScrollView,
     listWidth: number,
     holdsKeys: () => boolean = () => true,
-    /** The Tree: its first screen is made to the room it has, and in a narrow terminal its text takes the whole view while it has the keys. */
+    /** The Tree: made to the room it has; when narrow, its text takes the whole view while it has the keys. */
     browser = false,
   ) => {
     const lists = lit(() => holdsKeys() && view.detailHasKeys?.() !== true);
@@ -1471,7 +1338,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   tui.start();
   tui.setFocus(editor);
 
-  // ── Input ─────────────────────────────────────────────────────────────────
   let activeModelPicker: ModelPicker | undefined;
   const closeOverlay = () => {
     activeModelPicker = undefined;
@@ -1482,11 +1348,13 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     tui.requestRender();
   };
 
-  /** The failure of the session on screen (§9). A collapse that reopens on a new session leaves it behind. */
+  // -> ADR-0010 -- §16: a collapse that opens a new session leaves it behind
+  /** The last session that failed, and why; it counts only while that session is the one on screen. */
   let failure: { session: LiveSession; error: SessionFailed } | undefined;
   const sessionFailure = (): SessionFailed | undefined => (failure?.session === state.session ? failure.error : undefined);
   let shown: { entries: TranscriptEntry[]; pending: Array<{ text: string; mode: string }> } = { entries: [], pending: [] };
-  /** Show the transcript, with a failed session's reason as its last line: what is on screen can no longer be read again. */
+  // -> ADR-0010 -- §16: what is on screen can no longer be read again
+  /** Show the transcript, with a failed session's reason as its last line. */
   const showEntries = (entries: TranscriptEntry[], pending: Array<{ text: string; mode: string }>): void => {
     shown = { entries, pending };
     const failed = sessionFailure();
@@ -1496,7 +1364,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       text: `The session failed, and the agent has stopped: ${drawable(firstCause(failed))}. Close Carto (ctrl+c twice) and open it again: what was saved is kept, and the run goes on.`,
     } as TranscriptEntry], pending);
   };
-  // Any key that still asks the failed session for something ends up here: a note, not the end of the workspace.
+  // -> ADR-0010 -- §16: a key that asks the failed session ends in a notice, not in the end of Carto
   const askedTheDead = (reason: unknown): void => {
     if (!(reason instanceof SessionFailed)) throw reason;
     pushStatus("the session failed — close Carto and open it again");
@@ -1506,7 +1374,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     failure = undefined;
     headerState.failed = false;
     void session.harness.closed.then((end) => {
-      // A collapse that meets a failure reopens the session itself, and says so.
+      // -> ADR-0010 -- §16: a collapse that meets a failure reopens the session itself, and says so
       if (end.kind !== "failed" || session !== state.session || state.collapsing || shutdownRequested) return;
       failure = { session, error: new SessionFailed(end.error) };
       process.on("unhandledRejection", askedTheDead);
@@ -1539,9 +1407,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     state.liveWatch = undefined;
     const failed = sessionFailure();
     try {
-      // A failed session has no run to stop and has closed itself already.
+      // -> ADR-0010 -- §16: a failed session has no run to stop and closed itself already
       if (code === WIPE_REQUESTED && failed === undefined) {
-        // A queued admission/collapse must finish before closing its session.
+        // -> ADR-0010 -- §16: what waits its turn must finish before the session is closed
         await admission;
         await interruptRun(state.session);
         await contextActionQueue;
@@ -1557,19 +1425,13 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
   };
 
-  /**
-   * Rebuild from the frozen projection and current context entries, in prompt
-   * order. The Brain supplies marks and identities, not additional history.
-   * Re-renders are skipped when nothing moved.
-   */
   const shownBookSig: { atlas: string; ledger: string } = { atlas: "", ledger: "" };
   let shownTreeSig = "";
   let shownSidebarSig = "";
   let lastFrozen: { generation: string; text: string } | undefined;
+  // -> ADR-0010 -- §10: the frozen head, then the context entries, in prompt order
   const performTranscriptRebuild = async (): Promise<void> => {
-    // The session is closed on the way out, and a rebuild in flight at that
-    // moment reads a closed harness: there is nothing left to draw, and the
-    // frame is about to go away with the terminal.
+    // -> ADR-0010 -- §10: on the way out the session is closed, and nothing is left to draw
     if (shutdownRequested || sessionFailure() !== undefined) return;
     try {
       const brainState = await brain.read();
@@ -1587,7 +1449,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const toolErrors = new Map<string, boolean>();
       const toolOutputs = new Map<string, { text: string; resultId: string; entryKey: string; order: number }>();
       const assistantParts: Array<{ entryId: number; parts: unknown[]; partKeys?: readonly string[] | undefined; stopReason?: string }> = [];
-      // One order, one numbering, both views (§5.4).
+      // -> SPEC.md -- §5.4: one order and one numbering for both views
       const promptItems = promptItemsOf(entries, state.session.generation, state.session.state.handleBase);
       for (const entry of entries) {
         const id = typeof entry.id === "number" ? entry.id : 0;
@@ -1598,7 +1460,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           const text = userText(message.content);
           if (isStateBlockText(text) || text.trim().length === 0) continue;
           const t = timestampOf(message);
-          // The message's own Chat handle, as stamped when it was admitted.
           const stamped = stampHandleOf(message.content);
           person.push({ key: id, entry: { kind: "person", text, ...(stamped === undefined ? {} : { handle: stamped }) } });
           landedTexts.push({ text, t });
@@ -1616,9 +1477,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         }
       }
       const handles = promptHandles(promptItems);
-      // Now that the items are numbered, each row takes its own: a person's
-      // line is its Chat `C` (or the `X` of a restored message), a card is the `X` of the item it renders, and a result is
-      // the `R` or `S` of the result it is.
+      // -> ADR-0012 -- §2: each row has the handle of the item it is
       const handleFor = (key: string): { handle?: string } => {
         const handle = handles.ephemeral(key);
         return handle === undefined ? {} : { handle };
@@ -1628,13 +1487,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         if (handle !== undefined && item.entry.kind === "person" && item.entry.handle === undefined) item.entry.handle = handle;
       }
 
-      // The working, as cards: reasoning, plain model text, and tool calls, in
-      // the order the model produced them. Landed cards default folded.
       const cards: Array<{ key: number; entry: TranscriptEntry }> = [];
       const agent: Array<{ key: number; entry: TranscriptEntry }> = [];
-      // The landed stop reason of each assistant turn — one quiet line per
-      // turn, warn-toned when the turn was cut short (length) or failed.
-      // Always present, so a truncated generation is glanceable.
+      // -> ADR-0010 -- §10: one line for each stop reason, as a warning when the turn was cut short
       const stops: Array<{ key: number; entry: TranscriptEntry }> = [];
       for (const { entryId, parts, partKeys, stopReason } of assistantParts) {
         if (stopReason !== undefined) {
@@ -1696,8 +1551,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         if (id !== undefined && brainState.ephemeralDeletes?.includes(id)) entry.deleteMarked = true;
       }
 
-      // The head is the frozen projection, not a retained transcript or the
-      // archive. Its sidecar supplies the record identities behind those bytes.
+      // -> ADR-0010 -- §10: the sidecar names the records behind the head's bytes
       const sidecar = await readFile(snapshotPaths(options.root, state.session.generation).sidecar, "utf8")
         .then((text) => JSON.parse(text) as { chat?: string[]; ephemeralItems?: Array<{ handle: string; item: import("../domain/records.js").PinnedEphemeral }> })
         .catch(() => ({} as { chat?: string[]; ephemeralItems?: Array<{ handle: string; item: import("../domain/records.js").PinnedEphemeral }> }));
@@ -1712,8 +1566,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         brainState, headChat, headItems, state.session.state.person,
       );
 
-      // A live person line is its Chat record when one was recorded on submit.
-      // Head records are already represented above and cannot claim a body line.
+      // -> ADR-0010 -- §10: a record in the head cannot claim a line of the body
       const bindings = personChatBindings(entries, brainState.chat, new Set(Array.isArray(sidecar.chat) ? headChat : brainState.chat.map((record) => record.id)));
       for (const item of person) {
         if (item.entry.kind !== "person") continue;
@@ -1721,16 +1574,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         if (id === undefined) {
           item.entry = { ...item.entry, sourceId: ephemeralItemId(state.session.generation, item.key, "x0") };
         } else {
-          // An older entry has no stamp: its bound record's handle is its handle.
+          // -> ADR-0012 -- §2: an older entry has no stamp, so its bound record names it
           const bound = item.entry.handle === undefined ? handleOf(brainState.handles, "chat", id) : undefined;
           const record = brainState.chat.find((candidate) => candidate.id === id);
           item.entry = { ...item.entry, recordId: id, mark: record?.mark, ...(record?.pinned === undefined ? {} : { pinned: true }), ...(bound === undefined ? {} : { handle: bound }) };
         }
       }
 
-      // Person-initiated promotions (§2.3): a Chat record written from a landed
-      // plain-text card. The head shows one only once it freezes into the
-      // projection; until then it renders here as an agent line, in order.
+      // -> ADR-0010 -- §10: a promoted card is drawn here until the head holds it
       const headChatIds = new Set(headChat);
       const promoted = brainState.chat
         .filter((record) => record.id.startsWith("chat:promote:") && !headChatIds.has(record.id))
@@ -1740,8 +1591,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         agent.push({ key: record.createdAt, entry: { kind: "agent", text: record.text, recordId: record.id, mark: record.mark, ...(record.pinned === undefined ? {} : { pinned: true }), ...(handle === undefined ? {} : { handle }) } });
       }
 
-      // Clear pending items whose placement we can now see: same text, an
-      // entry placed at or after the submit. Best effort, matches oldest first.
+      // -> ADR-0010 -- §7: matched by text and time, the oldest first, at best effort
       if (state.pending.length > 0) {
         const remaining: PendingItem[] = [];
         const pool = [...landedTexts];
@@ -1756,9 +1606,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         state.pending = remaining;
       }
 
-      // Token estimates: split context messages into system, transcript,
-      // toolWork — strictly matching the same estimates the state block reports,
-      // split the same way. Cheap next to the Brain read above.
+      // -> ADR-0010 -- §10: the same split as the state block's
       const blockMessages = visibleMessages.filter((message) => !isMarkerMessage(message));
       const parts = splitContextMessages(blockMessages);
       barState.parts = { system: parts.systemTokens, transcript: parts.transcriptTokens, toolWork: parts.toolWorkTokens };
@@ -1785,7 +1633,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
           key: Number.MAX_SAFE_INTEGER - state.notes.length + index,
           entry: { kind: "status", text, tone: "warn" } as TranscriptEntry,
         }));
-        // Why a run failed stands where it failed, after the last thing that run left.
+        // -> SPEC.md -- §9: why a run failed stands in the place where it failed
         const failures = (state.session.state.runFailures ?? []).map(({ after, text }) => ({ key: after + 0.9, entry: { kind: "status", text, tone: "warn" } as TranscriptEntry }));
         const live = [...person, ...cards, ...stops, ...agent, ...failures, ...notes];
         showEntries(
@@ -1795,15 +1643,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         tui.requestRender();
       }
 
-      // The sidebar map stays current on every view, using the exact same
-      // ordered nodes as the Context view rather than a second projection.
+      // -> ADR-0010 -- §13: the sidebar's map is made from the Context view's own rows
       await syncContextView(brainState);
 
-      // The books follow the Brain on this same drain: Chat streams, and the
-      // agent writes Atlas and Ledger mid-run, so the open book and the
-      // sidebar's counts move when the Brain does rather than when the person
-      // next opens the view. One hash of what the books show decides it, so a
-      // quiet Brain costs a read and a digest, and only a changed one redraws.
+      // -> SPEC.md -- §8: one digest of what the books show, so a quiet Brain draws nothing
       const brainSig = createHash("sha1")
         .update(JSON.stringify([brainState.chat, brainState.ledger, brainState.atlas, brainState.files, brainState.ephemera]))
         .digest("hex");
@@ -1813,7 +1656,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         else ledgerView.setData(brainState);
         tui.requestRender();
       }
-      // Tree annotations follow the same drain, not just the slower filesystem refresh timer.
+      // -> SPEC.md -- §8: the Tree follows on this drain too, not only on the slow timer
       if (state.layer === "context" && state.view === "tree") {
         if (brainSig !== shownTreeSig) {
           await loadTreeView(brainState);
@@ -1826,16 +1669,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         await refreshSidebar();
       }
     } catch (error) {
-      // Shutdown closed the session under us; every other failure is a real
-      // one and stays visible.
+      // -> ADR-0010 -- §10: a shutdown closed the session; any other error is real
       if (!shutdownRequested) throw error;
     }
   };
   let transcriptRebuild: Promise<void> | undefined;
   let rebuildRequested = false;
   const rebuildTranscript = (duringCollapse = false): Promise<void> => {
-    // Timers and delayed watcher callbacks must not read a closing session.
-    // Collapse itself explicitly drains the preceding rebuild before snapshotting.
+    // -> ADR-0010 -- §9: only the collapse itself reads a session that is being replaced
     if (state.collapsing && !duringCollapse) return Promise.resolve();
     rebuildRequested = true;
     if (transcriptRebuild !== undefined) return transcriptRebuild;
@@ -1866,7 +1707,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       transcript.setRunning(state.running);
       tui.requestRender();
     };
-    // The run may already be active before the new watch is acquired.
+    // -> ADR-0010 -- §11: the run may be active before the watch arrives
     observeRun(watch.value);
     const entryStream = new ConversationTranscript((query, limit, ctx) =>
       session.conversation.entries(query, limit, undefined, ctx),
@@ -1881,16 +1722,13 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const entriesChanged = merged.items !== lastItems;
       lastItems = merged.items;
       if (entriesChanged || cachedPromptItems === undefined) {
-        // Reload landed contributions only when committed entries change (including
-        // apply-now edits), rather than re-reading SQLite on every streaming token.
+        // -> ADR-0010 -- §11: SQLite is not read again at every streamed token
         const landedEntries = (await sessionTranscript(session).catch(() => [])) as unknown as ContextEntryLike[];
         cachedPromptItems = promptItemsOf(landedEntries, session.generation, session.state.handleBase);
       }
       if (shutdownRequested || session !== state.session) return;
       const live = (call.value.docs[LiveDoc.definition.kind] as LiveState | undefined) ?? LiveDoc.definition.initial();
-      // The partial continues the prompt's numbering rather than starting a
-      // second one: a card in flight is the next item after everything the
-      // generation already holds, and it wears the handle of the item it is.
+      // -> ADR-0012 -- §2: an item in flight goes on from the last number
       const cards = liveCardsOf(live, generationHandles(live, cachedPromptItems, session.state.handleBase ?? { X: 0, R: 0, S: 0 }));
       transcript.setLive(cards);
       tui.requestRender();
@@ -1901,17 +1739,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         });
       }
       hadLive = hasLive;
-      // The agent runs without a line from the person — a rest wakes it — so a
-      // collapse it asked for is carried out here, when its run has ended.
+      // -> ADR-0010 -- §9: a rest wakes the agent with no line of the person behind it
       if (live.run === undefined && session.state.collapseRequested !== null) {
         void serviceCollapseRequest().catch(() => undefined);
       }
     });
   };
 
-  // Submissions and collapses take turns. A message that arrives while the
-  // context is being rebuilt waits for the new session instead of landing in the
-  // one being closed, and is the next thing the rebuilt agent reads.
+  // -> ADR-0010 -- §7: submissions and collapses take turns
   let admission: Promise<unknown> = Promise.resolve();
   const admitting = <T>(work: () => Promise<T>): Promise<T> => {
     const run = admission.then(work, work);
@@ -1925,18 +1760,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     return admitting(() => collapseNow(reason, automatic, trigger));
   };
 
-  /**
-   * Take the collapse the agent asked for, or the model's limits forced, and
-   * carry it out — or, when the last automatic collapse got nowhere, rebuild
-   * once without the agent's pins, or say so and stop when nothing is left to
-   * drop. The session decides (§4, "Bounded"). Called from every place a run
-   * can end, because a run can end with no line of the person's behind it.
-   */
+  // -> ADR-0010 -- §9: asked wherever a run can end, and the session decides
   const serviceCollapseRequest = async (): Promise<void> => {
     if (state.collapsing || shutdownRequested) return;
     const verdict = await state.session.reviewCollapseRequest();
-    // The review reads the Brain: shutdown may have begun meanwhile. (A person's
-    // message meanwhile is the session's to judge; it then answers "none".)
+    // -> ADR-0010 -- §9: a shutdown may begin while the review reads the Brain
     if (verdict.kind === "none" || shutdownRequested) return;
     if (verdict.kind === "stop") {
       state.notes.push(verdict.explanation);
@@ -1945,15 +1773,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
       return;
     }
-    // A lean verdict needs nothing from the host: the session carries it to the collapse.
+    // -> ADR-0010 -- §9: the session carries a lean verdict to the collapse itself
     await runCollapse(verdict.reason, true, verdict.trigger);
   };
 
   const collapseNow = async (reason: string, automatic: boolean, trigger?: "agent" | "automatic") => {
     const previous = state.session.generation;
     pushStatus(`collapsing context at ${suffix(previous)}: ${reason}…`);
-    // The person's collapse drops what is queued. An automatic one carries it:
-    // the queue is read from the store, and what has not landed is re-sent.
+    // -> ADR-0010 -- §9: the person's collapse drops the queue, an automatic one carries it
     if (!automatic && state.pending.length > 0) {
       pushStatus(`${state.pending.length} queued message(s) dropped by the collapse`);
       state.pending = [];
@@ -1962,15 +1789,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     await state.liveWatch?.stop().catch(() => undefined);
     state.liveWatch = undefined;
     try {
-      // A queued edit can be waiting for a run boundary. Interrupt first so
-      // collapse does not deadlock waiting for that edit to land. An automatic
-      // collapse comes after the run ended, and must read the queue before
-      // anything withdraws it.
+      // -> ADR-0010 -- §9: interrupt first, or the collapse waits for an edit that waits for the run
       if (!automatic) await interruptRun(state.session);
       await contextActionQueue;
-      // Drain any refresh already underway, then take a fresh landed view after
-      // the run and queued edits have settled. Delayed watcher callbacks cannot
-      // start another rebuild while the session is being replaced.
+      // -> ADR-0010 -- §9: a fresh view, after the run and the queued edits have settled
       await rebuildTranscript(true);
       transcript.setLive([]);
       const outcome = await collapseLiveSession(
@@ -1981,7 +1803,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         { automatic, ...(trigger === undefined ? {} : { trigger }) },
       );
       state.collapseEpoch += 1;
-      // The person's place in the Tree view is theirs: a collapse does not move it (§6.3).
+      // -> SPEC.md -- §6.3: a collapse does not move the person's place in the Tree
       state.session = outcome.session;
       state.activity.observeRun(false);
       headerState.running = state.running;
@@ -1996,8 +1818,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         pushStatus(`${reason}${carried}${outcome.resumed ? " · the agent goes on" : " · paused, so it waits"}`);
       }
       if (outcome.lean) pushStatus(leanRebuildStatus(outcome.removedPins));
-      // What the archive did is the person's business, so it is said. Nothing
-      // here reaches the agent: the archive is not in any of its views (§3.3).
+      // -> SPEC.md -- §3.3: what the archive did is told to the person, never to the agent
       if (outcome.report.restored.length > 0) pushStatus(`${outcome.report.restored.length} item(s) came back out of the archive`);
       if (outcome.report.deleted.length > 0) pushStatus(`${outcome.report.deleted.length} archived item(s) deleted for good`);
       if (outcome.report.dropped.length > 0) pushStatus(`${outcome.report.dropped.length} archived item(s) past their grace, gone`);
@@ -2006,9 +1827,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     } catch (error) {
       state.collapseEpoch += 1;
       pushStatus(`collapse failed: ${errorText(error)}`);
-      // The ceremony closes the old session before touching generation files.
-      // Reopen through journal recovery rather than continuing with a closed
-      // harness (or guessing which generation survived).
+      // -> ADR-0010 -- §9: the old session may be closed by now, and the journal says what survived
       try {
         await closeLiveSession(state.session).catch(() => undefined);
         const recovered = await openLiveSession(sessionOptions());
@@ -2032,7 +1851,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       transcript.setRunning(state.running);
       await rebuildTranscript();
       tui.requestRender();
-      // A run that started during the rebuild may already have asked again.
+      // -> ADR-0010 -- §9: a run that started during the rebuild may have asked again
       if (state.session.state.collapseRequested !== null) void serviceCollapseRequest().catch(() => undefined);
     }
   };
@@ -2061,10 +1880,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
   };
 
-  /** Say why something failed; a failed session says so itself, in the header that this message would cover, and in the transcript. */
+  // -> ADR-0010 -- §16: the header says it, and this notice would cover the header
+  /** Say why something failed; says nothing when the session failed. */
   const sayFailed = async (what: string, error: unknown): Promise<void> => {
     if (error instanceof SessionFailed) return;
-    // The error that broke the session comes as it is, a moment before the session is known to have failed.
+    // -> ADR-0010 -- §16: the error comes a moment before the session is known to have failed
     const moment = new Promise<undefined>((resolve) => { setTimeout(resolve, 50, undefined); });
     if ((await Promise.race([state.session.harness.closed, moment]))?.kind !== "failed") {
       pushStatus(`${what} failed: ${errorText(error)}`);
@@ -2073,8 +1893,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
 
   const runSubmission = async (message: string, skillName?: string, rule = false) => {
-    // A collapse in progress is no reason to refuse the message: it is admitted
-    // as soon as the new session exists.
+    // -> SPEC.md -- §4: a message sent during a collapse waits for the new session
     const epoch = state.collapseEpoch;
     state.notes = [];
     state.activity.beginSubmission();
@@ -2096,9 +1915,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       });
       await rebuildTranscript();
       const settled = await submission.wait(BACKGROUND_CONTEXT);
-      // Said at once, on every view: another run may follow for what was sent
-      // meanwhile. The transcript keeps the same words.
-      // A collapse that withdrew or outlived this run says what happened itself.
+      // -> ADR-0010 -- §7: said at once, unless a collapse has its own words for it
       if (settled.status !== "done" && epoch === state.collapseEpoch && !state.collapsing && state.session.state.collapseRequested === null) {
         pushStatus(runEndText(settled));
       }
@@ -2109,20 +1926,17 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     state.activity.endSubmission();
     headerState.running = state.running;
       transcript.setRunning(state.running);
-    // The run settled after the person left: the session is closed, and every
-    // read below would raise against a harness that is already gone.
+    // -> ADR-0010 -- §16: every read below would raise against a closed session
     if (shutdownRequested) return;
     await rebuildTranscript();
     await serviceCollapseRequest();
-    // A timed sleep no longer needs anything here: the rest is a durable task
-    // (§10), so the next turn begins from the store, even after a restart, and
-    // the watch on the live generation shows it when it happens.
+    // -> ADR-0010 -- §11: a timed rest needs nothing here: it is a durable task
     if (options.refreshCapacity === true) await refreshAdvertisedWindow();
     await refreshSidebar();
     tui.requestRender();
   };
 
-  /** Person-owned modes are persisted before they take effect. */
+  // -> ADR-0009 -- §4: a mode is saved before it takes effect
   const toggleReadOnly = () => {
     try {
       const settings = setProjectModes(state.session, { readOnly: !state.session.state.readOnly });
@@ -2137,10 +1951,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
     } catch (error) { pushStatus(`scope not changed: ${errorText(error)}`); }
   };
-  /**
-   * Whether the agent has `sleep` (§10). The setting is saved now; the agent's
-   * tools and prompt change only when the next collapse builds a generation.
-   */
+  // -> SPEC.md -- §10: saved now, and in force when the next collapse builds a generation
   const toggleSleep = () => {
     try {
       const settings = setProjectModes(state.session, { sleep: !state.session.state.sleepSetting });
@@ -2148,7 +1959,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
     } catch (error) { pushStatus(`sleep not changed: ${errorText(error)}`); }
   };
-  /** A skill is the person's to turn on or off; the agent sees it in its next state block. */
+  // -> SPEC.md -- §7: a skill is the person's to turn on or off
   const toggleSkill = (name: string) => {
     try {
       const on = setProjectModes(state.session, { skills: toggledSkills(state.session.state.skills, name) }).skills.includes(name);
@@ -2157,7 +1968,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       void refreshSidebar();
     } catch (error) { pushStatus(`skill not changed: ${errorText(error)}`); }
   };
-  /** Arm a skill for one message, or let go of it: the page goes in front of the next line sent. */
+  /** Arm a skill for the next message, or let go of it when it is the one armed. */
   const armSkill = (name: string) => {
     armedSkill = armedSkill === name ? undefined : name;
     syncSkillsView();
@@ -2218,15 +2029,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     return result;
   };
 
-  /**
-   * Pause or unpause the run (§9). The one implementation is in the runtime,
-   * because the headless driver answers the same act; this only says what
-   * happened and redraws.
-   */
+  // -> togglePause -- one act for the workspace and the headless driver
   const runPause = async () => {
     try {
       const outcome = await togglePause(state.session);
-      // A pause is a transient UI notice, never a message to the agent.
+      // -> SPEC.md -- §9: the agent is not told of a pause
       pushStatus(outcome.line);
     } catch (error) {
       void sayFailed("pause", error);
@@ -2235,11 +2042,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     tui.requestRender();
   };
 
-  /**
-   * Start or resume the agent without sending a person message (`ctrl+r` / `/resume`).
-   * Unpauses a held stream without injecting a state block; non-action when
-   * already running; otherwise sends a fresh `<carto-state/>` marker.
-   */
+  // -> resumeSession -- what a held reply, a running agent and any other get
+  /** Start or resume the agent without a message of the person: `ctrl+r` and `/resume`. */
   const runResume = async () => {
     if (state.collapsing) {
       pushStatus("collapsing — hold on");
@@ -2289,20 +2093,14 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
 
   const submitMessage = (message: string, skillName?: string, rule = false) => {
-    // A line written while the agent is held in its stream lets go of that
-    // stream first (§9): the held reply ends here, and this line is the next
-    // thing the agent reads. Sending while merely paused is not this — nothing
-    // is held, so there is nothing to let go, and the run continues (§9: "send
-    // while paused behaves as if the run had not been paused").
+    // -> ADR-0010 -- §8: a line written while a reply is held ends that reply
     if (state.session.freeze.frozen()) {
       state.session.freeze.abandon();
       pushStatus("the held reply ends here — your line is the next thing");
     }
     state.pending.push({ text: message, at: Date.now(), mode: state.sendMode });
     void rebuildTranscript().catch(() => undefined);
-    // Nothing awaits a submission: the run outlives the frame that started it
-    // and settles after the person may have left, so a failure here is the
-    // status line's business, never the process's.
+    // -> ADR-0010 -- §7: the run outlives the frame, so a failure is never the process's
     void runSubmission(message, skillName, rule).catch((error: unknown) => {
       if (!shutdownRequested) void sayFailed("the run", error);
     });
@@ -2387,7 +2185,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       tui.requestRender();
       return;
     }
-    // `/use <skill> <message>` calls a skill once; so does a skill armed in the skills view.
+    // -> SPEC.md -- §7: `/use` calls a skill once, as a skill armed in its view does
     if (message === "/use" || message.startsWith("/use ")) {
       const [, name = "", rest = ""] = /^\/use\s+(\S+)\s*([\s\S]*)$/.exec(message) ?? [];
       if (name === "" || rest.trim() === "") { pushStatus("/use <skill> <message> — sends the message with that skill's page in front of it"); return; }
@@ -2395,7 +2193,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       submitMessage(rest.trim(), name);
       return;
     }
-    // `/rule <message>` sends the message as a standing rule: its Chat record is pinned as it is written (§3.2).
+    // -> SPEC.md -- §3.2: a rule's Chat record is pinned as it is written
     const ruleText = ruleMessageOf(message);
     if (ruleText !== undefined) {
       if (ruleText === "") { pushStatus("/rule <message> — sends the message as a standing rule: pinned, so the agent cannot archive or delete it"); return; }
@@ -2408,12 +2206,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     submitMessage(message, carried);
   };
 
-  /**
-   * Ctrl-C, as bash does it: a line with text on it is cleared and nothing else
-   * happens; an empty line arms leaving, and a second press inside the window
-   * leaves. The arming is not a mode — it lapses, so an old stray Ctrl-C can
-   * never turn the next one into a quit.
-   */
+  // -> ADR-0010 -- §5: clear the line, or arm leaving
   const pressCtrlC = () => {
     const typed = editor.getExpandedText();
     const decision = ctrlC({ typed, armedAt: state.ctrlCArmedAt, now: Date.now() });
@@ -2434,20 +2227,10 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     void shutdown(0);
   };
 
-  /**
-   * Ctrl-G: write the message in `$VISUAL`/`$EDITOR` (§8's editor note in
-   * `compose.ts`). The TUI is taken down first, because the editor needs the
-   * terminal in its own mode; it is brought back up afterwards, and the file's
-   * text becomes the prompt. Nothing is sent — the person still presses enter.
-   *
-   * A key the person wants and an editor that is not there are both worth
-   * saying plainly, so a failure flashes the reason instead of looking dead.
-   */
+  // -> ADR-0010 -- §6: the editor needs the terminal, and nothing is sent
   const composeInPrompt = async () => {
     const before = editor.getExpandedText();
-    // A stopped TUI must always come back: if the editor throws on the way out,
-    // leaving `tui` stopped would hand the person a dead terminal with no way
-    // to type, which is worse than a failed edit.
+    // -> ADR-0010 -- §6: a stopped TUI must always come back
     let outcome: EditorOutcome;
     let stopped = false;
     try {
@@ -2468,28 +2251,25 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       return;
     }
     if (outcome.text === before) {
-      // Leaving the file as it was is not an edit: the prompt is left alone, so
-      // a glance in the editor cannot rewrite what was already on the line.
+      // -> ADR-0010 -- §6: a glance in the editor is no edit
       return;
     }
     editor.setText(outcome.text);
     tui.requestRender();
   };
 
-  // ── Commands ─────────────────────────────────────────────────────────────
-  // One registry. The footer, `f1` and `^p` are views of this list; see
-  // `commands.ts`. Order matters twice: input matching goes in declaration
-  // order, and the footer shows the first ones that fit.
+  // -> ADR-0010 -- §2: the one list, matched and shown in this order
   const inChat = () => state.layer === "context" && state.view === "chat";
   const inView = (view: ViewMode) => state.layer === "context" && state.view === view;
   const onArchive = () => state.layer === "archive" && !archiveView.isFiltering();
-  /** The book the person is in, when it is Atlas or Ledger. */
+  /** The book the person is in; undefined outside Atlas and Ledger. */
   const bookOf = () => (state.view === "atlas" ? atlasView : state.view === "ledger" ? ledgerView : undefined);
   /** A book is open and not taking a `/` filter, so its command keys are commands. */
   const bookIsOpen = () => state.layer === "context" && bookOf() !== undefined && bookOf()?.isFiltering() === false;
   const contextIsOpen = () => state.layer === "context" && state.view === "context" && !contextView.isFiltering();
 
-  /** The active view owns selection; text entry and filters must keep their keys. */
+  // -> ADR-0010 -- §3: text entry and filters keep their keys
+  /** What `y` copies in the open view; undefined while it takes text, or has nothing selected. */
   const selectedText = (): string | undefined => {
     if (state.layer === "archive") return archiveView.isFiltering() ? undefined : archiveView.selectedText();
     switch (state.view) {
@@ -2503,7 +2283,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     }
   };
 
-  /** Select a durable book record by identity, never by its rendered text. */
+  // -> ADR-0010 -- §6: found by its id, never by its text on the screen
+  /** Throws when no record is selected, or when it is no longer in the Brain. */
   const selectedBookRecord = async (): Promise<{ record: EditableRecord; archived?: ArchivedItem }> => {
     let kind: "atlas" | "ledger" | "chat" | undefined;
     let id: string | undefined;
@@ -2588,7 +2369,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       }
       await refreshSidebar();
     } catch (error) {
-      // Never discard text when validation fails or another writer wins.
+      // -> SPEC.md -- §8: an edit that is refused is never lost: its draft is saved
       try {
         const dir = await mkdtemp(join(tmpdir(), "carto-edit-recovery-"));
         const path = join(dir, "record.json");
@@ -2656,8 +2437,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     if (chat !== undefined) { await editSelectedBookRecord({ kind: "chat", value: chat }); return; }
     const pin = (await brain.read()).ephemera.find((item) => item.id === id);
     if (pin?.kind === "readResult" && pin.entity?.path !== undefined) {
-      // A read pin is refreshed from the file at collapse, so editing its
-      // cached quotation would be silently overwritten.
+      // -> SPEC.md -- §8: a collapse reads the file again, so an edit of the quotation would be lost
       editSource(resolve(options.root, pin.entity.path));
       return;
     }
@@ -2783,7 +2563,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     tui.requestRender();
   };
 
-  /** Runtime-generated selections have no writable record; keep a scratch file instead. */
+  // -> SPEC.md -- §8: what has no writable record opens as a scratch copy
+  /** The selected state row, job output or folder path; undefined for any other selection. */
   const selectedScratchText = (): string | undefined => {
     if (state.layer !== "context") return undefined;
     if (state.view === "context" && contextView.selectedEntry()?.kind === "state") return contextView.selectedText();
@@ -2844,10 +2625,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       available: () => true,
     },
     {
-      // Bash-like, and the person's ask: ^c clears the line it finds text on,
-      // and leaves when pressed again on an empty one. Both presses are the
-      // same key, so both are one command; `^c stop` is `ctrl+x` and is not
-      // this (§9: stopping is an interrupt, leaving is leaving).
+      // -> ADR-0010 -- §5: both presses are one command, and stopping is another
       id: "ctrl-c",
       brief: "clear, twice leaves",
       group: "the message",
@@ -2864,8 +2642,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       hint: "$VISUAL, else $EDITOR",
       key: "ctrl+g",
       run: () => void composeInPrompt(),
-      // Only where there is a message to write, and only with the terminal to
-      // itself: an editor opened over an overlay would fight it for the screen.
+      // -> ADR-0010 -- §6: an editor over an overlay would fight it for the screen
       available: () => inChat() && !transcript.isSelecting() && !state.overlayOpen,
     },
     {
@@ -2940,8 +2717,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       id: "quit",
       group: "anywhere",
       label: "quit",
-      // No key of its own: ^c twice is how a person leaves, and a separate
-      // binding that also quit would be a second way to lose a run by accident.
+      // -> ADR-0010 -- §5: no key: a second way to quit would lose a run by accident
       run: () => void shutdown(0),
       available: () => true,
     },
@@ -2962,10 +2738,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       available: () => true,
     },
     stopCommand(() => {
-      // Admissions also serialize collapse: a stop pressed during replacement
-      // targets the newly opened session rather than a closing harness.
-      // A message queued behind the stopped run is sent now: the abort leaves
-      // it in the inbox, where nothing would place it before the next message.
+      // -> ADR-0010 -- §5: a stop waits its turn, and sends what was queued behind the run
       void admitting(() => stopRun(state.session))
         .then(
           ({ interrupted, released }) => {
@@ -2990,8 +2763,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       id: "pause",
       brief: "pause",
       group: "the run",
-      // The label says what pressing it does, so the palette reads as an act
-      // and the footer reads as one line (§9).
       label: state.session.state.paused ? "let the run go on" : "pause the run",
       hint: "holds the reply where it is; a line you send ends it",
       key: "ctrl+v",
@@ -3053,10 +2824,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       },
       available: () => inChat(),
     },
-    // Block selection: Escape from the prompt walks the transcript a block at a
-    // time, and the keys are the ones every other view has (§3.2, §4.1). They
-    // are commands in the same list, so the footer, `f1` and the palette name
-    // them; the cursor keys are the view's own.
+    // -> ADR-0010 -- §2: the acts on a block are in the list; the cursor keys are the view's own
     {
       id: "block-select",
       brief: "select",
@@ -3065,7 +2833,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       hint: "walk with j/k; enter or space folds or opens the selection; y copies; escape leaves",
       key: "escape",
       run: () => enterBlockSelection(),
-      // Escape closes the prompt's completion list first.
+      // -> ADR-0010 -- §3: escape closes the completion list first
       available: () => inChat() && !transcript.isSelecting() && !editor.isShowingAutocomplete(),
     },
     {
@@ -3087,10 +2855,8 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       run: () => transcript.pinSelected(),
       available: () => inChat() && (transcript.selectedPart() === "tool-work" || transcript.selectedPart() === "ephemera" || transcript.selectedPart() === "chat"),
     },
-    // The one way plain text becomes Chat (§2.3): the person recovers a landed
-    // text card by promoting it, written as an Agent Chat record the agent sees
-    // on its next read. The command and its key exist only when a promotable
-    // card is selected, so the two cannot drift apart.
+    // -> SPEC.md -- §2.3: the one way plain text becomes Chat
+    // -> ADR-0010 -- §2: the command exists only while its card is selected
     {
       id: "block-promote",
       group: "the transcript",
@@ -3195,15 +2961,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       label: "pin or unpin the entry under the cursor",
       hint: "a pinned item in the live context goes on into the next collapse; a pinned Chat record cannot be archived or deleted by the agent; Atlas and Ledger are pinned only in the archive",
       key: "p",
-      // The Context view matches the key itself, because it knows where the
-      // cursor is; the palette comes here, so it does the same act.
+      // -> ADR-0010 -- §3: the view matches the key too, and this is the same act
       run: () => contextView.pinSelected(),
       available: () => contextIsOpen(),
     },
-    // The same acts on the other views of the Brain (§4.1, §3.2). The views match
-    // these keys too, because they know where the cursor is; the palette comes
-    // here, and the footer and `f1` read them. Each is unavailable while the
-    // view is taking a `/` filter, because then the key is a letter of it.
+    // -> ADR-0010 -- §3: the views match these keys too, and a filter makes them letters
     ...treeCommands(treeView, treeHost),
     {
       id: "book-mark-archive",
@@ -3330,10 +3092,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       },
       available: () => contextIsOpen(),
     },
-    // The two marks the agent's `collapse` can place, and the act that applies
-    // either of them at once (§4.1). They are declared here for the same reason
-    // the archive's are: the footer, `f1` and the palette all read one list, so
-    // the person can find every operation the agent has.
+    // -> ADR-0010 -- §2: the person can find here every mark the agent can place
     {
       id: "context-mark-archive",
       brief: "mark archive",
@@ -3372,8 +3131,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       group: "the context",
       label: "withdraw the mark",
       key: "u",
-      // A withdrawal is the quiet half of the pair: `f1` and the palette carry
-      // it, and the footer spends its width on the marks themselves.
+      // -> ADR-0010 -- §2: the quiet half of the pair, left to `f1` and the palette
       quiet: true,
       run: () => contextView.withdrawSelected(),
       available: () => contextIsOpen(),
@@ -3388,8 +3146,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       run: () => void toggleLayer(),
       available: () => true,
     },
-    // What the person can do on the archive layer, named where every other act
-    // is named: the footer, `f1` and the palette all read this list.
     {
       id: "archive-filter",
       brief: "filter",
@@ -3426,9 +3182,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       group: "the archive",
       label: "pin or unpin the item",
       hint: "a pinned item is never dropped",
-      // The archive view matches these itself, because it knows the cursor; they
-      // are declared here so the footer, `f1` and the palette name them (§3.3:
-      // the same UI, so the same list).
+      // -> ADR-0010 -- §3: the view matches the key too, and this is the same act
       key: "p",
       run: () => archiveView.pinSelected(),
       available: onArchive,
@@ -3466,8 +3220,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       hint: "takes a second press to delete now",
       key: "d",
       run: () => {
-        // One act behind one implementation: the key, the palette and `f1` all
-        // come here, so the two presses cannot be had from a second route.
+        // -> ADR-0010 -- §15: one implementation, so the two presses have no second route
         if (archiveView.deleteSelected() === "marked") pushStatus("marked for delete; `d` again applies it now");
         tui.requestRender();
       },
@@ -3665,8 +3418,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         ...(command.hint === undefined ? {} : { hint: command.hint }),
         run: () => command.run(),
       }));
-    // Conditional, dynamically-named entries, as Posting does: the palette names
-    // the layer it would take you to, not a fixed string.
+    // -> ADR-0010 -- §4: entries whose name is made when the palette opens
     list.push({
       id: "layer-name",
       group: "the workspace",
@@ -3695,8 +3447,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       run: () => togglePathScope(),
     });
     {
-      // Named for what choosing it does. The generation keeps its own snapshot
-      // until the next collapse, so the hint says when the two differ.
+      // -> ADR-0010 -- §4: the generation keeps its own snapshot until the next collapse
       const now = state.session.state.sleep !== false;
       const next = state.session.state.sleepSetting !== false;
       list.push({
@@ -3709,7 +3460,6 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         run: () => toggleSleep(),
       });
     }
-    // One entry per skill found, named for what choosing it does now.
     for (const skill of scanSkills()) {
       const on = state.session.state.skills?.includes(skill.name) === true;
       list.push({
@@ -3817,21 +3567,17 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
 
   tui.addInputListener((data) => {
-    // Pi dispatches motion to the pane under the pointer, not to the one it
-    // left. Observe coordinates without consuming them so the sidebar can
-    // dismiss its hover when the pointer enters another pane or overlay.
+    // -> ADR-0010 -- §3: pi sends motion only to the pane under the pointer
     const mouse = /^\x1b\[<\d+;(\d+);(\d+)[Mm]$/.exec(data);
     if (mouse !== null && sidebar.pointerMoved(Number(mouse[1]) - 1, Number(mouse[2]) - 1)) tui.requestRender();
     if (state.overlayOpen) return undefined;
     keepFromDeleting(treeView, data);
-    // The registry sees keys first: a command that is not available returns the
-    // keystroke untouched, so the focused view still gets it.
+    // -> ADR-0010 -- §3: the registry sees a key before the view does
     if (commands.dispatch(data)) return { consume: true };
     return undefined;
   });
 
-  // The timer catches what no event announced. It compares what the views are
-  // built from, and a session where nothing moved costs only that comparison.
+  // -> ADR-0010 -- §13: the timer catches what no event announced
   const fileStamp = (path: string): Promise<string> => stat(path).then((file) => `${file.mtimeMs}:${file.size}`, () => "");
   const refreshIfChanged = whenChanged(async () => {
     const session = state.session;
@@ -3841,7 +3587,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       session,
       await sessionTranscript(session),
       JSON.stringify(brainState),
-      // A table that cannot be read must not stop the refresh of everything else.
+      // -> ADR-0010 -- §13: a table that cannot be read must not stop the rest
       JSON.stringify([...await pinnedFileHandles(brain, options.root, brainState.files).catch(() => [])]),
       await fileStamp(session.markdownPath),
       await fileStamp(snapshotPaths(options.root, session.generation).sidecar),
@@ -3860,8 +3606,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   liveTimer = setInterval(() => {
     if (!shutdownRequested && !state.collapsing) void refreshIfChanged().catch(() => undefined);
-    // The tree is live too: a run adds, changes and removes files, and the
-    // person watching the view should see that before the next collapse.
+    // -> ADR-0010 -- §13: a run changes files while the person watches the Tree
     if (state.view === "tree" && Date.now() >= treeDueAt) {
       void refreshGit();
       if (!projectFiles.walking && projectFiles.walkAge > Math.max(30_000, 20 * projectFiles.walkTook)) walkProject();

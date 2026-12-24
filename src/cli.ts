@@ -1,10 +1,4 @@
-/**
- * carto — the entry point.
- *
- * On a TTY, carto boots the workspace TUI (§8). Off a TTY — piped stdin, CI — it runs
- * the line driver instead, where the only words the person sees are the
- * agent's `chat` tool calls. `--headless` forces the line driver.
- */
+// -> ADR-0006 -- §16: a terminal gets the workspace, anything else the line driver
 
 import { dirname, join } from "node:path";
 import { lstat } from "node:fs/promises";
@@ -93,7 +87,8 @@ function usage(): string {
 /** A reader that takes nothing for this long is not waited for any more. */
 const DRAIN_MS = 10_000;
 
-/** End now, whatever else is still open, but not before what was written has reached whoever reads it. */
+// -> ADR-0006 -- §16: an exit code alone does not end it while an input pipe is held open
+/** Ends the process, once what was written is read or `DRAIN_MS` has passed. */
 async function endWith(code: number): Promise<never> {
   const written = [process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => { stream.write("", () => resolve()); }));
   await Promise.race([Promise.all(written), new Promise((resolve) => { setTimeout(resolve, DRAIN_MS); })]);
@@ -123,7 +118,7 @@ if (values.help) {
 }
 
 try {
-  // Before the config file or the Brain is touched.
+  // -> ADR-0006 -- §16: before the config file or the Brain is touched
   await requireMinimumVersions();
 
   let contextWindow: number | undefined;
@@ -153,12 +148,10 @@ try {
     ...(values.user === undefined ? {} : { userNameOverride: values.user }),
   });
   const model = parseModelRef(config.model);
-  // One resolution, at the entry point, so the TUI, the line driver, the tool
-  // descriptions and the state block all name the same person.
+  // -> ADR-0006 -- §16: decided once, so every text names the same person
   const person = personName(config.userName);
 
-  // Help and configuration errors do not need the durable runtime, model
-  // providers, or terminal UI. Load those only once a session is requested.
+  // -> ADR-0006 -- §16: help and config errors need none of these, so they load only for a session
   const { openBrain } = await import("./runtime/brain-store.js");
   const { lockProject } = await import("./runtime/project-lock.js");
   const root = resolveProjectRoot(values.root);
@@ -175,15 +168,14 @@ try {
   const models = configuredModels(config, model, {
     activeModelId: (provider) => (activeModel.provider === provider ? activeModel.modelId : undefined),
   });
-  // Only a local server advertises capacity at run time; a run can switch to one later, so the config decides.
+  // -> ADR-0006 -- §16: the person can switch to a local server later, so the config decides
   const refreshCapacity = localServers(config).length === 0 ? undefined : true;
   const onModelChange = async (next: ModelRef): Promise<void> => {
     activeModel = { ...next };
     await updateConfigModel(`${next.provider}/${next.modelId}`, dirname(configPath));
   };
 
-  // Both hosts hand off only after their live generation and jobs are closed.
-  // Keep the active Brain owned here, replacing it before any new session opens.
+  // -> ADR-0006 -- §12: called only after the live generation and the jobs are closed
   const resetProjectBrain = async () => {
     await brain.close();
     let brainRefusable = false;
@@ -204,7 +196,7 @@ try {
     }
     try { await wipeProjectBrain(root); }
     catch (err) { errors.push(err instanceof Error ? err.message : String(err)); }
-    // The wipe took the lock's file with it: the new `.brain` needs a lock of its own.
+    // -> ADR-0006 -- §15: the wipe took the lock's file, and the new `.brain` needs its own
     lock.renew();
     brain = await openBrain(brainDatabasePath(root));
     scratch = prepareScratch(root);
@@ -222,7 +214,7 @@ try {
   });
   let code: number;
   if (headless) {
-    // Whoever read the output has gone. The agent's work does not depend on it, so it goes on.
+    // -> ADR-0006 -- §16: the agent's work does not depend on who reads the output
     for (const stream of [process.stdout, process.stderr]) {
       stream.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE") throw error; });
     }
@@ -243,7 +235,7 @@ try {
   }
   await brain.close();
   lock.release();
-  // `/quit` ends Carto also while something still holds its input open.
+  // -> ADR-0006 -- §16: `/quit` ends Carto also while something holds its input open
   if (headless) await endWith(code);
   process.exitCode = code;
 } catch (error) {
@@ -252,7 +244,6 @@ try {
   } else {
     process.stderr.write(`carto: ${errorWithCauses(error)}\n`);
   }
-  // Not only an exit code: an input pipe someone holds open, or work the failure
-  // left behind, would keep the process alive with nobody reading it.
+  // -> ADR-0006 -- §16: what a failure left open would keep the process alive
   await endWith(1);
 }

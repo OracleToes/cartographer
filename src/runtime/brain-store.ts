@@ -1,33 +1,4 @@
-/**
- * The Brain store (§2, §3.3, §4.2).
- *
- * One database per project, under `.brain/`: the Brain document and the
- * archive's rows, so a move between them is one transaction. One document per
- * project, current state only — the Brain has no audit trail of old values. Reads return a fresh value; `apply` runs inside a
- * single transaction and cannot leave a half-written Brain behind. Deletion
- * is a single step.
- *
- * Storage is pi's SQLite machinery: chord's `openNodeSqliteDatabase`
- * (`@earendil-works/chord/sqlite/node`), the same facade pi-durable's own
- * adapters sit on — node:sqlite over a file, WAL, synchronous=NORMAL, a
- * busy timeout, atomic transactions with rollback, a prepared-statement
- * cache, and a WAL checkpoint(TRUNCATE) at close. `secure_delete` is asked
- * for here because the Brain asks for it and pi does not (§4.2). A WAL
- * checkpoint with truncation and `VACUUM` on demand are the Brain's
- * best-effort local cleanup, not a guarantee against wear levelling or
- * backups.
- *
- * pi's document layer was considered and not used. pi-durable singleton
- * documents keep every revision, and its `retireDoc` is a tombstone:
- * history accumulates by construction, while the Brain keeps none and its
- * deletion is single-step. chord's `store` (tables stamped with commit
- * seqs, an outbox, row history) is Durable's commit substrate — the same
- * story one layer down. What stays hand-rolled is the Brain's own: one row,
- * overwritten in place, no audit trail.
- *
- * `history: "latest"` is honoured by construction: one row, one document,
- * overwritten in place.
- */
+// -> ADR-0003 -- §13: one database for the Brain and the archive, so a move is one transaction
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
 import type { Message } from "@earendil-works/pi-ai";
@@ -54,82 +25,69 @@ import {
 } from "../domain/archive.js";
 
 export interface BrainStore {
-  /** The current Brain, handles reconciled. Never undefined. */
+  /** An empty Brain when none was written yet; throws on a damaged one. */
   read(): Promise<CartoBrain>;
-  /** Apply one write inside one transaction; returns the next Brain. */
+  /** Applies one write in one transaction and gives the next Brain. Throws while a context edit is pending. */
   apply(write: BrainWrite, now: number): Promise<CartoBrain>;
-  /** Validate and replace a Brain record only if it has not changed while being edited. */
+  /** Throws and changes nothing when the record is not as it was in `original` any more, or `text` is invalid. */
   editBookRecord(original: EditableRecord, text: string, now: number): Promise<CartoBrain>;
-  /** Replace a pin's text only if the original pin is still current. */
+  /** Throws and changes nothing when the pin is not as it was in `original` any more. */
   editPinnedEphemeral(original: PinnedEphemeral, text: string): Promise<CartoBrain>;
-  /** A cross-store edit is recoverable until its Pi write is acknowledged. */
+  // -> ADR-0003 -- §15: the edit can be recovered until the live store has it
+  /** The edit that the live store has not confirmed yet; undefined when there is none. */
   readPendingEdit(): Promise<ContextEditJournal | undefined>;
   beginChatEdit(journal: ContextEditJournal, original: ChatRecord, editedJson: string, now: number, pin?: PinnedEphemeral): Promise<void>;
   beginWorkEdit(journal: ContextEditJournal, pin: PinnedEphemeral | undefined, text: string): Promise<void>;
   finishPendingEdit(operation: string): Promise<void>;
-  /** Edit an archived record without changing its archive identity or marks. */
+  /** Changes the record only: the archive id, pin, mark and stamps of its item stay. */
   editArchivedRecord(original: ArchivedItem, text: string, now: number): Promise<Archive>;
-  /** Edit the stored content and restore payload of an archived ephemeral item. */
+  /** Changes both the item's text and the messages a restore uses. */
   editArchivedEphemeral(original: ArchivedItem, text: string): Promise<Archive>;
-  /** The archive as it stands. The agent never sees it (§3.3). */
+  // -> SPEC.md -- §3.3: the agent never sees the archive
   readArchive(): Promise<Archive>;
-  /** Sidebar counts without loading or parsing archived content. */
+  /** Counts for the sidebar; no archived content is loaded or parsed. */
   readArchiveCounts(): Promise<{ total: number; pinned: number }>;
-  /** Durable cross-store collapse intent and commit status, if cleanup is pending. */
+  /** The collapse that is under way or needs recovery, and whether it was committed; else undefined. */
   readCollapseJournal(): Promise<CollapseJournal | undefined>;
-  /** Reserve a transition before creating the next generation's files. */
+  // -> ADR-0003 -- §15: written before any file of the next generation exists
+  /** `validate` runs before the journal is written, under the write lock; a throw stops the collapse. */
   beginCollapse(source: string, destination: string, validate?: () => void): Promise<void>;
-  /** Serialize filesystem recovery with other journal writers, clearing only after success. */
+  // -> ADR-0003 -- §15: under the write lock, so that two recoveries cannot cross
+  /** Clears the journal only when `recover` succeeds; without a journal it does nothing. */
   recoverCollapseJournal(recover: (journal: CollapseJournal) => Promise<void>): Promise<void>;
-  /**
-   * Every Chat record that still exists anywhere, in the Brain or the archive.
-   * This is a storage query, not the agent's context: archived Chat must not be
-   * used to populate the live transcript.
-   */
+  /** Every Chat record, in the Brain or the archive. Archived Chat must not fill the live transcript. */
   readChat(): Promise<ChatRecord[]>;
-  /**
-   * One collapse's worth of Brain and archive change, in one transaction: the
-   * writes apply to the Brain, what `sweep` says moves into the archive, and
-   * what the archive drops is gone. Nothing half-done survives a crash at a
-   * collapse (§2).
-   */
+  // -> ADR-0003 -- §14: one transaction, so a crash leaves nothing half done
   applyCollapse(change: CollapseChange): Promise<{
     brain: CartoBrain;
     archive: Archive;
     dropped: string[];
-    /** Ephemera a mark returned to the live context; the caller writes them back (§3.3). */
+    /** Every item a restore mark named, Brain records too; the ephemeral ones still have to be written back. */
     restored: ArchivedItem[];
-    /** Archive items a mark deleted for good. */
+    /** Ids of the items that a delete mark removed for good. */
     deleted: string[];
   }>;
-  /** Replace the archive wholesale, for the person's pin and restore operations. */
+  /** The person's act on one archived item; an unknown id changes nothing and is not refused. */
   applyArchive(write: ArchiveWrite): Promise<{ archive: Archive; item?: ArchivedItem; refused: boolean }>;
-  /** Copy an ephemeral into the archive before removing it from the live store. */
+  // -> ADR-0003 -- §14: copied first, and only then removed from the live store
+  /** Does nothing when the archive already has an item with this id. */
   archiveEphemeral(item: IncomingItem, generation: string, now: number): Promise<void>;
-  /**
-   * Apply one Brain record's archive or delete mark now (§4.1), in one
-   * transaction: an archived record leaves the Brain and enters the archive
-   * here, a deleted one leaves the Brain and goes nowhere. The collapse counter
-   * does not move and no grace is spent, because this is not a collapse.
-   */
+  // -> ADR-0003 -- §14: not a collapse: no grace is spent and the count does not move
+  /** `found` is false, and nothing changes, when the record is not in the Brain. */
   applyRecordAction(change: RecordActionChange): Promise<{ brain: CartoBrain; archive: Archive; found: boolean }>;
-  /** The project's tree-handle table (§5.4), kept in this database and sharing its connection. */
+  // -> ADR-0009 -- §6: its tables are in this database, on the same connection
   treeHandles(root: string): Promise<ProjectHandles>;
-  /** Secure-delete the old pages: WAL checkpoint and VACUUM. */
+  // -> ADR-0003 -- §13: a best effort, not a guarantee against backups or wear levelling
   compact(): Promise<void>;
   close(): Promise<void>;
 }
 
 const TABLE =
   "CREATE TABLE IF NOT EXISTS brain_document (id INTEGER PRIMARY KEY CHECK (id = 1), document TEXT NOT NULL)";
-/**
- * The archive is rows, not one document: an item has to be deletable on its
- * own when its grace runs (§3.3), and a single blob would make every drop a
- * rewrite of everything. `swept_at_generation` is what grace is counted from.
- */
+// -> ADR-0003 -- §13: rows, so that one item can be deleted on its own
 const ARCHIVE_TABLE =
   "CREATE TABLE IF NOT EXISTS archive_item (id TEXT PRIMARY KEY, swept_at_collapse INTEGER NOT NULL, swept_at_generation TEXT NOT NULL, pinned TEXT, document TEXT NOT NULL)";
-/** The collapse counters, so grace can be counted and the archive survives a restart. */
+/** Counts the collapses. Grace is counted in them, so the number must survive a restart. */
 const COUNTER_TABLE = "CREATE TABLE IF NOT EXISTS archive_counter (id INTEGER PRIMARY KEY CHECK (id = 1), collapses INTEGER NOT NULL)";
 const COLLAPSE_JOURNAL_TABLE = "CREATE TABLE IF NOT EXISTS collapse_journal (id INTEGER PRIMARY KEY CHECK (id = 1), source TEXT NOT NULL, destination TEXT NOT NULL, owner_pid INTEGER NOT NULL, committed INTEGER NOT NULL CHECK (committed IN (0, 1)))";
 const CHAT_EDIT_TABLE = "CREATE TABLE IF NOT EXISTS chat_edit_journal (id INTEGER PRIMARY KEY CHECK (id = 1), document TEXT NOT NULL)";
@@ -141,13 +99,10 @@ const UPSERT =
   "INSERT INTO brain_document (id, document) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET document = excluded.document";
 const DOCUMENT = "SELECT document FROM brain_document WHERE id = 1";
 
-/** The Brain write that puts an archived record back as the type it was. */
+/** The write that makes an archived record a Brain record again; undefined for an ephemeral item. */
 export function writeBackOf(item: ArchivedItem): BrainWrite | undefined {
   const record = item.record;
-  // An ephemeral item goes back to the live context, which is not the Brain:
-  // it is a write to the session's own store, and the caller has the session
-  // (§3.3). There is nothing for the Brain to do with it, and it is not pinned,
-  // because restoring does not also pin.
+  // -> ADR-0003 -- §14: an ephemeral item goes back to the live store, which only the caller has
   if (record === undefined) return undefined;
   switch (record.kind) {
     case "chat":
@@ -164,7 +119,7 @@ export interface ContextEditJournal {
   generation: string;
   entryId: EntryId;
   itemId: string;
-  /** Absent for pinned work; old Chat journals have no explicit kind. */
+  /** Absent for a Chat edit; a work edit always says `work`. */
   kind?: "chat" | "work";
   recordId?: string;
   before: string;
@@ -179,61 +134,47 @@ export interface CollapseJournal {
   committed: boolean;
 }
 
-/** Everything one collapse changes, applied as one transaction. */
 export interface CollapseChange {
-  /** Brain writes to apply, in order, before anything is swept. */
+  /** Applied in this order, before anything is swept. */
   writes: readonly { write: BrainWrite; now: number }[];
-  /** The new generation used to stamp the sweep. */
+  /** The new generation; the sweep is stamped with it. */
   generation: string;
-  /** Its source generation; the pair must match the reserved journal. */
+  /** The generation that ends; the two must be those of the journal. */
   source: string;
-  /** State used to build the snapshot; reject concurrent edits rather than commit a stale head. */
+  // -> ADR-0003 -- §14: a head built from an older state must not be committed
+  /** What the new head was built from. The collapse throws when the store holds something else by now. */
   expected: { brain: CartoBrain; archive: Archive };
 
-  /** Items leaving the Brain and the generation's store, on their way in. */
+  /** What leaves the Brain and the old store for the archive. */
   incoming: readonly IncomingItem[];
   now: number;
 }
 
-/** What a collapse did to the archive, beyond taking items in. */
 export interface ArchiveApplied {
-  /** Items a mark returned to where they came from, in the order they were marked. */
   restored: ArchivedItem[];
-  /** Items a mark deleted for good. */
   deleted: string[];
 }
 
-/**
- * One archive operation (§3.3, §4.1). Nothing here is reachable from a tool.
- *
- * Marking is the default and the collapse applies it. `restore` and `drop` are
- * the same actions applied now, which §4.1 allows for either party: they go
- * through the mark first so there is one rule, and then the store applies it
- * immediately instead of waiting.
- */
+// -> ADR-0003 -- §14: a mark waits for the collapse; `restore` and `drop` act now
 export type ArchiveWrite =
   | { kind: "pin"; id: string; pinned: "user" | "agent" | null }
   | { kind: "mark"; id: string; action: "restore" | "delete" | null; author: "user" | "agent" }
   | { kind: "restore"; id: string }
-  /** A restored ephemeral has been durably placed in its destination. */
+  /** The live store holds the restored item now, so the archive lets it go. */
   | { kind: "restore-complete"; id: string }
   | { kind: "drop"; id: string };
 
-/**
- * One Brain record's mark, applied now rather than at the next collapse
- * (§4.1). The action is the mark's own: `archive` moves the record into the
- * archive, `delete` removes it for good.
- */
+// -> SPEC.md -- §4.1: the mark's own action, applied now
 export interface RecordActionChange {
   kind: "atlas" | "ledger" | "chat";
   id: string;
   action: "archive" | "delete";
-  /** The generation whose head is rebuilt from the change; the archive stamps it on an archived record. */
+  /** The live generation; an archived record is stamped with it. */
   generation: string;
   now: number;
 }
 
-/** One Brain record by kind and id, or undefined when it is not in the Brain. */
+/** Undefined when the record is not in the Brain. */
 function recordOf(brain: CartoBrain, kind: "atlas" | "ledger" | "chat", id: string): ArchivedRecord | undefined {
   if (kind === "chat") return brain.chat.find((record) => record.id === id);
   if (kind === "ledger") return brain.ledger.find((entry) => entry.id === id);
@@ -251,8 +192,7 @@ function editedPinText(original: PinnedEphemeral, text: string): string {
 }
 
 export async function openBrain(databasePath: string): Promise<BrainStore> {
-  // pi defaults to WAL + synchronous=NORMAL + a 5,000 ms busy timeout and
-  // checkpoints the WAL at close; the Brain keeps that and adds secure_delete.
+  // -> ADR-0003 -- §13: pi sets WAL and the rest; `secure_delete` is added here
   const database = await openNodeSqliteDatabase(databasePath);
   await database.exec("PRAGMA secure_delete = ON");
   await database.exec(TABLE);
@@ -263,8 +203,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
   await database.exec("INSERT OR IGNORE INTO archive_counter (id, collapses) VALUES (1, 0)");
 
   const decode = (document: string): CartoBrain => {
-    // A corrupt Brain throws. It must never silently read as an empty Brain —
-    // that would overwrite the person's memory with nothing.
+    // -> ADR-0003 -- §13: a damaged Brain must never read as an empty one
     const parsed = JSON.parse(document) as CartoBrain;
     if (parsed === null || typeof parsed !== "object" || parsed.version !== 1) {
       throw new Error(`The Brain at ${databasePath} is not a Carto Brain document.`);
@@ -274,14 +213,12 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         throw new Error(`The Brain at ${databasePath} is missing its ${key} records.`);
       }
     }
-    // A Brain written before pinned ephemera existed has none; absence is the
-    // earlier shape of the same document, not corruption, so it reads as empty.
+    // -> ADR-0003 -- §13: an older Brain has no such list, and that is no damage
     if (parsed.ephemera === undefined) parsed.ephemera = [];
     if (!Array.isArray(parsed.ephemera)) {
       throw new Error(`The Brain at ${databasePath} has malformed pinned ephemera.`);
     }
-    // Released items awaiting the sweep (§3.1): a Brain written before the
-    // list existed has none, and absence reads as empty.
+    // -> ADR-0003 -- §13: the same: absent in an older Brain
     if (parsed.releasedEphemera !== undefined && !Array.isArray(parsed.releasedEphemera)) {
       throw new Error(`The Brain at ${databasePath} has malformed released ephemera.`);
     }
@@ -304,7 +241,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     await source.run(ARCHIVE_INSERT, item.id, item.sweptAtCollapse, item.sweptAtGeneration, item.pinned ?? null, JSON.stringify(item));
   };
 
-  /** Write the archive's rows to match a value: insert or update what is there, delete what is not. */
+  /** Makes the rows match `archive`: writes every item, and deletes the row of one that is not in it. */
   const writeArchiveRows = async (source: SqliteExecutor, archive: Archive): Promise<void> => {
     const existing = await source.all<{ id: string }>("SELECT id FROM archive_item");
     const keep = new Set(archive.items.map((item) => item.id));
@@ -393,8 +330,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     recoverCollapseJournal: (recover) => database.transaction(async (tx) => {
       const journal = await readJournalFrom(tx);
       if (journal === undefined) return;
-      // Hold SQLite's write lock while reconciling files: two recoveries must
-      // not delete files after either has cleared and replaced the journal.
+      // -> ADR-0003 -- §15: two recoveries must not delete files after either has replaced the journal
       await recover(journal);
       await tx.run("DELETE FROM collapse_journal WHERE id = 1");
     }),
@@ -471,9 +407,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
     },
 
     readChat: async () => {
-      // Both places a Chat record can be: the Brain, and the archive —
-      // archived records keep their id, so a swept record is the same record,
-      // and the transcript shows it once either way.
+      // -> ADR-0003 -- §12: an archived record keeps its id, so it is shown once
       const brainRecords = (await readFrom(database)).chat;
       const archived = (await readArchiveFrom(database)).items
         .filter((item) => item.layer === "record" && item.record?.kind === "chat")
@@ -497,26 +431,18 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
           throw new Error("Brain or archive changed during collapse; refusing to commit a stale snapshot.");
         }
         for (const step of change.writes) brain = applyWrite(brain, step.write, step.now);
-        // A record marked for archive leaves the Brain here (§4.1): the mark is
-        // what puts it in `incoming`, and the Brain it is written back to has no
-        // archived state to hold.
         const counter = await tx.get<{ collapses: number }>("SELECT collapses FROM archive_counter WHERE id = 1");
         const collapse = (counter?.collapses ?? 0) + 1;
         await tx.run("UPDATE archive_counter SET collapses = ? WHERE id = 1", collapse);
-        // The marks the archive is carrying are applied here, with the Brain's
-        // own (§4.1, §4 step 3-4): a restore puts an item back where it came
-        // from, a delete removes it for good, and then grace is counted, so an
-        // item marked this time is not also dropped this time.
+        // -> ADR-0003 -- §14: sweep, marks, then grace: an item marked now is not also dropped now
         const swept = sweep(archive, change.generation, collapse, change.now, change.incoming);
         const applied = applyArchiveMarks(swept);
         for (const item of applied.restored) {
-          // A restored Brain record goes back into the Brain it left, in this
-          // same transaction: there is no moment where it is in neither place.
+          // -> ADR-0003 -- §14: the same transaction, so the record is never in neither place
           const back = writeBackOf(item);
           if (back !== undefined) brain = applyWrite(brain, back, change.now);
         }
-        // The live context is a different database. Keep each ephemeral source
-        // until the destination confirms it has durably accepted the item.
+        // -> ADR-0003 -- §14: the archive keeps the item until the live store confirms it
         const pending = swept.items
           .filter((item) => item.layer === "ephemeral" && item.mark?.action === "restore")
           .map((item) => ({ ...item, restorePending: true }));
@@ -525,12 +451,8 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         );
         await tx.run(UPSERT, JSON.stringify(brain));
         await writeArchiveRows(tx, nextArchive);
-        // Commit the handoff in the same transaction as the sweep. Recovery can
-        // now prove whether the old store was archived before removing it.
+        // -> ADR-0003 -- §15: so recovery can prove that the old store was archived
         await tx.run("UPDATE collapse_journal SET committed = 1 WHERE id = 1");
-        // Every item a mark restored is reported, whoever's business it is to
-        // put it back: a Brain record went back above, and an ephemeral item has
-        // no home in the Brain, so the caller puts it into the live context.
         return { brain, archive: nextArchive, dropped, restored: applied.restored, deleted: applied.deleted };
       }),
 
@@ -546,9 +468,6 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
           return { archive: next, refused: false };
         }
         if (write.kind === "mark") {
-          // A mark changes nothing now: it is a decision the next collapse
-          // applies (§4.1). The one thing it can do is be refused, when the
-          // agent tries to withdraw a mark the person placed.
           const marked = setArchiveMark(current, write.id, write.action === null ? null : { action: write.action, author: write.author }, write.author);
           if (marked.refused) return { archive: current, refused: true };
           const archive = write.action === "restore" ? marked.archive : {
@@ -566,7 +485,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         const item = current.items.find((candidate) => candidate.id === write.id);
         if (item === undefined) return { archive: current, refused: false };
         if (write.kind === "restore" && item.layer === "ephemeral") {
-          // The caller must place it in the live store before acknowledging it.
+          // -> ADR-0003 -- §14: the caller places it in the live store first, then says `restore-complete`
           return { archive: current, item, refused: false };
         }
         if (write.kind === "restore-complete" && item.layer !== "ephemeral") {
@@ -587,7 +506,7 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
       database.transaction(async (tx) => {
         if (item.layer !== "ephemeral" || item.ephemeral === undefined) throw new Error("Not an ephemeral item");
         const current = await readArchiveFrom(tx);
-        // Retrying after interruption must not reset its grace or overwrite a pin.
+        // -> ADR-0003 -- §14: a retry must not start its grace again or overwrite a pin
         if (current.items.some((candidate) => candidate.id === item.id)) return;
         const counter = await tx.get<{ collapses: number }>("SELECT collapses FROM archive_counter WHERE id = 1");
         const added = sweep(emptyArchive(), generation, counter?.collapses ?? 0, now, [item]).items[0];
@@ -599,19 +518,15 @@ export async function openBrain(databasePath: string): Promise<BrainStore> {
         await requireNoPendingEdit(tx);
         const current = await readFrom(tx);
         const record = recordOf(current, change.kind, change.id);
-        // A record that is not in the Brain is not an error: the person may
-        // have applied it in another window a moment ago. Nothing is written.
         if (record === undefined) return { brain: current, archive: await readArchiveFrom(tx), found: false };
-        // The mark is spent by being applied, and the record leaves with it:
-        // an archived record is a record, not a record carrying a mark.
+        // -> ADR-0003 -- §14: the mark is spent by being applied
         let next = applyWrite(current, { kind: "mark.clear", target: change.kind, id: change.id }, change.now);
         next = applyWrite(next, { kind: "delete", target: change.kind, id: change.id }, change.now);
         let archive = await readArchiveFrom(tx);
         if (change.action === "archive") {
-          // Stamped with the last collapse, so an item archived between
-          // collapses is dropped at the next one unless pinned or restored.
+          // -> ADR-0003 -- §12: stamped with the last collapse, so its grace ends at the next one
           const counter = await tx.get<{ collapses: number }>("SELECT collapses FROM archive_counter WHERE id = 1");
-          // A person's pin on the record moves onto the archived item (§3.2).
+          // -> SPEC.md -- §3.2: the person's pin goes into the archive with the record
           const archived = archivedRecordOf(record as { mark?: unknown; pinned?: "user" | "agent" });
           const item: ArchivedItem = {
             id: `record:${change.kind}:${change.id}`,

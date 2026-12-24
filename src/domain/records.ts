@@ -1,32 +1,25 @@
-/**
- * The Brain's records (§2). Explicit values, no behaviour: every
- * transformation lives in `brain.ts` and `handles.ts`, and nothing in this
- * file reads a clock, a file, or a model.
- */
+// -> ADR-0003 -- §1: values only; the transformations are in brain.ts and handles.ts
 
 export type RecordId = string;
 
-/**
- * Anything an Atlas node points at. A file attachment resolves to a path
- * inside the project root (the workspace boundary, §7 — the file
- * may not exist yet; the stale mark is what notices). A record attachment
- * resolves to any other Brain record by id. No types, no kinds, no digests.
- */
+// -> ADR-0003 -- §4: the file may not exist yet; the stale mark is what notices
+/** What an Atlas node is attached to: a file, by its path as it was given, or any other Brain record, by id. */
 export type Attachment =
   | { kind: "file"; path: string }
   | { kind: "record"; id: RecordId };
 
-/** A deliberate durable conversation record. Plain model output is not Chat. */
-/** What the next collapse does with an entry (§4.1). A mark, not a state: applying it changes the Brain. */
+// -> ADR-0003 -- §2: a mark is not a state; applying it changes the Brain
+/** What the next collapse does with an entry; `restore` is only for one in the archive. */
 export type MarkAction = "archive" | "delete" | "restore";
 
-/** Who placed a mark or a pin. The person may withdraw either; the agent only its own. */
+// -> ADR-0003 -- §2: the person may withdraw any mark or pin, the agent only its own
+/** Who placed a mark or a pin: the person (`user`) or the agent. */
 export type Author = "user" | "agent";
 
-/** Who authored a Chat record: the person, the agent, or the system (e.g. automatic collapse notice). */
+/** Who wrote a Chat record; `system` is Carto's own notice, such as that of an automatic collapse. */
 export type ChatAuthor = Author | "system";
 
-/** A pending action on one entry, with its author (§4.1). Cleared when a collapse applies it. */
+/** A pending action on one entry; gone once it is applied or withdrawn. */
 export interface Mark {
   action: MarkAction;
   author: Author;
@@ -36,13 +29,9 @@ export interface ChatRecord {
   id: RecordId;
   author: ChatAuthor;
   text: string;
-  /** The pending mark the next collapse applies (§4.1); its author rides with it. */
   mark?: Mark;
-  /**
-   * The person's pin on the live context layer (§3.2). Only the person places
-   * or removes it, and while it is set the agent cannot mark the record for
-   * archive or delete. Absent = not pinned; never `pinned: undefined`.
-   */
+  // -> SPEC.md -- §3.2: what the person's pin holds back
+  /** Only the person places or removes it. Absent when not pinned, never `undefined`. */
   pinned?: "user";
   createdAt: number;
   updatedAt: number;
@@ -60,46 +49,27 @@ export interface LedgerEntry {
   kind: LedgerKind;
   text: string;
   status: LedgerStatus;
-  /** Null while open; set when a question is answered or an entry is closed with its outcome. */
+  /** The answer, or the outcome of a closed entry; null until one is given. */
   answer: LedgerAnswer | null;
-  /** The pending mark the next collapse applies (§4.1); its author rides with it. */
   mark?: Mark;
   createdAt: number;
   updatedAt: number;
 }
 
-/**
- * An Atlas node: a name and a text entry (§2.1). A node
- * may be linked to other Atlas nodes, or attached to any other reference in
- * Carto — a file, a Ledger entry, a Chat record. Nothing requires a node to
- * connect to anything: a node, or a sub-graph, may float unconnected, and
- * the Atlas is the agent's garden.
- *
- * The stale marker is stored at collapse: like a pin, it persists on the
- * entry — set when a file attachment has drifted (missing, or newer than
- * the entry was written), cleared when it has not.
- */
+// -> SPEC.md -- §2.1: a node may float free, and nothing checks that it connects
 export interface AtlasNode {
   id: RecordId;
-  /** The node's name. */
   title: string;
-  /** The text entry — what the node holds. */
   text: string;
-  /** Links to other Atlas nodes' IDs. Plain; nothing typed, nothing required. */
+  /** Ids of other Atlas nodes; one may name a node that is gone. */
   links: RecordId[];
-  /** Attachments to files and other records. */
   attachments: Attachment[];
-  /** The collapse-time marker: a file attachment has drifted. No reason, no bookkeeping. */
+  // -> ADR-0003 -- §4: the live check does not read this mark
+  /** Set at a collapse: an attached file is missing, or newer than the node. Absent when not. */
   stale?: boolean;
-  /** The pending mark the next collapse applies (§4.1); its author rides with it. */
   mark?: Mark;
-  /**
-   * A pin, with who placed it: an index head (`atlasMode: "index"`) holds a
-   * pinned node whole instead of as an index entry. The agent's pin is one of
-   * its pins, so a `collapse` that does not keep it removes it; the person's
-   * stays, and holds the node against the agent's archive and delete.
-   * Absent = not pinned; never `pinned: undefined`.
-   */
+  // -> SPEC.md -- §3.2: what the pin does depends on who placed it
+  /** Who pinned it. Absent when not pinned, never `undefined`. */
   pinned?: Author;
   createdAt: number;
   updatedAt: number;
@@ -107,11 +77,7 @@ export interface AtlasNode {
 
 export type HandleKind = "ledger" | "chat" | "atlas" | "ephemera";
 
-/**
- * One short, type-prefixed, generation-local public handle (§5.4).
- * Stable within one live generation; rebuilt from 1 at every collapse.
- * The private durable ID behind a handle is never rendered to the agent.
- */
+// -> ADR-0003 -- §7: kept through every collapse; `id` is never shown to the agent
 export interface RecordHandle {
   kind: HandleKind;
   id: RecordId;
@@ -124,67 +90,32 @@ export interface HandleTable {
   entries: RecordHandle[];
 }
 
-/**
- * The Brain: the only durable storage (§2). One current document per
- * project; `history: "latest"` in spirit — the store keeps current state, not
- * an audit trail (§2.2).
- */
-/**
- * An ephemeral item the person or the agent pinned in the live context (§3.1, §3.2).
- *
- * A pin is the one thing that keeps an ephemeral item through a collapse: the
- * store is deleted whole (§3.4), so an unpinned item goes to the archive and
- * this one goes into the head instead, after Chat, under a handle of its own.
- * It has no mark and no place in the Atlas or the Ledger, because it is not a
- * Brain record — it is what the person kept in front of the agent.
- *
- * Restoring does not put anything here. A restored item goes back to the live
- * context, which is its home, and it is pinned only if the person pins it after
- * that (§3.3).
- */
+// -> ADR-0003 -- §5: kept in front of the agent, and no Brain record
+/** One ephemeral item as a pin holds it. A live or a released item has this shape too. */
 export interface PinnedEphemeral {
   id: RecordId;
   text: string;
   kind: "toolCall" | "reasoning" | "plainText" | "readResult" | "toolResult" | "personMessage";
-  /**
-   * The tool call's model-issued id, or the call a result answers: how the item
-   * survives a rebuild as itself. A `read` result also carries the path it read,
-   * because a pin on one is a promise about that file and the collapse reads it
-   * again (§5.5). A `read` that took a slice also carries its `offset` and
-   * `limit`, as the agent passed them: the collapse reads that slice again,
-   * not the whole file. A pin stored before these fields existed has neither
-   * and is read whole.
-   */
+  // -> ADR-0003 -- §5: a pinned read is read again at the collapse, a slice as that slice
+  /** The call it is or answers; a result has that call's path too, and a `read` its `offset` and `limit`. */
   entity?: { callId: string; tool?: string | undefined; path?: string | undefined; offset?: number | undefined; limit?: number | undefined } | undefined;
-  /** Live result contains image data; text-only pins cannot carry it. */
+  /** The result holds an image. A pin is text only, so such an item is not pinned. */
   containsImage?: boolean;
   createdAt: number;
-  /** Who keeps this item here. Only the person can unpin a pin they placed. */
+  /** Who pinned it, or who had, for a released item. Means nothing on an item nobody pinned. */
   pinned: Author;
-  /**
-   * The handle the item had where it landed (`X7`, `R3`, `S2`). A pin keeps it
-   * into the head and through every collapse after (§5.4); an item pinned
-   * before handles were stable has none and is lettered `X` by the table.
-   */
+  // -> ADR-0003 -- §5: the number it landed with goes into the head, and is never given again
+  /** Such as `X7`, `R3` or `S2`; absent on a pin from before handles were stable. */
   handle?: string | undefined;
 }
 
-/**
- * A pin on a file (§5.1, §5.5).
- *
- * A file is not a Brain record (§2.1) and this is not a record of one: it is the
- * pin on it, which the head needs somewhere to live. At every collapse the file
- * is read again and its text goes into the head as the file now stands, so what
- * the head holds is the file and not a quotation of a read. The pin carries its
- * author like any other (§3.2), and the file keeps the handle the tree gave it:
- * a pin does not rename a file (§5.4).
- */
+// -> ADR-0003 -- §6: the pin on a file, not a record of the file
 export interface PinnedFile {
-  /** The path inside the project, as the tree shows it. */
+  /** The path as the pin was made, today a full one; readers resolve it against the project root. */
   path: string;
   pinned: Author;
   createdAt: number;
-  /** The collapse-time marker: the file is gone or has drifted since it was pinned. */
+  /** Set at a collapse that could not read the file. A file that only changed does not set it. */
   stale?: boolean;
 }
 
@@ -193,20 +124,14 @@ export interface CartoBrain {
   chat: ChatRecord[];
   ledger: LedgerEntry[];
   atlas: AtlasNode[];
-  /** Pinned ephemera: what a collapse carries into the head instead of sweeping (§3.2, §5.1). */
+  /** The pinned items only: a collapse carries them into the head and does not sweep them. */
   ephemera: PinnedEphemeral[];
-  /** Live generation item identities chosen for deletion at the next collapse. */
+  /** Ids of ephemeral items that the person marked for deletion at the next collapse. */
   ephemeralDeletes?: string[];
-  /**
-   * Ephemeral items unpinned since the last collapse, as they stood when their
-   * pin was removed. They are not pinned and not in the next head; the next
-   * collapse sweeps them to the archive (§3.1) and empties this list. An item
-   * pinned in an earlier generation lives only here once unpinned, because its
-   * original messages left with their store. Absent in a Brain written before
-   * this list existed, which reads as empty.
-   */
+  // -> ADR-0003 -- §5: an item from an earlier generation is only here once it is unpinned
+  /** Items unpinned since the last collapse, as they stood then; absent when there are none. */
   releasedEphemera?: PinnedEphemeral[];
-  /** Pinned files, read again at every collapse so the head holds the file (§5.1). */
+  /** The pinned files only; every collapse reads them again. */
   files: PinnedFile[];
   handles: HandleTable;
 }

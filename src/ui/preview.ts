@@ -1,15 +1,4 @@
-/**
- * What the workspace looks like (§8), as text.
- *
- * The TUI is a terminal program: there is no screenshot of it, and a design
- * that cannot be looked at cannot be judged. So the drawing lives here, once,
- * and both the probe (`npm run ui`) and this file's own tests render it. It is
- * not a mock of the app — it is the same palette, the same commands and the
- * same components the app mounts, handed the state a session would hand them.
- *
- * Two frames: the transcript with the agent at work, and the archive layer
- * swapped in over the same workspace (§3.3).
- */
+// -> ADR-0011 -- §20: a terminal program has no screenshot, so its drawing is made here
 import { HeaderView, FooterView } from "./chrome.js";
 import { Registry, type Command } from "./commands.js";
 import { CURSOR_MARKER, type Component } from "@earendil-works/pi-tui";
@@ -31,7 +20,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** Every line exactly `width` cells: a frame that does not is a frame that lies about the layout. */
+// -> ADR-0011 -- §20: a line of another width would lie about the layout
+/** The lines as one text, each filled to `width` cells. A wider line is not cut. */
 export const frame = (lines: string[], width: number): string => {
   const body = lines.map((line) => {
     const clipped = line.length === 0 ? "" : line;
@@ -47,7 +37,7 @@ export interface PreviewOptions {
   archive?: boolean;
 }
 
-/** The commands the preview draws its footer from: the same set the app registers, without the effects. */
+/** The commands of the transcript's footer and of the shortcuts: a few of the app's, without their effects. */
 function previewRegistry(): Registry {
   const noop = () => undefined;
   const commands: Command[] = [
@@ -98,7 +88,6 @@ export function previewTranscript(width = 110): string {
     },
     { kind: "reasoning", id: "r1", handle: "X1", text: "The live cards used the attempt number in their id. A rebuild after the round landed produced different ids, so the fold state was discarded and the card came back open. Keying by the entry and the part index makes the id stable across the boundary." },
     { kind: "tool", id: "t1", handle: "X2", name: "read", args: "path: src/ui/transcript.ts\noffset: 120\nlimit: 40" },
-    // The edit's result answers the edit's call, so it carries the same handle.
     { kind: "tool", id: "t2", handle: "X3", name: "edit", args: "path: src/ui/transcript.ts\nold: live-<attempt>\nnew: ctx-<entry>-<part>", output: "applied 2 replacements to src/ui/transcript.ts" },
     { kind: "status", text: "collapsed and rebuilt from the Brain (7b21ee → 9d40c1)" },
     { kind: "output", id: "o1", handle: "X4", text: "Both views agree now: the footer draws the keys that are live, f1 lists every one of them, and the palette is the long tail." },
@@ -119,8 +108,7 @@ export function previewTranscript(width = 110): string {
     parts: { system: 6_400, transcript: 4_200, toolWork: 1_900 },
   };
 
-  // The bands, in the order the app stacks them: header, the panes (sidebar
-  // beside the working area, prompt in it), context bar, key bar.
+  // -> ADR-0011 -- §20: the bands are in the order the app stacks them
   const rows = workspace(header, sidebar.render(sidebarWidth), (mainWidth) => [
     ...boxed(transcript.render(mainWidth - 2), mainWidth, transcript.panelText(), false),
     ...boxed([` ${tokens.faint("type to work · ⏎ sends · ⇧⇥ changes how it lands")}`], mainWidth, { title: tokens.bold(tokens.accent("message")), note: tokens.muted("steer") }, true),
@@ -207,8 +195,7 @@ export function previewArchive(width = 110): string {
         sweptAtGeneration: "gen-7b21ee",
         sweptAtCollapse: 3,
         sweptAt: 1,
-        // A mark waiting for the next collapse: the row says what will happen
-        // and who decided it, because a mark nobody can see reads as nothing.
+        // -> ADR-0011 -- §20: a mark nobody can see reads as nothing
         mark: { action: "restore", author: "user" },
       },
     ],
@@ -223,8 +210,7 @@ export function previewArchive(width = 110): string {
   const footer = new FooterView(() => [
     { key: "↑↓", label: "move" },
     { key: "p", label: "pin" },
-    // A mark, not the act: restore and delete both wait for the collapse unless
-    // the person applies them now (`!`, then the key), and the footer says so (§4.1).
+    // -> SPEC.md -- §4.1: a mark, not the act, unless `!` applies it now
     { key: "r", label: "mark for restore" },
     { key: "d", label: "mark for delete" },
     { key: "!", label: "apply now" },
@@ -233,7 +219,7 @@ export function previewArchive(width = 110): string {
   return [...rows, frame(new TokenBarView(barState).render(width), width), frame(footer.render(width), width)].join("\n");
 }
 
-/** The context, over a small but complete Brain: all three sections, real handles. */
+/** The Context view over a small Brain, with all three sections: head, body and tail. */
 export function previewContext(width = 110): string {
   const brain = emptyBrain();
   brain.handles = {
@@ -251,8 +237,6 @@ export function previewContext(width = 110): string {
   );
   brain.ledger.push({ id: "l1", kind: "goal", text: "Rebuild the workspace UI in Posting's idiom", status: "open", answer: null, createdAt: 2, updatedAt: 2 });
   brain.chat.push({ id: "c1", author: "agent", text: "The context view is the prefill now: head, body, tail.", createdAt: 3, updatedAt: 3 });
-  // One pinned item, so the preview shows the head carrying what the person
-  // kept in front of the agent rather than only the Brain's own records.
   brain.ephemera.push({
     id: "gen-9d40c1:12:t0",
     text: "The archive is the person's, and the agent never learns it exists.",
@@ -303,8 +287,7 @@ export function previewContext(width = 110): string {
     { key: "c", label: "collapse" },
     { key: "esc", label: "chat" },
   ]);
-  // The app mounts the list and the detail side by side when the screen is wide
-  // enough, and the single pane when it is not; the frame does the same.
+  // -> ADR-0011 -- §20: 120 columns, as in the app: the sidebar and the view's own width
   const main = (mainWidth: number): string[] => {
     if (width < 120) return boxed(view.render(mainWidth - 2), mainWidth, view.foldText(), true);
     return beside(view, 58, mainWidth);
@@ -317,13 +300,8 @@ export function previewContext(width = 110): string {
   return [...rows, frame(new TokenBarView(barState).render(width), width), frame(footer.render(width), width)].join("\n");
 }
 
-/**
- * The Tree view, over a throwaway project on disk.
- *
- * The tree reads the filesystem, so a drawn-in fixture would not be the tree the
- * app shows. This builds a small project, gives it a Brain that attaches a note
- * to one file and pins another, and renders the real view.
- */
+// -> ADR-0011 -- §20: the tree reads the disk, so a drawn fixture would not be the tree the app shows
+/** The Tree view over a small project, made in a temporary folder and removed again. */
 export function previewTree(width = 110): string {
   const root = mkdtempSync(join(tmpdir(), "carto-preview-tree-"));
   const write = (path: string, text: string): void => {
@@ -368,19 +346,17 @@ export function previewTree(width = 110): string {
       updatedAt: Date.now(),
     },
   );
-  // One pinned file, so the head's promise is visible; one that is stale, so the
-  // mark the agent acts on is visible too.
   brain.files.push(
     { path: "src/domain/brain.ts", pinned: "user", createdAt: 0 },
     { path: "src/ui/tree-view.ts", pinned: "agent", createdAt: 1 },
   );
 
   const view = new TreeView();
-  // The pinned files have a handle, as the table would say; a file nobody used has none.
+  // -> ADR-0011 -- §20: the pinned files have a handle, and a file nobody used has none
   const files = new ProjectFiles(root);
   files.walkNow();
   view.setData({ root, brain, files, agentHandles: new Map([[join(root, "src/domain/brain.ts"), "F1"], [join(root, "src/ui/tree-view.ts"), "F2"]]) });
-  // The first file: the detail then shows a file's pin, note and text.
+  // -> ADR-0011 -- §20: the first file, so that the detail shows a pin and a note
   while (view.selectedEntry()?.directory === true) view.handleInput("j");
 
   const header = new HeaderView({
@@ -439,17 +415,14 @@ export function previewPalette(width = 64): string {
     { id: "archive", group: "the workspace", label: "Layer: the archive", run: () => undefined },
     { id: "readonly", group: "the workspace", label: "Mode: read only", run: () => undefined },
   ]);
-  // The input renders with a software cursor marker; a frame of text has no cursor.
+  // -> ADR-0011 -- §20: a frame of text has no cursor
   return frame(
     palette.render(width).map((line) => line.replaceAll(CURSOR_MARKER, "")),
     width,
   );
 }
 
-/**
- * The sidebar and the working column, stacked the way the app's HStack lays them
- * out: each line is the pane's line, and the panes are padded to their widths.
- */
+/** The header, then the sidebar beside the working column, padded to the taller of the two. */
 function workspace(header: HeaderView, sidebarLines: string[], main: (width: number) => string[], width: number): string[] {
   const mainWidth = width - sidebarWidth;
   const mainLines = main(mainWidth);
@@ -476,7 +449,7 @@ function beside(
   return left.map((line, row) => `${line}${right[row] ?? ""}`);
 }
 
-/** Every preview, for `npm run ui` and for the tests. */
+/** Every preview by its name, for `npm run ui`. */
 export const previews = (width = 110): Record<string, string> => ({
   transcript: previewTranscript(width),
   context: previewContext(width),

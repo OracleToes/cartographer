@@ -1,13 +1,4 @@
-/**
- * The Ledger view (§2.2): goals, notes, and questions — open or closed.
- * Navigable via vim motions (j/k, gg/G, / to filter, enter/space to expand,
- * h/l or left/right to switch between list and detail, esc to return to Chat).
- *
- * Exposes `listPane` and `detailPane` so the host mounts the
- * list and detail inside real per-pane `ScrollView`s (no manual `scrollOffset`
- * or fixed line cap), while still rendering standalone for narrow viewports
- * and tests.
- */
+// -> ADR-0013 -- §1: a list and a detail, each mounted in a scroll view by the app
 import {
   fuzzyFilter,
   Input,
@@ -30,9 +21,8 @@ import { RecordControls } from "./record-controls.js";
 export class LedgerView implements Component, Focusable {
   focused = false;
   onBack?: () => void;
-  /** Called when a click lands inside a sub-pane so the host keeps keyboard focus on LedgerView. */
+  /** Called when a press or a click lands in a pane, so that the host gives this view the keys. */
   onFocus?: () => void;
-  /** The person's marks on the selected record: `a` archive, `d` delete, `u` withdraw, `!` apply now (§4.1). */
   readonly controls = new RecordControls();
 
   private focusedPane: "list" | "detail" = "list";
@@ -44,21 +34,19 @@ export class LedgerView implements Component, Focusable {
   private listScroll: ScrollView | undefined;
   private detailScroll: ScrollView | undefined;
 
-  /** Scrollable left list pane mounted in its own `ScrollView`. */
   readonly listPane: Component = {
     invalidate: () => {},
     render: (width) => this.renderListRows(width),
     handleMouse: (event) => this.handleListMouse(event),
   };
 
-  /** Scrollable right detail pane mounted in its own `ScrollView`. */
   readonly detailPane: Component = {
     invalidate: () => {},
     render: (width) => this.renderSelectedDetail(width),
     handleMouse: (event) => this.handleDetailMouse(event),
   };
 
-  /** Bind the host's per-pane `ScrollView`s so keyboard navigation drives real viewport scrolling. */
+  /** The host's scroll views of the two panes, which the keys then scroll. */
   attachScrolls(listScroll: ScrollView, detailScroll: ScrollView): void {
     this.listScroll = listScroll;
     this.detailScroll = detailScroll;
@@ -72,12 +60,12 @@ export class LedgerView implements Component, Focusable {
     }
   }
 
-  /** True while `/` is taking text: a command key is a letter of the filter then. */
+  /** True while `/` takes text: a command key is a letter of the filter then. */
   isFiltering(): boolean {
     return this.filtering;
   }
 
-  /** True while `esc` has something of this view's to undo before it leaves: the filter being typed, or the detail's focus. */
+  /** True while `esc` ends the filter being typed, or leaves the detail, and does not leave the view. */
   holdsEscape(): boolean {
     return this.filtering || this.focusedPane === "detail";
   }
@@ -87,7 +75,7 @@ export class LedgerView implements Component, Focusable {
     return this.getFilteredEntries()[this.selectedIndex]?.id;
   }
 
-  /** Full selected record, including its answer rather than the truncated list row. */
+  /** The whole selected record with its answer, not the cut row of the list: what `y` copies. */
   selectedText(): string | undefined {
     const entry = this.getFilteredEntries()[this.selectedIndex];
     if (entry === undefined) return undefined;
@@ -137,7 +125,7 @@ export class LedgerView implements Component, Focusable {
       return;
     }
 
-    // The marks are the same in both panes; paging the detail is ctrl+d/ctrl+u.
+    // -> ADR-0013 -- §3: the same in both panes, so `d` and `u` do not page the detail
     if (this.controls.handleKey(data, this.selectedId())) return;
 
     if (this.focusedPane === "list") {
@@ -173,7 +161,6 @@ export class LedgerView implements Component, Focusable {
         return;
       }
     } else {
-      // Detail pane focused — drive the detail ScrollView directly.
       if (matchesKey(data, "h") || matchesKey(data, "left") || matchesKey(data, "escape")) {
         this.focusedPane = "list";
         return;
@@ -208,7 +195,7 @@ export class LedgerView implements Component, Focusable {
   private handleListMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (event.type === "press") {
       this.onFocus?.();
-      // Not handled: pi-tui starts a text selection from it, and a press that does not move still comes back as a click.
+      // -> ADR-0013 -- §8: pi-tui starts a text selection from a press nobody handled
       return undefined;
     }
     if (event.type === "click") {
@@ -224,7 +211,7 @@ export class LedgerView implements Component, Focusable {
   }
 
   private handleDetailMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    // Nothing is handled: pi-tui selects text here, by drag, double and triple click.
+    // -> ADR-0013 -- §8: nothing is handled, so pi-tui selects text here
     if (event.type === "press") {
       this.focusedPane = "detail";
       this.onFocus?.();
@@ -233,7 +220,6 @@ export class LedgerView implements Component, Focusable {
   }
 
   invalidate(): void {
-    // Stateless.
   }
 
   private getFilteredEntries(): LedgerEntry[] {
@@ -245,7 +231,6 @@ export class LedgerView implements Component, Focusable {
     });
   }
 
-  /** What the list's panel says: how many records, how many are open, and the filter that is on. */
   listText(): PanelText {
     const filtered = this.getFilteredEntries();
     const open = filtered.filter((entry) => entry.status === "open").length;
@@ -257,7 +242,6 @@ export class LedgerView implements Component, Focusable {
     };
   }
 
-  /** What the detail's panel says: the record, its status, when it was written, and the keys. */
   detailText(): PanelText {
     const entry = this.selectedEntry();
     const keys = ["h back", "j/k scroll", "^d/^u half a page"];
@@ -291,7 +275,7 @@ export class LedgerView implements Component, Focusable {
     return filtered.map((entry, idx) => this.renderRow(entry, handles[idx] ?? "", idx === this.selectedIndex, width, columns));
   }
 
-  /** Status first, as one mark in a column of its own: which records are open is what the list is read for. */
+  // -> ADR-0013 -- §4: which records are open is what the list is read for
   private renderRow(entry: LedgerEntry, handle: string, selected: boolean, width: number, columns: { handle: number; kind: number }): string {
     const mark = entry.mark === undefined ? "" : `${tokens.warn(`◆ ${entry.mark.action}`)} `;
     const head = `${selected ? tokens.accent("▌") : " "}${tokens.ledger(handle.padEnd(columns.handle))} ${statusMark(entry.status).mark} ${mark}${tokens.muted(entry.kind.padEnd(columns.kind))} `;
@@ -322,7 +306,7 @@ export class LedgerView implements Component, Focusable {
     return lines;
   }
 
-  /** The two panes as one column: a stand-alone frame. The app lays the panes out itself. */
+  /** The two panes as one column, for a stand-alone frame: the app lays the panes out itself. */
   render(width: number): string[] {
     return [...this.listPane.render(width), ...this.detailPane.render(width)];
   }
