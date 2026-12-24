@@ -1269,7 +1269,7 @@ for (const how of ["steer", "followUp", "skill", "now"]) {
       stand.release();
       const skill = { name: "probe", description: "", path: join(root, "SKILL.md"), body: "PROBE_PAGE" };
       const sent = how === "skill"
-        ? await sendAndGoOn(session, "steer", () => submitSkillInput(session, skill, "and ANOTHER_LINE", "steer"), true)
+        ? await sendAndGoOn(session, "steer", () => submitSkillInput(session, skill, "and ANOTHER_LINE", "steer"))
         : await sendAndGoOn(session, how, async () => {
           // The reply must not go on, and end its run, before the message is in.
           await new Promise((resolve) => setTimeout(resolve, 60));
@@ -1280,8 +1280,8 @@ for (const how of ["steer", "followUp", "skill", "now"]) {
       await sent.wait(BACKGROUND_CONTEXT);
       const bodies = stand.bodies().map((body) => JSON.stringify(body.messages));
       const read = bodies.findIndex((body) => body.includes("ANOTHER_LINE"));
-      // The page of a skill takes a step of the run for itself, and the line can come after that step.
-      if (how === "skill") assert.ok(read > 0); else assert.equal(read, 1, "the next request has the line");
+      assert.equal(read, 1, "the next request has the line");
+      if (how === "skill") assert.match(bodies[read], /PROBE_PAGE.*ANOTHER_LINE/);
       assert.equal(bodies[read].includes("forty-two."), how !== "now", "whether the held reply went on to its end");
       assert.equal(stand.requests(), read + 1, "nothing is asked twice, and no model is unloaded");
     } finally {
@@ -1292,7 +1292,8 @@ for (const how of ["steer", "followUp", "skill", "now"]) {
   });
 }
 
-// Break caught: the end of the pause sent the queue on by itself, and the new line waited for a whole reply to the old one.
+// Breaks caught: the end of the pause sent the queue on by itself, and the new line waited for a whole reply to the old
+// one. And a skill's page was waited for, but its run was stopped, so nothing was sent any more.
 test("a message sent now, while a reply is held and another message waits, is read at once together with that one", async () => {
   const { root, brain, cleanup } = await fixture();
   const stand = await pausedServer(["The answer is "], ["forty-two."]);
@@ -1302,11 +1303,12 @@ test("a message sent now, while a reply is held and another message waits, is re
   try {
     await submitInput(session, "what is the answer?");
     await waitUntil(() => session.freeze.live(), "the response body");
-    const waiting = await submitInput(session, "WAITING_LINE", "followUp");
+    const skill = { name: "probe", description: "", path: join(root, "SKILL.md"), body: "PROBE_PAGE" };
+    const waiting = await submitSkillInput(session, skill, "WAITING_LINE", "followUp");
     await togglePause(session);
     const sent = await sendAndGoOn(session, "now", () => submitInput(session, "NEW_LINE", "steer"));
     await Promise.all([waiting.wait(BACKGROUND_CONTEXT), sent.wait(BACKGROUND_CONTEXT)]);
-    assert.match(JSON.stringify(stand.bodies()[1].messages), /WAITING_LINE.*NEW_LINE/);
+    assert.match(JSON.stringify(stand.bodies()[1].messages), /PROBE_PAGE.*WAITING_LINE.*NEW_LINE/);
   } finally {
     await closeLiveSession(session);
     await stand.close();
