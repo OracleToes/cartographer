@@ -12,6 +12,7 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc --project tsconfig.json",
+    "lint": "biome lint",
     "lint:comments": "node scripts/lint-comments.mjs",
     "test": "node test/guard.mjs",
     "start": "npm run build && node bin/carto.mjs",
@@ -26,6 +27,7 @@
     "@earendil-works/pi-tui": "1.11.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@types/node": "26.6.12",
     "typescript": "7.1.2"
   },

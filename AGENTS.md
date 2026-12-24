@@ -36,6 +36,7 @@ it is not to be read, then collapse to remove it.
 | [tomooshi/condensed-milk-pi](https://github.com/tomooshi/condensed-milk-pi) | person | Evaluated for context compression and bash output filtering; not adopted (retroactive masking conflicts with Carto's short-generation collapse model) | reference only (not adopted) |
 | [dense-analysis/ale](https://github.com/dense-analysis/ale) | person | Reference for asynchronous linting and diagnostics in projects Carto works on | reference only |
 | [turri-oss/turri](https://github.com/turri-oss/turri) | person | Reference for regenerative coding, ***plain specifications, and orchestration | reference only |
+| [Biome](https://biomejs.dev) | agent | Lint rules for TypeScript, JavaScript and JSON: `npm run lint`, and in an editor that runs Biome. Its formatter is off, because the code is formatted by hand (`biome.jsonc` says why) | `@biomejs/biome` 2.6.12 (dev) |
 
 - When the person gives a link, record it here in the same turn. A link that is
   only in a chat gets lost.

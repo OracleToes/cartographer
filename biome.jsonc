@@ -1,0 +1,24 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  // Check only files that git tracks or would track: not dist/ or node_modules/.
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  // The code is formatted by hand, and no line width makes Biome's formatter
+  // agree with it: it would rewrite nearly every file. So Biome only lints here.
+  "formatter": { "enabled": false },
+  // The imports are grouped by hand too.
+  "assist": { "actions": { "source": { "organizeImports": "off" } } },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "suspicious": {
+        // A terminal program matches escape sequences on purpose.
+        "noControlCharactersInRegex": "off"
+      },
+      "correctness": {
+        // `[^]` is used on purpose: it matches any character, newlines included.
+        "noEmptyCharacterClassInRegex": "off"
+      }
+    }
+  }
+}
