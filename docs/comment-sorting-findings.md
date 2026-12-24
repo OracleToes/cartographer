@@ -22,12 +22,16 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 12 | `src/runtime/projection-files.ts` `writeSnapshot` | A crash between the two renames of a rebuild in place leaves the new head beside the old sidecar. The transcript pairs Chat by position, so the records after a missing one would get the wrong id (this last part was only read) | reproduced with a forced failure of the second rename |
 | 13 | `src/runtime/live-session.ts` `openLiveSession` | The first head gets no `fileHandles`, so its pinned files show a bare path, also when they have an `F` handle | reproduced |
 | 14 | SPEC §5.3, `src/domain/state-block.ts` `gatherStateInput` | The spec says that the state lists every entry with a mark. Marks on archived and on ephemeral items are not listed | reproduced for a pinned item; read for archived ones |
-| 15 | `src/ui/app.ts` `syncContextView` | It numbers the entries after `wireOrdered` has dropped an omitted entry, and the transcript numbers them before. After such an omit, every later handle in the Context view is too low: the same item was X3 in the transcript and X2 in the Context view. SPEC §5.4 says that an omit never shifts a number | reproduced |
-| 16 | `src/ui/context-view.ts` `ContextView.build` | The stand-in for an omitted result gets an invented handle, such as `R1`. SPEC §5.4 says that it has none | reproduced |
-| 17 | `src/ui/context-view.ts` | SPEC §8 says that the state row is highlighted for a waiting pin that has no row of its own, such as a file. In the app no row is | read |
-| 18 | `src/ui/app.ts` | The hint of the Context view's pin command says "Atlas and Ledger are pinned only in the archive". That is false for the Atlas | read |
+| 15 | `src/ui/app.ts` `syncContextView` | **The Context view can show wrong `X` handles, and the agent can then keep the wrong item.** The app numbers the entries after `wireOrdered` has dropped those that send nothing; the transcript and the agent number the whole log. Causes: a reply that is interrupted or fails after it began, also by "send now"; and an omit that removes the last part of a message, a `chat` call, a skill page or a restored message. `X` handles after that entry are too low until the next collapse. In a test the view said `X4` for item `X5`; the agent called `collapse` with `keep: ["X4"]`, got no error, and lost the item. `archive` and `delete` refuse an `X`. The person's own keys act on the right row, but a handle that the agent names can lead them to the wrong one | reproduced with real sessions, without the terminal |
+| 16 | `src/ui/context-view.ts` `ContextView.build` | The stand-in for a missing result gets an invented handle, a count of the result rows. It can repeat a real handle: two rows said `R2`. It also happens while a tool runs, with nothing omitted. SPEC §5.4 says that it has none | reproduced |
+| 17 | `src/ui/context-view.ts` | SPEC §8 says that the state row is highlighted for a waiting pin that has no row of its own, such as a file. In the app no row is | reproduced |
+| 18 | `src/ui/app.ts` | The hint of the Context view's pin command says "Atlas and Ledger are pinned only in the archive". That is false for the Atlas | read by two agents |
 | 19 | SPEC §6.3 | It says that the tree is shown without handles when their table cannot be read. The handles read before stay on their rows | reproduced |
 | 20 | `src/runtime/gitignore.ts` `globToRegex` | `[]a]` is a class of `]` and `a` in git, and matches nothing here. `x/p**q` matches `x/p/q` here, and not in git | reproduced |
+| 21 | `src/ui/app.ts` `generationHandles`, `liveCardsOf` | A streaming card shows no handle, because the numbering and the card use different keys | reproduced |
+| 22 | the same functions | While a tool runs, its card shows the next free `X` (`X3`), not the handle its call has (`X2`). The next item will be `X3` | reproduced |
+| 23 | `src/ui/context-view.ts` `handleInput` | In the single pane, `h` on an open entry goes to the heading and leaves the entry open. In the Tree `h` closes it | reproduced |
+| 24 | `src/ui/transcript.ts` `panelText` | The transcript's border does not show that `!` is armed; the Context view's does | read |
 
 ## Hacks and leftovers
 
@@ -62,5 +66,4 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 - A test that the live block has no `pinned` clause when nothing is pinned.
 - A type for `PendingWrite.action`: it would have caught `unmark`.
 - A test that both views give the same handles after a whole entry is omitted, and that the stand-in has none.
-- A test that `wireOrdered` gives the order of pi-durable's `orderToolResults`: it is a copy made by hand.
 - A type for a list in log order, so that `promptItemsOf` refuses one that `wireOrdered` made.

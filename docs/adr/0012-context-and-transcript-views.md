@@ -39,12 +39,19 @@ is one ephemeral item and `R` is a call's result. A `bash` result is `S`, becaus
 it is quoted far more than it is cited.
 
 A number is never moved or reused. Removing an item leaves every other handle
-where it was. So a handle means the same thing in the transcript, in the Context
-view and in the agent's own prompt. `promptHandles` only reads the numbers: it
-counts nothing, and nothing moves when an item goes.
+where it was. So a handle is meant to be the same in the transcript, in the
+Context view and in the agent's own prompt. `promptHandles` only reads the
+numbers: it counts nothing, and nothing moves when an item goes.
+
+The Context view does not do this yet. The app gives it a list from which
+`wireOrdered` has dropped the entries that send nothing: an entry the person
+omitted whole, or a reply that was interrupted or failed. After such an entry the
+`X` handles in the Context view are too low until the next collapse. A stamped
+result keeps its right handle.
 
 `promptItemsOf` feeds the numbering every entry it is given, in log order, an
-omitted one included: the numbers of an omitted entry stay taken.
+omitted one included: the numbers of an omitted entry stay taken. This holds only
+when it is given the whole log, not a list that `wireOrdered` made.
 
 The handle is also written on the item. A pin made from the item then keeps the
 number it landed with.
@@ -62,8 +69,10 @@ A pin has no number of its own. It is named by the entry it marks: `P A3`. It is
 the same pin in the block, in the head and over an archived item, and the name
 says which entry without a second table to look it up in.
 
-An item that has not landed yet, such as a streaming card, continues from the
-last number each letter has used (`lastNumbers`).
+An item that has not landed yet, such as a streaming card, continues from the last
+number each letter has used (`lastNumbers`). Today a streaming card shows no
+handle, because the numbering and the card use different keys. The card of a
+running tool shows the next free `X`, not the handle its call landed with.
 
 A Context view that is given no numbering counts its rows itself. That is right
 for a frame that stands alone.
@@ -75,7 +84,8 @@ sent. The package does not export it, so `wireOrdered` mirrors it for entries.
 Handles, the Context view and its payload all read this order.
 
 - An entry's first message stands for the entry. An entry whose list of messages
-  is empty (an omitted result) is left out.
+  is empty is left out: any entry that was omitted whole, and a reply that was
+  interrupted or failed.
 - The results of an assistant message are taken from anywhere before the next
   assistant message, and put directly after it, in call order.
 - A call with no result gets the "unavailable" result that pi-durable makes up.
@@ -84,6 +94,9 @@ Handles, the Context view and its payload all read this order.
 
 A result that is in the log but was omitted is gone, not pending. The stand-in
 that the prompt writes for it is no item, and `promptItemsOf` gives it no handle.
+The Context view does not follow this yet: it shows the stand-in as `R` and a
+count of the results so far, also for a call that still runs. That number can
+belong to another item.
 
 ## 4. Results
 
@@ -126,8 +139,9 @@ The handles of the working items in the head are read from its Pinned part only.
 ## 6. The rows of the head
 
 The head is frozen, so it can hold what the Brain no longer holds, or holds
-differently. The model still reads it, so it has a row, and the row says that it
-leaves at the next collapse.
+differently. The model still reads it, so it has a row. When the Brain no longer
+holds the record, or the pin was taken off, the row says that it leaves at the
+next collapse.
 
 Nothing is listed in the head that the head does not hold. A record or a pin that
 waits for the next collapse has no row there. It shows where it really is: a
@@ -166,11 +180,13 @@ request, so with kept state messages there is no tail.
 
 A pin placed since the freeze is not in the head and has no row there. The item it
 pins is a body row now, so that row carries the pin and says that it waits for the
-collapse, the way a row marked for delete says so.
+collapse, the way a row marked for delete says so. A person's line with no Chat
+record shows the pin only.
 
 A file pinned since the freeze has no other row. In a stand-alone frame the state
 block at the tail lists every pin, so the tail carries the highlight for the file,
-and for the waiting items too, and names them.
+and for the waiting items too, and names them. In the app no row shows it yet;
+SPEC.md §8 says that the state row does.
 
 ## 8. List, detail and fold
 
@@ -193,8 +209,8 @@ closes every section to its heading, or opens them all.
 `tab` swaps the two ways of reading an entry that has two: as a person reads it,
 and as the model receives it.
 
-`h` works as in the Tree: it closes what is open under the cursor, else it goes up
-to the heading.
+`h` goes from an entry to its heading, and on a heading it closes the section. It
+does not close an open entry; `enter` does.
 
 ## 9. The cursor
 
@@ -240,7 +256,8 @@ letters in any order are found in every long text.
   out: the detail has it.
 - The name of a state row is its form. `current` is a badge, and a row that is
   history is drawn faint, so the one report that is current stands out.
-- A result says how many lines it is before its first line.
+- A result says how many lines it is before its first line, when it has more than
+  one.
 - The pending action comes before the name and the preview, so it survives a
   narrow pane.
 - In the split's list a row is always one line. Its mark and pin are cut to a
@@ -281,14 +298,14 @@ it. Pinning the call item instead would not hold the words against the agent, an
 would carry them twice into the next head. Before the record exists, or when it is
 gone, `p` says so and pins nothing.
 
-A person's line with no Chat record is an ephemeral `X`. `p` pins that item in both
-views, and the row wears the item's pin.
+A person's line with no Chat record (a restored message, a skill's page) is an
+ephemeral `X`. `p` pins that item in both views, and the row wears the item's pin.
 
 A card in flight can be copied, but only a landed card can be marked or pinned.
 
-An armed `!` means a rebuild in place, not a collapse, and the border says so. A
-key that turns out to be the most expensive operation there is would be worse than
-no key at all.
+An armed `!` means a rebuild in place, not a collapse, and the Context view's
+border says so. A key that turns out to be the most expensive operation there is
+would be worse than no key at all.
 
 The cursor in the transcript is a bar in the margin. It is red while the next `a`
 archives.
@@ -387,8 +404,10 @@ there.
 In the transcript:
 
 - A click on a header folds or opens the card.
-- A folded round is one object: a click on any of its rows opens it. An open round
-  is a container of cards, so only its header folds it again.
+- A folded round is one object: a click on its row opens it. Chat under it has its
+  own header: a click there folds or opens the Chat, and a click on the Chat's
+  text does nothing. An open round is a container of cards, so only its header
+  folds it again.
 - When the body is longer than its window, a click on the body or on the rule shows
   it in full, and another returns to the window. A short body already shows
   everything: there is no full view to go to, and a click on it must not fold it.
