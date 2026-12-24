@@ -39,16 +39,18 @@ is one ephemeral item and `R` is a call's result. A `bash` result is `S`, becaus
 it is quoted far more than it is cited.
 
 A number is never moved or reused. Removing an item leaves every other handle
-where it was. So a handle is the same in the transcript, in the Context view and
-in the agent's own prompt. `promptHandles` only reads the numbers: it counts
-nothing, and nothing moves when an item goes.
+where it was. So the handle of a landed item is the same in the transcript, in the
+Context view and in the agent's own prompt, with one exception today: the card of
+a running tool (below). `promptHandles` only reads the numbers: it counts nothing,
+and nothing moves when an item goes.
 
 `wireOrdered` drops the entries that send nothing: an entry the person omitted
 whole, or a reply that was interrupted or failed. Their numbers stay taken, so the
 handles are read from the whole log and never from the entries that are left.
-`contextPrompt` gives the Context view both from one log. Until 2026-12-24 the app
-numbered the entries that were left. Every later `X` was then too low, and the
-agent could keep the wrong item.
+`contextPrompt` gives the Context view the entries and their handles from one log.
+Until 2026-12-24 the app numbered the entries that were left. When a dropped entry
+had `X` numbers, every later `X` was then too low, and the agent could keep the
+wrong item.
 
 `promptItemsOf` feeds the numbering every entry it is given, in log order, an
 omitted one included: the numbers of an omitted entry stay taken. This holds only
@@ -76,8 +78,8 @@ handle, because the numbering and the card use different keys. The card of a
 running tool shows the next free `X`, not the handle its call landed with.
 
 A Context view that is given no numbering counts its rows itself. That is right
-for a frame that stands alone. With a numbering, a row that has no handle in it
-shows none.
+for a frame that stands alone. When a numbering is given, a row that the numbering
+does not know shows no handle.
 
 ## 3. The order of the request
 

@@ -204,7 +204,7 @@ export function promptHandles(items: readonly PromptItem[]): PromptHandles {
 }
 
 // -> ADR-0012 -- §2: rows and handles from one log, so the two cannot come apart
-/** The entries as the request sends them, and the handles of the whole log. */
+/** The entries as the request sends them, and their handles, numbered over the whole log. */
 export function contextPrompt<T extends PromptContextEntry>(log: readonly T[], generation: string, base?: HandleBase): { entries: T[]; handles: PromptHandles } {
   return { entries: wireOrdered(log), handles: promptHandles(promptItemsOf(log, generation, base)) };
 }
