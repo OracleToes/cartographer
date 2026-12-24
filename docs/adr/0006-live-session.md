@@ -436,8 +436,8 @@ in `exclusive`.
 - A steer with no run to steer does not overtake the line that is about to go out.
   It joins the run which that line starts.
 - `/use` waits until the runs have ended before its line is taken from the queue.
-  A skill's page is placed only between two steps of a run, and `/pause` could not
-  act until then.
+  Until 2026-12-24 a page had to be waited for (§3), and `/pause` could not act until
+  then. That reason is gone; the wait is still there.
 - `/resume` while a run is active is dropped at once, so that it does not wait for
   that run and then start another.
 

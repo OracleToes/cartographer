@@ -70,6 +70,7 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 60 | `src/ui/app.ts` `syncContextView` | No test runs it, or any part of `runTui`. A wrong call there passes the whole suite | seen: the bug of row 15 was put back there, and 665 of 665 tests passed |
 | 61 | the state footer, `src/ui/transcript.ts` | When a server gives the same call id in two rounds, the footer names the wrong result (`X6 call bash → S1`, while the stamp says `S2`), and the transcript shows the rows "no results" and "no calls" | reproduced in the app with a fake server |
 | 62 | the header, `src/ui/app.ts` | After a pause that ended the run, the header says "● held" instead of "● paused" when a message waits | seen in the app, on `main` too |
+| 63 | `src/runtime/live-session.ts` `applyOmitNow` | A pause stopped a tool call and a message waits. Taking an item out of the live context then starts the run, while Carto still counts as paused | reproduced with the runtime functions, not in the app; on `main` too |
 
 ## Hacks and leftovers
 
