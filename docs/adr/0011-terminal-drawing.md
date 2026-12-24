@@ -141,7 +141,8 @@ The text or the name of a file may hold anything. What goes through `drawable` o
 `drawableName` (the Tree, the notices) has no escape sequence, no control
 character but the line break, and none of the characters that override, embed or
 isolate a writing direction, because they can reorder a line. A tab becomes four
-spaces. The output of a tool in the transcript does not go through them.
+spaces. The output of a tool does not go through them, in the transcript, the
+Context view or the Jobs view.
 
 ## 9. Markdown
 
