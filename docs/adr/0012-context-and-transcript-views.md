@@ -40,9 +40,8 @@ it is quoted far more than it is cited.
 
 A number is never moved or reused. Removing an item leaves every other handle
 where it was. So the handle of a landed item is the same in the transcript, in the
-Context view and in the agent's own prompt, with one exception today: the card of
-a running tool (below). `promptHandles` only reads the numbers: it counts nothing,
-and nothing moves when an item goes.
+Context view and in the agent's own prompt. `promptHandles` only reads the
+numbers: it counts nothing, and nothing moves when an item goes.
 
 `wireOrdered` drops the entries that send nothing: an entry the person omitted
 whole, or a reply that was interrupted or failed. Their numbers stay taken, so the
@@ -72,10 +71,11 @@ A pin has no number of its own. It is named by the entry it marks: `P A3`. It is
 the same pin in the block, in the head and over an archived item, and the name
 says which entry without a second table to look it up in.
 
-An item that has not landed yet, such as a streaming card, continues from the last
-number each letter has used (`lastNumbers`). Today a streaming card shows no
-handle, because the numbering and the card use different keys. The card of a
-running tool shows the next free `X`, not the handle its call landed with.
+An item that has not landed yet is numbered ahead (`HandleNumbering.ahead`): the
+parts of a reply that streams get the numbers they will have when it lands,
+counted by the same rules over the same log. The card of a running tool shows the
+`X` of its call, which has landed already. When the result lands, the row shows
+the handle of the result.
 
 A Context view that is given no numbering counts its rows itself. That is right
 for a frame that stands alone. When a numbering is given, a row that the numbering

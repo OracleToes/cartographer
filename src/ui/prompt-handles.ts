@@ -1,7 +1,7 @@
 // -> ADR-0012 -- §2: the handles of what has no record of its own
 
 import { stampHandleOf, userText } from "../domain/chat-identity.js";
-import { EMPTY_BASE, HandleNumbering, advanceBase, partKeysOf, stampOfResult, type HandleBase } from "../domain/item-handles.js";
+import { EMPTY_BASE, HandleNumbering, partKeysOf, stampOfResult, type HandleBase } from "../domain/item-handles.js";
 import { footerOfParts, stripFooterParts } from "../domain/state-footer.js";
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
@@ -207,11 +207,6 @@ export function promptHandles(items: readonly PromptItem[]): PromptHandles {
 /** The entries as the request sends them, and their handles, numbered over the whole log. */
 export function contextPrompt<T extends PromptContextEntry>(log: readonly T[], generation: string, base?: HandleBase): { entries: T[]; handles: PromptHandles } {
   return { entries: wireOrdered(log), handles: promptHandles(promptItemsOf(log, generation, base)) };
-}
-
-/** The last number each letter has used, over these items and `base`: an item not landed yet continues from it. */
-export function lastNumbers(items: readonly PromptItem[], base: HandleBase = EMPTY_BASE): HandleBase {
-  return advanceBase(base, items.flatMap((item) => (item.handle === undefined || (item.kind === "person" && item.numbered !== true) ? [] : [item.handle])));
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);

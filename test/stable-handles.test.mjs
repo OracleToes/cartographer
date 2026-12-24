@@ -6,12 +6,14 @@ import test from "node:test";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { LiveDoc } from "@earendil-works/pi-durable";
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 
 import { openBrain } from "../dist/runtime/brain-store.js";
 import { HandleNumbering, advanceBase, resultStamp } from "../dist/domain/item-handles.js";
 import { flattenEntry } from "../dist/domain/dump.js";
 import { STATE_FOOTER_CLOSE, STATE_FOOTER_OPEN, stripFooterParts, withoutResultFooter } from "../dist/domain/state-footer.js";
+import { liveCardsOf } from "../dist/ui/app.js";
 import { ContextView } from "../dist/ui/context-view.js";
 import { estimateTokens } from "../dist/domain/estimate.js";
 import { emptyBrain } from "../dist/domain/records.js";
@@ -405,4 +407,53 @@ test("a skill page is named as Carto's, not as the agent's output", async () => 
   }, undefined).text;
   assert.match(text, /^your output: X1 reasoning$/m);
   assert.match(text, /^added by Carto: X2 skill page or restored message$/m);
+});
+
+// Breaks caught: the card of a running tool showed the number of the next item, a card that streams showed none, and after a
+// reply that failed the next number was one that was taken.
+test("a card in flight shows the handle that its item lands with, also after a reply that failed and after a collapse", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const go = join(root, "go");
+  const wait = (n) => call("bash", { command: `until [ -e '${go}${n}' ]; do sleep 0.01; done; echo ${n}` }, `w${n}`);
+  const { models, ref } = setup([
+    () => fauxAssistantMessage([fauxText("half a rep")], { stopReason: "error", errorMessage: "invalid request" }),
+    round(fauxThinking("a thought"), fauxText("an idea"), wait(1), call("bash", { command: "echo side" }, "side")),
+    round(call("sleep", {}, "end")),
+    round(fauxText("more"), wait(2)),
+    round(call("sleep", {}, "end2")),
+  ]);
+  const options = { root, brain, models, model: ref, person: "OracleToes" };
+  let session = await openLiveSession(options);
+  const numbered = (log) => { const numbering = new HandleNumbering(session.state.handleBase); for (const entry of log) numbering.feed(entry); return numbering; };
+  /** The handles on the cards while the round's command waits, and those the items have after the run. */
+  const oneRound = async (n) => {
+    const sent = await submitInput(session, "go on");
+    let live;
+    do {
+      await new Promise((done) => setTimeout(done, 5));
+      live = await session.harness.snapshot(LiveDoc, session.conversation.id, BACKGROUND_CONTEXT);
+    } while (!(live?.tools ?? []).some((slot) => slot.callId === `w${n}` && slot.status === "running"));
+    const during = await sessionTranscript(session);
+    const running = liveCardsOf(live, numbered(during)).find((card) => card.id === `livetool-w${n}`)?.handle;
+    writeFileSync(`${go}${n}`, "");
+    await sent.wait(BACKGROUND_CONTEXT);
+    await waitForRunEnd(session);
+
+    const log = await sessionTranscript(session);
+    const all = numbered(log);
+    const at = log.findIndex((entry) => JSON.stringify(entry.model).includes(`"w${n}"`));
+    const { id, model: [message], partKeys } = log[at];
+    assert.equal(running, all.callHandles(id, `w${n}`).x, "the card of the running command has the number of its call");
+    // What the watch holds while this reply streams, over the log as it was then.
+    const cards = liveCardsOf({ generation: { attempt: 0, message } }, numbered(log.slice(0, at)));
+    assert.deepEqual(cards.map((card) => card.handle), partKeys.map((key) => all.partHandle(id, key)), "each streaming card has its item's number");
+    return cards.map((card) => card.handle);
+  };
+  try {
+    await run(session, "go").catch(() => undefined);
+    assert.deepEqual(await oneRound(1), ["X2", "X3", "X4", "X5"], "the failed reply keeps X1");
+    session = (await collapseLiveSession(session, options, "test collapse")).session;
+    const [first] = await oneRound(2);
+    assert.ok(Number(first.slice(1)) > 5, "the numbers go on");
+  } finally { await closeLiveSession(session).catch(() => undefined); await cleanup(); }
 });

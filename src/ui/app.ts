@@ -100,8 +100,8 @@ import { connectTree, keepFromDeleting, treeCommands, type TreeHost } from "./tr
 import { TreeView } from "./tree-view.js";
 import { drawable, toast, tokens } from "./tokens.js";
 import { Column, edgeLine, panel, PaneScrollView, Row, scrolling, SIDE_BY_SIDE_FROM, sided, splitView, topEdge, type SplitOptions, type Viewport } from "./frame.js";
-import { contextPrompt, contextResultRows, transcriptResultText, lastNumbers, promptHandles, promptItemsOf, toolRowHandle, type PromptHandles, type PromptItem } from "./prompt-handles.js";
-import type { HandleBase } from "../domain/item-handles.js";
+import { contextPrompt, contextResultRows, transcriptResultText, promptHandles, promptItemsOf, toolRowHandle } from "./prompt-handles.js";
+import { HandleNumbering } from "../domain/item-handles.js";
 import { enablePromptPathCompletion } from "./prompt-completion.js";
 
 export interface CartoTuiOptions extends LiveSessionOptions {
@@ -230,25 +230,24 @@ function prettyArgs(value: unknown): string {
 
 // -> ADR-0010 -- §11: what a card in flight stands for
 /** The run in flight as cards: the streamed parts in content order, then the tool slots not among them. */
-function liveCardsOf(live: LiveState | undefined, handles: PromptHandles): CardEntry[] {
+export function liveCardsOf(live: LiveState | undefined, numbering: HandleNumbering): CardEntry[] {
   const cards: CardEntry[] = [];
   if (live === undefined) return cards;
   const attempt = live.generation?.attempt ?? 0;
-  const handleOf = (key: string | number): { handle?: string } => {
-    const handle = handles.ephemeral(String(key));
-    return handle === undefined ? {} : { handle };
-  };
+  const named = (handle: string | undefined): { handle?: string } => (handle === undefined ? {} : { handle });
   const slots = new Map((live.tools ?? []).map((slot) => [slot.callId, slot]));
   const seenCalls = new Set<string>();
   const message = live.generation?.message as { content?: unknown } | undefined;
   if (message !== undefined && Array.isArray(message.content)) {
+    const handles = numbering.ahead({ ...message, role: "assistant" });
     (message.content as unknown[]).forEach((part, index) => {
       if (!isRecord(part)) return;
       const id = `live-${attempt}-${index}`;
+      const handle = named(handles[index]);
       if (part.type === "thinking" && typeof part.thinking === "string") {
-        if (part.thinking.length > 0) cards.push({ kind: "reasoning", id, live: true, text: part.thinking, ...handleOf(id) });
+        if (part.thinking.length > 0) cards.push({ kind: "reasoning", id, live: true, text: part.thinking, ...handle });
       } else if (part.type === "text" && typeof part.text === "string") {
-        if (part.text.length > 0) cards.push({ kind: "output", id, live: true, text: part.text, ...handleOf(id) });
+        if (part.text.length > 0) cards.push({ kind: "output", id, live: true, text: part.text, ...handle });
       } else if (part.type === "toolCall") {
         const callId = typeof part.id === "string" ? part.id : undefined;
         if (callId !== undefined) seenCalls.add(callId);
@@ -259,7 +258,7 @@ function liveCardsOf(live: LiveState | undefined, handles: PromptHandles): CardE
           : undefined;
         const args = rawArgs ?? formatToolArgs(part.arguments, name);
         const status = slot?.status ?? (name.length > 0 ? "running" : "pending");
-        cards.push({ kind: "tool", id, live: true, name, args, status, ...handleOf(callId ?? id) });
+        cards.push({ kind: "tool", id, live: true, name, args, status, ...handle });
       }
     });
   }
@@ -273,40 +272,12 @@ function liveCardsOf(live: LiveState | undefined, handles: PromptHandles): CardE
       name: slot.name,
       args: "",
       // -> ADR-0010 -- §11: the slot's call has landed, and the card is found by the call's id
-      ...handleOf(slot.callId),
+      ...named(numbering.newestCall(slot.callId)),
       ...(output === undefined ? {} : { output }),
       status: slot.status,
     });
   }
   return cards;
-}
-
-// -> ADR-0010 -- §11: numbering in flight goes on from what landed, and does not start at `X1`
-/** The handles of the landed items, then of the items in flight, which take the next `X` numbers. */
-function generationHandles(live: LiveState | undefined, landed: readonly PromptItem[], base: HandleBase): PromptHandles {
-  if (live === undefined) return promptHandles(landed);
-  const partial: PromptItem[] = [];
-  const last = lastNumbers(landed, base);
-  const next = (): { handle: string } => ({ handle: `X${++last.X}` });
-  const content = (live.generation?.message as { content?: unknown } | undefined)?.content;
-  if (Array.isArray(content)) {
-    content.forEach((part, index) => {
-      if (!isRecord(part)) return;
-      const id = `live-${index}`;
-      if (part.type === "thinking") partial.push({ kind: "reasoning", key: id, ...next() });
-      else if (part.type === "text") partial.push({ kind: "text", key: id, ...next() });
-      else if (part.type === "toolCall" && typeof part.id === "string") partial.push({ kind: "call", key: id, ...next() });
-    });
-  }
-  const streamed = new Set<string>();
-  for (const part of (Array.isArray(content) ? content : []) as unknown[]) {
-    if (isRecord(part) && part.type === "toolCall" && typeof part.id === "string") streamed.add(part.id);
-  }
-  for (const slot of live.tools ?? []) {
-    if (streamed.has(slot.callId)) continue;
-    partial.push({ kind: "call", key: slot.callId, ...next() });
-  }
-  return promptHandles([...landed, ...partial]);
 }
 
 // -> SPEC.md -- §3.2: the person's pin on a Chat record, which withdraws the agent's mark
@@ -1713,7 +1684,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       session.conversation.entries(query, limit, undefined, ctx),
     );
     let lastItems: readonly unknown[] | undefined = watch.value === undefined ? undefined : entryStream.merge(watch.value).items;
-    let cachedPromptItems: PromptItem[] | undefined;
+    let landed: HandleNumbering | undefined;
     let hadLive = false;
     watch.start(async (call) => {
       if (shutdownRequested || call.kind !== "value" || session !== state.session) return;
@@ -1721,15 +1692,16 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
       const merged = entryStream.merge(call.value);
       const entriesChanged = merged.items !== lastItems;
       lastItems = merged.items;
-      if (entriesChanged || cachedPromptItems === undefined) {
+      if (entriesChanged || landed === undefined) {
         // -> ADR-0010 -- §11: SQLite is not read again at every streamed token
         const landedEntries = (await sessionTranscript(session).catch(() => [])) as unknown as ContextEntryLike[];
-        cachedPromptItems = promptItemsOf(landedEntries, session.generation, session.state.handleBase);
+        landed = new HandleNumbering(session.state.handleBase);
+        for (const entry of landedEntries) landed.feed(entry);
       }
       if (shutdownRequested || session !== state.session) return;
       const live = (call.value.docs[LiveDoc.definition.kind] as LiveState | undefined) ?? LiveDoc.definition.initial();
       // -> ADR-0012 -- §2: an item in flight goes on from the last number
-      const cards = liveCardsOf(live, generationHandles(live, cachedPromptItems, session.state.handleBase ?? { X: 0, R: 0, S: 0 }));
+      const cards = liveCardsOf(live, landed);
       transcript.setLive(cards);
       tui.requestRender();
       const hasLive = cards.length > 0 || live.generation !== undefined || (live.tools?.length ?? 0) > 0;
