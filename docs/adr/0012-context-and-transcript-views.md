@@ -43,11 +43,12 @@ where it was. So a handle is meant to be the same in the transcript, in the
 Context view and in the agent's own prompt. `promptHandles` only reads the
 numbers: it counts nothing, and nothing moves when an item goes.
 
-The Context view does not do this yet. The app gives it a list from which
-`wireOrdered` has dropped the entries that send nothing: an entry the person
-omitted whole, or a reply that was interrupted or failed. After such an entry the
-`X` handles in the Context view are too low until the next collapse. A stamped
-result keeps its right handle.
+The Context view does not show the same handles yet. The app gives it a list from
+which `wireOrdered` has dropped the entries that send nothing: an entry the person
+omitted whole, or a reply that was interrupted or failed. When a dropped entry had
+`X` numbers, the `X` handles after it in the Context view are too low until the
+next collapse. An omitted result or Chat message of the person has none, so it
+shifts nothing. A stamped result keeps its right handle.
 
 `promptItemsOf` feeds the numbering every entry it is given, in log order, an
 omitted one included: the numbers of an omitted entry stay taken. This holds only
