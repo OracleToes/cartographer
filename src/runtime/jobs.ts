@@ -34,8 +34,11 @@ export interface JobSummary {
   readonly unreadLines: number;
   readonly quietMs: number;
   readonly active: boolean;
+  /** 0 for an exited job. */
   readonly runningMs: number;
+  /** Programs it left running, at the last count; 0 for a running job. */
   readonly leftovers: number;
+  /** The file the agent last edited or created after this job started. */
   readonly editedSince?: string;
 }
 
@@ -70,19 +73,23 @@ interface JobRecord {
   stdoutPartial: string;
   stderrPartial: string;
   lastOutputAt: number;
+  /** Highest `seq` already returned to the agent. */
   agentReadSeq: number;
+  /** The unfinished line last returned to the agent. */
   agentReadPartial: string;
   // -> ADR-0002 -- §9: spared once, because its output was unread
   spared: boolean;
   readonly waiters: Set<() => void>;
   // -> ADR-0002 -- §6: a tap has its line before the waiters wake
   readonly taps: Set<(line: string) => void>;
-  // -> ADR-0002 -- §7: -1 when the next `^C` starts at SIGINT again
+  /** Step of the agent's last `^C`, while they follow one another; -1 once it types a line or `^D`. */
   interruptStep: number;
   // -> ADR-0002 -- §1: not a job yet, so nothing may show or name it
   pending: boolean;
+  /** Output arrived that listeners were not told about as a change. */
   unreadFlag: boolean;
   outputChunks: number;
+  /** Undefined when the spawn gave no pid. */
   readonly tree: ProcessTree | undefined;
   // -> ADR-0002 -- §5: the last count, never taken on a timer
   leftovers: number;
@@ -114,6 +121,7 @@ export type JobsChange = "output" | "change";
 const activeTables = new Set<JobTable>();
 let exitHookRegistered = false;
 
+/** Between SIGTERM and SIGKILL when Carto ends. */
 const END_GRACE_MS = 200;
 
 // -> ADR-0002 -- §4: nothing else reaches the jobs when Carto ends
@@ -258,6 +266,7 @@ function formatLine(line: JobLine): string {
   return line.text;
 }
 
+/** The last `MAX_JOB_LINES`; `record.lines` may hold a trim batch more. */
 function retained(record: JobRecord): JobLine[] {
   return record.lines.length > MAX_JOB_LINES ? record.lines.slice(-MAX_JOB_LINES) : record.lines;
 }
@@ -371,6 +380,7 @@ function leftoversOf(table: JobTable, record: JobRecord, scan: ProcessScan, guar
 }
 
 // -> ADR-0002 -- §5: `escapedOnly` is for a job that was just stopped
+/** Returns how many programs were signalled, and how many were left alone. */
 function stopLeftovers(table: JobTable, record: JobRecord, options: { escapedOnly?: boolean; signal?: "SIGTERM" | "SIGKILL" } = {}): { stopped: number; spared: number } {
   if (!mayHaveLeftovers(record) || record.tree === undefined) return { stopped: 0, spared: 0 };
   const root = record.tree.root;
@@ -414,6 +424,7 @@ export function countLeftovers(table: JobTable): void {
 const programs = (n: number): string => `${n} program${n === 1 ? "" : "s"}`;
 
 // -> ADR-0002 -- §6: never kills the process
+/** True once settled or exited; false when `waitMs` passed or `signal` aborted. */
 async function waitForSettle(
   record: JobRecord,
   waitMs: number,
@@ -602,6 +613,7 @@ export function refuseJobWaitOnce(table: JobTable, handle: string): boolean {
   return true;
 }
 
+/** `again` says how to wait all the same. */
 export const jobWaitRefusal = (handle: string, not: "Not waiting" | "Not resting", again: string): string =>
   `${not}: ${handle} keeps running without you, and the state names it when it exits. First do work that does not need its result. Do not read ${handle} again and again, and do not start a command to pass the time. If nothing else can go on until ${handle} ends, ${again}.`;
 
@@ -726,6 +738,7 @@ function resultOf(record: JobRecord, settled: boolean, output: string, omittedLi
   };
 }
 
+/** For the person, from the `jobs` view; the agent starts commands with `runCommand`. */
 export async function startJob(
   table: JobTable,
   options: { command: string; label?: string; waitMs?: number; signal?: AbortSignal },
@@ -742,6 +755,7 @@ export async function startJob(
   return resultOf(record, settled, output, omittedLines);
 }
 
+/** Resolves on exit, after `waitMs`, or when `signal` aborts; never kills the process. */
 function waitForExit(record: JobRecord, waitMs: number, signal?: AbortSignal): Promise<void> {
   if (record.status === "exited" || waitMs <= 0 || signal?.aborted === true) return Promise.resolve();
   return new Promise<void>((resolve) => {
@@ -760,6 +774,7 @@ function waitForExit(record: JobRecord, waitMs: number, signal?: AbortSignal): P
   });
 }
 
+/** `seen`: the text came; `exited`: the process ended first; `waited`: the time passed. */
 export type UntilEnd = "seen" | "exited" | "waited";
 
 const untilIsExit = (until: string): boolean => until.trim().toLowerCase() === "exit";
@@ -853,7 +868,9 @@ export function watchJob(table: JobTable, handle: string, until: string | undefi
 }
 
 export interface BashCallResult extends JobActionResult {
+  /** Only when the call named `until`. */
   readonly until?: UntilEnd;
+  /** False when the process exited within the wait. */
   readonly kept: boolean;
   // -> ADR-0002 -- §7: it may be waiting for input
   readonly silent: false | "since start" | "since input";
@@ -1104,6 +1121,7 @@ export function hasJob(table: JobTable, handle: string): boolean {
 }
 
 // -> ADR-0002 -- §9: spares unread output once, and leftovers always
+/** Returns the handles it removed. */
 export function sweepExitedJobs(table: JobTable, keep: Iterable<string> = []): string[] {
   const kept = new Set([...keep].map(normalizeHandle));
   const removed: string[] = [];

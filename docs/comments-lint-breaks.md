@@ -18,3 +18,5 @@ are in `skills/delete-comments/SKILL.md`. Nothing here is fixed.
 | 11 | A dotted name that ends like a file, `// -> Response.json`, is taken for a file and refused. `// -> Response::json` works | low | verifier |
 | 12 | A pointer to a file that is gone passes when the file was in the top folder and its ending is not in `FILE_NAME`, such as `gone.txt` | low | verifier |
 | 13 | A pointer in a listed file that is not `.ts` or `.mjs` is neither counted nor checked | low | verifier |
+| 14 | A Contract is known by its form only. A line that repeats the name passes when it is written `/** … */` above a declaration | high | builder |
+| 15 | A `const` inside a function counts as a declaration, so a comment on a step can pass as a Contract there | medium | builder |

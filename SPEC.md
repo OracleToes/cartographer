@@ -1651,7 +1651,8 @@ Cartographer ships these skills in `skills/`:
 - `last30days` describes the `last30days` research command; the command itself
   is installed by the person.
 - `delete-comments` is a procedure to sort code comments, delete or move them,
-  and keep new ones out with a lint rule.
+  keep the one-line ones that say what a declaration promises, and keep other new
+  ones out with a lint rule.
 - `running-apps` teaches a small model to run one instance of an app at a time,
   to read its output, and to stop it.
 - `lean-reading` teaches a small model to find code with `rg -n` and read only
