@@ -4,7 +4,7 @@ import { matchesKey, visibleWidth, type Component, type Focusable, type TuiMouse
 import type { Skill } from "../runtime/skills.js";
 import type { PanelText } from "./frame.js";
 import { wrapText } from "./selection.js";
-import { canvasLine, columnWidth, padColumn, selectedLine, tokens, truncateToWidth } from "./tokens.js";
+import { canvasLine, columnWidth, drawableName, padColumn, plainText, selectedLine, tokens, truncateToWidth } from "./tokens.js";
 
 export interface SkillsViewData {
   skills: readonly Skill[];
@@ -19,7 +19,7 @@ export interface SkillsViewData {
 type Row = { group: string; skill?: undefined } | { group: string; skill: Skill };
 
 /** An empty group holds the skills that sit on their own, in no repository. */
-const groupLabel = (group: string): string => (group === "" ? "on their own" : group);
+const groupLabel = (group: string): string => (group === "" ? "on their own" : drawableName(group));
 
 export class SkillsView implements Component, Focusable {
   focused = false;
@@ -170,7 +170,7 @@ export class SkillsView implements Component, Focusable {
   detailText(): PanelText {
     const skill = this.selectedSkill();
     return {
-      title: skill === undefined ? tokens.muted("page") : tokens.bold(tokens.text(skill.name)),
+      title: skill === undefined ? tokens.muted("page") : tokens.bold(tokens.text(drawableName(skill.name))),
     };
   }
 
@@ -186,7 +186,7 @@ export class SkillsView implements Component, Focusable {
       ];
     }
     // -> ADR-0013 -- §6: the column stays inside the pane, however long a name is
-    const column = Math.min(columnWidth(rows.map((row) => row.skill?.name ?? "")), Math.max(8, width - 10));
+    const column = Math.min(columnWidth(rows.map((row) => drawableName(row.skill?.name ?? ""))), Math.max(8, width - 10));
     const lines = rows.map((row, index) => {
       const selected = index === this.selectedIndex;
       const cursor = selected ? tokens.accent("▌") : " ";
@@ -197,13 +197,13 @@ export class SkillsView implements Component, Focusable {
       } else {
         const on = this.data.enabled.includes(row.skill.name);
         const ink = on || selected ? tokens.text : tokens.muted;
-        const name = truncateToWidth(row.skill.name, column, "…");
+        const name = truncateToWidth(drawableName(row.skill.name), column, "…");
         const next = this.data.armed === row.skill.name ? tokens.warn(" · next message") : "";
         const draw = (shown: string): string => `${cursor}  ${on ? tokens.agent("●") : tokens.faint("○")} ${on ? tokens.bold(ink(shown)) : ink(shown)}`;
         const state = `  ${on ? tokens.agent("on") : tokens.faint("off")}${next}`;
         text = `${padColumn(draw(name), column + 5)}${state}`;
         // -> ADR-0013 -- §6: that a skill is armed is worth more than its place in the column
-        if (next !== "" && visibleWidth(text) > width) text = `${draw(row.skill.name)}${state}`;
+        if (next !== "" && visibleWidth(text) > width) text = `${draw(drawableName(row.skill.name))}${state}`;
       }
       return selected ? selectedLine(text, width, this.focused) : canvasLine(text, width);
     });
@@ -215,10 +215,10 @@ export class SkillsView implements Component, Focusable {
     const skill = this.selectedSkill();
     if (skill === undefined) return [canvasLine("", width)];
     const inner = Math.max(16, width - 4);
-    const lines = ["", ...wrapText(skill.path, inner).map((line) => tokens.faint(line))];
-    if (skill.description !== "") for (const wrapped of wrapText(skill.description, inner)) lines.push(tokens.muted(wrapped));
+    const lines = ["", ...wrapText(drawableName(skill.path), inner).map((line) => tokens.faint(line))];
+    if (skill.description !== "") for (const wrapped of wrapText(drawableName(skill.description), inner)) lines.push(tokens.muted(wrapped));
     lines.push("");
-    for (const text of skill.body.split("\n")) {
+    for (const text of plainText(skill.body).split("\n")) {
       for (const wrapped of text === "" ? [""] : wrapText(text, inner)) lines.push(tokens.text(wrapped));
     }
     return lines.map((line) => canvasLine(`  ${line}`, width));

@@ -28,7 +28,7 @@ import { runEndText } from "./run-end.js";
 import { clearScratch } from "./paths.js";
 import type { ModelRef } from "./config.js";
 import { advertisesCapacity, findModel, formatModelRef, indexModels } from "./model-catalog.js";
-import { createLineQueue } from "./line-queue.js";
+import { createLineQueue, type Question } from "./line-queue.js";
 import { createJobTable, formatExit, stopAllJobs, summarizeJobs } from "./jobs.js";
 import { scanSkills, skillRoots, toggledSkills } from "./skills.js";
 
@@ -201,8 +201,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   const rl = createInterface({ input: options.input, terminal: inputIsTTY });
   const lines = createLineQueue();
   let linesSeen = 0;
-  let wipeArmed = false;
-  let scratchClearArmed = false;
+  /** The question that the last nonempty line asked. */
+  let openQuestion: Question | undefined;
   let closing = false;
   let sessionClosed = false;
   let failure: SessionFailed | undefined;
@@ -440,7 +440,6 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     const want = to ?? !session.state.paused;
     // -> ADR-0006 -- §13: held first: the pause can end the run, and the next line would go out
     if (want) lines.hold();
-    cancelConfirmation();
     try {
       if (!want && session.state.paused) {
         await goOn(false);
@@ -455,7 +454,6 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   };
 
   const steer = async (message: string): Promise<void> => {
-    cancelConfirmation();
     if (!session.state.paused) return sendSteer(message);
     pausedSteers.push(message);
     writeLine(output, "(the agent is paused: it gets this at /pause off)");
@@ -465,39 +463,50 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
   /** No run to steer, and a line waits that will start one. */
   const nothingToSteer = (): boolean => !session.state.paused && !live && unanswered.size === 0 && lines.waiting() > 0 && !closing && failure === undefined;
 
-  /** Calls off a wipe or a scratch clear that waits for its confirmation. */
-  const cancelConfirmation = (): void => {
-    if (wipeArmed) { wipeArmed = false; writeLine(output, "(wipe cancelled)"); }
-    if (scratchClearArmed) { scratchClearArmed = false; writeLine(output, "(scratch clear cancelled)"); }
+  // -> ADR-0006 -- §13: called for each nonempty line as it is read, so no other line can come between
+  /** The question this line asks or confirms. A line that does neither calls off the one before it. */
+  const questionOf = (line: string): Question | undefined => {
+    const before = openQuestion;
+    openQuestion = undefined;
+    if (before !== undefined) {
+      if (line === (before.about === "wipe" ? "/wipe confirm" : "/scratch confirm")) return before;
+      before.calledOff = true;
+      if (before.asked) writeLine(output, `(${before.about} cancelled)`);
+    }
+    if (line === "/wipe") openQuestion = { about: "wipe", asked: false, calledOff: false };
+    if (line === "/scratch clear") openQuestion = { about: "scratch clear", asked: false, calledOff: false };
+    return openQuestion;
+  };
+  /** Asks the person. When a later line has already called it off, that is said right under it. */
+  const ask = (question: Question | undefined, words: string): void => {
+    writeLine(output, words);
+    if (question === undefined) return;
+    question.asked = true;
+    if (question.calledOff) writeLine(output, `(${question.about} cancelled)`);
   };
 
   /** Carry out a line that is not for the agent (`COMMAND`). */
-  const command = async (line: string): Promise<void> => {
+  const command = async (line: string, question: Question | undefined): Promise<void> => {
     if (line === "/wipe") {
-      wipeArmed = true;
-      writeLine(output, `Wipe ${options.root}/.brain? This permanently deletes the Brain, archive, history and project settings, and removes the scratch folder .scratch/carto; project files and global config remain. Type /wipe confirm to delete and start fresh; any other line cancels.`);
+      ask(question, `Wipe ${options.root}/.brain? This permanently deletes the Brain, archive, history and project settings, and removes the scratch folder .scratch/carto; project files and global config remain. Type /wipe confirm to delete and start fresh; any other line cancels.`);
       return;
     }
     if (line === "/wipe confirm") {
-      if (!wipeArmed) { writeLine(error, "(run /wipe first; confirmation was not armed)"); return; }
-      wipeArmed = false;
+      if (question === undefined) { writeLine(error, "(run /wipe first; confirmation was not armed)"); return; }
       await wipeSession();
       return;
     }
     if (line === "/scratch clear") {
-      scratchClearArmed = true;
-      writeLine(output, `Clear ${options.root}/.scratch/carto? This deletes everything in the agent's scratch folder — probes, captured output and spill files — and recreates the folder empty. Project files stay. Type /scratch confirm to delete; any other line cancels.`);
+      ask(question, `Clear ${options.root}/.scratch/carto? This deletes everything in the agent's scratch folder — probes, captured output and spill files — and recreates the folder empty. Project files stay. Type /scratch confirm to delete; any other line cancels.`);
       return;
     }
     if (line === "/scratch confirm") {
-      if (!scratchClearArmed) { writeLine(error, "(run /scratch clear first; confirmation was not armed)"); return; }
-      scratchClearArmed = false;
+      if (question === undefined) { writeLine(error, "(run /scratch clear first; confirmation was not armed)"); return; }
       const result = await clearScratch(options.root, options.scratch);
       if (result.error !== undefined) writeLine(error, `(clear scratch: ${result.error})`);
       else writeLine(output, `carto: cleared ${options.root}/.scratch/carto; the folder is empty again.`);
       return;
     }
-    cancelConfirmation();
     if (line === "/help") {
       writeLine(output, HELP);
       return;
@@ -646,6 +655,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     linesSeen += 1;
     const line = raw.trim();
     if (line === "") return;
+    const question = questionOf(line);
     if (line === "/pause" || line.startsWith("/pause ")) {
       const argument = line.slice("/pause".length).trim();
       const to = argument === "on" ? true : argument === "off" ? false : argument === "" ? undefined : null;
@@ -655,12 +665,11 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
     const steered = steerMessageOf(line);
     if (steered === "") return writeLine(error, "(/steer <message>)");
     if (steered !== undefined) return beside(() => steer(steered), nothingToSteer);
-    if (!lines.held()) return lines.add(line);
+    if (!lines.held()) return lines.add(line, question);
     // -> ADR-0006 -- §13: the worker takes nothing during a pause, so these act as they are read
-    if (COMMAND.test(line)) await beside(() => command(line));
+    if (COMMAND.test(line)) await beside(() => command(line, question));
     else {
       await beside(async () => {
-        cancelConfirmation();
         if (line === "/resume") return goOn(true);
         await endPause();
         lines.add(line);
@@ -699,11 +708,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
       const line = next.text;
       if (line === "/quit" || line === "/exit" || COMMAND.test(line)) {
         if (!lines.take(next)) continue;
-        if (!COMMAND.test(line)) {
-          cancelConfirmation();
-          break;
-        }
-        await command(line);
+        if (!COMMAND.test(line)) break;
+        await command(line, next.question);
         continue;
       }
       // -> ADR-0006 -- §13: does nothing during a run, and must not wait for it and then start another
@@ -719,7 +725,6 @@ export async function runHeadless(options: HeadlessOptions): Promise<number> {
         if (closing) return;
         await acting.catch(() => undefined);
         if (owed || !lines.take(next)) return;
-        cancelConfirmation();
         await forAgent(line);
       });
     }

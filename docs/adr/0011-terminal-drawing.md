@@ -137,12 +137,32 @@ A column of handles is at least three cells (`F40`) and grows with the project
 (`C1018`). A pinned file that is named by its path has no handle there, so its row
 runs over.
 
-The text or the name of a file may hold anything. What goes through `drawable` or
-`drawableName` (the Tree, the notices) has no escape sequence, no control
-character but the line break, and none of the characters that override, embed or
-isolate a writing direction, because they can reorder a line. A tab becomes four
-spaces. The output of a tool does not go through them, in the transcript, the
-Context view or the Jobs view.
+Text from outside may hold anything: a file or its name, the output of a command,
+what the model writes, what the person pastes. What goes through `plainText` has
+no escape sequence, no control character but the tab and the line break, and none
+of the characters that override, embed or isolate a writing direction, because
+they can reorder a line. The tab stays, so that a selection copies it (§12).
+`drawable`, for the Tree and the notices, makes four spaces of it, and
+`drawableName` puts a name on one row.
+
+`plainText` reads the sequences by their own grammar and does not use pi-tui's
+`stripTerminalSequences`. That one knows only some endings of a sequence, so it
+also takes the text behind `ESC[?25l`, up to the next `m`. A sequence that never
+ends loses its start and keeps its text. A character that a backspace and another
+character follow is dropped, because a manual prints a bold `N` as `N`, a
+backspace and `N`.
+
+The views clean such text where they draw it, and all Markdown does. So a row
+keeps its width, and no colour runs on. A colour that a command prints is not
+shown either: Carto runs commands through pipes, and there a program prints colour
+only when it is told to. What the person copies with `y`, what the model reads and
+what a token count counts is the text as it was.
+
+`safeLine` is the net under that, for a line that no view has cleaned. `Screen`
+passes every line through it as the last step before the terminal. Only colours,
+links and pi-tui's cursor mark stay. A command's output can otherwise blank the
+screen, change the window's title or fill tmux's paste buffer. The net cannot mend
+a row's width, so it does not replace the cleaning in a view.
 
 ## 9. Markdown
 

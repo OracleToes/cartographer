@@ -1,10 +1,19 @@
 // -> ADR-0006 -- §13: reading and working are apart, and a line stays here until it is carried out
 export interface WaitingLine {
   readonly text: string;
+  readonly question?: Question | undefined;
+}
+
+// -> ADR-0006 -- §13: the order in which the lines are read decides, not when they act
+/** What must be confirmed before it is done. The line that asks it and the line that confirms it both carry it. */
+export interface Question {
+  readonly about: "wipe" | "scratch clear";
+  asked: boolean;
+  calledOff: boolean;
 }
 
 export interface LineQueue {
-  add(text: string): void;
+  add(text: string, question?: Question): void;
   /** The worker is free. Resolves with the first line once none is held, or undefined when none will come. */
   next(): Promise<WaitingLine | undefined>;
   /** Remove the line to carry it out now; false when it is held or was dropped meanwhile. */
@@ -57,7 +66,7 @@ export function createLineQueue(): LineQueue {
     shown(line);
   };
   return {
-    add(text) { waiting.push({ text }); pump(); },
+    add(text, question) { waiting.push({ text, question }); pump(); },
     next() {
       return new Promise((resolve) => {
         show = resolve;

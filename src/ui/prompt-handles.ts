@@ -1,7 +1,7 @@
 // -> ADR-0012 -- §2: the handles of what has no record of its own
 
 import { stampHandleOf, userText } from "../domain/chat-identity.js";
-import { EMPTY_BASE, HandleNumbering, advanceBase, partKeysOf, stampOfResult, type HandleBase } from "../domain/item-handles.js";
+import { EMPTY_BASE, HandleNumbering, partKeysOf, stampOfResult, type HandleBase } from "../domain/item-handles.js";
 import { footerOfParts, stripFooterParts } from "../domain/state-footer.js";
 import type { PinnedEphemeral } from "../domain/records.js";
 import { isStateBlockText } from "../domain/state-block.js";
@@ -11,7 +11,7 @@ import type { ContextStateMessage, ContextWorkItem } from "./context-view.js";
 /** One item the prompt holds; `promptItemsOf` gives them in prompt order. */
 export interface PromptItem {
   kind: "person" | "call" | "result" | "reasoning" | "text";
-  /** `<entry id>`, or `<entry id>-<part index>` for a part; in flight `live-<index>` or the call's id. */
+  /** `<entry id>`, or `<entry id>-<part index>` for a part. */
   key: string;
   /** `C`, `X`, `R` or `S`; undefined for a message with no stamp, or an item the numbering does not know. */
   handle?: string | undefined;
@@ -207,11 +207,6 @@ export function promptHandles(items: readonly PromptItem[]): PromptHandles {
 /** The entries as the request sends them, and their handles, numbered over the whole log. */
 export function contextPrompt<T extends PromptContextEntry>(log: readonly T[], generation: string, base?: HandleBase): { entries: T[]; handles: PromptHandles } {
   return { entries: wireOrdered(log), handles: promptHandles(promptItemsOf(log, generation, base)) };
-}
-
-/** The last number each letter has used, over these items and `base`: an item not landed yet continues from it. */
-export function lastNumbers(items: readonly PromptItem[], base: HandleBase = EMPTY_BASE): HandleBase {
-  return advanceBase(base, items.flatMap((item) => (item.handle === undefined || (item.kind === "person" && item.numbered !== true) ? [] : [item.handle])));
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);

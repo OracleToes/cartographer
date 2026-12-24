@@ -140,6 +140,21 @@ export class HandleNumbering {
     return this.#byEntry.get(String(entryId))?.calls.get(callId);
   }
 
+  /** The `X` of the newest call with this id; undefined when no entry fed has it. */
+  newestCall(callId: string): string | undefined {
+    let x: string | undefined;
+    for (const entry of this.#byEntry.values()) x = entry.calls.get(callId)?.x ?? x;
+    return x;
+  }
+
+  // -> ADR-0012 -- §2: counted as it will land, and nothing is fed, because it has not landed
+  /** The handles that the parts of a reply will have when it lands next, in the order of its content. */
+  ahead(message: unknown): Array<string | undefined> {
+    const next = new HandleNumbering(this.#last);
+    next.feed({ id: "ahead", model: [message] });
+    return partKeysOf(object(message) ? message.content : undefined).map((key) => next.partHandle("ahead", key));
+  }
+
   /** The `X` of a restored or skill message. */
   ownHandle(entryId: unknown): string | undefined {
     return this.#byEntry.get(String(entryId))?.own;

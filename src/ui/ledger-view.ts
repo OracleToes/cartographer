@@ -15,7 +15,7 @@ import {
 import { handleOf } from "../domain/handles.js";
 import type { CartoBrain, LedgerEntry } from "../domain/records.js";
 import { filterText, type PanelText } from "./frame.js";
-import { canvasLine, columnWidth, handleColumn, renderMarkdown, selectedLine, shortTime, statusMark, tokens } from "./tokens.js";
+import { canvasLine, columnWidth, handleColumn, plainText, renderMarkdown, selectedLine, shortTime, statusMark, tokens } from "./tokens.js";
 import { RecordControls } from "./record-controls.js";
 
 export class LedgerView implements Component, Focusable {
@@ -279,7 +279,7 @@ export class LedgerView implements Component, Focusable {
   private renderRow(entry: LedgerEntry, handle: string, selected: boolean, width: number, columns: { handle: number; kind: number }): string {
     const mark = entry.mark === undefined ? "" : `${tokens.warn(`◆ ${entry.mark.action}`)} `;
     const head = `${selected ? tokens.accent("▌") : " "}${tokens.ledger(handle.padEnd(columns.handle))} ${statusMark(entry.status).mark} ${mark}${tokens.muted(entry.kind.padEnd(columns.kind))} `;
-    const text = truncateToWidth(entry.text.replace(/\s+/g, " "), Math.max(1, width - visibleWidth(head) - 1), "…");
+    const text = truncateToWidth(plainText(entry.text).replace(/\s+/g, " "), Math.max(1, width - visibleWidth(head) - 1), "…");
     const ink = entry.status === "open" || selected ? tokens.text : tokens.muted;
     const row = `${head}${selected ? tokens.bold(ink(text)) : ink(text)}`;
     return selected ? selectedLine(row, width, this.focusedPane === "list") : canvasLine(row, width);
