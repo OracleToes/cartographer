@@ -11,7 +11,8 @@ The pointers in the code name the section here.
 
 `records.ts` holds values and no behaviour. Every transformation of the Brain is in `brain.ts`
 and `handles.ts`, except one: `brain-store.ts` itself puts in place the person's edit of a
-pinned item's text. Nothing in those three files reads a clock, a file or a model.
+pinned item's text. Nothing in `records.ts`, `brain.ts` or `handles.ts` reads a clock, a file
+or a model.
 
 `applyWrite(brain, write, now)` gives the next Brain, or throws a `BrainError` with a
 message a person can read. The store applies a write inside one transaction, so a part of

@@ -319,8 +319,8 @@ generation with a head and no sidecar, so a reader checks for both. At a rebuild
 place it leaves the new head beside the old sidecar.
 
 A rebuild in the middle of a generation renders the Brain as it is now. So a note,
-a Ledger record or a file pin that is newer than the freeze enters the head too,
-and every pinned file is read again.
+a Ledger record, a file pin or a pinned item that is newer than the freeze enters
+the head too, and every pinned file is read again.
 
 These stay as the frozen head has them:
 

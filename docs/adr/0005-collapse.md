@@ -214,8 +214,8 @@ output and its entity: its command is not stored anywhere.
 A lean rebuild (SPEC.md §4) removes the agent's pins on items and files, and writes its
 System Chat record, in the collapse's own transaction, before the other writes. The plan
 is worked out on the Brain without those pins. So a pinned read is not read back in, and
-a removed item is swept like any unpinned one. Its pins on Atlas nodes stay, although
-SPEC.md §4 says that every pin of the agent goes.
+a removed item is swept like any unpinned one. The agent's pins on Atlas nodes stay,
+although SPEC.md §4 says that every pin of the agent goes.
 
 ## 9. Writing a frozen head again
 
@@ -227,8 +227,8 @@ prompt that the model no longer reads.
 The server reads again from the first byte that changed, and the UI says that it
 rebuilds before the key is pressed. SPEC.md §4.1 promises that the bytes before the
 changed entry stay. The code does not keep that yet: every pinned file is read again,
-and notes, Ledger records and file pins newer than the freeze enter the head (ADR 0004
-§13).
+and notes, Ledger records, file pins and pinned items newer than the freeze enter the
+head (ADR 0004 §13).
 
 The generation stays, the store stays, nothing is swept and no grace is spent, because
 this is not a collapse.

@@ -42,7 +42,7 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 32 | `src/runtime/collapse.ts` `rewriteHeadSnapshot` | The Atlas mode comes from the session's config and not from the snapshot. After a restart with another `atlasMode`, an apply-now changes the whole Atlas part of a frozen head | reproduced in the function |
 | 33 | the same function | It finds `F` handles by a scan of the raw head text, so a line inside a pinned file or a Chat record can match | reproduced |
 | 34 | the same function | With a sidecar that cannot be read, the head takes in all Chat, so the model reads messages that are in the body twice | reproduced |
-| 35 | SPEC §4, `src/runtime/collapse.ts` `agentPinRemovals` | SPEC says that a collapse takes off every pin the agent placed. Its pins on Atlas nodes stay | reproduced |
+| 35 | SPEC §4, `src/runtime/collapse.ts` `agentPinRemovals` | SPEC says that a lean rebuild removes every pin the agent placed. Its pins on Atlas nodes stay | reproduced |
 | 36 | SPEC §7 | It says that a skill's page is below the list. It is below or beside, by width, as §8 says | read by two agents |
 | 37 | `src/runtime/skills.ts` `scanSkills` | A `SKILL.md` directly in a root gets the group `..`. A repository that is itself one skill is grouped under its owner only. A linked skill folder is not found | reproduced |
 | 38 | ADR 0001 §8, `spillSink` | The ADR (Decided 12) wants a command to fail when its spill file cannot be made. Carto's `bash` only cuts the output, and the command goes on. The ADR now says so; which of the two is right is still open | reproduced |
