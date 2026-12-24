@@ -1,19 +1,12 @@
-/**
- * The person's marks on one Brain record, as the two books (Atlas, Ledger) give
- * them (§4.1). The Context view has the same four acts on its own rows: `a`
- * marks for archive, `d` marks for delete, `u` withdraws, `!` arms apply-now.
- * One class holds the act, so a book cannot read the keys differently from the
- * Context view or from the other book; the app routes the callbacks into the
- * same functions the Context view's use.
- */
+// -> ADR-0013 -- §3: one class, so no book reads the keys in its own way
 import { matchesKey } from "@earendil-works/pi-tui";
 
 export type RecordAction = "archive" | "delete";
 
 export class RecordControls {
-  /** A mark on the record: `now` is true when `!` armed it, and arming is spent by the mark. */
+  /** Called for `a` and `d`. `now` is true when `!` armed it, and the mark spends the arming. */
   onMark?: (id: string, action: RecordAction, now: boolean) => void;
-  /** Withdraw the person's mark on the record. */
+  /** Called for `u`. The mark goes, whoever placed it. */
   onWithdraw?: (id: string) => void;
 
   private armed = false;
@@ -22,7 +15,7 @@ export class RecordControls {
     return this.armed;
   }
 
-  /** Arm or disarm apply-now, and say which it is now: the next mark is spent either way. */
+  /** Returns whether the next mark applies now. */
   toggleApplyNow(): boolean {
     this.armed = !this.armed;
     return this.armed;
@@ -41,7 +34,7 @@ export class RecordControls {
     this.onWithdraw?.(id);
   }
 
-  /** The keys, for a view that has the selected record's id. True when one was taken. */
+  /** True when the key was one of the marks' keys, also when no record is selected. */
   handleKey(data: string, id: string | undefined): boolean {
     if (matchesKey(data, "!")) {
       this.toggleApplyNow();

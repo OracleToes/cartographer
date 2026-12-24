@@ -1,13 +1,4 @@
-/**
- * The archive view (§3.3, §4.1).
- *
- * The archive is the person's, not the agent's: nothing here renders in the
- * context, nothing here has a handle the agent can name, and no tool reaches
- * this view. A person opens it from the palette, sees what a collapse swept,
- * and pins, unpins, restores, or marks an item for delete.
- *
- * Unpinned items expire at the next collapse; Chat records and pins stay.
- */
+// -> ADR-0013 -- §5: the archive is the person's, and no tool reaches it
 import {
   Input,
   fuzzyFilter,
@@ -26,13 +17,8 @@ import { wrapText } from "./selection.js";
 import { canvasLine, selectedLine, tokens } from "./tokens.js";
 import { pinHandle } from "./prompt-handles.js";
 
-/**
- * The handle an archived row is named by. An archived record kept its Brain
- * handle while it was in the Brain and the archive stores it, so that is the
- * name; an ephemeral item never had one, and its archived id — the sweep's own
- * name for it — is what it answers to. A pin on either is `P` and that handle
- * (§5.4), because a pin is named by what it marks.
- */
+// -> ADR-0013 -- §5: an archived record has no Brain handle
+/** What a pin on the item is named by: the last part of its id. */
 function handleOfRow(item: ArchivedItem): string {
   const record = item.record;
   if (record !== undefined && "handle" in record && typeof record.handle === "string") return record.handle;
@@ -42,15 +28,15 @@ function handleOfRow(item: ArchivedItem): string {
 
 export class ArchiveView implements Component, Focusable {
   focused = false;
-  /** Fired on `p`: place or remove the pin. A pin suspends grace. */
+  /** On `p`: place or remove the pin, which stops the item's grace. */
   onTogglePin?: (id: string) => void;
-  /** Fired on `r`: mark the item for restore at the next collapse. */
+  /** On `r`: mark the item for restore at the next collapse. */
   onRestore?: (id: string) => void;
-  /** Fired on `d`: mark the item for delete at the next collapse. */
+  /** On the first `d`: mark the item for delete at the next collapse. */
   onDelete?: (id: string) => void;
-  /** Fired on `p`/`r`/`d` with the apply-now arm set: the mark, applied at once (§4.1). */
+  /** On `r` while `!` is armed, and on the second `d`: apply the mark at once. */
   onApplyNow?: (id: string, action: "restore" | "delete") => void;
-  /** Fired on `u`: withdraw the mark on the item. A person's own mark is always theirs to withdraw. */
+  /** On `u`: withdraw the mark on the item, whoever placed it. */
   onWithdrawMark?: (id: string) => void;
   onBack?: () => void;
   onReveal?: (line: number) => void;
@@ -99,34 +85,24 @@ export class ArchiveView implements Component, Focusable {
     this.armed = undefined;
     this.nowArmed = false;
     this.detailOpen = false;
-    // The next render computes the row's line on its new bounded page.
+    // -> ADR-0013 -- §5: the row's line is known only when its page is drawn
     this.revealSelection = true;
   }
 
   private revealSelection = false;
-  /**
-   * Which item is armed for deletion. `d` takes two presses, the way deleting
-   * does everywhere else here: an archived item is one the person already lost
-   * once, and the second press is what makes the loss deliberate.
-   */
+  // -> ADR-0013 -- §5: the second press is what makes the loss deliberate
+  /** The item that the next `d` deletes now. */
   private armed: string | undefined;
-  /**
-   * The apply-now arm (§4.1). `!` arms it so the next mark is applied by a
-   * rebuild now rather than at the next collapse. It is the person's, and it
-   * costs work, so it is armed explicitly every time and clears itself.
-   */
+  // -> ADR-0013 -- §5: it costs work, so it is armed every time and clears itself
+  /** Set by `!`: the next `r` restores now. */
   private nowArmed = false;
 
-  /**
-   * The item under the cursor, so a palette entry can do what the key does.
-   * The archive is a layer over the same UI (§3.3), and the palette is part of
-   * that UI: a command that only worked from a keypress would be half a layer.
-   */
+  // -> ADR-0013 -- §5: the palette does what the key does
   selectedItem(): ArchivedItem | undefined {
     return this.items[this.selectedIndex];
   }
 
-  /** Copy the full archived content, not the collapsed preview. */
+  /** The full content of the item, not its summary; a record as JSON. */
   selectedText(): string | undefined {
     const item = this.selectedItem();
     if (item?.ephemeral !== undefined) return item.ephemeral.text;
@@ -134,10 +110,7 @@ export class ArchiveView implements Component, Focusable {
     return undefined;
   }
 
-  /**
-   * The one `d`: the first press marks the item for delete, the second applies
-   * that mark now. Says which happened, so the caller can tell the person.
-   */
+  /** The first `d` marks the item for delete, the second applies it now; returns which, for the status line. */
   deleteSelected(): "marked" | "applied" | "none" {
     const item = this.selectedItem();
     if (item === undefined) return "none";
@@ -147,14 +120,14 @@ export class ArchiveView implements Component, Focusable {
       this.onApplyNow?.(item.id, "delete");
       return "applied";
     }
-    // Deletion always requires confirmation, including after `!`.
+    // -> ADR-0013 -- §5: `!` does not replace the second press
     this.nowArmed = false;
     this.armed = item.id;
     this.onDelete?.(item.id);
     return "marked";
   }
 
-  /** The one `u`: withdraw the mark, leaving the item where it is. */
+  /** Returns false when the item has no mark. */
   withdrawSelected(): boolean {
     const item = this.selectedItem();
     if (item === undefined || item.mark === undefined) return false;
@@ -164,7 +137,7 @@ export class ArchiveView implements Component, Focusable {
     return true;
   }
 
-  /** The one `r`: mark the item for restore, or apply that mark now when `!` is armed. */
+  /** Marks the item for restore, or restores it now when `!` is armed. */
   restoreSelected(): "marked" | "applied" | "none" {
     const item = this.selectedItem();
     if (item === undefined) return "none";
@@ -180,7 +153,7 @@ export class ArchiveView implements Component, Focusable {
 
   setData(archive: Archive): void {
     const selected = this.selectedItem()?.id;
-    // Newest first, keeping the same selection across asynchronous refreshes.
+    // -> ADR-0013 -- §5: a refresh keeps the same item selected
     this.allItems = [...archive.items].sort((left, right) => right.sweptAt - left.sweptAt);
     this.searchText.clear();
     const index = this.selectedIndex;
@@ -200,7 +173,7 @@ export class ArchiveView implements Component, Focusable {
   }
 
   invalidate(): void {
-    // Stateless; reads the archive it was handed.
+    // -> ADR-0013 -- §5: the kept lines belong to one item and one width
   }
 
   handleInput(data: string): void {
@@ -247,7 +220,7 @@ export class ArchiveView implements Component, Focusable {
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    // Not handled: pi-tui starts a text selection from a press, and one that does not move comes back as a click.
+    // -> ADR-0013 -- §8: pi-tui starts a text selection from a press nobody handled
     if (event.type === "press") { this.onFocus?.(); return undefined; }
     if (event.type === "click") {
       const index = this.rowLines.get(event.y);
@@ -260,7 +233,7 @@ export class ArchiveView implements Component, Focusable {
     return undefined;
   }
 
-  /** What the layer's panel says. It names whose this is, so the person always knows which layer they look at. */
+  // -> ADR-0013 -- §5: the person always knows which layer they look at
   panelText(): PanelText {
     return {
       title: `${tokens.bold(tokens.warn("archive"))} ${tokens.muted("the person's, never the agent's")}${filterText(this.filterInput, this.filtering, this.focused)}`,
@@ -290,26 +263,22 @@ export class ArchiveView implements Component, Focusable {
       const rowStart = lines.length;
       const selected = index === this.selectedIndex;
       const marker = selected ? tokens.warn("▌") : " ";
-      // §5.4: a pin is named by the handle of the entry it marks, so an
-      // archived item shows `P` and its own handle, and nothing else does.
+      // -> ADR-0013 -- §5: the pin's name, and nothing else on the row, uses the id
       const pin =
         item.pinned === undefined
           ? ""
           : ` ${tokens.pin(`${pinHandle(handleOfRow(item))} ${item.pinned === "user" ? "you" : "agent"}`)}`;
-      // Armed for deletion, said in words: a second press is a real loss, and a
-      // key that does nothing visible the first time reads as broken.
+      // -> ADR-0013 -- §5: a key that shows nothing the first time looks broken
       const armed = this.armed === item.id ? ` ${tokens.warn("d again: delete now")}` : "";
-      // A mark is a decision waiting for a collapse, so the row says which one
-      // and who made it: a mark nobody can see reads as nothing having happened.
+      // -> ADR-0013 -- §5: a mark nobody can see looks as if nothing had happened
       const mark =
         item.mark === undefined
           ? ""
           : ` ${tokens.pin(`→ ${item.mark.action} at the next collapse · ${item.mark.author === "user" ? "you" : "agent"}`)}`;
       const kind = item.record !== undefined ? item.record.kind : (item.ephemeral?.kind ?? "item");
-      // A result of a `read` is not just text: restoring it is a claim about a
-      // file, so the row says so rather than looking like any other result.
+      // -> ADR-0013 -- §5: restoring a `read` says something about a file
       const from = item.ephemeral?.kind === "readResult" ? readPathOf(item) : undefined;
-      // The pending action must remain visible even when the kind or pin is long.
+      // -> ADR-0013 -- §5: the mark comes first, so a long kind or pin does not hide it
       const pending = item.restorePending === true ? ` ${tokens.warn("restore pending")}` : "";
       const head = `${marker}${mark} ${selected ? tokens.bold(tokens.text(kind)) : tokens.muted(kind)}${pin}${armed}${pending}`;
       lines.push(selected ? selectedLine(head, width) : canvasLine(head, width));
@@ -326,7 +295,7 @@ export class ArchiveView implements Component, Focusable {
       this.detailLine = lines.length;
       lines.push(canvasLine(`  ${tokens.bold(tokens.text("full item"))} ${tokens.faint("· enter closes · scroll to read")}`, width));
       if (this.detailCache?.item !== selected || this.detailCache.width !== width) {
-        // JSON preserves every record field and ephemeral payload, not just the summary.
+        // -> ADR-0013 -- §5: JSON keeps every stored field, not only the summary's
         const value = selected.record?.value as { text?: string } | undefined;
         const text = value?.text ?? selected.ephemeral?.text ?? "";
         const content = `${text}\n\nStored item (all fields):\n${JSON.stringify(selected, null, 2)}`;
@@ -344,7 +313,7 @@ export class ArchiveView implements Component, Focusable {
   }
 }
 
-/** One line that says what the item is, without pretending to render it. */
+/** The start of a record's title or text, or of an item's text: at most 100 cells. */
 function summaryOf(item: ArchivedItem): string {
   if (item.record !== undefined) {
     const value = item.record.value as { title?: string; text?: string };
@@ -353,7 +322,7 @@ function summaryOf(item: ArchivedItem): string {
   return truncateToWidth((item.ephemeral?.text ?? "").slice(0, 400).replace(/\s+/g, " "), 100);
 }
 
-/** The path a swept `read` result was for, when the store recorded one. */
+/** The path that a swept `read` was given; undefined when the store recorded none. */
 function readPathOf(item: ArchivedItem): string | undefined {
   const data = item.ephemeral?.data;
   if (data === null || typeof data !== "object") return undefined;

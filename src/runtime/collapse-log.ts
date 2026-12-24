@@ -1,11 +1,4 @@
-/**
- * Diagnostic collapse history for `/copy-session`.
- *
- * Host-owned and strictly outside the Brain and model context: lives alongside
- * `.brain/brain.sqlite` as a bounded JSONL file (`.brain/collapse-log.jsonl`)
- * so multi-collapse sessions remain diagnosable after old generation stores
- * have been swept and deleted, including across restarts.
- */
+// -> ADR-0005 -- §12: for diagnosis, outside the Brain and the model's context
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
@@ -33,18 +26,14 @@ export interface CollapseLogItem {
   kind: string;
   /** Absent when the forecast could not count it. */
   tokens?: number;
-  /** The person placed this pin. */
   pinnedByPerson?: true;
 }
 
 export interface CollapseLogEntry {
-  /**
-   * Absent (entries written before this field) or `"collapse"`: an ordinary
-   * collapse. `"lean"`: a rebuild without the agent's pins, because the last
-   * automatic rebuild got nowhere (§4, "Bounded").
-   */
+  // -> SPEC.md -- §4: a lean rebuild follows an automatic one that got nowhere
+  /** Absent, or `collapse`: an ordinary collapse. `lean`: a rebuild without the agent's pins on items and files. */
   kind?: "collapse" | "lean";
-  /** A lean rebuild: the agent's pins it removed. */
+  /** Only for a lean rebuild: the pins it removed. */
   removedPins?: CollapseLogItem[];
   at: string;
   fromGeneration: string;
@@ -58,9 +47,10 @@ export interface CollapseLogEntry {
   lastReportedOutput?: number;
   /** Tool work that arrived after the report; absent in entries written before it was logged. */
   toolWorkSince?: number;
+  // -> ADR-0005 -- §12: added to the input, it made 133% of a window that was 80% full
   /** The baseline: tool work the reported input already holds. Never added to it. */
   toolWorkAtLastReport: number;
-  /** input + output + toolWorkSince over the window: the figure the state block showed. */
+  /** (input + output + toolWorkSince) / window, as in the state; null when unknown. Too high in old entries. */
   fillPercent: number | null;
   work: {
     requests: number;
@@ -79,10 +69,8 @@ export interface CollapseLogEntry {
   bodyEntries: ContextDumpEntry[];
 }
 
-/**
- * A stop: the bound on automatic collapse declined to collapse again because
- * nothing was left to drop (§4, "Bounded"). No generation was built.
- */
+// -> SPEC.md -- §4: after a lean rebuild, or when the agent had no pin to remove
+/** Carto did not collapse again, because the last rebuild got nowhere. No generation was built. */
 export interface CollapseStopLogEntry {
   kind: "stop";
   at: string;
@@ -110,7 +98,7 @@ export interface CollapseStopLogEntry {
   explanation: string;
 }
 
-/** A collapse that was started and failed: no generation was built, and the Brain is as it was. */
+/** A collapse that threw, perhaps after it had committed: then the next open keeps the new generation. */
 export interface CollapseFailedLogEntry {
   kind: "failed";
   at: string;
@@ -128,7 +116,7 @@ export type CollapseLogRecord = CollapseLogEntry | CollapseStopLogEntry | Collap
 const isStop = (entry: CollapseLogRecord): entry is CollapseStopLogEntry => entry.kind === "stop";
 const isFailed = (entry: CollapseLogRecord): entry is CollapseFailedLogEntry => entry.kind === "failed";
 
-/** How many entries are collapses that happened, stops, and failed collapses: for a heading. */
+/** How many entries are collapses that happened (lean ones too), stops, and failed collapses. */
 export function countCollapseLog(entries: readonly CollapseLogRecord[]): { collapses: number; stops: number; failed: number } {
   const stops = entries.filter(isStop).length;
   const failed = entries.filter(isFailed).length;
@@ -151,14 +139,11 @@ export function brainCountsOf(brain: CartoBrain): CollapseBrainCounts {
   };
 }
 
-/**
- * Flatten a generation's body entries (excluding the frozen system head and
- * transient state-block markers) for archival in the collapse diagnostic log.
- */
+/** A generation's body for the log: no system message, no kept state block, and long text cut. */
 export function collectCollapseBodyEntries(entries: readonly unknown[]): ContextDumpEntry[] {
   const out: ContextDumpEntry[] = [];
   for (const raw of entries) {
-    // The block a person's message carried is Carto's, not part of what they said.
+    // -> ADR-0005 -- §12: the block a person's message carried is Carto's
     const entry = raw as { kind?: string; id?: number; model?: unknown };
     const first = Array.isArray(entry.model) ? (entry.model[0] as { role?: unknown; content?: unknown } | undefined) : undefined;
     const flat = flattenEntry(first?.role === "user" && withoutBlockPart(first.content) !== first.content
@@ -173,7 +158,7 @@ export function collectCollapseBodyEntries(entries: readonly unknown[]): Context
   return out;
 }
 
-/** Read valid entries from `.brain/collapse-log.jsonl`; empty array if absent or unreadable. */
+/** The entries that can be read, oldest first; empty when the file is absent or unreadable. */
 export function readCollapseLog(root: string): CollapseLogRecord[] {
   const path = collapseLogPath(root);
   if (!existsSync(path)) return [];
@@ -189,7 +174,7 @@ export function readCollapseLog(root: string): CollapseLogRecord[] {
           entries.push(parsed);
         }
       } catch {
-        // Skip malformed lines; never block a diagnostic dump.
+        // -> ADR-0005 -- §12: a bad line must never block a dump
       }
     }
     return entries;
@@ -198,11 +183,7 @@ export function readCollapseLog(root: string): CollapseLogRecord[] {
   }
 }
 
-/**
- * Best-effort append to `.brain/collapse-log.jsonl`, keeping at most `maxEntries`
- * recent collapses so disk usage stays bounded. Never throws: diagnostic logging
- * must never interfere with a real collapse.
- */
+/** Keeps the newest `maxEntries` entries of every kind. Does nothing without a `.brain` folder; never throws. */
 export function appendCollapseLog(root: string, entry: CollapseLogRecord, maxEntries = DEFAULT_MAX_LOG_ENTRIES): void {
   const path = collapseLogPath(root);
   if (!existsSync(dirname(path))) return;
@@ -211,7 +192,7 @@ export function appendCollapseLog(root: string, entry: CollapseLogRecord, maxEnt
     const next = [...existing, entry].slice(-Math.max(1, maxEntries));
     writeFileSync(path, `${next.map((item) => JSON.stringify(item)).join("\n")}\n`, "utf8");
   } catch {
-    // Diagnostic log is strictly best-effort.
+    // -> ADR-0005 -- §12: the log must never get in the way of a collapse
   }
 }
 
@@ -220,13 +201,7 @@ const fmtDelta = (before: number, after: number): string => (before === after ? 
 const fmtItem = (item: CollapseLogItem): string =>
   `- ${item.name} · ${item.kind} · ${item.tokens === undefined ? "size unknown" : `~${item.tokens.toLocaleString("en-US")} tokens`}${item.pinnedByPerson === true ? " (pinned by the person)" : ""}`;
 
-/**
- * The fill of one entry, computed from its parts and not from the stored
- * `fillPercent`: entries written before the output and the later tool work
- * were logged stored a figure that added the baseline `toolWorkAtLastReport`
- * to an input already holding it (133% of a window that was 80% full). Those
- * entries print the reported input alone, which is the part of them that is true.
- */
+// -> ADR-0005 -- §12: the stored `fillPercent` of old entries is wrong, so it is not read
 const fmtFill = (entry: Pick<CollapseLogEntry, "lastReportedInput" | "lastReportedOutput" | "toolWorkSince" | "contextWindow">): string => {
   if (entry.lastReportedInput === null) return "no provider report";
   const output = entry.lastReportedOutput ?? 0;
@@ -237,7 +212,7 @@ const fmtFill = (entry: Pick<CollapseLogEntry, "lastReportedInput" | "lastReport
     : `${parts} (window unknown)`;
 };
 
-/** Render prior collapses, lean rebuilds and stops into a readable section for `/copy-session`. */
+/** The log as text for `/copy-session`: collapses, lean rebuilds, stops and failures. */
 export function formatCollapseHistory(entries: readonly CollapseLogRecord[]): string {
   if (entries.length === 0) return "(no collapses recorded yet)";
   const lines: string[] = [];
@@ -294,7 +269,7 @@ export function formatCollapseHistory(entries: readonly CollapseLogRecord[]): st
   return lines.join("\n");
 }
 
-/** Compact summary of items currently sitting in `.brain/archive` for `/copy-session`. */
+/** The archive as text for `/copy-session`: one line for each item, its text cut. */
 export function formatArchiveSummary(archive: Archive): string {
   if (archive.items.length === 0) return "(archive is empty)";
   const lines: string[] = [`${archive.items.length} item(s) in archive:`];
