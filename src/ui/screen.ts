@@ -1,12 +1,4 @@
-/**
- * The screen, and whether the person is at it (§8).
- *
- * A terminal can say when its window, or its pane in tmux, gets the keys and
- * when it loses them. pi-tui asks for these reports and uses them to end a
- * drag, and tells nobody else. Carto shows them: without the keys the panel
- * that is in use, its selected row and the text cursor are drawn quietly. The
- * colours read that in `tokens.ts`, so a view has nothing to do for it.
- */
+// -> ADR-0011 -- §10: whether the terminal has the keys, which pi-tui tells nobody
 import { isKeyRelease, parseKey, renderFakeCursor, TuiAltScreen, type Terminal, type TuiAltScreenOptions } from "@earendil-works/pi-tui";
 
 import { rowText, selectionText, type SelectedRow } from "./selection.js";
@@ -15,15 +7,14 @@ import { hasTerminalFocus, setTerminalFocus } from "./tokens.js";
 const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
 
+// -> ADR-0011 -- §10: pi-tui does not export the two marks
 /** What pi-tui puts around the character its cursor is drawn on. */
 const [CURSOR_START = "", CURSOR_END = ""] = renderFakeCursor("\n").split("\n");
 
 /** What this input says about the focus; undefined when it says nothing. */
 export function focusSaid(data: string): boolean | undefined {
   if (data === FOCUS_OUT) return false;
-  // A key can only be pressed where the keys go, so it ends a report that was lost.
-  // Letting go of one is no such sign: the key that led away is let go after it.
-  // `parseKey` has no name for `é` or `日`; what is no escape sequence was typed.
+  // -> ADR-0011 -- §10: a pressed key ends a lost report, letting go does not, and `é` has no name
   if (data === FOCUS_IN || !data.startsWith("\x1b") || (parseKey(data) !== undefined && !isKeyRelease(data))) return true;
   return undefined;
 }
@@ -39,13 +30,8 @@ interface SelectionInside {
   getActiveSelectionText?: () => string | undefined;
 }
 
-/**
- * Let the mouse select the text of a pane and not its margins, bars and
- * gutters, and copy a wrapped line as one line (`selection.ts`). pi-tui has no
- * option for it, so its own methods are replaced; when a later version has
- * others, the selection is pi-tui's again. A selection that did not begin in a
- * pane crosses all of them and stays as pi-tui makes it.
- */
+// -> ADR-0011 -- §12: pi-tui has no option for it, so its own methods are replaced
+/** The mouse selects the text of a pane only. A selection begun outside a pane stays as pi-tui makes it. */
 function selectTextOnly(tui: unknown): void {
   const inside = tui as SelectionInside;
   const columns = inside.getSelectionColumns?.bind(tui);
@@ -72,17 +58,19 @@ function selectTextOnly(tui: unknown): void {
   };
 }
 
-/** An agent can go on for an hour while the editor is open: only the newest messages are shown on the way back. */
+// -> ADR-0011 -- §11: an agent can go on for an hour while the editor is open
+/** How many messages are kept for the way back from an editor: the newest. */
 const MOST_WAITING = 3;
 
 export class Screen extends TuiAltScreen {
-  /** An editor has the terminal: messages wait here, because pi-tui drops the ones it holds at a start. */
+  // -> ADR-0011 -- §11: pi-tui drops the messages it holds at a start
+  /** Messages that wait while the screen is stopped, for an editor; undefined while it is not. */
   private away: Array<[message: string, durationMs?: number]> | undefined;
 
   constructor(terminal: Terminal, options: TuiAltScreenOptions) {
     super(terminal, undefined, undefined, options);
     selectTextOnly(this);
-    // Heard at the terminal: pi-tui's own listener is the first, and it keeps the reports.
+    // -> ADR-0011 -- §10: pi-tui's own input listener is the first, and it keeps the reports
     const start = terminal.start.bind(terminal);
     terminal.start = (onInput, onResize) => {
       start((data) => {
@@ -92,7 +80,8 @@ export class Screen extends TuiAltScreen {
     };
   }
 
-  /** A terminal that never reports the focus stays lit, and so does one we come back to from an editor. */
+  // -> ADR-0011 -- §10: a terminal that never reports the focus stays lit
+  /** Starts lit, also on the way back from an editor, and shows the messages that waited. */
   override start(): void {
     setTerminalFocus(true);
     super.start();

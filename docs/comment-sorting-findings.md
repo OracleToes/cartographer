@@ -32,12 +32,12 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 22 | the same functions | While a tool runs, its card shows the next free `X`, for example `X3`, when its call landed as `X2`. The next item will be `X3` | reproduced |
 | 23 | `src/ui/context-view.ts` `handleInput` | In the single pane, `h` on an open entry goes to the heading and leaves the entry open. In the Tree `h` closes an open folder | reproduced |
 | 24 | `src/ui/transcript.ts` `panelText` | The transcript's border does not show that `!` is armed; the Context view's does | read |
-| 25 | `src/runtime/headless.ts` `command` | `/wipe`, then `/scratch clear`, then `/wipe confirm` still wipes. SPEC §6 says that the confirmation must be the next nonempty line. An empty `/steer`, a wrong `/pause x`, and `/resume` during a run do not cancel it either | read |
-| 26 | `src/runtime/headless.ts`, main loop | Command lines do not go through `exclusive`. A `/model` typed during an automatic collapse may fail, or leave headless and the new session on different models | read |
-| 27 | `src/runtime/headless.ts` `wipeSession` | `resetProjectBrain` does not return the new decision about the scratch folder, so headless keeps the old one | read |
-| 28 | `src/runtime/live-session.ts` `pauseOrGoOn` | Nothing checks `paused` when a rest wakes, so the agent works while the person sees "paused". SPEC §9 does not say what should happen | read |
-| 29 | `src/runtime/live-session.ts` `queuedInputs` | A queued wake counts as a message of the person, so the number of dropped waiting lines can be too high | read |
-| 30 | `src/runtime/live-session.ts` `applyEphemeralActionNow` | A live delete that failed is reported as "gone", so the person reads that the item is no longer there | read |
+| 25 | `src/runtime/headless.ts` `command` | **`/wipe confirm` can delete the Brain after other commands came in between.** `/wipe`, then X, then `/wipe confirm` still wipes, for X = `/scratch clear`, an unarmed `/scratch confirm`, an empty `/steer`, `/pause x`, and `/resume` during a run. SPEC §6 says that the confirmation must be the next nonempty line. The same holds the other way round: `/scratch clear`, then `/wipe`, then `/scratch confirm` still clears the scratch folder | reproduced with the real program |
+| 26 | `src/runtime/headless.ts`, main loop | Command lines do not go through `exclusive`. A `/model` typed during an automatic collapse may fail, or leave headless and the new session on different models | reproduced |
+| 27 | `src/runtime/headless.ts` `wipeSession` | `resetProjectBrain` does not return the new decision about the scratch folder, so headless keeps the old one | reproduced |
+| 28 | `src/runtime/live-session.ts` `pauseOrGoOn` | Nothing checks `paused` when a rest wakes, so the agent works while the person sees "paused". SPEC §9 does not say what should happen | reproduced; also row 13 of `docs/failed-run-breaks.md` |
+| 29 | `src/runtime/live-session.ts` `queuedInputs` | A queued wake counts as a message of the person, so the number of dropped waiting lines can be too high | reproduced |
+| 30 | `src/runtime/live-session.ts` `applyEphemeralActionNow` | A live delete that failed is reported as "gone", so the person reads that the item is no longer there | reproduced with a write that was made to fail |
 | 31 | `src/ui/archive-view.ts` `handleOfRow` | It looks for `record.handle`, which no type has and nothing writes. So a pin shows the last part of the id, such as `P x0` or `P r`, which is not unique. SPEC §5.4 names a pin by its entry's handle | reproduced |
 | 32 | `src/runtime/collapse.ts` `rewriteHeadSnapshot` | The Atlas mode comes from the session's config and not from the snapshot. After a restart with another `atlasMode`, an apply-now changes the whole Atlas part of a frozen head | reproduced in the function |
 | 33 | the same function | It finds `F` handles by a scan of the raw head text, so a line inside a pinned file or a Chat record can match | reproduced |
@@ -58,10 +58,14 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 48 | `src/runtime/brain-store.ts` `decode` | An old Brain without `ephemera` is given an empty one, but one without `files` is not, so a file pin, the head and a collapse all fail | reproduced |
 | 49 | `src/runtime/tools.ts` | Some text for the agent says "the person", against the rule in `src/domain/person.ts` that it uses the person's name | read |
 | 50 | SPEC §4.1, `src/domain/brain.ts` `mark.clear` | SPEC says that only the person takes off the agent's mark. The code lets the agent take off its own, though nothing does so today | reproduced in the store |
-| 51 | `src/ui/frame.ts` `edgeLine` | At a width of 6 a panel's top edge has no right corner | read |
-| 52 | `src/ui/tokens.ts` `drawable` | The marks U+200E, U+200F and U+061C pass through. They can change the order in which a line is shown | half run |
-| 53 | `src/ui/tokens.ts` `searchMatch` | It has a colour of its own (`#4b540a`), against the rule that raw colours are only in the palette | read |
-| 54 | `src/ui/preview.ts` | The preview shows some things that the app does not: a sidebar with 6 files beside a tree with 8, `reading…` in place of a file's text, a tool result with its call's handle, and a pinned item that never appears | half run |
+| 51 | `src/ui/frame.ts` `edgeLine` | At a width of 6 a panel's top edge has no right corner | reproduced |
+| 52 | `src/ui/tokens.ts` `drawable` | The marks U+200E, U+200F and U+061C pass through. They can change the order in which a line is shown | reproduced; what a terminal then shows was not tested |
+| 53 | `src/ui/tokens.ts` `searchMatch` | It has a colour of its own (`#4b540a`), against the rule that raw colours are only in the palette | read by two agents |
+| 54 | `src/ui/preview.ts` | The preview shows some things that the app does not: a sidebar with 6 files beside a tree with 8, `reading…` in place of a file's text, a tool result with its call's handle, and a pinned item that never appears | reproduced |
+| 55 | `src/runtime/live-session.ts`, a collapse by the person | A pause ends with the person's own collapse. The person decided on 2026-12-05 that it should last (`docs/database-plan.md`, question 13). That is not built | reproduced |
+| 56 | `src/ui/transcript.ts`, tool cards | The output of a tool goes to the screen with its control characters: `ESC[2J`, a bell and U+202E were all in the drawn rows. So the output of a command might clear the screen or reorder a line | reproduced up to the drawn rows; not followed to a real terminal |
+| 57 | `src/ui/frame.ts` `edgeLine` | A right text that fits exactly, with no left text, is not drawn at all. So at exactly one width the figures of the context bar, or the keys of a panel, are gone | reproduced |
+| 58 | `src/ui/preview.ts` `previewTree` | Which notes are drawn as stale changes from run to run | reproduced |
 
 ## Hacks and leftovers
 

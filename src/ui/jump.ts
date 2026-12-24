@@ -1,15 +1,4 @@
-/**
- * Jump mode (§8, Posting's idiom).
- *
- * Posting's jump mode is the fastest way around a screen you already know: one
- * key overlays a label on every place you can go, and one keystroke lands you
- * there. The labels are stable, so they become muscle memory — the same letter
- * is the same destination every time.
- *
- * Ours has the same shape and a fixed alphabet: each view's letter is also its
- * key in `ctrl+o <letter>`, so the overlay is a reminder of the keys rather than
- * a second scheme to learn.
- */
+// -> ADR-0011 -- §19: Posting's jump mode, with letters that never change
 import { matchesKey, type Component, type Focusable } from "@earendil-works/pi-tui";
 
 import { boxed } from "./frame.js";
@@ -18,7 +7,6 @@ import { tokens } from "./tokens.js";
 export interface JumpTarget {
   /** Single lowercase letter. */
   key: string;
-  /** The view it lands on. */
   view: "chat" | "jobs" | "atlas" | "ledger" | "tree" | "context" | "skills";
   label: string;
   description: string;
@@ -54,7 +42,6 @@ export class JumpOverlay implements Component, Focusable {
   }
 
   invalidate(): void {
-    // Stateless.
   }
 
   render(width: number): string[] {

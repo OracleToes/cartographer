@@ -1,14 +1,4 @@
-/**
- * The sidebar: where you are in the workspace (§8).
- *
- * Four small panels down the left, in btop's manner: the workspace's views, the
- * Brain's books, the layer, and a map of the prompt. Rows are body ink with
- * their figures right-aligned in one column, so a column of numbers can be read
- * down rather than scanned along. The view you are in is the lit row.
- *
- * A short terminal loses the map first, then the borders between the groups:
- * the rows themselves are always there.
- */
+// -> ADR-0011 -- §16: four small panels, and what a short terminal loses first
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 
 import { contextKindInk, type NodeKind, type PromptSection } from "./context-view.js";
@@ -55,10 +45,8 @@ const EMPTY: SidebarCounts = {
   archivePinned: 0,
 };
 
-/**
- * 28 cells: wide enough inside its border for `transcript` and its figure with
- * room to spare, because a pane that truncates its own labels looks broken.
- */
+// -> ADR-0011 -- §16: a pane that truncates its own labels looks broken
+/** Wide enough inside its border for `transcript` and its figure, with room to spare. */
 export const sidebarWidth = 28;
 
 /** A terminal at least this wide opens with the sidebar; `^h` shows or hides it at any width. */
@@ -67,10 +55,10 @@ export const SIDEBAR_FROM = 72;
 /** Whether the sidebar is drawn: the person's own choice, or the terminal's width until they make one. */
 export const sidebarShown = (width: number, choice: boolean | undefined): boolean => choice ?? width >= SIDEBAR_FROM;
 
-/** The right-hand column the figures line up in. */
+/** Cells at the right that a label leaves to the figures. */
 const FIGURE_GUTTER = 9;
 
-/** Rows the four panels need around their content before the map gets any. */
+/** Rows of the first three panels with their borders. With fewer, one border holds all their rows. */
 const BOXED_ROWS = 14;
 
 /** The map's strip: its first column in the pane, and its width. */
@@ -88,7 +76,7 @@ interface MapEntry {
 
 interface MapCell {
   entries: MapEntry[];
-  /** The kind that fills most of this row. */
+  /** The kind of the entry with the largest part of this row. */
   kind: NodeKind | undefined;
   ink: (text: string) => string;
 }
@@ -163,7 +151,8 @@ export class Sidebar implements Component {
     return true;
   }
 
-  /** Clear hover when the pointer leaves the strip, including for other panes. */
+  // -> ADR-0011 -- §17: pi-tui does not tell the pane that the pointer left
+  /** Ends the hover when the pointer (screen cells, from 0) left the strip. True when it did. */
   pointerMoved(screenX: number, screenY: number): boolean {
     const origin = this.mapOrigin;
     if (this.hoveredRow === undefined || origin === undefined) return false;
@@ -189,7 +178,6 @@ export class Sidebar implements Component {
   }
 
   invalidate(): void {
-    // Stateless.
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -219,7 +207,7 @@ export class Sidebar implements Component {
     return undefined;
   }
 
-  /** The figure a row shows: a count, or a compact token figure for the context itself. */
+  /** The figure a row shows: a count, two counts, or compact tokens for the context; `—` when not known. */
   private figure(kind: BookKind): string {
     if (kind === "chat") return String(this.counts.chat);
     if (kind === "jobs") {
@@ -233,14 +221,13 @@ export class Sidebar implements Component {
     }
     if (kind === "skills") return `${this.counts.skillsOn ?? 0}/${this.counts.skills ?? 0}`;
     if (kind === "tree") {
-      // Two figures, because a tree is two things: the folders and the files.
-      // Faint, because they are counts of what is there, not a size to judge.
+      // -> ADR-0011 -- §16: a tree is two things, the folders and the files
       return this.counts.treeDirs === undefined || this.counts.treeFiles === undefined ? "—" : `${this.counts.treeDirs}/${this.counts.treeFiles}`;
     }
     return String(kind === "atlas" ? this.counts.atlas : this.counts.ledger);
   }
 
-  /** The quiet marks after a figure: marks, stale, unread jobs. One glyph each, never a sentence. */
+  /** The marks after a figure, one glyph each: `●` unread jobs, `◆` marked records, `!` stale attachments. */
   private marksOf(kind: BookKind): string {
     const parts: string[] = [];
     if (kind === "jobs" && (this.counts.jobsUnread ?? 0) > 0) parts.push(tokens.warn("●"));
@@ -257,7 +244,7 @@ export class Sidebar implements Component {
     const beside = marks === "" ? 0 : visibleWidth(marks) + 1;
     const name = active ? tokens.bold(tokens.accent(label)) : tokens.text(label);
     const head = truncateToWidth(` ${name}`, Math.max(4, width - FIGURE_GUTTER), "…");
-    // The figures end in one column: a row leaves room for the marks another row has, when it can.
+    // -> ADR-0011 -- §16: a row leaves room for the marks another row has, so the figures line up
     const room = width - 1 - visibleWidth(head) - visibleWidth(right);
     const after = Math.max(0, Math.min(this.markCells - beside, room - 1));
     return this.lit(`${head}${" ".repeat(Math.max(1, room - after))}${right}`, width, active);
@@ -276,7 +263,7 @@ export class Sidebar implements Component {
     const besides = [...(["chat", "jobs", "context", "skills", "atlas", "ledger", "tree"] as const).map((kind) => this.marksOf(kind)), this.layer === "archive" && this.counts.archivePinned > 0 ? "P" : ""];
     this.markCells = columnWidth(besides.filter((marks) => marks !== "").map((marks) => ` ${marks}`));
     const available = Math.max(0, Math.floor(this.availableRows()));
-    // Without a height (a preview) every panel is drawn and the map is not.
+    // -> ADR-0011 -- §16: without a height (a preview) every panel is drawn and the map is not
     const boxes = available === 0 || available >= BOXED_ROWS;
     const put = (line: string): void => { lines.push(sided(line, width, false)); };
     const top = (title: string, note = ""): void => { lines.push(topEdge({ title: tokens.muted(title), note }, width, false)); };
@@ -285,8 +272,7 @@ export class Sidebar implements Component {
       this.hitRows.set(lines.length, "book");
       this.hitIndex.set(lines.length, this.renderedRows.length);
       this.renderedRows.push({ kind });
-      // On the archive layer no book is current: the layer covers the workspace,
-      // so a lit book row would say you are somewhere you are not.
+      // -> ADR-0011 -- §16: on the archive layer a lit row would say you are somewhere you are not
       put(this.row(kind, label, this.layer === "context" && this.activeItem === kind, inner));
     };
     const stale = this.counts.staleTotal > 0 ? tokens.warn(`${this.counts.staleTotal} stale`) : "";
@@ -307,8 +293,7 @@ export class Sidebar implements Component {
       bottom(stale);
       top("layer", tokens.faint(this.layer === "archive" ? "^t back" : "^t swap"));
     }
-    // The layer is not a fourth book: it is the other half of the same
-    // workspace (§3.3), so it has a panel of its own.
+    // -> ADR-0011 -- §16: the layer is no book, but the other half of the same workspace
     const archived = this.layer === "archive";
     const name = archived ? tokens.bold(tokens.warn("archive")) : tokens.text("context");
     const figure = `${tokens.muted(archived ? String(this.counts.archive) : "—")}${archived && this.counts.archivePinned > 0 ? ` ${tokens.pin("P")}` : ""}`;
@@ -319,8 +304,7 @@ export class Sidebar implements Component {
     this.hitRows.set(lines.length, "layer");
     put(this.lit(`${head}${" ".repeat(gap)}${figure}`, inner, archived));
 
-    // The map takes what is left. It needs its two edges and a few rows to say
-    // anything; when it does not have them the last panel runs to the foot.
+    // -> ADR-0011 -- §17: with too few rows for the map, the last panel runs to the foot
     const mapHeight = available - lines.length - 3;
     this.mapCells = boxes && width >= 12 && mapHeight >= 3 ? contextCells(this.mapEntries, mapHeight) : [];
     if (this.mapCells.length === 0) {
