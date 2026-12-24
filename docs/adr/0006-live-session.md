@@ -204,6 +204,13 @@ the person sent behind it goes out, because it would otherwise wait for their ne
 message. With nothing queued, the work goes on from a fresh state block, as after a
 restart.
 
+**A message sent during a pause** ends it (`sendAndGoOn`). With a held reply the
+message goes in first and the reply goes on after it, so the message joins that run
+and does not start another. The page of a skill is placed only between two steps of a
+run, so there the reply must go on first. When nothing is held, the pause ends first:
+what was queued before goes out before the message. The message takes up the work that
+the pause cut off, so no state block is sent for it.
+
 **What is queued behind a run that was stopped or failed.** pi ends the run and
 leaves the queue as it was. Nothing places a queued message until the next input.
 So a message sent while the agent was busy once stayed stuck after a stop, until a

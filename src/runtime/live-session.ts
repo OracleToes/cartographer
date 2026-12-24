@@ -1254,7 +1254,7 @@ async function pauseOrGoOn(session: LiveSession, to?: boolean): Promise<PauseOut
         held: true,
         interrupted: false,
         resumed: false,
-        line: "paused: the agent is held in its stream, mid-sentence · ^v lets it continue · a line or command you send ends it",
+        line: "paused: the agent is held in its stream, mid-sentence · ^v lets it continue · a line you send ends the pause",
       };
     }
     // -> ADR-0006 -- §5: nothing to hold, and the store alone says whether there is a run
@@ -1291,6 +1291,25 @@ async function pauseOrGoOn(session: LiveSession, to?: boolean): Promise<PauseOut
     ...(submission === undefined ? {} : { submission }),
     line: resumed ? "on again — the agent goes on with its stream" : start ? "on again — the agent goes on with its work" : released > 0 ? "on again — what you sent goes to the agent now" : "on again — the agent may work again",
   };
+}
+
+// -> ADR-0006 -- §5: the message first, so that it joins the run of the held reply
+/** Sends a message of the person and ends a pause with it. "now" stops the run first. `page`: `send` waits for a step of the run. */
+export async function sendAndGoOn<T>(session: LiveSession, how: "now" | "steer" | "followUp", send: () => Promise<T>, page = false): Promise<T> {
+  if (how === "now") await interruptRun(session);
+  if (!session.state.paused) return send();
+  const goOn = async (): Promise<void> => {
+    // -> ADR-0006 -- §5: the message takes up the work, and not a state block
+    session.state.cutByPause = false;
+    await togglePause(session, false);
+  };
+  if (page || !session.freeze.frozen()) {
+    await goOn();
+    return send();
+  }
+  const sent = await send();
+  await goOn();
+  return sent;
 }
 
 export interface ResumeOutcome {

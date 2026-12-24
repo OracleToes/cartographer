@@ -44,6 +44,7 @@ import {
   submitInput,
   submitSkillInput,
   switchSessionModel,
+  sendAndGoOn,
   togglePause,
   waitForRunEnd,
   type LiveSession,
@@ -1748,8 +1749,11 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
 
   // -> ADR-0010 -- §7: submissions and collapses take turns
   let admission: Promise<unknown> = Promise.resolve();
+  /** How many admissions are under way or wait. */
+  let admissions = 0;
   const admitting = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = admission.then(work, work);
+    admissions += 1;
+    const run = admission.then(work, work).finally(() => { admissions -= 1; });
     admission = run.catch(() => undefined);
     return run;
   };
@@ -1902,8 +1906,9 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
     tui.requestRender();
     try {
       const whenBusy = state.sendMode === "after run" ? "followUp" : "steer";
-      const submission = await admitting(async () => {
-        if (state.sendMode === "now") await interruptRun(state.session);
+      // -> ADR-0010 -- §8: a skill's page ahead in the queue can wait for the reply that is held
+      if (admissions > 0 && !state.collapsing && state.session.freeze.frozen()) await togglePause(state.session, false);
+      const submission = await admitting(() => sendAndGoOn(state.session, state.sendMode === "now" ? "now" : whenBusy, async () => {
         if (skillName === undefined) {
           const sent = await submitInput(state.session, message, whenBusy, { rule });
           if (rule) pushStatus(await ruleSentLine(state.session.brain, message));
@@ -1912,7 +1917,7 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
         const skill = scanSkills().find((candidate) => candidate.name === skillName);
         if (skill === undefined) throw new Error(`there is no skill named ${skillName}; the message was not sent`);
         return submitSkillInput(state.session, skill, message, whenBusy);
-      });
+      }, skillName !== undefined));
       await rebuildTranscript();
       const settled = await submission.wait(BACKGROUND_CONTEXT);
       // -> ADR-0010 -- §7: said at once, unless a collapse has its own words for it
@@ -2093,10 +2098,12 @@ export async function runTui(options: CartoTuiOptions): Promise<number> {
   };
 
   const submitMessage = (message: string, skillName?: string, rule = false) => {
-    // -> ADR-0010 -- §8: a line written while a reply is held ends that reply
-    if (state.session.freeze.frozen()) {
-      state.session.freeze.abandon();
-      pushStatus("the held reply ends here — your line is the next thing");
+    // -> ADR-0010 -- §8: a line ends a pause, and only `now` ends the held reply too
+    if (state.session.state.paused) {
+      const held = state.session.freeze.frozen();
+      pushStatus(!held ? "on again — the agent reads your line now"
+        : state.sendMode === "now" ? "the held reply ends here — your line is the next thing"
+        : `on again — the held reply goes on, and the agent reads your line ${state.sendMode === "steer" ? "at its next step" : "after this run"}`);
     }
     state.pending.push({ text: message, at: Date.now(), mode: state.sendMode });
     void rebuildTranscript().catch(() => undefined);

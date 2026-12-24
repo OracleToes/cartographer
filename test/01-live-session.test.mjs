@@ -38,6 +38,7 @@ import {
   submitSkillInput,
   togglePause,
   waitForRunEnd,
+  sendAndGoOn,
 } from "../dist/runtime/live-session.js";
 import { configuredModels } from "../dist/runtime/llama-swap-model.js";
 import { ephemeralItemId, generationPaths, readGenerationEphemera } from "../dist/runtime/collapse.js";
@@ -1250,6 +1251,64 @@ for (const mode of ["followUp", "steer"]) {
     }
   });
 }
+
+// Break caught: a line sent during a pause threw the held reply away. The server got the old request again and was asked to
+// unload the model, and Carto went on counting as paused. The stand-in counts each of these as a request.
+for (const how of ["steer", "followUp", "skill", "now"]) {
+  test(`a message sent (${how}) while a reply is held ends the pause, and only "now" ends the reply`, async () => {
+    const { root, brain, cleanup } = await fixture();
+    const stand = await pausedServer(["The answer is "], ["forty-two."]);
+    const ref = { provider: "llama-swap", modelId: "ByteShape" };
+    const models = configuredModels({ version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: stand.endpoint }, ref);
+    const session = await openLiveSession({ root, brain, models, model: ref });
+    try {
+      const first = await submitInput(session, "what is the answer?");
+      await waitUntil(() => session.freeze.live(), "the response body");
+      assert.equal((await togglePause(session)).held, true);
+      stand.release();
+      const skill = { name: "probe", description: "", path: join(root, "SKILL.md"), body: "PROBE_PAGE" };
+      const sent = how === "skill"
+        ? await sendAndGoOn(session, "steer", () => submitSkillInput(session, skill, "and ANOTHER_LINE", "steer"), true)
+        : await sendAndGoOn(session, how, () => submitInput(session, "and ANOTHER_LINE", how === "followUp" ? "followUp" : "steer"));
+      assert.deepEqual([session.state.paused, session.freeze.frozen()], [false, false], "the pause is over");
+      await first.wait(BACKGROUND_CONTEXT);
+      await sent.wait(BACKGROUND_CONTEXT);
+      const bodies = stand.bodies().map((body) => JSON.stringify(body.messages));
+      const read = bodies.findIndex((body) => body.includes("ANOTHER_LINE"));
+      // The page of a skill takes a step of the run for itself, and the line can come after that step.
+      if (how === "skill") assert.ok(read > 0); else assert.equal(read, 1, "the next request has the line");
+      assert.equal(bodies[read].includes("forty-two."), how !== "now", "whether the held reply went on to its end");
+      assert.equal(stand.requests(), read + 1, "nothing is asked twice, and no model is unloaded");
+    } finally {
+      await closeLiveSession(session);
+      await stand.close();
+      await cleanup();
+    }
+  });
+}
+
+test("a message sent during a pause that holds nothing ends the pause and is the one thing the agent starts on", async () => {
+  const { root, brain, cleanup } = await fixture();
+  const stand = await pausedServer(["first "], ["answer"]);
+  const ref = { provider: "llama-swap", modelId: "ByteShape" };
+  const models = configuredModels({ version: 1, model: "llama-swap/ByteShape", llamaSwapEndpoint: stand.endpoint }, ref);
+  const session = await openLiveSession({ root, brain, models, model: ref });
+  try {
+    stand.release();
+    assert.equal((await togglePause(session)).held, false);
+    // As after a pause that cut a run off: without a message the end of the pause sends a state block.
+    session.state.cutByPause = true;
+    await (await sendAndGoOn(session, "steer", () => submitInput(session, "ONLY_LINE", "steer"))).wait(BACKGROUND_CONTEXT);
+    assert.equal(session.state.paused, false);
+    assert.match(JSON.stringify(stand.bodies()[0].messages), /ONLY_LINE/);
+    assert.equal((await sessionTranscript(session)).filter((entry) => JSON.stringify(entry).includes("ONLY_LINE")).length, 1);
+    assert.equal(stateTextsOf((await sessionTranscript(session)).flatMap((entry) => entry.model ?? [])).filter((text) => text.startsWith("<carto-state>")).length, 1, "the message's own state block and no other");
+  } finally {
+    await closeLiveSession(session);
+    await stand.close();
+    await cleanup();
+  }
+});
 
 test("two messages sent at once each keep any block attached to their own message", async () => {
   const { root, brain, cleanup } = await fixture();
