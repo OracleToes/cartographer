@@ -113,8 +113,11 @@ as the turn that the agent answers. A message carried over a collapse does not
 pass here, so it is recorded once.
 
 **A skill for one message.** The page goes in first, as an entry of its own, and
-then the message. When the page cannot be placed, the message is not sent: the
-agent is never asked to use a page it does not have.
+then the message. Carto does not wait until the page is placed. pi places every
+queued write before the queued messages, and it refuses only a write that moves
+the head, so the page is always read before its message. Until 2026-12-24 Carto
+waited for it. A page is placed at a step of a run. So when the run was stopped,
+nothing placed it, and every later message waited behind it.
 
 ## 4. A rest
 
@@ -203,6 +206,15 @@ all there is nothing to end.
 the person sent behind it goes out, because it would otherwise wait for their next
 message. With nothing queued, the work goes on from a fresh state block, as after a
 restart.
+
+**A message sent during a pause** ends it (`sendAndGoOn`). With a held reply the
+message goes in first and the reply goes on after it, so the message joins that run
+and does not start another. When nothing is held, the message starts the run, and pi
+places what is queued with it. So the pause ends without sending the queue on: that
+would start a run of its own, and the message would wait for its end. The message
+takes up the work that the pause cut off, so no state block is sent for it. When the
+message cannot be sent, the pause stays. A pause that is still stopping the run is
+waited for.
 
 **What is queued behind a run that was stopped or failed.** pi ends the run and
 leaves the queue as it was. Nothing places a queued message until the next input.
@@ -360,12 +372,13 @@ SPEC.md §4 says what a collapse does. The order here matters:
 A failed collapse is written to the collapse log too, so a stuck run can be read
 afterwards.
 
-**What is carried.** Only an automatic collapse carries messages: those still
-queued, and those of a run that ended with a model error. pi settles the second kind
-without an answer and the sweep archives them, so the rebuilt agent would never see
-what it was asked. The block of a queued wake is Carto's own and is not carried. The
-block that a carried message had is left off, and a fresh one is made: the first
-carried message starts the run, so it brings it.
+**What is carried.** Only an automatic collapse carries messages: those still queued,
+and those of a run that ended with a model error. pi settles the second kind without
+an answer and the sweep archives them, so the rebuilt agent would never see what it
+was asked. The block of a queued wake is Carto's own and is not carried. The block
+that a carried message had is left off, and a fresh one is made: the first carried
+message starts the run, so it brings it. The page of a skill that is still queued goes
+in before the messages.
 
 **A pause outlives an automatic collapse.** It is the person's. A state block is
 the agent starting by itself, so it waits for the end of the pause. The person's
@@ -423,8 +436,8 @@ in `exclusive`.
 - A steer with no run to steer does not overtake the line that is about to go out.
   It joins the run which that line starts.
 - `/use` waits until the runs have ended before its line is taken from the queue.
-  A skill's page is placed only between two steps of a run, and `/pause` could not
-  act until then.
+  Until 2026-12-24 a page had to be waited for (§3), and `/pause` could not act until
+  then. That reason is gone; the wait is still there.
 - `/resume` while a run is active is dropped at once, so that it does not wait for
   that run and then start another.
 

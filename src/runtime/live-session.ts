@@ -10,6 +10,7 @@ import {
   createRegistry,
   Harness,
   InboxDoc,
+  type EntryDraft,
   LiveDoc,
   type ContextView,
   type Conversation,
@@ -580,12 +581,12 @@ export async function ruleSentLine(brain: Pick<BrainStore, "read">, message: str
 }
 
 // -> SPEC.md -- §7: a skill called once: its page is an ephemeral item, not Chat and not in the head
-// -> ADR-0006 -- §3: without the page the message is not sent
-/** Places the skill's page and then sends the message. Throws when the page cannot be placed. */
+/** Sends the skill's page and then the message, which the agent reads in this order. */
 export async function submitSkillInput(session: LiveSession, skill: Skill, text: UserInput, whenBusy: "steer" | "followUp" = "followUp") {
   await recoverContextEdit(session);
   if (whenBusy === "steer") endLongWaits(session.jobs);
-  const submission = await session.conversation.submit(
+  // -> ADR-0006 -- §3: not waited for, because nothing places the page once its run is stopped
+  await session.conversation.submit(
     {
       type: "write",
       requestId: `carto.skill:${randomUUID()}`,
@@ -597,9 +598,6 @@ export async function submitSkillInput(session: LiveSession, skill: Skill, text:
     },
     BACKGROUND_CONTEXT,
   );
-  if ((await submission.wait(BACKGROUND_CONTEXT)).status !== "done") {
-    throw new Error(`The page of skill ${skill.name} could not be placed in the context, so the message was not sent.`);
-  }
   return submitInput(session, text, whenBusy);
 }
 
@@ -1254,7 +1252,7 @@ async function pauseOrGoOn(session: LiveSession, to?: boolean): Promise<PauseOut
         held: true,
         interrupted: false,
         resumed: false,
-        line: "paused: the agent is held in its stream, mid-sentence · ^v lets it continue · a line or command you send ends it",
+        line: "paused: the agent is held in its stream, mid-sentence · ^v lets it continue · a line you send ends the pause",
       };
     }
     // -> ADR-0006 -- §5: nothing to hold, and the store alone says whether there is a run
@@ -1291,6 +1289,28 @@ async function pauseOrGoOn(session: LiveSession, to?: boolean): Promise<PauseOut
     ...(submission === undefined ? {} : { submission }),
     line: resumed ? "on again — the agent goes on with its stream" : start ? "on again — the agent goes on with its work" : released > 0 ? "on again — what you sent goes to the agent now" : "on again — the agent may work again",
   };
+}
+
+// -> ADR-0006 -- §5: the message first, so that it joins the run of the held reply
+/** Sends a message and ends a pause with it. "now" stops the run. */
+export async function sendAndGoOn<T>(session: LiveSession, how: "now" | "steer" | "followUp", send: () => Promise<T>): Promise<T> {
+  // -> ADR-0006 -- §5: a pause that is still stopping the run would mark its work as cut off after this
+  await pausing.get(session);
+  if (how === "now") await interruptRun(session);
+  if (!session.state.paused) return send();
+  if (!session.freeze.frozen()) {
+    // -> ADR-0006 -- §5: nothing is released, because the message takes along what is queued
+    session.state.paused = false;
+    try {
+      return await send();
+    } catch (error) {
+      session.state.paused = true;
+      throw error;
+    }
+  }
+  const sent = await send();
+  await togglePause(session, false);
+  return sent;
 }
 
 export interface ResumeOutcome {
@@ -1548,6 +1568,12 @@ async function unansweredInputs(session: LiveSession): Promise<Array<{ content: 
   return carried;
 }
 
+/** The pages of skills that no step of a run has placed yet. */
+async function queuedPages(session: LiveSession) {
+  const inbox = await session.harness.snapshot(InboxDoc, session.conversation.id, BACKGROUND_CONTEXT);
+  return (inbox?.items ?? []).flatMap((item) => item.mode === "write" && item.entry.kind === "carto.skill" ? [item.entry as unknown as EntryDraft] : []);
+}
+
 // -> ADR-0006 -- §10: the order of the steps matters
 /** Collapses the session and opens the next one. After a failure past the close, the old one stays closed. */
 export async function collapseLiveSession(
@@ -1566,6 +1592,7 @@ export async function collapseLiveSession(
     : (follow.trigger ?? (reason === "the agent collapsed" ? "agent" : "automatic"));
   // -> ADR-0006 -- §10: read before the abort withdraws what is queued
   const carry = automatic ? await unansweredInputs(session) : [];
+  const pages = automatic ? await queuedPages(session) : [];
   const paused = session.state.paused;
   const preCollapseEntries = await sessionTranscript(session).catch(() => []);
   const brainBefore = brainCountsOf(await options.brain.read());
@@ -1657,6 +1684,7 @@ export async function collapseLiveSession(
     // -> ADR-0006 -- §10: a pause is the person's, and outlives an automatic collapse
     next.state.paused = paused;
     next.state.cutByPause = paused && carry.length === 0;
+    for (const entry of pages) await next.conversation.submit({ type: "write", entry }, BACKGROUND_CONTEXT);
     // -> ADR-0006 -- §10: a pause holds back a state block, never the person's own words
     if (carry.length === 0 && !paused) await admitInput(next, STATE_BLOCK_MARKER, "followUp");
     // -> ADR-0006 -- §10: the first carried message starts the run, so it brings the block

@@ -2056,7 +2056,7 @@ nothing queued, starts the agent again from a fresh state block. A message sent
 during the pause takes up the work instead, and a run the person stops stays
 stopped.
 
-**Send while paused** behaves as if the run had not been paused:
+**Send while paused** ends the pause, and is then as if the run had not been paused:
 
 - **Steer** sends the message to the run as a steer and the stream is not
   broken. It is placed at the next tool boundary and joins the work in progress.

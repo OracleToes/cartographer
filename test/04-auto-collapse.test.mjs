@@ -38,6 +38,7 @@ import {
   resumeSession,
   sessionTranscript,
   submitInput,
+  submitSkillInput,
   waitForRunEnd,
 } from "../dist/runtime/live-session.js";
 
@@ -390,7 +391,7 @@ describe("automatic collapse", { concurrency: 4 }, () => {
     let live;
     faux.setResponses([
       factory(async () => {
-        await submitInput(live, "second, queued while it failed", "followUp");
+        await submitSkillInput(live, { name: "probe", description: "", path: "/nowhere/SKILL.md", body: "PROBE_PAGE" }, "second, queued while it failed", "followUp");
         throw new Error(OVERFLOW);
       }),
       sleepCall(factory),
@@ -410,6 +411,7 @@ describe("automatic collapse", { concurrency: 4 }, () => {
         (await userTexts(next)).filter((text) => /first|second/.test(text)),
         ["first, the one that failed", "second, queued while it failed"],
       );
+      assert.match(JSON.stringify(captured.at(-1)), /PROBE_PAGE.*second, queued/, "with the page of the skill it was sent with");
       const records = (await env.brain.read()).chat.filter((record) => record.author === "user");
       const identities = (await sessionTranscript(next)).filter((entry) => entry.kind === "carto.user").map((entry) => entry.data.chatRecordId);
       assert.deepEqual(identities, records.map((record) => record.id), "failed and queued inputs retain their original identities");
