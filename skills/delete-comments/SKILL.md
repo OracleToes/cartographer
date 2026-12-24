@@ -80,7 +80,8 @@ One doc-comment line directly above the declaration it speaks of:
     /** Step of the last `^C`; -1 once a line is typed. */
     interruptStep: number;
 
-- One line of at most 120 characters, in the language's own doc-comment form. If it
+- One line of at most 120 characters, the comment signs included and the indentation
+  not, in the language's own doc-comment form and place. If it
   does not fit, the rest is a Decision Record, or the declaration does too much.
 - Only above a declaration: a field, a type, a function, a constant. Never above a
   step inside a function.

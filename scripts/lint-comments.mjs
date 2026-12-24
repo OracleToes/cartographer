@@ -22,8 +22,12 @@ const FILE_NAME = /\.(?:[cm]?[jt]s|jsonc?|md|sh)$/;
 
 const CONTRACT = /^\/\*\* \S.* \*\/$/;
 const CONTRACT_WIDTH = 120;
-/** A line that starts a step of a function, or closes something: no declaration. */
-const NO_DECLARATION = /^(?:$|[)}\]]|(?:return|if|else|for|while|do|switch|case|try|catch|throw|await|void|break|continue)\b|[\w$.]+\([^:]*\);$)/;
+/** A line that starts a step of a function, imports, or closes something: no declaration. */
+const NO_DECLARATION = new RegExp(`^(?:${[
+  "$", "[)}\\]?&+.]", "\\|\\|",
+  "(?:return|if|else|for|while|do|switch|case|try|catch|throw|await|void|break|continue|import)\\b", "export\\s*(?:type\\s*)?[{*]",
+  "[\\w$]+\\([^:]*\\);$", "[\\w$]+[?!]?\\.", "[\\w$]+\\((?:async )?\\(", "new [\\w$]+(?:<.*>)?\\(.*;$", "new Promise\\(",
+].join("|")})`);
 
 /** The full-line comments of a file, one item for each `//` line and each block, and the lines that are code. */
 function split(text) {

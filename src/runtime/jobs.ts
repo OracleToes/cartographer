@@ -86,7 +86,7 @@ interface JobRecord {
   interruptStep: number;
   // -> ADR-0002 -- §1: not a job yet, so nothing may show or name it
   pending: boolean;
-  /** Output arrived that listeners were not told about as a change. */
+  /** Output arrived since the agent last read; while set, more output is not told as a change. */
   unreadFlag: boolean;
   outputChunks: number;
   /** Undefined when the spawn gave no pid. */
@@ -576,6 +576,7 @@ const runsSomething = (before: string): boolean => {
 };
 
 // -> ADR-0002 -- §10: what `head` cut is gone without a trace
+/** The fewest lines a `head` in it lets through, if `lines` reaches that; undefined when none can have cut. */
 export function mayBeCutByHead(command: string, lines: number): number | undefined {
   const text = withoutQuoted(command.replace(/\\\n/g, " ")).replace(/(\|&?)[ \t]*\n/g, "$1 ");
   const limits = [...text.matchAll(INTO_HEAD)].flatMap((pipe): number[] => {
@@ -774,7 +775,7 @@ function waitForExit(record: JobRecord, waitMs: number, signal?: AbortSignal): P
   });
 }
 
-/** `seen`: the text came; `exited`: the process ended first; `waited`: the time passed. */
+/** `seen`: the text came; `exited`: the process ended first; `waited`: time or `signal` ended the wait. */
 export type UntilEnd = "seen" | "exited" | "waited";
 
 const untilIsExit = (until: string): boolean => until.trim().toLowerCase() === "exit";
@@ -823,6 +824,7 @@ export type JobWatchEnd =
   | { readonly kind: "gone" };
 
 // -> ADR-0002 -- §6: `onEnd` may be called before this returns
+/** Calls `onEnd` once; returns a cancel, which does nothing after the end. */
 export function watchJob(table: JobTable, handle: string, until: string | undefined, onEnd: (end: JobWatchEnd) => void): () => void {
   const record = table.entries.get(normalizeHandle(handle));
   if (record === undefined || record.pending) {
@@ -870,11 +872,12 @@ export function watchJob(table: JobTable, handle: string, until: string | undefi
 export interface BashCallResult extends JobActionResult {
   /** Only when the call named `until`. */
   readonly until?: UntilEnd;
-  /** False when the process exited within the wait. */
+  /** Still in the table as `handle`; false only when a new command exited within its wait. */
   readonly kept: boolean;
   // -> ADR-0002 -- §7: it may be waiting for input
   readonly silent: false | "since start" | "since input";
   // -> ADR-0002 -- §2: a command that exited is put back as an exited job
+  /** Undoes this call's read, for a result the agent never receives. */
   readonly unread: () => void;
 }
 
