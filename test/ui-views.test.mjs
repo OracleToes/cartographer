@@ -2818,7 +2818,7 @@ test("after a click on a row, the list keys go on from that row", async () => {
     const tree = new TreeView();
     tree.setData({ root, brain: emptyBrain() });
     const skills = new SkillsView();
-    skills.setData({ enabled: [], roots: [], skills: ["one", "two", "three", "four"].map((name) => ({ name, description: name, root: "project", path: `/s/${name}/SKILL.md`, dir: `/s/${name}`, body: name })) });
+    skills.setData({ enabled: [], roots: [], skills: ["one", "two", "three", "four"].map((name) => ({ name, description: name, root: "project", path: `/s/${name}/SKILL.md`, dir: `/s/${name}`, body: name, group: "" })) });
     const atlas = new AtlasView(); atlas.setData(brain, []);
     const ledger = new LedgerView(); ledger.setData(brain, []);
     for (const view of [tree, skills, atlas, ledger]) {

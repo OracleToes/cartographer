@@ -1,6 +1,7 @@
 // -> ADR-0011 -- §6: a part of the interface takes its colour from a role, never from a hex of its own
 import {
   backgroundAnsi,
+  CURSOR_MARKER,
   getTerminalColorMode,
   Markdown,
   parseColor,
@@ -226,7 +227,7 @@ const MOST_DRAWN = 300;
 const drawnMarkdown = new Map<string, readonly string[]>();
 
 function drawMarkdown(text: string, width: number, color: (text: string) => string): readonly string[] {
-  const md = new Markdown(text, 0, 0, markdownTheme, { color });
+  const md = new Markdown(plainText(text), 0, 0, markdownTheme, { color });
   const inside = md as unknown as { renderToken?: (token: { type: string }, width: number, ...rest: unknown[]) => string[] };
   const draw = inside.renderToken?.bind(md);
   if (draw !== undefined) {
@@ -278,10 +279,20 @@ export function shortTime(at: number): string {
 }
 
 // -> ADR-0011 -- §8: a file may hold anything
-/** Text without escape sequences, controls or direction overrides. A tab is four spaces; line breaks stay, as `\n`. */
-export const drawable = (text: string): string =>
-  stripTerminalSequences(text.replace(/\r\n?/g, "\n").replaceAll("\t", "    "))
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
+// -> ADR-0011 -- §8: a manual prints a bold `N` as `N`, a backspace and `N`
+/** Text without escape sequences, controls or direction overrides. Tabs stay, and line breaks, as `\n`. */
+export const plainText = (text: string): string => text.replace(/\r\n?/g, "\n").replace(SEQUENCES, "").replace(/[^\n\u0008]\u0008(?=[^\n\u0008])/gu, "").replace(UNDRAWABLE, "");
+/** `plainText` with four spaces for a tab. */
+export const drawable = (text: string): string => plainText(text).replaceAll("\t", "    ");
+// -> ADR-0011 -- §8: pi-tui's own strip takes the text behind `ESC[?25l` along, up to the next `m`
+const SEQUENCES = /\u001b(?:\[[0-?]*[ -/]*[@-~]|[\]P_^X][^\u0007\u001b\n]*(?:\u0007|\u001b\\)|[ -/]*[0-~])/g;
+const UNDRAWABLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+
+// -> ADR-0011 -- §8: the last step before the terminal, for text that no view has cleaned
+/** A drawn line with colours, links and pi-tui's cursor mark, and no other sequence or control character. */
+export const safeLine = (line: string): string =>
+  line.split(OWN_SEQUENCES).map((part, index) => (index % 2 === 1 ? part : stripTerminalSequences(part).replace(/\n/g, "").replace(UNDRAWABLE, ""))).join("");
+const OWN_SEQUENCES = new RegExp(String.raw`(\x1b\[[\d;:]*m|\x1b\]8;[^\x00-\x1f\x7f-\x9f]*(?:\x07|\x1b\\)|${CURSOR_MARKER})`);
 
 /** A name on one row, whatever characters it holds. */
 export const drawableName = (name: string): string => drawable(name).replaceAll("\n", "⏎");

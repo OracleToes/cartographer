@@ -19,7 +19,7 @@ import { ATLAS_INDEX_TITLE, projectContext, type AtlasMode } from "../domain/pro
 import { carriesPlainTextNudge } from "../domain/state-footer.js";
 import { filterText, type PanelText } from "./frame.js";
 import { TEXT_START, wrapText } from "./selection.js";
-import { canvasLine, columnWidth, handleColumn, padColumn, raisedLine, selectedLine, tokens } from "./tokens.js";
+import { canvasLine, columnWidth, handleColumn, padColumn, plainText, raisedLine, selectedLine, tokens } from "./tokens.js";
 import type { PromptHandles } from "./prompt-handles.js";
 
 export interface ContextToolItem {
@@ -194,7 +194,7 @@ const BODY_GUTTER = `     ${tokens.rule("│")} ${TEXT_START}`;
 /** The visible width of `BODY_GUTTER`: what the wrap must leave room for. */
 const BODY_INSET = 7;
 
-const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+const oneLine = (text: string): string => plainText(text).replace(/\s+/g, " ").trim();
 
 const formatTokenCost = (count: number): string => `~${count.toLocaleString("en-US")} tok`;
 
@@ -1484,7 +1484,7 @@ export class ContextView implements Component, Focusable {
     if (body.trim().length === 0) return [];
     const lines: string[] = [];
     const bodyWidth = Math.max(8, width - BODY_INSET);
-    for (const logical of body.split("\n")) {
+    for (const logical of plainText(body).split("\n")) {
       if (logical.trim().length === 0) {
         lines.push(canvasLine("", width));
         continue;
@@ -1530,7 +1530,7 @@ export class ContextView implements Component, Focusable {
       lines.push(canvasLine(`  ${tokens.muted("(empty)")}`, width));
     } else {
       const bodyWidth = Math.max(8, width - 3);
-      for (const logical of body.split("\n")) {
+      for (const logical of plainText(body).split("\n")) {
         if (logical.trim().length === 0) {
           lines.push(canvasLine("", width));
           continue;
