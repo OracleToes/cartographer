@@ -58,6 +58,10 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 48 | `src/runtime/brain-store.ts` `decode` | An old Brain without `ephemera` is given an empty one, but one without `files` is not, and a collapse of it would fail | read |
 | 49 | `src/runtime/tools.ts` | Some text for the agent says "the person", against the rule in `src/domain/person.ts` that it uses the person's name | read |
 | 50 | SPEC §4.1, `src/domain/brain.ts` `mark.clear` | SPEC says that only the person takes off the agent's mark. The code lets the agent take off its own, though nothing does so today | read |
+| 51 | `src/ui/frame.ts` `edgeLine` | At a width of 6 a panel's top edge has no right corner | read |
+| 52 | `src/ui/tokens.ts` `drawable` | The marks U+200E, U+200F and U+061C pass through. They can change the order in which a line is shown | half run |
+| 53 | `src/ui/tokens.ts` `searchMatch` | It has a colour of its own (`#4b540a`), against the rule that raw colours are only in the palette | read |
+| 54 | `src/ui/preview.ts` | The preview shows some things that the app does not: a sidebar with 6 files beside a tree with 8, `reading…` in place of a file's text, a tool result with its call's handle, and a pinned item that never appears | half run |
 
 ## Hacks and leftovers
 
@@ -102,6 +106,10 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 - `src/domain/`, `src/runtime/brain-store.ts`: only tests or nothing use `ArchiveApplied`, `restore` in `archive.ts`,
   `handleTableFor`, `readChat` and `HandleNumbering.lastId`. `writeArchiveRows` writes every row again each time.
 - `src/domain/chat-identity.ts` `personChatBindings`: a restored message can be bound to a free Chat record with the same text.
+- `src/ui/screen.ts` `selectTextOnly`, `src/ui/tokens.ts` `drawMarkdown`: they replace private methods of pi-tui (see
+  `docs/mouse-copy-breaks.md`, row 8).
+- Nothing uses `rawPalette`, `kindTint`, `ruleLine` and `tokens.dim` (`src/ui/tokens.ts`), `PreviewOptions`
+  (`src/ui/preview.ts`) or `TokenBarView.setParts` (`src/ui/context-bar.ts`).
 
 ## What a type, a test or a lint rule could hold
 
@@ -124,3 +132,4 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 - A test that the editor accepts every field of `AtlasNode`, `LedgerEntry` and `ChatRecord`.
 - A test that no text for the agent says "the person" or "the user".
 - `ArchivedItem` as a union by `layer`, and `ContextEditJournal` by `kind`.
+- A lint rule against hex colours outside `palette` and `greyFills`, and one against pi-tui's `wrapTextWithAnsi` in a view.
