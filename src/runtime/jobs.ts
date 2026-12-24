@@ -503,6 +503,7 @@ export function createJobTable(options: JobTableOptions): JobTable {
   };
 }
 
+// -> ADR-0002 -- §8: begins with a sleep, whatever follows it
 const ONLY_SLEEPS = /^\s*sleep\s/;
 
 // -> ADR-0002 -- §8: a wait, a read, a message and a sleep are not work
@@ -546,7 +547,7 @@ const withoutQuoted = (command: string): string => command
 // -> ADR-0002 -- §10: output that goes on into another pipe is not matched
 const INTO_HEAD = /(?<!\|)\|&?\s*(?:\/\S*\/)?head\b((?:>&|[^|;&\n)])*)(?!\|(?!\|)|[^|;&\n)])/g;
 
-// -> ADR-0002 -- §10: whoever cuts their output wanted a few lines of it
+// -> ADR-0002 -- §10: they look something up or pass text on
 const LOOKS_UP = new Set([
   "rg", "grep", "egrep", "fgrep", "ls", "sed", "cat", "bat", "zcat", "find", "fd", "git", "awk", "head", "tail", "sort", "uniq", "cut", "tr", "column", "nl", "tree",
   "echo", "printf", "ps", "pgrep", "wc", "jq", "diff", "du", "df", "file", "stat", "which", "strings", "curl", "journalctl", "tee", "xxd",
@@ -901,6 +902,7 @@ export async function typeIntoJob(
   options: { handle: string; command: string; waitMs: number; until?: string; abortSignal?: AbortSignal; onLine?: (line: string) => void },
 ): Promise<BashCallResult & { refused?: string }> {
   const record = getRecord(table, options.handle);
+  // -> ADR-0002 -- §7: what is unread now belongs to this call's output too
   if (options.onLine !== undefined) {
     for (const line of retained(record)) if (line.seq > record.agentReadSeq) options.onLine(formatLine(line));
   }
