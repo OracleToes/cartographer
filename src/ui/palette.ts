@@ -1,11 +1,4 @@
-/**
- * The command palette (§8, Posting's idiom): summoned, never standing.
- *
- * Uses pi-tui's `Input` + `fuzzyFilter` for search and `SelectList` for cursor
- * navigation, paging, scrolling info, and mouse clicks/wheel. Group names and
- * keybindings ride in each item's inline description so every command stays
- * discoverable in one searchable list.
- */
+// -> ADR-0010 -- §4: the palette, and the questions that need a typed word
 import {
   fuzzyFilter,
   Input,
@@ -139,11 +132,8 @@ export class Palette implements Component, Focusable {
   }
 }
 
-/**
- * A question that waits for a typed word, in a panel whose title is the
- * question. What is lost or kept is wrapped, never cut: the end of the sentence
- * can be the part that says what stays.
- */
+// -> ADR-0010 -- §4: wrapped, never cut: the end can say what stays
+/** The panel of a question that waits for a typed word; its title is the question. */
 function confirmation(question: string, lines: readonly string[], input: Input, invalid: string | undefined, width: number): string[] {
   const inner = Math.max(1, width - 4);
   return boxed(
@@ -154,7 +144,7 @@ function confirmation(question: string, lines: readonly string[], input: Input, 
   );
 }
 
-/** Confirm that the editor will write to an actual source file. */
+// -> SPEC.md -- §8: the editor writes to the source file itself, so Carto asks first
 export class SourceEditConfirmation implements Component, Focusable {
   focused = false;
   onClose?: () => void;
@@ -183,7 +173,7 @@ export class SourceEditConfirmation implements Component, Focusable {
   }
 }
 
-/** A destructive action requires an explicit typed word, not a selected default. */
+// -> ADR-0010 -- §4: a typed word, not a selected default
 export class WipeConfirmation implements Component, Focusable {
   focused = false;
   onClose?: () => void;

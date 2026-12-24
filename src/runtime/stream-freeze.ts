@@ -11,7 +11,7 @@ export interface StreamFreeze {
   freeze(): boolean;
   /** Opens the gate, and held bodies go on. False when it was open. */
   resume(): boolean;
-  /** Let go of every body: the connection is torn down and the run ends aborted. */
+  /** Lets go of every body: the connection is torn down. The run ends only when it is stopped as well. */
   abandon(): void;
   /** Whether the gate is closed. */
   frozen(): boolean;

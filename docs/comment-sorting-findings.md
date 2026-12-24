@@ -28,8 +28,8 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 18 | `src/ui/app.ts` | The hint of the Context view's pin command says "Atlas and Ledger are pinned only in the archive". That is false for the Atlas | read by two agents |
 | 19 | SPEC §6.3 | It says that the tree is shown without handles when their table cannot be read. The handles read before stay on their rows | reproduced |
 | 20 | `src/runtime/gitignore.ts` `globToRegex` | `[]a]` is a class of `]` and `a` in git, and matches nothing here. `x/p**q` matches `x/p/q` here, and not in git | reproduced |
-| 21 | `src/ui/app.ts` `generationHandles`, `liveCardsOf` | A streaming card shows no handle, because the numbering and the card use different keys | reproduced |
-| 22 | the same functions | While a tool runs, its card shows the next free `X`, for example `X3`, when its call landed as `X2`. The next item will be `X3` | reproduced |
+| 21 | `src/ui/app.ts` `generationHandles`, `liveCardsOf` | A streaming card shows no handle, because the numbering and the card use different keys | reproduced in the app |
+| 22 | the same functions | While a tool runs, its card shows the next free `X`, for example `X3`, when its call landed as `X2`. The next item will be `X3` | reproduced in the app |
 | 23 | `src/ui/context-view.ts` `handleInput` | In the single pane, `h` on an open entry goes to the heading and leaves the entry open. In the Tree `h` closes an open folder | reproduced |
 | 24 | `src/ui/transcript.ts` `panelText` | The transcript's border does not show that `!` is armed; the Context view's does | read |
 | 25 | `src/runtime/headless.ts` `command` | **`/wipe confirm` can delete the Brain after other commands came in between.** `/wipe`, then X, then `/wipe confirm` still wipes, for X = `/scratch clear`, an unarmed `/scratch confirm`, an empty `/steer`, `/pause x`, and `/resume` during a run. SPEC §6 says that the confirmation must be the next nonempty line. The same holds the other way round: `/scratch clear`, then `/wipe`, then `/scratch confirm` still clears the scratch folder | reproduced with the real program; the case of `/resume` through `runHeadless` with a fake model |
@@ -48,11 +48,11 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 38 | ADR 0001 §8, `spillSink` | The ADR (Decided 12) wants a command to fail when its spill file cannot be made. Carto's `bash` only cuts the output, and the command goes on. The ADR now says so; which of the two is right is still open | reproduced |
 | 39 | SPEC §7, the `sleep` row | It says that `sleep` is refused once in a run. SPEC §10 and the code say once for each message of the person | reproduced |
 | 40 | SPEC §5.1, `src/runtime/carto-extension.ts` `separateFrozenHead` | SPEC moves the head into the first user turn for local providers only. The code does it for every provider | reproduced |
-| 41 | `src/ui/app.ts` `submitMessage` | In every send mode it lets go of a reply that a pause holds. SPEC §9 says that a steer does not break the stream. It also leaves `state.paused` true, so the header probably still says PAUSED | read |
-| 42 | `src/ui/help-panel.ts` `helpExtras` | `f1` lists `/help` and `/pause`, but in the terminal app the prompt handles neither, so they go to the agent as messages. `/use` works and is not listed | read |
-| 43 | `src/ui/app.ts`, the `pause` command | Its label is made once, at the start, so it always says "pause the run", also when the run is paused | read |
-| 44 | `src/ui/app.ts` `performTranscriptRebuild` | A plain-text reply that the person made Chat stays below all later work until a collapse, because its place comes from its time and that of other rows from their entry | read |
-| 45 | `src/ui/compose.ts` `composeInEditor` | An editor that a signal stopped counts as having ended well. `editSourceFile` counts it as failed | read |
+| 41 | `src/ui/app.ts` `submitMessage` | **A line sent while a reply is paused makes the agent answer the old request first.** In every send mode it lets go of the held reply. SPEC §9 says that a steer or a follow-up does not break the stream. In `steer` and `after run` pi then sends the old request again after 2 s, so the agent answers the old context before it reads the line, while the notice says "your line is the next thing". In all modes llama-swap is also asked to unload the model. `paused` stays true: the header says PAUSED while the agent works and after it, also when nothing was held, and the next `^v` only takes that off. Headless avoids the second request, because it stops the run (`endPause`) | reproduced in the app |
+| 42 | `src/ui/help-panel.ts` `helpExtras` | `f1` lists `/help` and `/pause`, but in the terminal app the prompt handles neither, so they go to the agent as messages. `/use` works and is not listed | reproduced |
+| 43 | `src/ui/app.ts`, the `pause` command | Its label is made once, at the start, so it always says "pause the run", also when the run is paused | reproduced |
+| 44 | `src/ui/app.ts` `performTranscriptRebuild` | A plain-text reply that the person made Chat stays below all later work until a collapse, because its place comes from its time and that of other rows from their entry | reproduced |
+| 45 | `src/ui/compose.ts` `composeInEditor` | An editor that a signal stopped counts as having ended well. `editSourceFile` counts it as failed | reproduced |
 | 46 | `src/domain/record-editor.ts` `atlasValidator` | It has no `pinned` field, so an edit of a pinned Atlas node in the editor is refused ("unknown field"), unless the person deletes the `pinned` line; then it is accepted and the pin stays | reproduced on the store, not in the app |
 | 47 | `src/domain/projection.ts` | The head says "the file is gone or has changed since this pin", but the mark is set only when a collapse could not read the file | reproduced |
 | 48 | `src/runtime/brain-store.ts` `decode` | An old Brain without `ephemera` is given an empty one, but one without `files` is not, so a file pin, the head and a collapse all fail | reproduced |
@@ -66,6 +66,7 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 | 56 | `src/ui/transcript.ts` tool cards, `src/ui/context-view.ts`, `src/ui/jobs-view.ts` | **The output of a tool reaches the terminal with its control characters.** `printf '\033[2J'` blanks the rows above it, and they stay blank until they are drawn again. Other sequences write over the header, leave the alternate screen, change the title, or fill tmux's paste buffer (with `set-clipboard on`). In the transcript the card must be open; in the Context view the folded row is enough | reproduced in tmux 3.8 with the real screen and views, not in the whole app; the Jobs view only up to its drawn rows |
 | 57 | `src/ui/frame.ts` `edgeLine` | A right text that fits exactly, with no left text, is not drawn at all. So at exactly one width the figures of the context bar, or the keys of a panel, are gone | reproduced |
 | 58 | `src/ui/preview.ts` `previewTree` | Which notes are drawn as stale changes from run to run | reproduced |
+| 59 | `src/ui/app.ts`, `p` on a result while its tool runs | The pin takes the placeholder "Tool result unavailable…" under a passing id (`…:-1:r`), so the real result is not pinned. A later stand-in can then wear that pin. By reading, a `d` mark has the same fault | reproduced |
 
 ## Hacks and leftovers
 
@@ -114,6 +115,8 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
   `docs/mouse-copy-breaks.md`, row 8).
 - Nothing uses `rawPalette`, `kindTint`, `ruleLine` and `tokens.dim` (`src/ui/tokens.ts`), `PreviewOptions`
   (`src/ui/preview.ts`) or `TokenBarView.setParts` (`src/ui/context-bar.ts`).
+- `src/ui/app.ts`: `transcript.onTogglePin` calls `syncContextView` before a pin, and nothing needs that. The empty transcript
+  also advertises `/help` (`src/ui/transcript.ts`), see row 42.
 
 ## What a type, a test or a lint rule could hold
 
