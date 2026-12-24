@@ -281,7 +281,7 @@ export function shortTime(at: number): string {
 // -> ADR-0011 -- §8: a file may hold anything
 // -> ADR-0011 -- §8: a manual prints a bold `N` as `N`, a backspace and `N`
 /** Text without escape sequences, controls or direction overrides. Tabs stay, and line breaks, as `\n`. */
-export const plainText = (text: string): string => text.replace(/\r\n?/g, "\n").replace(SEQUENCES, "").replace(/[^\n]\u0008/gu, "").replace(UNDRAWABLE, "");
+export const plainText = (text: string): string => text.replace(/\r\n?/g, "\n").replace(SEQUENCES, "").replace(/[^\n\u0008]\u0008(?=[^\n\u0008])/gu, "").replace(UNDRAWABLE, "");
 /** `plainText` with four spaces for a tab. */
 export const drawable = (text: string): string => plainText(text).replaceAll("\t", "    ");
 // -> ADR-0011 -- §8: pi-tui's own strip takes the text behind `ESC[?25l` along, up to the next `m`

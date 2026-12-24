@@ -32,7 +32,7 @@ const transcript = (text) => {
     // Landed cards start folded.
     { kind: "reasoning", id: "r2", text, sourceId: "r2" },
     { kind: "tool", id: "t2", name: text, args: text, sourceId: "t2" },
-  ]);
+  ], [{ text, mode: "steer" }]);
   return view.render(70);
 };
 const context = (text) => {
@@ -124,6 +124,7 @@ test("a line that no view has cleaned reaches the terminal with its colours, its
 });
 
 test("text keeps its words: a manual's bold, a colour, a progress bar and a sequence that never ends", () => {
+  assert.equal(plainText("done\b\n10%\b\b\b20%\b"), "done\n10%20%", "a backspace with nothing written over it takes nothing away");
   assert.equal(plainText("N\bNA\bAM\bME\bE _\bx"), "NAME x");
   assert.equal(plainText("\x1b[?25l10%\r\x1b[K20% \x1b[32mmade\x1b[0m\r\n"), "10%\n20% made\n");
   assert.equal(plainText("a \x1b]0;b\nc\x07 d"), "a 0;b\nc d", "a line behind it is not lost");

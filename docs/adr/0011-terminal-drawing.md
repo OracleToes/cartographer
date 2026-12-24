@@ -148,8 +148,9 @@ they can reorder a line. The tab stays, so that a selection copies it (§12).
 `plainText` reads the sequences by their own grammar and does not use pi-tui's
 `stripTerminalSequences`. That one knows only some endings of a sequence, so it
 also takes the text behind `ESC[?25l`, up to the next `m`. A sequence that never
-ends loses its start and keeps its text. A character with a backspace behind it is
-dropped, because a manual prints a bold `N` as `N`, a backspace and `N`.
+ends loses its start and keeps its text. A character that a backspace and another
+character follow is dropped, because a manual prints a bold `N` as `N`, a
+backspace and `N`.
 
 The views clean such text where they draw it, and all Markdown does. So a row
 keeps its width, and no colour runs on. A colour that a command prints is not

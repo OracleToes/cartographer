@@ -1048,7 +1048,7 @@ export class TranscriptView implements Component, Focusable {
       const label = item.mode === "after run" ? "sends after the run" : item.mode === "now" ? "sends now" : "steers at the next boundary";
       lines.push(`${tokens.faint("⏸")} ${TEXT_START}${tokens.person(tokens.bold("you"))} ${tokens.faint(`· ${label}`)}`);
       const body = Math.max(1, width - INSET - 2);
-      for (const line of wrapText(item.text, body)) {
+      for (const line of wrapText(plainText(item.text), body)) {
         lines.push(`  ${TEXT_START}${tokens.faint(tokens.italic(line))}`);
       }
       this.selectables.push({ key: `queued:${index}`, text: item.text, start, end: lines.length });
