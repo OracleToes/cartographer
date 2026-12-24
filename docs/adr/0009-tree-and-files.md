@@ -116,9 +116,9 @@ is not so: it says "never on a timer". While the Tree is open, a timer in `app.t
 refreshes it, and each refresh retires the handles of files that are gone from a
 folder shown whole.
 
-A retired handle keeps its row, so that it reads as retired and not as unknown. A path that
-is now of the other kind, such as a file replaced by a folder, retires its handle
-and takes a fresh number. What was inside a folder is retired with it.
+A retired handle keeps its row, so that it reads as retired and not as unknown. A
+path that is now of the other kind, such as a file replaced by a folder, retires
+its handle and takes a fresh number. What was inside a folder is retired with it.
 
 The table lives in the Brain's own database file, in two tables of its own, for
 three reasons. The project already has exactly one persistent store. A wipe
@@ -214,11 +214,11 @@ the ones that are gone from the disk. `/` asks for a new walk when the last one
 finished more than five seconds ago, or when there was none, unless one is
 running.
 
-While the walk goes on, the cursor moves to a better match that it finds. An arrow
-key ends this, and so does any key that reaches the view once `enter` has kept
-the search. A click does not, and neither does a command key, which the registry
-takes first. `esc` while typing puts the cursor back where it was
-when the search began.
+While the walk goes on, the cursor moves to a better match that it finds. The up
+or down key ends this, and so does any key that reaches the view once `enter` has
+kept the search. A click does not, and neither does a command key, which the
+registry takes first. `esc` while typing puts the cursor back where it was when
+the search began.
 
 ## 10. Deleting
 

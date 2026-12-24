@@ -8,7 +8,7 @@ comments only. "Reproduced" means that somebody ran it; the rest was read in the
 
 | # | Where | What is wrong | Seen how |
 | --- | --- | --- | --- |
-| 1 | `src/ui/tree-view.ts` `handleMouse` | After a search, a click on another match does not hold: the next walk of the project puts the cursor back on the best match | reproduced twice |
+| 1 | `src/ui/tree-view.ts` `handleMouse`, `startAt` | After a search, a click on another file does not hold: the next walk of the project puts the cursor back on the best match. This also happens when `>` has already ended the search, because `startAt` does not clear `onBest` | reproduced twice |
 | 2 | `src/runtime/gitignore.ts` `loadIgnoreFile` | One bad line, such as `[z-a]`, drops every rule of that ignore file, so ignored folders appear | reproduced twice |
 | 3 | `src/runtime/gitignore.ts` `parseRuleLine` | Spaces at the end of a line are kept, and a backslash is a plain character. git strips the spaces and takes the backslash as an escape | reproduced twice |
 | 4 | `src/runtime/workspace.ts` `isImageFile` | Any file that starts with `BM` counts as an image, so a text file that starts "BMW notes" cannot be pinned. pi's `isBmp` is stricter | reproduced twice |
