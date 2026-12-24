@@ -225,11 +225,6 @@ export function toolRowHandle(handles: PromptHandles, callKey: string, resultKey
   return (resultKey === undefined ? undefined : handles.result(resultKey)) ?? handles.ephemeral(callKey);
 }
 
-/** The ephemeral handle (`X`, `R`, `S`) a prompt item is addressed by; undefined for a person's message that is a Chat record. */
-export function ephemeralHandleOf(handles: PromptHandles, item: PromptItem): string | undefined {
-  return item.kind === "result" ? handles.result(item.key) : handles.ephemeral(item.key);
-}
-
 /**
  * The handles of landed items, by row key and by sweep identity. Each item's
  * own handle was given by the generation's numbering, so this only reads it:
@@ -251,6 +246,11 @@ export function promptHandles(items: readonly PromptItem[]): PromptHandles {
     result: (key) => results.get(key),
     pin: pinHandle,
   };
+}
+
+/** What the Context view shows of a log: the entries as the request sends them, and the handles of the whole log. */
+export function contextPrompt<T extends PromptContextEntry>(log: readonly T[], generation: string, base?: HandleBase): { entries: T[]; handles: PromptHandles } {
+  return { entries: wireOrdered(log), handles: promptHandles(promptItemsOf(log, generation, base)) };
 }
 
 /**

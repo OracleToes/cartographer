@@ -719,6 +719,7 @@ export class ContextView implements Component, Focusable {
     const candidates: Array<{ key: number; order: number; node: PromptNode }> = [];
     let workCount = 0;
     let resultCount = 0;
+    const counted = (letter: string, count: number): string => (data.handles === undefined ? `${letter}${count}` : "");
     for (const item of data.toolWorkItems) {
       if (item.kind === "toolResult") resultCount += 1;
       else workCount += 1;
@@ -730,7 +731,7 @@ export class ContextView implements Component, Focusable {
           order: suffix,
           node: {
             id: String(item.id),
-            handle: `X${workCount}`,
+            handle: counted("X", workCount),
             kind: "reasoning",
             label: "thinking",
             summary: oneLine(item.text ?? ""),
@@ -747,7 +748,7 @@ export class ContextView implements Component, Focusable {
           order: suffix,
           node: {
             id: String(item.id),
-            handle: `X${workCount}`,
+            handle: counted("X", workCount),
             kind: "output",
             label: "text",
             summary: oneLine(item.text ?? ""),
@@ -773,7 +774,7 @@ export class ContextView implements Component, Focusable {
           order: suffix,
           node: {
             id: String(item.id),
-            handle: `X${workCount}`,
+            handle: counted("X", workCount),
             kind: "call",
             label: item.name ?? "call",
             summary: oneLine(item.args ?? ""),
@@ -796,7 +797,7 @@ export class ContextView implements Component, Focusable {
             id: String(item.id),
             // A result is its own item with its own handle (§5.4, §5.5): `R`,
             // or `S` when the shell produced it.
-            handle: data.handles?.result(String(item.id)) ?? `R${resultCount}`,
+            handle: data.handles?.result(String(item.id)) ?? counted("R", resultCount),
             kind: "result",
             label: "result",
             summary: oneLine(item.output ?? ""),
